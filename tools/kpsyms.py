@@ -6,6 +6,7 @@ known functions (docs/emu-plan.md section 2).
 """
 import re
 import struct
+import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -13,24 +14,17 @@ import capstone
 from capstone import arm
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))  # -I keeps the repo root off sys.path
+from emu.stubs.itron import SERVICES  # noqa: E402  single source of verified iTRON entries
 BIN = ROOT / "unpacked/main.bin"
 OUT = ROOT / "unpacked/symbols.txt"
 BASE = 0x40000000
 ASSERTS = (0x40742290, 0x40743b60)
 
-ITRON = """del_tsk=0x40327328 ext_tsk=0x40316bb4 ter_tsk=0x40316488 slp_tsk=0x40426768 tslp_tsk=0x40331e0c
-wup_tsk=0x40426848 can_wup=0x40331d20 sus_tsk=0x40316348 rsm_tsk=0x403e46c4 dly_tsk=0x4046c4d0
-del_sem=0x403e437c sig_sem=0x4049073c wai_sem=0x404c75ec pol_sem=0x403e441c del_flg=0x4046c270
-del_mbx=0x4034bd5c set_tim=0x40315860 get_tim=0x40490838 del_cyc=0x4034c07c sta_cyc=0x403e47b8
-stp_cyc=0x403e48a8 rot_rdq=0x4031578c get_tid=0x40316954 loc_cpu=0x403e45f0 unl_cpu=0x403e462c
-dis_dsp=0x4043eacc ena_dsp=0x4043eb2c sns_ctx=0x40331c84 sns_loc=0x40326e88 ref_sys=0x40331c04
-ref_cfg=0x403e4160 del_mtx=0x403155bc unl_mtx=0x40326da0 del_mpl=0x404c734c del_alm=0x4034bfd8
-stp_alm=0x4034c1fc acre_tsk=0x40326f38 acre_sem=0x403e42a4 acre_flg=0x4046c194 acre_mbx=0x4034bb68
-acre_mtx=0x40315404 acre_mpf=0x4034da7c acre_mpl=0x4049062c acre_cyc=0x4034bec8 acre_alm=0x4034bdec
-tloc_mtx=0x40326b08"""
 
 # Thumb entries keep their odd address, as in the plan.
 KNOWN = {
+    0x40331c84: "sns_ctx", 0x40316954: "get_tid",  # core stubs; not in itron.SERVICES
     0x407425a4: "printf", 0x4050f304: "uart_write", 0x4030b511: "vsprintf",
     0x40740b4d: "sprintf", 0x40741954: "Log", 0x407426b8: "Log2",
     0x40742290: "assert", 0x40743b60: "assert_msg", 0x40743c98: "operator_new",
@@ -137,7 +131,7 @@ def from_cmd_lists():
 
 
 def from_itron():
-    return {int(a, 16): n for n, a in (p.split("=") for p in ITRON.split())}
+    return {addr: name for name, (addr, _fncd, _fn) in SERVICES.items()}
 
 
 def main():
