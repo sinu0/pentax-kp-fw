@@ -338,3 +338,47 @@ Acceptance: `bootprobe --budget 20000000` exits 0 and lists the 0xf8102000 and 0
   - no `python -m`;
   - no git commits;
   - only edit your own files.
+
+## 8. C0 handback notes (read before starting B–E)
+
+**API and conventions**
+- A target is `emu/targets/<name>.py` defining `main(argv)`. `argv` excludes the target name; the return value is the exit code.
+- An uncaught `EmuError` prints `error: ...` and exits 1. `--trace` writes to stderr.
+- Callback signatures: stub `fn(emu) -> int|None` (None keeps r0), MMIO read `fn(emu) -> int`, MMIO write `fn(emu, value)`. Never call `emu.call` from an MMIO callback.
+- Thumb targets need bit 0 set; names from `symbols.txt` already have it.
+- Floats are not marshalled: pass a double as two words (lo, hi) and keep 8-byte alignment.
+- `events` tuples are `(kind, pc, addr, value)`:
+  - for `stub`, pc is the return address and value is r0;
+  - for `svc`, addr is the SVC number;
+  - for MMIO events, pc is block-level, not the exact instruction.
+- `alloc` is a 16-byte-aligned bump heap at 0x44000000..0x4F000000; it never frees.
+- `call` uses its own stack at 0x4FFF0000. Nested calls from stubs share the outer call's budget and timeout.
+- Extra API beyond the plan:
+  - `patch(addr, data)` writes over code and flushes the translation cache. A plain `write` over code that already ran has no effect.
+  - `argv_call(..., budget=, timeout_s=)`
+  - `emu.symbols` (name → addr)
+  - `DEFAULT_BUDGET`
+
+**Cost**
+- `Emu()` takes about 0.17 s and has already run to the point where `main` is called.
+- About 2.4M blocks/s: a 5M budget takes about 1 s. The default timeout is 10 s; raise it for large budgets.
+- `events` is cleared after boot init. Boot-time MMIO is recorded in `docs/mmio.md`.
+
+**Names**
+- On a duplicate name the first wins, in this order: core `KNOWN`, `cmd_dc`, `cmd_cc`, `symbols.txt`.
+- `Log` and `Log2` (0x407426b8) share one stub. 0x40742600 is a binary log variant and is not stubbed.
+- Print state at 0x41026540: +0x00 mutex, +0x10 buffer, +0x25 min log level, +0x2a UART enable.
+
+**Boot facts**
+- `main` runs `svc 7; [0x3f000040] |= 0x80; svc 6` at 0x40313b0c.
+- SVC usage in the DC image: 59× svc 6, 58× svc 7, rare others (0–5, 8–13, 16, 18, 99, 193).
+- PL310 maintenance routines: 0x4031243c, 0x4031246c, 0x403124a0.
+- The uncached alias at 0xC0000000 is not modelled; reads there get lazy zero pages.
+
+**Rules**
+- The scratchpad is shared, so use your own subdirectory: `.../scratchpad/<package-letter>/`.
+
+## 9. Integrator decisions
+
+- `tools/kpsyms.py` is done: 4231 symbols (A). Look up names with `grep -i <word> unpacked/symbols.txt`.
+- A new target needs no core edit. If the core is missing something, say so in your report and do not edit `emu/core.py`.
