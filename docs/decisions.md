@@ -1,0 +1,12 @@
+# Decisions log
+
+Unattended run 2026-11-24/25. Every decision here was made without the owner and is open for review.
+
+| # | Decision | Why | Alternatives rejected |
+|---|---|---|---|
+| 1 | Function-level emulator on Unicorn (Python) first, full-system QEMU second | Unicorn runs single functions in 0.13 s with no hardware model; QEMU needs a model of the board's peripherals | Starting with QEMU: weeks before the first useful result |
+| 2 | No MMU and no reset code in Unicorn; flat VA = PA with the C runtime init only | The L1 table is flat for the regions we use; this saves the boot path | Emulating the reset path: needs the PL310/SCU and boot pins first |
+| 3 | One `Emu` class, stubs as a dict, targets as plug-in modules `emu/targets/<name>.py` | Extending means adding a file; the core never changes per feature | A class hierarchy or plugin registry: more code, no gain yet |
+| 4 | Firmware binaries and unpacked data stay out of git | Ricoh copyright; they can be regenerated from the public download | — |
+| 5 | Nothing is flashed to the camera during the unattended run | There is no known unbrick path; flashing needs the owner present | — |
+| 6 | Symbol recovery runs on the default model, not Fable | Fable's safeguards stopped the first attempt; the task is not hard enough to need Fable | — |
