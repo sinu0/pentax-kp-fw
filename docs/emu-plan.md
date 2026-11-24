@@ -383,3 +383,5 @@ Acceptance: `bootprobe --budget 20000000` exits 0 and lists the 0xf8102000 and 0
 - `tools/kpsyms.py` is done: 4231 symbols (A). Look up names with `grep -i <word> unpacked/symbols.txt`.
 - A new target needs no core edit. If the core is missing something, say so in your report and do not edit `emu/core.py`.
 - Correction from C (verified in the emulator): the bitrate arguments are `(this, quality, size, fps)`. Quality: 0 = ★★★, 1 = ★★, 2 = ★, 3 = same as ★★★. Size: 1 = 1080, 2 = 720, 3 = 480. Max for ★★ is target × 13/10, not 18/10. Details are in `docs/bitrate.md`.
+- Correction from B: 37 of the 49 iTRON addresses in section 2 are the hook call sites, not the function entries. The source of truth is `emu/stubs/itron.SERVICES` (88 verified services). `kpsyms.py` now imports it.
+- Generic setup for any target that needs live services: `itron.install(emu)` followed by `services.install(emu)` (replays RootFactory stages 0..4, registers shell commands, adds bring-up MMIO models). This gives 310/337 commands passing.
