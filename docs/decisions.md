@@ -4,7 +4,7 @@ Unattended run 2026-11-24/25. Every decision here was made without the owner and
 
 | # | Decision | Why | Alternatives rejected |
 |---|---|---|---|
-| 1 | Function-level emulator on Unicorn (Python) first, full-system QEMU second | Unicorn runs single functions in 0.13 s with no hardware model; QEMU needs a model of the board's peripherals | Starting with QEMU: weeks before the first useful result |
+| 1 | Function-level emulator on Unicorn (Python) first; level 2 also on Unicorn (revised, see #14) | Unicorn runs single functions in 0.13 s with no hardware model; QEMU needs a model of the board's peripherals | Starting with QEMU: weeks before the first useful result |
 | 2 | No MMU and no reset code in Unicorn; flat VA = PA with the C runtime init only | The L1 table is flat for the regions we use; this saves the boot path | Emulating the reset path: needs the PL310/SCU and boot pins first |
 | 3 | One `Emu` class, stubs as a dict, targets as plug-in modules `emu/targets/<name>.py` | Extending means adding a file; the core never changes per feature | A class hierarchy or plugin registry: more code, no gain yet |
 | 4 | Firmware binaries and unpacked data stay out of git | Ricoh copyright; they can be regenerated from the public download | — |
@@ -17,3 +17,4 @@ Unattended run 2026-11-24/25. Every decision here was made without the owner and
 | 11 | Icon PNGs are exported indexed (pixel = palette index) | Exact round-trip; editors keep the palette | RGBA-only export: lossy re-quantisation |
 | 12 | Region 0x7e0200 is renamed from "dsp" to "subcpu" (`subcpu.bin`) | It is the Renesas RX113 sub-MCU image, flashed over serial | — |
 | 13 | `pfw.check()` decodes every packed region before a file is accepted | The camera's updater never checks the main LZ stream; a broken stream would brick at boot | — |
+| 14 | Level 2 (full system) also uses Unicorn + Python, not a custom QEMU machine | Four chips (CC, RX113, SRIC, PPU) and the NAND/FAT stack must be faked at service level, which is one line in Python and C plus a hypercall in QEMU. The prototype already boots reset → MMU → RTOS tick → idle, deterministically. Switch criteria are in `docs/soc-plan.md` §4 | QEMU machine: slower iteration, no stub mechanism; hybrid: the cost of both |
