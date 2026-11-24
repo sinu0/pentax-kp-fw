@@ -2,3 +2,4 @@ download/
 unpacked/
 unpacked.log
 __pycache__/
+.venv/
