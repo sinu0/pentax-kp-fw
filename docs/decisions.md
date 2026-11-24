@@ -10,8 +10,10 @@ Unattended run 2026-11-24/25. Every decision here was made without the owner and
 | 4 | Firmware binaries and unpacked data stay out of git | Ricoh copyright; they can be regenerated from the public download | — |
 | 5 | Nothing is flashed to the camera during the unattended run | There is no known unbrick path; flashing needs the owner present | — |
 | 6 | Symbol recovery runs on the default model, not Fable | Fable's safeguards stopped the first attempt; the task is not hard enough to need Fable | — |
-| 7 | The packer copies header field 0x38 unchanged until its algorithm is known; a separate agent is reversing it from the updater code | A file with changed main code and a wrong 0x38 would be rejected, or worse | Guessing the field: risky |
+| 7 | The packer keeps header field 0x38 as in the original | Reversing the camera's updater showed it never reads 0x38, and the header is not written to NAND. The updater's own validation routine, run in the emulator, accepts a rebuild with changed main code (`docs/fw-format.md`). 0x38 may matter only for SoC-ROM SD-boot recovery, which is not in this file | Computing a guessed value: no algorithm matched |
 | 8 | Resources may change size, since the table holds explicit offsets | Lets icons and screens be replaced freely | Same-size only: too limiting for a re-skin |
 | 9 | The compressor reproduces Pentax's matching rules (DSP byte-identical, main 772/811 blocks) rather than being merely valid | Smaller diffs against the original; the updater sees a familiar stream | — |
 | 10 | Icon.bin rebuilds must fit the original buffer (1177619 B, literal at 0x4099c9a4); duplicate streams are shared to make room. Raising the literal is postponed | The heap pool's headroom is unknown; growing the buffer could break unrelated allocations | Raising the buffer literal now: untested risk |
 | 11 | Icon PNGs are exported indexed (pixel = palette index) | Exact round-trip; editors keep the palette | RGBA-only export: lossy re-quantisation |
+| 12 | Region 0x7e0200 is renamed from "dsp" to "subcpu" (`subcpu.bin`) | It is the Renesas RX113 sub-MCU image, flashed over serial | — |
+| 13 | `pfw.check()` decodes every packed region before a file is accepted | The camera's updater never checks the main LZ stream; a broken stream would brick at boot | — |

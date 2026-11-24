@@ -70,35 +70,108 @@ def test_original_roundtrip():
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp)
         pfw.unpack(FW, out)
-        main, dsp = (out / "main.bin").read_bytes(), (out / "dsp.bin").read_bytes()
+        main, subcpu = (out / "main.bin").read_bytes(), (out / "subcpu.bin").read_bytes()
 
         t = time.time()
         new = pfw.pack(out)  # runs pfw.check(): every understood header field vs the data
-        print(f"pack (compress 0x{len(main):x} + 0x{len(dsp):x} bytes): {time.time() - t:.1f} s")
+        print(f"pack (compress 0x{len(main):x} + 0x{len(subcpu):x} bytes): {time.time() - t:.1f} s")
 
     # (a)+(b) every region decompresses to identical bytes
     nmain, nend = pfw.decompress(new, pfw.CODE_START)
-    assert nmain == main and pfw.decompress(new, pfw.DSP_START)[0] == dsp
+    assert nmain == main and pfw.decompress(new, pfw.SUBCPU_START)[0] == subcpu
     assert list(pfw.resources(new)) == list(pfw.resources(orig))
     # resources + footer identical except the SYSV fix-up word (the main stream differs)
     assert new[pfw.RES_START:-4] == orig[pfw.RES_START:-4], "resource area not byte-identical"
     assert len(new) == len(orig) and pfw.checksum(new) == 0
+    assert camera_validate(main, new, subcpu), "camera's updater rejects the rebuilt file"
 
     # (b) header: only the main packed size/sum may differ (main stream is not bit-exact)
     diff = {o for o in range(0, pfw.CODE_START, 4) if pfw.u32(new, o) != pfw.u32(orig, o)}
     assert diff <= {pfw.H_MAIN_PACKED, pfw.H_MAIN_PSUM}, f"header words differ: {sorted(map(hex, diff))}"
 
-    # (c) packed main fits before the DSP partition
-    assert nend <= pfw.DSP_START, f"main stream ends at 0x{nend:x}"
+    # (c) packed main fits before the sub-CPU partition
+    assert nend <= pfw.SUBCPU_START, f"main stream ends at 0x{nend:x}"
     print(f"main packed 0x{nend - pfw.CODE_START:x} (orig 0x{pfw.u32(orig, pfw.H_MAIN_PACKED):x}),"
-          f" free 0x{pfw.DSP_START - nend:x}")
+          f" free 0x{pfw.SUBCPU_START - nend:x}")
 
-    # (d) bit-exact against Pentax's encoder: DSP stream fully, main mostly
-    assert new[pfw.DSP_START:pfw.RES_START] == orig[pfw.DSP_START:pfw.RES_START]
+    # (d) bit-exact against Pentax's encoder: sub-CPU stream fully, main mostly
+    assert new[pfw.SUBCPU_START:pfw.RES_START] == orig[pfw.SUBCPU_START:pfw.RES_START]
     a, b = blocks(orig[pfw.CODE_START:]), blocks(new[pfw.CODE_START:])
     same = sum(x == y for x, y in zip(a, b))
     print(f"main blocks identical to original: {same}/{len(a)}")
     assert len(a) == len(b) and same >= 0.95 * len(a)
+
+
+def camera_validate(main: bytes, fw: bytes, subcpu: bytes) -> bool:
+    """Run the camera's FirmwareUpdateService::IsFirmwareDataValid (0x405f6ae4, type 2) in Unicorn.
+
+    Service object: +0x4c project number, +0x6c file buffer, +0x70 decoded sub-CPU image (the camera
+    decodes it with RELC hardware; we hand it pfw's decode). Log and assert return at once."""
+    from unicorn import UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_ARM, Uc
+    from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_SP
+    obj, fbuf, dbuf, stack, ret = 0x60000000, 0x61000000, 0x62800000, 0x6F000000, 0x70000000
+    uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    for base, size, data in ((0x40000000, 0x1300000, main), (obj, 0x1000, b""), (fbuf, 0x1300000, fw),
+                             (dbuf, 0x20000, subcpu), (stack, 0x100000, b""), (ret, 0x1000, b"")):
+        uc.mem_map(base, size)
+        uc.mem_write(base, data)
+    uc.mem_write(obj + 0x4C, struct.pack("<I", pfw.PROJECT))
+    uc.mem_write(obj + 0x6C, struct.pack("<II", fbuf, dbuf))
+    for stub in (0x40741954, 0x40742290):  # Log, assert
+        uc.hook_add(UC_HOOK_CODE, lambda u, *_: u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR)),
+                    begin=stub, end=stub)
+    for reg, v in ((UC_ARM_REG_SP, stack + 0xFF000), (UC_ARM_REG_LR, ret), (UC_ARM_REG_R0, obj), (UC_ARM_REG_R1, 2)):
+        uc.reg_write(reg, v)
+    uc.emu_start(0x405F6AE4, ret)
+    return uc.reg_read(UC_ARM_REG_R0) == 1
+
+
+def test_updater_rules():
+    """updater_check() must agree with the camera's own validation code on every mutation."""
+    orig = FW.read_bytes()
+    main, _ = pfw.decompress(orig, pfw.CODE_START)
+    subcpu, _ = pfw.decompress(orig, pfw.SUBCPU_START)
+
+    def fixed(fw):  # re-balance the file's SYSV sum, as pack() does
+        fw = bytearray(fw)
+        struct.pack_into("<I", fw, len(fw) - 4, 0)
+        struct.pack_into("<I", fw, len(fw) - 4, -pfw.checksum(fw) & 0xFFFFFFFF)
+        return bytes(fw)
+
+    def put(buf, off, v, order="<"):
+        buf = bytearray(buf)
+        struct.pack_into(order + "I", buf, off, v)
+        return bytes(buf)
+
+    subcpu2 = put(subcpu, 0x200, pfw.u32(subcpu, 0x200) ^ 1)  # one changed byte in the sub-CPU image
+    subcpu2_fixed = put(subcpu2, pfw.SUB_FIXUP, 0, ">")  # re-balanced the way pack() does
+    subcpu2_fixed = put(subcpu2_fixed, pfw.SUB_FIXUP, -pfw.checksum(subcpu2_fixed, ">") & 0xFFFFFFFF, ">")
+    unknown = orig
+    for off in (0x34, 0x38, 0x44, 0xA0, 0xA4, 0xB0):  # size/sum fields the updater never reads
+        unknown = put(unknown, off, 0)
+    cases = {  # name: (file, subcpu image, camera accepts)
+        "original": (orig, subcpu, True),
+        "0x38 changed, sum re-balanced": (fixed(put(orig, 0x38, 0)), subcpu, True),
+        "size/sum fields zeroed, re-balanced": (fixed(unknown), subcpu, True),
+        "0x38 changed, sum not re-balanced": (put(orig, 0x38, 0), subcpu, False),
+        "sum disabled by fix-up 0xffffffff": (put(put(orig, 0x38, 0), len(orig) - 4, 0xFFFFFFFF), subcpu, True),
+        "type 4": (fixed(put(orig, 0x24, 4)), subcpu, False),
+        "project 0x246": (fixed(put(orig, 0x18, 0x246)), subcpu, False),
+        "header magic": (fixed(put(orig, 0x1F8, 0x02450246)), subcpu, False),
+        "footer magic": (fixed(put(orig, len(orig) - 12, 0)), subcpu, False),
+        "main not compressed": (fixed(put(orig, 0x1F4, 1)), subcpu, False),
+        "sub-CPU byte changed": (orig, subcpu2, False),
+        "sub-CPU byte changed, re-balanced": (orig, subcpu2_fixed, True),
+        "sub-CPU magic": (orig, put(subcpu, 0x10000, 0), False),
+    }
+    for name, (fw, img, want) in cases.items():
+        cam = camera_validate(main, fw, img)
+        try:
+            pfw.updater_check(fw, img)
+            ours = True
+        except AssertionError:
+            ours = False
+        assert cam == want and ours == want, f"{name}: camera {cam}, pfw {ours}, expected {want}"
 
 
 if __name__ == "__main__":
