@@ -10,3 +10,6 @@ Unattended run 2026-11-24/25. Every decision here was made without the owner and
 | 4 | Firmware binaries and unpacked data stay out of git | Ricoh copyright; they can be regenerated from the public download | — |
 | 5 | Nothing is flashed to the camera during the unattended run | There is no known unbrick path; flashing needs the owner present | — |
 | 6 | Symbol recovery runs on the default model, not Fable | Fable's safeguards stopped the first attempt; the task is not hard enough to need Fable | — |
+| 7 | The packer copies header field 0x38 unchanged until its algorithm is known; a separate agent is reversing it from the updater code | A file with changed main code and a wrong 0x38 would be rejected, or worse | Guessing the field: risky |
+| 8 | Resources may change size, since the table holds explicit offsets | Lets icons and screens be replaced freely | Same-size only: too limiting for a re-skin |
+| 9 | The compressor reproduces Pentax's matching rules (DSP byte-identical, main 772/811 blocks) rather than being merely valid | Smaller diffs against the original; the updater sees a familiar stream | — |
