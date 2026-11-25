@@ -1,0 +1,93 @@
+# QEMU level-2 emulator plan (decision #27)
+
+Goal: run the KP firmware in real time on both cores, with the same scenarios the Python emulator passes (boot, status screen, keys and dials, SD card, capture, playback, live view with a chosen image source, SD Writer and NAND). The facts behind this plan are in `docs/qemu-plan-recon.md`.
+
+## Shape
+
+- **QEMU**: the latest stable release, today 11.1.x, built from a clean checkout in `ext/qemu` (outside git, like Ghidra). Move to each new stable release when it ships (11.2 is at rc1).
+- **Our code lives in this repo** under `qemu/`:
+  - `qemu/hw/arm/kp.c`: the board;
+  - `qemu/hw/misc/kp-*.c`: our devices;
+  - `qemu/patches/`: the few QEMU patches we need, for example the hook table in `translate.c`.
+  - `tools/qemu/build.sh` copies these into the checkout, applies the patches and builds `qemu-system-arm` only.
+- **Taken from QEMU as is**: `a9mpcore_priv` (SCU, GIC, private timer and watchdog, global timer), `l2x0` (PL310), generic SDHCI + `sd-card`, RAM aliases.
+- **Ported to C**: timer32, USIO, IPCU, GPIO, RTC, EXIU (qemu-expeed's EXIU is a base), pmon, cc_keys, cc_periph, display, the Denali NAND controller, and the stub logic (about 1700 lines of Python).
+- **Firmware function hooks** (about 38 stubs and 35 taps): a hook table in a KP device, called from a small `translate.c` patch, so a hook can use device state. A TCG plugin is the fallback for hooks that only read and write registers and memory.
+- **Kept in Python, as host tools**: the test driver, `keys.py` scripts, `viewer.py` (the browser page), `fatimage.py`, `pfw.py`. They talk to QEMU through QMP, a serial chardev for the log, and QOM properties (for example the image source).
+- **Two run modes**:
+  - MTTCG, one host thread per core, for real-time use (`soc view`);
+  - `-accel tcg,thread=single` or `-icount` for deterministic regression runs.
+- **The Python emulator stays** as the reference: every QEMU milestone is checked against its log and frames, until the QEMU side passes all scenarios.
+
+## Milestones
+
+Each milestone ends with a test that runs from Python. Q1 to Q3 come first; the order after that can change.
+
+### Q0: build
+
+- [ ] Write `tools/qemu/build.sh`: check out the latest QEMU stable tag into `ext/qemu`, add `qemu/`, apply `qemu/patches/`, build `qemu-system-arm`
+- [ ] Add an empty `kp` machine that starts and stops cleanly
+
+Acceptance: `qemu-system-arm -M kp -nographic` starts and quits; the build script runs from a clean `ext/`.
+
+### Q1: boot to RTOS idle on both cores
+
+- [ ] Board: 1 GB RAM at 0x40000000 with the aliases from `emu/soc/machine.py`, `a9mpcore_priv` with 2 CPUs, `l2x0`, `main.bin` loaded at 0x40000000, reset at 0x40300000
+- [ ] A small C register-table helper (one table per device, like `emu/soc/device.py`)
+- [ ] Boot-minimum devices: timer32, USIO (UART log to a chardev), IPCU, GPIO, RTC, pmon, EXIU, SDHCI without a card
+- [ ] Hook mechanism: prototype one stub (`dma.py` START) and one tap (`Log`) both as a `translate.c` hook table and as a TCG plugin; keep the better one
+- [ ] Python launcher: `kpemu.py qemu run --ms N --until REGEX`, log from the chardev
+- [ ] Compare the UART log with the Python emulator up to `RootFactory is started`
+- [ ] Measure host s per guest s with thread=single and with MTTCG
+
+Acceptance: same log lines in the same order as the Python run; the speed is measured.
+
+### Q2: status screen
+
+- [ ] Port the stubs the boot needs: files, flash, nand, corecomm, rx113, sric, ppu, i2c, afsensor
+- [ ] Port the display device: frame out as a QEMU console and as PNG
+- [ ] Check the private-timer clock (QEMU 100 MHz vs our inferred 100.5 MHz)
+
+Acceptance: the status screen PNG matches the Python one (no lens and `lens=kaf`).
+
+### Q3: keys, dials and the browser viewer, in real time
+
+- [ ] Port cc_keys and the RX113 buttons; keys and dials set through QMP or a chardev
+- [ ] Make `viewer.py` drive QEMU: frames, keys, dials, state; the same page
+- [ ] Run the menu, info and dial scenarios (`tests/test_soc_lens_dials.py`, `tests/test_soc_viewer.py`) on QEMU
+
+Acceptance: `soc view` on QEMU runs at 1 s host per guest s or better and the dial tests pass.
+
+### Q4: SD card, capture, playback, live view
+
+- [ ] SD card: QEMU `sd-card` with a FAT image from `fatimage.py`; the firmware's file stub only where the hardware path is not modelled
+- [ ] Port capture, mech, jpeg (host JPEG through a library or a helper process), dma, rawcodec
+- [ ] Live view: VSYNC and ColorProcess timers; frames from the same ffmpeg pipe as `emu/soc/framesource.py`, the source switched at run time through a QOM property from the viewer's dropdown
+- [ ] Run the capture, playback and live-view scenarios
+
+Acceptance: `tests/test_soc_capture.py`, `test_soc_playback.py` and `test_soc_liveview.py` pass on QEMU; a webcam source shows in `soc view`.
+
+### Q5: recovery path
+
+- [ ] Port the Denali NAND model and `romboot.py` (`boot=nand`)
+- [ ] Run the SD Writer scenarios (`tests/test_soc_sdwriter.py`, `test_soc_sdwriter_entry.py`, `test_soc_rx113_boot.py`)
+
+Acceptance: the stage 1 to 3 recovery tests pass on QEMU.
+
+### Q6: switch over
+
+- [ ] Make every `tests/test_soc_*.py` run against a backend chosen by an option (python or qemu)
+- [ ] Make QEMU the default for `soc run` and `soc view`; keep the Python emulator for reference diffs
+- [ ] Update `docs/soc.md`, `docs/scenarios.md` and the handoff
+
+## Risks
+
+- **Hook volume.** About 70 hook sites, many in the middle of functions, and many need device state. A TCG plugin alone cannot reach devices. The Q1 prototype decides.
+- **MTTCG races.** The single-thread Python emulator ran CPU0 before CPU1 in each quantum and hid races; real parallel cores may show new boot orders. The single-thread mode stays for regression runs.
+- **Stricter hardware models.** QEMU's GIC is stricter about levels, MMIO access sizes matter (USIO is read bytewise), and the PL310 dummy registers may differ.
+- **Timing.** In real-time mode guest time follows the host clock, so a slow host stretches nothing but may drop frames; deterministic tests need icount or thread=single.
+- **QEMU updates.** Our patches must be small so that moving to each new stable release stays cheap.
+
+## Agents
+
+At most 2 at once, on the cheaper models (decision #25). Sonnet for ports with a Python reference, Opus for the hook mechanism in Q1. Small integration edits in the main session. Commits with explicit file lists.
