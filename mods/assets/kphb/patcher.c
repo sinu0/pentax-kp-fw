@@ -26,7 +26,8 @@
 #define RAM_BASE           0x40000000u
 #define RAM_RO_END         0x41000000u
 #define RAM_RW_ALIAS       0xC0000000u
-#define FW_PL310_CLEAN_INV 0x4031246Cu  /* clean+invalidate all PL310 L2 ways */
+#define FW_PL310_CLEAN_INV 0x403124A0u  /* clean+invalidate all PL310 L2 ways (reg 0x7FC) */
+#define DEBUG_BANNER_VA    0x40E31370u  /* "DebugMode\0\0\0" (12 B .rodata slot, GUI table 0x40A60C40) */
 
 /* Verified fw 1.31 addresses (from mods/ and emu/targets/bitrate.py) */
 #define BITRATE_ADDR_0     0x409AAA2Cu  /* movw   r4, #21000 (cond=0xE AL) */
@@ -355,6 +356,19 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
                 apply_patch32_logged(api, &lb, "af_wobble", AF_WOBBLE_LIT,
                                      0x449F6000u, fbits, &ok_cnt, &err_cnt);
             }
+        } else if (str_eq(key, "debug_banner")) {
+            /* Replace "DebugMode\0\0\0" at 0x40E31370 (up to 11 chars; "none" or "" -> invisible) */
+            uint8_t slot[12];
+            for (uint32_t i = 0; i < 12u; i++) slot[i] = 0u;
+            if (!str_eq(val, "none")) {
+                for (uint32_t i = 0; i < 11u && val[i]; i++) slot[i] = (uint8_t)val[i];
+            }
+            uint32_t w0 = (uint32_t)slot[0] | ((uint32_t)slot[1] << 8) | ((uint32_t)slot[2] << 16) | ((uint32_t)slot[3] << 24);
+            uint32_t w1 = (uint32_t)slot[4] | ((uint32_t)slot[5] << 8) | ((uint32_t)slot[6] << 16) | ((uint32_t)slot[7] << 24);
+            uint32_t w2 = (uint32_t)slot[8] | ((uint32_t)slot[9] << 8) | ((uint32_t)slot[10] << 16) | ((uint32_t)slot[11] << 24);
+            apply_patch32_logged(api, &lb, "dbg_banner0", DEBUG_BANNER_VA + 0u, 0x75626544u, w0, &ok_cnt, &err_cnt);
+            apply_patch32_logged(api, &lb, "dbg_banner1", DEBUG_BANNER_VA + 4u, 0x646F4D67u, w1, &ok_cnt, &err_cnt);
+            apply_patch32_logged(api, &lb, "dbg_banner2", DEBUG_BANNER_VA + 8u, 0x00000065u, w2, &ok_cnt, &err_cnt);
         } else if (str_eq(key, "patch32") || str_eq(key, "patch16")) {
             const char *c1 = (const char *)0, *c2 = (const char *)0;
             uint32_t addr = 0, oldv = 0, newv = 0;

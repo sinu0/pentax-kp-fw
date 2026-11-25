@@ -6,3 +6,5 @@ __pycache__/
 ext/
 # Ricoh product photo used by soc view; local only (copyright)
 emu/soc/kp_rear.jpg
+# Per-camera calibration backups from Development Menu2 (serial/MAC/calibration, local only)
+camera-backup/

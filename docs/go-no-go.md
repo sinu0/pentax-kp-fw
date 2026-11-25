@@ -47,10 +47,11 @@ Every item below must be **YES** (owner decides):
 - [x] **`kpmod.py verify` green** on the exact file and SHA-256 recorded (`d63bfef182e24f11e45b0ccbe48fb37755d95ff8a9db9b7fb6bc1de203af09c2`).
 
 ### Owner / hardware gates (on the real Pentax KP)
-- [ ] **Stage 2 read-only button check (NO SD card!):** remove SD card, hold **Shutter full press + AF/AE-L** while switching ON — test once with card door **open** and once **closed**. Record whether the green card-access LED blinks **twice** (confirms SD Writer entry and P9.1 polarity; remove battery to exit). *Never insert an SD card with `NAND.PAR`/`DATA.BIN` during this test.*
+- [x] **Stage 2 read-only button check (NO SD card, 2026-11-25, fw 1.31):** tested Shutter full press + AF/AE-L with card door **open** and **closed** (no card) — **NO 2× blink** of the red/orange card-access LED (closed door booted normally and fired the shutter; `Development Menu7` confirmed **`BOARD VER = 0x0F`**, **`DSP CHIP VER = 0x03`**). **Result:** on production board `0x0F`, `P9.1` is NOT wired to the card door switch, so **there is currently NO confirmed external button-only entry to the SD Writer** without opening the body or locating a ROM SD-boot trigger. **Keep Stage 4 flashing ON HOLD** until recovery risk is accepted or an external entry is found.
+- [x] **Per-camera factory calibration backups archived** (Menu 2 `CAMERA=>SD`: `KB581.ADJ`, `KB581CPU.ADJ`, `KB581NF.ADJ`, `KB581WiF.DAT`, `KB581CAM.LOG` stored in local ignored `camera-backup/`).
 - [ ] **Stock fw 1.31 recovery copy ready:** official `download/fwdc232b.bin` (sha256 `6c3cb030...734bb3`) saved on host and ready to copy onto the SD card to re-flash stock right after the dump.
-- [ ] **Power & media:** battery charged to 100% (or AC adapter), fresh FAT32-formatted SD card with **only** `fwdc232b.bin` during the update step (no `DUMP.REQ`, no `KPHB/` yet), SHA-256 verified **on the SD card** after copying (`sha256sum /mnt/sd/fwdc232b.bin`).
-- [ ] **Explicit owner approval:** owner understands the remaining unverified risk (Stage 5 risk register: real hardware RELC decoder on the 4 re-encoded late blocks + unseen first-stage loader behaviour) and explicitly chooses to proceed.
+- [ ] **Power & media:** battery charged to 100% (or AC adapter), fresh FAT32/exFAT SD card with **only** `fwdc232b.bin` during the update step (no `DUMP.REQ`, no `KPHB/` yet), SHA-256 verified **on the SD card** after copying (`sha256sum /mnt/sd/fwdc232b.bin`).
+- [ ] **Explicit owner approval:** owner understands the remaining unverified risk (Stage 5 risk register: real hardware RELC decoder on the 4 re-encoded late blocks + no external SD Writer button recovery confirmed on board `0x0F`) and explicitly chooses to proceed.
 
 ---
 

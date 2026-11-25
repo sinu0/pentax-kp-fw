@@ -99,6 +99,21 @@ def main():
                 assert game_rgba != title_rgba and c2 > 50, "Doom did not react to camera keys on QEMU"
                 print(f"  ok  QEMU Doom E1M1 gameplay ({c2} colours, guest={q.guest_ms()} ms)", flush=True)
 
+                # Press MENU + SWS + SWR while in Doom and verify stock camera GUI/shutter stays silent!
+                log_before = len(q.text())
+                q.press("menu", 150)
+                q.run(250)
+                q.press("menu", 150)
+                q.run(250)
+                q.press("sws", 150)
+                q.run(150)
+                q.press("swr", 150)
+                q.run(400)
+                during_log = q.text()[log_before:]
+                assert "New Mode Id 74" not in during_log, f"stock MENU leaked during Doom:\n{during_log}"
+                assert "[DOOM] frame" in during_log, f"Doom stopped rendering after SWR/MENU:\n{during_log}"
+                print("  ok  QEMU Doom isolated from stock GUI/shutter (MENU+SWS+SWR caused zero camera mode switch or hang)", flush=True)
+
                 q.hold("erase", True)
                 try:
                     assert q.wait(r"\[DOOM\] exit\(0\)", 5000), q.text()[-1500:]

@@ -27,6 +27,70 @@ static uint32_t g_orig_h = 0;
 static uint32_t g_orig_pitch = 0;
 static uint32_t g_frame_count = 0;
 static int g_quit = 0;
+static int g_main_was_on = 0;
+
+/* Firmware 1.31 µITRON task helpers (verified in SYS_sustsk_2 / SYS_rsmtsk_2) */
+#define FW_GET_TSK_NAME 0x407402C8u  /* const char *FUN_407402c8(int tid), tid=1..0x96 */
+#define FW_SUS_TSK      0x403C348Cu  /* int FUN_403c348c(int tid) -> 0 ok */
+#define FW_RSM_TSK      0x403E4690u  /* int rsm_tsk(int tid) -> 0 ok */
+#define MAX_SUSP_TASKS  16u
+
+static int32_t g_susp_tids[MAX_SUSP_TASKS];
+static uint32_t g_susp_count = 0;
+
+/* Stock DC tasks that react to buttons, shutter release, or redraw LCD OSD1.
+ * Suspending them while Doom runs stops background camera actions and shutter/OSD
+ * conflicts while keeping CC switch scanning (0x41300020) and FileSystemService live. */
+static const char *const g_block_tasks[] = {
+    "ReleaseDriveService",
+    "ReleaseCheckService",
+    "SwitchService",
+    "Scheduler",
+    "AppSwitcher",
+    "CameraUiService",
+    "GuiApp",
+    "SchdlrGui",
+    "SchedulerUi",
+    "AESwitchDial",
+};
+
+static int str_eq_local(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    while (*a && *b) {
+        if (*a != *b) return 0;
+        a++; b++;
+    }
+    return *a == *b;
+}
+
+static void suspend_camera_tasks(void) {
+    const char *(*get_name)(int) = (const char *(*)(int))FW_GET_TSK_NAME;
+    int (*sus_fn)(int) = (int (*)(int))FW_SUS_TSK;
+    g_susp_count = 0;
+    for (int tid = 1; tid <= 0x96; tid++) {
+        const char *name = get_name(tid);
+        if (!name || !name[0]) continue;
+        for (uint32_t i = 0; i < sizeof(g_block_tasks) / sizeof(g_block_tasks[0]); i++) {
+            if (str_eq_local(name, g_block_tasks[i])) {
+                int rc = sus_fn(tid);
+                if (rc == 0 && g_susp_count < MAX_SUSP_TASKS) {
+                    g_susp_tids[g_susp_count++] = tid;
+                }
+                g_kphb_api->printf("[DOOM] suspend tid=%d (%s) rc=%d\n", tid, name, rc);
+                break;
+            }
+        }
+    }
+}
+
+static void resume_camera_tasks(void) {
+    int (*rsm_fn)(int) = (int (*)(int))FW_RSM_TSK;
+    for (int i = (int)g_susp_count - 1; i >= 0; i--) {
+        int rc = rsm_fn(g_susp_tids[i]);
+        g_kphb_api->printf("[DOOM] resume tid=%d rc=%d\n", g_susp_tids[i], rc);
+    }
+    g_susp_count = 0;
+}
 
 /* Key mapping & event queue */
 typedef struct {
@@ -46,6 +110,7 @@ static const key_map_t g_keymap[] = {
     { KPHB_KEY_SWR,     KEY_FIRE       },
     { KPHB_KEY_SWS,     KEY_FIRE       },
     { KPHB_KEY_AFSTART, KEY_FIRE       },
+    { KPHB_KEY_RAW,     KEY_FIRE       },
 };
 
 #define KEYMAP_LEN (sizeof(g_keymap) / sizeof(g_keymap[0]))
@@ -69,6 +134,10 @@ static void poll_keys(void) {
         g_quit = 1;
         return;
     }
+    if (g_main_was_on && !g_kphb_api->key_is_down(KPHB_KEY_MAIN)) {
+        g_quit = 1;
+        return;
+    }
     for (uint32_t i = 0; i < KEYMAP_LEN; i++) {
         uint8_t down = (uint8_t)g_kphb_api->key_is_down(g_keymap[i].kp_id);
         if (down != g_prev_state[i]) {
@@ -88,6 +157,7 @@ void kp_doom_exit(int code) {
         g_kphb_api->free(g_osd_fb);
         g_osd_fb = NULL;
     }
+    resume_camera_tasks();
     g_kphb_api->exit_task();
 }
 
@@ -103,6 +173,12 @@ void DG_Init(void) {
         }
         g_kphb_api->sleep_ms(20);
     }
+
+    /* Record whether MAIN power switch reads active-on so flipping it OFF exits cleanly */
+    g_main_was_on = g_kphb_api->key_is_down(KPHB_KEY_MAIN) ? 1 : 0;
+
+    /* Pause stock UI / input / shutter tasks before taking over LCD OSD1 */
+    suspend_camera_tasks();
 
     uint32_t fb_bytes = KPHB_LCD_W * KPHB_LCD_H * 4u;
     g_osd_fb = (uint32_t *)g_kphb_api->alloc(fb_bytes);

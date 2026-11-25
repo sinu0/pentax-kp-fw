@@ -60,9 +60,9 @@ Triggered **only** when `C:\DUMP.REQ` exists on the SD card (without it, the hoo
 Dumps to `C:\DUMP\`:
 - `NAND_B0.BIN` (128 KB): raw NAND physical block 0 via `0x4062D5F8` (`FUJITSU!` header + camera's real `SDRAM.PAR` + `NAND.PAR` + LUTs).
 - `NAND_STM.BIN`: raw NAND physical blocks `1..N` (default `N = 130` = 16.25 MB, covering sram code + compressed main stream slot; `C:\DUMP.REQ` may contain a decimal block count to dump fewer blocks in tests).
-- `LOWRAM.BIN` (32 KB): `0x01000000` (live MMU L1 page table + exception vectors & trampolines).
-- `BOOTROM.BIN` (64 KB): safe read of `0xFFFF0000` **only** if its L1 descriptor at `0x01000000` is a mapped section with non-zero AP bits (avoids Data Abort on unmapped regions).
-- `INFO.TXT`: `board_ver` (`0x41011B61`), chip mode pins (`0xD0000000`), L1 descriptors for `0x00000000`, `0x12000000`, `0xFFF00000`, and per-file dump status.
+- `LOWRAM.BIN` (32 KB): `0x01000000` (live MMU L1 page table + exception vectors & trampolines), copied via CPU into a DRAM Pool-0 bounce buffer before `file_write` (real-hardware finding: SDHCI DMA cannot read on-chip SRAM `0x01000000` directly).
+- `INFO.TXT`: `board_ver` (`0x41011B61`), chip mode pins (`0xD0000000`), L1 descriptors for `0x00000000`, `0x12000000`, `0xFFF00000`, and per-file dump status — written **before** any optional Boot ROM probe.
+- `BOOTROM.BIN` (64 KB, **opt-in**): safe read of `0xFFFF0000` **only** if `C:\DUMP.REQ` contains `rom` (e.g. `130 rom`) AND its L1 descriptor at `0x01000000` is a mapped section with non-zero AP bits (avoids any External Data Abort risk during the default Stage 4 dump).
 
 Build and verify:
 ```sh
@@ -126,3 +126,21 @@ The patched firmware (`mods/dump.py`) and KPHB payloads (`hello.kphb`, `patcher.
 - [ ] **L1 I-cache invalidation for future in-place reload (real hardware):** `api_dcache_clean()` cleans L1 D-cache (`svc #12`) and L2 PL310, which is safe for first-time load to unused RAM (`0x48000000`) and for `patcher.kphb` (runs before GUI/Movie/AF code is ever fetched into I-cache). A future multi-app launcher reloading a second `.kphb` into the *same* address without rebooting should allocate a fresh Pool-0 address (PIC) or add a 2-instruction `ICIALLU` SVC.
 - [ ] **Interactive real-time Doom check in `kpemu.py qemu view`.**
 - [ ] **Keep app key presses away from the stock GUI while an app runs.** Seen on QEMU (2026-11-25, GTK window): pressing OK (Enter) in Doom shows the camera's own menu for a few milliseconds before Doom's next frame covers it. The stock DC GUI still receives the same switch-block events as the app. On a real camera this can change settings or switch modes, and Shutter/AF = Fire can make the firmware take real pictures (shutter wear). The loader or the app API must suspend the stock GUI's key handling (and its OSD drawing) for the app's lifetime and restore it on exit; check it on QEMU: no mode change, no `New Mode Id`, no capture while an app runs.
+
+---
+
+## 5. Zero-Flash Entry Point on 100% Stock fw 1.31 (`C:\script\startup.ttl`)
+
+Instead of flashing `mods/dump.py` into NAND, Pentax's own built-in `SCRIPT_EN_MODE` (`Development Menu1` -> `SCRIPT EN MODE <EN>`, or `[SCRIPT_EN_MODE EN]` in `00078380.581`) executes **`C:\script\startup.ttl`** (TeraTerm Language) in the background at every boot while the stock GUI continues normally:
+
+1. `SYS_rcftb C:\KPHB\LOADER.BIN 0x48F00000 0x4000` loads the 4 KiB-padded `mods/assets/kphb/loader_ram.bin` (8192 B, linked at `0x48F00000`) directly into RWX DRAM.
+2. `SYS_reg set` writes a 4-word trampoline over the never-called `SYS_mm` shell command (`0x4055D590`) via the non-cacheable RW DRAM alias `0xC055D590`: `svc #10` (Clean+Invalidate ALL L1 D-cache + DSB), `isb`, `ldr pc, [pc, #-4]`, `0x48F00000`.
+3. `SYS_reg set 0xF81027BC 4 0x000000FF` + `mpause 20` cleans+invalidates all 8 PL310 L2 ways.
+4. `SYS_mm` jumps to `kphb_ram_entry` at `0x48F00000`, which restores the 4 original `SYS_mm` words and runs `run_stage4_dump()` + `run_kphb_loader()`.
+
+Helper & full end-to-end verification (`tests/test_zeroflash.py` — **PASSED** on 100% unmodified stock `main.bin` in L2 + real QEMU Cortex-A9 + PL310, covering Stage 4 dump, 16-patch `patcher.kphb`, `hello.kphb`, and real Doom):
+```sh
+.venv/bin/python -I tools/zeroflash_sd.py /path/to/SD --enable-script-mode
+.venv/bin/python -I tools/zeroflash_sd.py /path/to/SD --mode dump      # or hello / patcher / doom
+.venv/bin/python -I tests/test_zeroflash.py
+```

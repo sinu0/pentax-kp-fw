@@ -170,9 +170,13 @@ Pin setup of P9.1 and its neighbours (`port_init_production` and the three speci
 - P0.5 is an input with a pull-up on every version (versions 1 and up: direction 0x04, pull 0x20; version 0: 0x42, pull 0xb0). PD.1: version 0 has no pull-up on PD (direction 0xf1, pull 0x00); version 1 has a pull-up on PD.1 only (direction 0xfd, pull 0x02, PD.0 is an output); versions 2 and up have pull-ups on PD.0 and PD.1 (direction 0xfc, pull 0x03).
 - The routines for versions 2, 3 and 4..15 differ in one value only: P11 pin function 0x70 against 0xf0.
 
-#### Which board version has a production KP (hypothesis; the value was never read from a camera)
+#### Which board version has a production KP (**CONFIRMED on real hardware 2026-11-25: `BOARD VER = 0x0F`, `DSP CHIP VER = 0x03`**)
 
-Ranked by how well the code fits a finished camera:
+Confirmed via `Development Menu7` on a production Pentax KP (fw 1.31): **`BOARD VER = 0x0000000F`** (all four straps open — matches rank #1 below and the emulator's `BoardVer : 0F`) and **`DSP CHIP VER = 0x00000003`** (M-7M rev 3).
+
+**Stage 2 real-hardware button check (2026-11-25, fw 1.31, no SD card):** holding Shutter full press (`P0.5`) + AF/AE-L (`PD.1`) at power-on with the SD card door **both open and closed** did **not** trigger the 2× LED blink / SD Writer (closed door booted normally and took a shot; open door was rejected by RX113 standby check). This confirms that on production board `0x0F`, **`P9.1` (`m_pcPortCardDoor`) is NOT pulled low by the SD card door switch** (the card door is read only by RX113 `P1.7`).
+
+Original ranking before hardware confirmation:
 
 1. **0x0F (all four straps open).** Open straps read 1 through the pull-ups, so a board with no strap resistors reads 0xF. The RX113 reads its own straps the same way (P0.7, P0.2 with pull-ups, open = mode 3 = "PP Final"). The only version-specific branch for a single value above 3 is `SetupLvds` (0x406f645c), which has a separate sensor lane mapping for 0xF. The emulator's GPIO model reads open pins high, so the firmware prints `BoardVer : 0F` there.
 2. **4..0xE.** The common path 0x40313c00 with no special code. A strapped pilot or development run is possible. Nothing in the firmware tells these apart from each other.
