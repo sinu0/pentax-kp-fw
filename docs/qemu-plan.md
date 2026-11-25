@@ -90,7 +90,7 @@ Acceptance: `tests/test_soc_capture.py`, `test_soc_playback.py` and `test_soc_li
 
 ### Q5: recovery path
 
-- [ ] Port the Denali NAND model and `romboot.py` (`boot=nand`)
+- [x] Port the Denali NAND model and `romboot.py` (`boot=nand`): `kp-nandc.c`, `kp-romboot.c`, `kp-relc.c`, `kp-nand.h`; tested by `tests/test_qemu_nand.py`; `kp.c` wiring (`boot=nand`) pending
 - [ ] Run the SD Writer scenarios (`tests/test_soc_sdwriter.py`, `test_soc_sdwriter_entry.py`, `test_soc_rx113_boot.py`)
 
 Acceptance: the stage 1 to 3 recovery tests pass on QEMU.
