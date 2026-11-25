@@ -83,11 +83,11 @@ def main():
         nand_path = tmp / "test.nand"
         expected = make_test_nand(nand_path)
 
-        # 2. Boot WITH C:\DUMP.REQ ("4" -> blocks 1..4)
+        # 2. Boot WITH C:\DUMP.REQ ("4 rom" -> blocks 1..4 + optional BOOTROM.BIN probe)
         print("2. Booting rebuilt fw WITH C:\\DUMP.REQ ...", flush=True)
         sd_with = tmp / "sd_with"
         sd_with.mkdir()
-        (sd_with / "DUMP.REQ").write_text("4\r\n")
+        (sd_with / "DUMP.REQ").write_text("4 rom\r\n")
         m = Machine(root=unpacked, cores=2, board={"sdcard": str(sd_with), "nand": str(nand_path), "lens": "kaf"})
         reason = m.run(ms=2500, until=r"New Mode Id 1$")
         assert reason.startswith("log:"), f"boot with DUMP.REQ did not reach Mode 1: {reason}"

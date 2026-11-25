@@ -265,6 +265,37 @@ static uint32_t parse_u32(const char *s, uint32_t n, uint32_t defval) {
     return any ? v : defval;
 }
 
+static int has_rom_flag(const char *s, uint32_t n) {
+    for (uint32_t i = 0; i + 2u < n; i++) {
+        char a = s[i] | 0x20, b = s[i + 1u] | 0x20, c = s[i + 2u] | 0x20;
+        if (a == 'r' && b == 'o' && c == 'm') return 1;
+    }
+    return 0;
+}
+
+static void write_dump_info(uint32_t strm_blocks, int ok_b0, int ok_stm, int ok_low, int ok_rom) {
+    char info[512];
+    uint32_t bver = *(const volatile uint8_t *)FW_BOARD_VER;
+    uint32_t mode = *(const volatile uint32_t *)FW_CHIP_MODE_REG;
+    uint32_t d_00 = ((const volatile uint32_t *)FW_MMU_L1_TABLE)[0x000u];
+    uint32_t d_12 = ((const volatile uint32_t *)FW_MMU_L1_TABLE)[0x120u];
+    uint32_t d_ff = ((const volatile uint32_t *)FW_MMU_L1_TABLE)[0xFFFu];
+    ((int (*)(char *, const char *, ...))FW_SPRINTF)(
+        info,
+        "board_ver=0x%02x\r\n"
+        "chip_top=0x%08x\r\n"
+        "l1_0x000=0x%08x\r\n"
+        "l1_0x120=0x%08x\r\n"
+        "l1_0xfff=0x%08x\r\n"
+        "nand_b0=%d\r\n"
+        "nand_stm=%d (%u blocks)\r\n"
+        "lowram=%d\r\n"
+        "bootrom=%d\r\n",
+        bver, mode, d_00, d_12, d_ff, ok_b0, ok_stm, strm_blocks, ok_low, ok_rom
+    );
+    write_new_file("C:\\DUMP\\INFO.TXT", info, str_len(info));
+}
+
 /* --- Stage 4: Read-only NAND + memory + boot ROM dump (triggered by C:\DUMP.REQ) --- */
 
 static void run_stage4_dump(void) {
@@ -281,11 +312,13 @@ static void run_stage4_dump(void) {
     }
     api_file_close(h);
 
-    /* Default: 130 stream blocks (blocks 1..130 = 16.25 MB); C:\DUMP.REQ may specify a smaller count for tests */
+    /* Default: 130 stream blocks (blocks 1..130 = 16.25 MB); C:\DUMP.REQ may specify a smaller count for tests,
+     * and optionally "rom" to enable the 0xFFFF0000 BOOTROM.BIN probe. */
     uint32_t strm_blocks = parse_u32(req_buf, sizeof(req_buf), 130u);
     if (strm_blocks > 192u) strm_blocks = 192u;
+    int want_rom = has_rom_flag(req_buf, sizeof(req_buf));
 
-    g_kphb_api.printf("[KPHB] Stage 4 dump start (blocks=0..%u)\n", strm_blocks);
+    g_kphb_api.printf("[KPHB] Stage 4 dump start (blocks=0..%u rom=%d)\n", strm_blocks, want_rom);
     api_file_mkdir("C:\\DUMP");
 
     uint8_t *blk_buf = (uint8_t *)api_alloc(NAND_BLK_BYTES);
@@ -316,43 +349,30 @@ static void run_stage4_dump(void) {
         }
     }
 
-    /* 3. Low RAM (0x01000000, 32 KB: L1 MMU table + vectors/trampolines) */
+    /* 3. Low RAM (0x01000000, 32 KB: L1 MMU table + vectors/trampolines).
+     * Copy via CPU into DRAM blk_buf first: verified on real KP hardware that SDHCI DMA
+     * cannot read on-chip SRAM 0x01000000 directly (hangs FileSystemService::Write). */
     int ok_low = 0;
     if (is_va_readable(FW_MMU_L1_TABLE)) {
-        ok_low = write_new_file("C:\\DUMP\\LOWRAM.BIN", (const void *)FW_MMU_L1_TABLE, 32768u);
+        const volatile uint32_t *src = (const volatile uint32_t *)FW_MMU_L1_TABLE;
+        uint32_t *dst = (uint32_t *)blk_buf;
+        for (uint32_t i = 0; i < (32768u / 4u); i++) dst[i] = src[i];
+        ok_low = write_new_file("C:\\DUMP\\LOWRAM.BIN", blk_buf, 32768u);
     }
 
-    /* 4. Safe Boot ROM probe: high vectors 0xFFFF0000 (64 KB) if mapped RW in L1 table */
+    /* 4. Always flush INFO.TXT BEFORE any optional 0xFFFF0000 probe */
     int ok_rom = 0;
+    write_dump_info(strm_blocks, ok_b0, ok_stm, ok_low, ok_rom);
+
+    /* 5. Optional Boot ROM probe (only if C:\DUMP.REQ contains "rom") */
     uint32_t rom_va = 0xFFFF0000u;
-    if (is_va_readable(rom_va)) {
+    if (want_rom && is_va_readable(rom_va)) {
         const volatile uint32_t *src = (const volatile uint32_t *)rom_va;
         uint32_t *dst = (uint32_t *)blk_buf;
         for (uint32_t i = 0; i < (65536u / 4u); i++) dst[i] = src[i];
         ok_rom = write_new_file("C:\\DUMP\\BOOTROM.BIN", blk_buf, 65536u);
+        write_dump_info(strm_blocks, ok_b0, ok_stm, ok_low, ok_rom);
     }
-
-    /* 5. INFO.TXT: hardware IDs, mode pins, L1 entries of ROM candidates */
-    char info[512];
-    uint32_t bver = *(const volatile uint8_t *)FW_BOARD_VER;
-    uint32_t mode = *(const volatile uint32_t *)FW_CHIP_MODE_REG;
-    uint32_t d_00 = ((const volatile uint32_t *)FW_MMU_L1_TABLE)[0x000u];
-    uint32_t d_12 = ((const volatile uint32_t *)FW_MMU_L1_TABLE)[0x120u];
-    uint32_t d_ff = ((const volatile uint32_t *)FW_MMU_L1_TABLE)[0xFFFu];
-    ((int (*)(char *, const char *, ...))FW_SPRINTF)(
-        info,
-        "board_ver=0x%02x\r\n"
-        "chip_top=0x%08x\r\n"
-        "l1_0x000=0x%08x\r\n"
-        "l1_0x120=0x%08x\r\n"
-        "l1_0xfff=0x%08x\r\n"
-        "nand_b0=%d\r\n"
-        "nand_stm=%d (%u blocks)\r\n"
-        "lowram=%d\r\n"
-        "bootrom=%d\r\n",
-        bver, mode, d_00, d_12, d_ff, ok_b0, ok_stm, strm_blocks, ok_low, ok_rom
-    );
-    write_new_file("C:\\DUMP\\INFO.TXT", info, str_len(info));
 
     api_free(blk_buf);
     g_kphb_api.printf("[KPHB] Stage 4 dump done: b0=%d stm=%d low=%d rom=%d\n",

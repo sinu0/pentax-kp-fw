@@ -60,9 +60,9 @@ Triggered **only** when `C:\DUMP.REQ` exists on the SD card (without it, the hoo
 Dumps to `C:\DUMP\`:
 - `NAND_B0.BIN` (128 KB): raw NAND physical block 0 via `0x4062D5F8` (`FUJITSU!` header + camera's real `SDRAM.PAR` + `NAND.PAR` + LUTs).
 - `NAND_STM.BIN`: raw NAND physical blocks `1..N` (default `N = 130` = 16.25 MB, covering sram code + compressed main stream slot; `C:\DUMP.REQ` may contain a decimal block count to dump fewer blocks in tests).
-- `LOWRAM.BIN` (32 KB): `0x01000000` (live MMU L1 page table + exception vectors & trampolines).
-- `BOOTROM.BIN` (64 KB): safe read of `0xFFFF0000` **only** if its L1 descriptor at `0x01000000` is a mapped section with non-zero AP bits (avoids Data Abort on unmapped regions).
-- `INFO.TXT`: `board_ver` (`0x41011B61`), chip mode pins (`0xD0000000`), L1 descriptors for `0x00000000`, `0x12000000`, `0xFFF00000`, and per-file dump status.
+- `LOWRAM.BIN` (32 KB): `0x01000000` (live MMU L1 page table + exception vectors & trampolines), copied via CPU into a DRAM Pool-0 bounce buffer before `file_write` (real-hardware finding: SDHCI DMA cannot read on-chip SRAM `0x01000000` directly).
+- `INFO.TXT`: `board_ver` (`0x41011B61`), chip mode pins (`0xD0000000`), L1 descriptors for `0x00000000`, `0x12000000`, `0xFFF00000`, and per-file dump status — written **before** any optional Boot ROM probe.
+- `BOOTROM.BIN` (64 KB, **opt-in**): safe read of `0xFFFF0000` **only** if `C:\DUMP.REQ` contains `rom` (e.g. `130 rom`) AND its L1 descriptor at `0x01000000` is a mapped section with non-zero AP bits (avoids any External Data Abort risk during the default Stage 4 dump).
 
 Build and verify:
 ```sh

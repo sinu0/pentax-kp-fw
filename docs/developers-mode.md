@@ -2,7 +2,16 @@
 
 All addresses are in main.bin (base 0x40000000). Pseudo-C is in `unpacked/decomp/`. Read `docs/modeset-file.md` first.
 
-**Short answer:** On a **100% stock camera** (all debug flags off), placing `C:\00078380.581` and `C:\DEVELOP.MOD` on the SD card is **not** enough on a normal closed-door boot, **but opening the SD card door while switching the camera on IS enough**. No button combination and no pre-set flag are required for the first entry. Once `[DEBUG_MODE EN]` or `[SW_DEBUG_MENU EN]` is persisted to NAND (`CAMERA_MODE`), the camera can also enter with the card door closed (either via the card files or via **OK + Playback** at power-on).
+**Short answer:** On a **100% stock camera** (all debug flags off), placing `C:\00078380.581` and `C:\DEVELOP.MOD` (10-byte Key A/B) on the SD card is **not** enough on a normal closed-door boot — **AND** flipping the power switch from standby with the card door open is rejected by the RX113 (`boot_factor_eval` -> `0xfc` `Boot trigger Error`, `get_door_p17() == 0`). **Verified on real Pentax KP fw 1.31 hardware:** perform a **cold battery-insert boot with the power switch already ON and the SD card door OPEN** — RX113's `init_power_check` skips `get_door_p17()`, sets `boot_factor = 0`, powers the M-7M DSP with the door open, and enters `DevelopersApplication` cleanly! Once `[DEBUG_MODE EN]` or `[SW_DEBUG_MENU EN]` is persisted to NAND (`CAMERA_MODE`), the camera can also enter with the card door closed (either via the card files or via **OK + Playback** at power-on).
+
+## Real-hardware verification (Pentax KP, fw 1.31, 2026-11-25)
+
+- **Cold boot entry confirmed:** battery removed -> SD card (exFAT, cleanly unmounted) with `DEVELOP.MOD` (10 B Key A `07 01 2c 1f 10 03 1e 16 05 2d`) and `00078380.581` inserted, **SD card door OPEN** -> main switch set **ON** -> insert battery.
+- `[INFORMATION]\r\n` displayed verbatim: `PENTAX KP / DSP VER:1.31.20.11 / REGION CODE : 00 / DEBUG MODE: DIS` (exact match with the emulator).
+- `[OPEN_DEBUG_MENU]\r\n` opened `Development Menu1..9`.
+  - **Menu 7 (`BOARD VER` / `DSP CHIP VER`):** confirmed **`BOARD VER = 0x0000000F` (`0x0F`)** and **`DSP CHIP VER = 0x00000003` (`0x03`)**.
+  - **Menu 2 (`CAMERA=>SD`):** dumped per-camera calibration backups cleanly (`KB581.ADJ` 25.9 MB, `KB581CPU.ADJ` 16 KB, `KB581NF.ADJ` 1.14 MB, `KB581WiF.DAT` 192 B, `KB581CAM.LOG` 256 B).
+  - **Menu 8 (`MEMORY DUMP CAMERA=>SD`):** passing on-chip SRAM `0x01000000..0x01008000` created `KB581.DMP` (0 B) and hung SDHCI DMA (`FileSystemService::Write` passes the buffer pointer directly to SDHCI DMA, which cannot access on-chip SRAM `0x01000000` — only DRAM `0x40000000+`). Consequently `mods/assets/kphb/loader.c` now copies `0x01000000` via CPU into a DRAM Pool-0 bounce buffer before calling `file_write`.
 
 ## Facts: who decides (`FUN_404e1770`)
 

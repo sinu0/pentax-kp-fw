@@ -28,10 +28,10 @@ from emu.targets.qemu import QEMU, Session  # noqa: E402
 from tools import kpmod, pfw  # noqa: E402
 
 
-def run_once(unpacked: Path, tmp: Path, mode: str) -> None:
+def run_once(unpacked: Path, tmp: Path, mode: str, want_rom: bool) -> None:
     sd = tmp / f"sd_{mode}"
     sd.mkdir()
-    (sd / "DUMP.REQ").write_text("4\n")
+    (sd / "DUMP.REQ").write_text("4 rom\n" if want_rom else "4\n")
     with Session(sdcard=sd, root=unpacked, lens="kaf", mode=mode) as q:
         assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
         q.run(200)
@@ -44,9 +44,12 @@ def run_once(unpacked: Path, tmp: Path, mode: str) -> None:
     assert len(low) == 32768
     l1 = struct.unpack_from("<4096I", low, 0)
     assert (l1[0x010] & 3) == 2 and (l1[0x403] & 3) == 2 and (l1[0xC03] & 3) == 2
-    assert (dump_dir / "BOOTROM.BIN").stat().st_size == 65536
+    if want_rom:
+        assert (dump_dir / "BOOTROM.BIN").stat().st_size == 65536
+    else:
+        assert not (dump_dir / "BOOTROM.BIN").exists()
     info = (dump_dir / "INFO.TXT").read_text()
-    for want in ("nand_b0=1", "nand_stm=1 (4 blocks)", "lowram=1", "bootrom=1"):
+    for want in ("nand_b0=1", "nand_stm=1 (4 blocks)", "lowram=1", f"bootrom={1 if want_rom else 0}"):
         assert want in info, f"{mode}: missing {want!r} in INFO.TXT:\n{info}"
 
 
@@ -62,9 +65,9 @@ def main():
         with contextlib.redirect_stdout(io.StringIO()):
             pfw.unpack(fw_out, unpacked)
 
-        for mode in ("mttcg", "icount"):
-            run_once(unpacked, tmp, mode)
-            print(f"  ok  QEMU Stage 4 dump ({mode})", flush=True)
+        for mode, want_rom in (("mttcg", False), ("icount", True)):
+            run_once(unpacked, tmp, mode, want_rom)
+            print(f"  ok  QEMU Stage 4 dump ({mode}, rom={want_rom})", flush=True)
 
         # Without DUMP.REQ: stock-identical boot, no DUMP/ created
         sd_clean = tmp / "sd_clean"
