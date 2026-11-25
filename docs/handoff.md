@@ -24,6 +24,10 @@ Read next:
 6. **`E000` status-bar warning traced** (`docs/soc.md`): `FUN_405f0994` (`0x405f0994`) checks `E:\Adjust.bin` (`0xa55a5aa5` magic) and `E:\WLan.bin` (`WirelessLanAdjustInformation+4 != 0`); both files in `unpacked/res/E/` are blank `0xffffffff` factory templates.
 
 **Next priorities: a recovery path first (decision #24).** Nothing is flashed until one is verified. The full staged plan with acceptance tests and risks is `docs/recovery-plan.md`; start there (stage 1 formats and stage 3 can run in parallel).
+**Safety (stage 1, `docs/sdwriter.md`):** one SD Writer error does not stop the flow. With a card that holds `NAND.PAR` + `DATA.BIN`, a bad `SDRAM.PAR` still led to the full NAND write including block 0 (emulator harness). `DATA.BIN` has no header or checksum. Never let the owner enter the SD Writer with such a card. A no-card run hangs after `ShutDown` and never reaches the writer.
+
+**Stage 1 formats: done** (`docs/sdwriter.md`). Both the SD Writer and the user updater write from physical block 1; NAND block 0 holds a `FUJITSU!` header with both PAR files (page 0) and two block tables (pages 1, 2). The boot ROM most likely reads block 0 itself; the PAR contents exist only on the camera (stage 4 dump). ShutDown = bit 3 of 0xd0004000 (power off).
+
 1. **SD Writer** (`main.bin` +0, entered by `main` when P0.5 shutter full press, PD.1 AF/AE-L and, on board versions > 1, P9.1 read low; `--set boot_pins=0` boots it). Strings: `NANDFlashWriterMain`, "writing code... remain", "write sdram code and make lut", files `SDRAM.PAR`, `NAND.PAR`, `DATA.BIN`. Decode the three file formats and what it writes where in NAND; run it in the emulator with an SD card; build those files from the official update.
 2. **P9.1:** what drives it on a production board (button, test pad?) and the production board version (open task: read the straps on the real KP).
 3. **RX113 boot handshake: done, hypothesis rejected** (`docs/rx113-boot.md`). The RX113 drives no boot strap and does not retry; after a failed handshake it keeps the DSP powered until RX P1.0 toggles, then resets itself. A ROM SD start would have to come from the SoC mode pins (`[0xd0000000]&7`, bit 2 a guess). Open: what RX P1.0 is, which of RX PB.6/PB.7 is the M-7M reset, the mode pins.
@@ -147,7 +151,9 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [x] Re-check zebra in real live view once the sensor/live-view input works (verified: `emu/soc/stubs/liveview.py` drives VSYNC + ColorProcess + AE-ready; stock sets `YWTH=0xfeff`, `mods/zebra.py` sets `YWTH=0xebff` in LiveViewMode mode 3)
 - [ ] Trace LiveViewMode display states 5/6 (do they switch the alarm off while recording?)
 - [ ] Owner: decide whether to flash a first, minimal mod (e.g. ×1.5 bitrate) after reviewing `docs/mods.md` (after a recovery path, decision #24)
-- [ ] Decode the SD Writer file formats (`SDRAM.PAR`, `NAND.PAR`, `DATA.BIN`) and run it in the emulator with an SD card
+- [x] Decode the SD Writer file formats (`SDRAM.PAR`, `NAND.PAR`, `DATA.BIN`) (`docs/sdwriter.md`)
+- [ ] Run the SD Writer in the emulator with a modelled SD card and raw NAND (stage 1 model)
+- [ ] Search other Milbeaut projects (FujiMod etc.) for the `FUJITSU!` NAND boot header
 - [ ] Find what drives P9.1 (third SD Writer condition) on a production board
 - [x] Trace the RX113 boot handshake and its "SD BOOT mode" path (`docs/rx113-boot.md`: no SD-start strap, only a powered hold)
 - [ ] Write a read-only dump mod (bootloader / NAND start to SD); flash only with the owner's OK

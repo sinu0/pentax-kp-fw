@@ -110,7 +110,7 @@ In the emulator the DC calls HandShake at about 250 ms of guest time, well insid
 ## What the ROM's SD start might read
 
 All of this is unverified; the ROM is not available.
-- The SD Writer's three files in the card's root, FAT 8.3 names: `SDRAM.PAR` (DRAM settings, applied first), `NAND.PAR`, `DATA.BIN` (sram code + sdram code). Its first step is SDRAM set-up, which only makes sense if it can run before DRAM works. Its code and data fit in 0x40000000..0x40017000 (92 KiB), under the 0x80000 "sram code" limit. Both point to a program that a ROM could load into SRAM.
+- The SD Writer's three files in the card's root, FAT 8.3 names: `SDRAM.PAR`, `NAND.PAR`, `DATA.BIN` (sdram code + sram code). Correction from `docs/sdwriter.md`: `SDRAM.PAR` is not applied by the SD Writer; its 36 values are stored in NAND block 0 page 0 (the `FUJITSU!` boot header) for whatever reads that page at boot. Its code and data fit in 0x40000000..0x40017000 (92 KiB), under the 0x80000 "sram code" limit. Both point to a program that a ROM could load into SRAM.
 - Factory update names in the DC: `C:\KB581.BIN` (type 0), `C:\KB581FLD.BIN` (1), `C:\KB581B.BIN` (3), `C:\KB581FLL.BIN` (4), `C:\KB581CPU.BIN` (6), next to the user file `C:\FWDC232B.BIN`. These are read by the running firmware, not by a ROM.
 - Header 0x38 (0x74e56466) sits where 0x44 holds the sub-CPU byte sum, so it is probably a check value of the main image. No code in `main.bin` or `subcpu.bin` reads it. The RX113 never sees the update header.
 - Public notes: no Milbeaut M-7M, MB86S7x or SC2000 boot-ROM documentation was found (searches on 2026-11-25). The Linux tree has only M10V (SC2000A) device trees, without boot details.
