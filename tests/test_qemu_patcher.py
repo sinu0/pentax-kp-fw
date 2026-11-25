@@ -67,7 +67,7 @@ def main():
         )
 
         with Session(sdcard=sd, root=unpacked, lens="kaf") as q:
-            assert q.wait(r"\[PATCHER\] done: ok=21 err=0", 10_000), q.text()[-1500:]
+            assert q.wait(r"\[PATCHER\] done: ok=24 err=0", 10_000), q.text()[-1500:]
             assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
             q.run(200)
 
@@ -98,7 +98,7 @@ def main():
             assert q.wait(r"New Mode Id 74$", 5000), q.text()[-1500:]
 
         log_txt = (sd / "KPHB/PATCHER.LOG").read_text()
-        assert "TOTAL ok=21 err=0" in log_txt, log_txt
+        assert "TOTAL ok=24 err=0" in log_txt, log_txt
         print("  ok  QEMU patcher.kphb applied all 21 runtime mods from MODS.INI (zero static patches!)")
         print("  ok  Verified live RAM words via QMP xp + clean boot to Mode 1 and MENU Mode 74")
 

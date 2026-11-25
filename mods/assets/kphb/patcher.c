@@ -30,6 +30,11 @@
 #define FW_PL310_BASE      0xF8102000u  /* PL310 CACHE_ID != 0 on real M-7M & QEMU */
 #define FW_PL310_CLEAN_INV 0x403124A0u  /* clean+invalidate all PL310 L2 ways (reg 0x7FC) */
 #define DEBUG_BANNER_VA    0x40E31370u  /* "DebugMode\0\0\0" (12 B .rodata slot, GUI table 0x40A60C40) */
+/* The banner is panel 0x11000c7 (264x48 at 456,384) built in FUN_405b394c, holding box 0x11000c8 and the
+ * centred label 0x11000c9; FUN_405b9810 shows the panel when IsDebugMode(). */
+#define DEBUG_BOX_FILL     0x40A60C30u  /* GUI table value of box 0x11000c8: fill 6 (dark grey) -> 0 (none) */
+#define DEBUG_PANEL_X      0x405B3D70u  /* movw r0, #0x1c8 (456): panel x */
+#define DEBUG_PANEL_Y      0x405B3D80u  /* movw r0, #0x180 (384): panel y */
 
 static uint32_t g_rw_base = RAM_RW_FALLBACK;
 
@@ -386,7 +391,8 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
                                      0x449F6000u, fbits, &ok_cnt, &err_cnt);
             }
         } else if (str_eq(key, "debug_banner")) {
-            /* Replace "DebugMode\0\0\0" at 0x40E31370 (up to 11 chars; "none" or "" -> invisible) */
+            /* Replace "DebugMode\0\0\0" at 0x40E31370 (up to 11 chars; "none" or "" -> invisible),
+             * drop the box behind it and move it to the bottom-right corner */
             uint8_t slot[12];
             for (uint32_t i = 0; i < 12u; i++) slot[i] = 0u;
             if (!str_eq(val, "none")) {
@@ -398,6 +404,13 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
             apply_patch32_logged(api, &lb, "dbg_banner0", DEBUG_BANNER_VA + 0u, 0x75626544u, w0, &ok_cnt, &err_cnt);
             apply_patch32_logged(api, &lb, "dbg_banner1", DEBUG_BANNER_VA + 4u, 0x646F4D67u, w1, &ok_cnt, &err_cnt);
             apply_patch32_logged(api, &lb, "dbg_banner2", DEBUG_BANNER_VA + 8u, 0x00000065u, w2, &ok_cnt, &err_cnt);
+            apply_patch32_logged(api, &lb, "dbg_box", DEBUG_BOX_FILL, 6u, 0u, &ok_cnt, &err_cnt);
+            /* Panel to (684,432): "." lands at x 715..717, y 467..472 (QEMU). The label is centred in its
+             * on-screen part and is not drawn at all once its text no longer fits (x >= 688 or y > 432). */
+            if (slot[1] == 0u) {   /* one char or none; longer text keeps the stock place so it still fits */
+                apply_patch32_logged(api, &lb, "dbg_x", DEBUG_PANEL_X, 0xE30001C8u, 0xE30002ACu, &ok_cnt, &err_cnt);
+                apply_patch32_logged(api, &lb, "dbg_y", DEBUG_PANEL_Y, 0xE3000180u, 0xE30001B0u, &ok_cnt, &err_cnt);
+            }
         } else if (str_eq(key, "patch32") || str_eq(key, "patch16")) {
             const char *c1 = (const char *)0, *c2 = (const char *)0;
             uint32_t addr = 0, oldv = 0, newv = 0;
