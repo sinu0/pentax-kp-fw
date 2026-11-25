@@ -7,6 +7,8 @@
  * buttons are active low), except the pins the boot decides on:
  * - board-ver: PB4 PB3 PA1 PA0 = version bits 3..0 (get_board_version 0x408f66dc);
  * - boot-pins: P0 bit 5, PD bit 1, P9 bit 1; 0 makes main jump to the SD Writer.
+ * - held-pins (also settable at run time, as /machine property kp-gpio-held-pins): bit 0 P0 bit 5 (shutter full press),
+ *   bit 1 PD bit 1 (AF/AE-L), bit 2 P9 bit 1 (card door): a set bit holds that pin low, for the SD Writer entry test.
  * P0 bit 6 (SRIC busy) reads 0; the mirror switches P3 bit 7 and P6 bit 2
  * read 0 (mirror and shutter at rest).
  */
@@ -14,6 +16,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "qom/object.h"
+#include "qapi/visitor.h"
 #include "kp-regs.h"
 #include "kp-ui.h"
 
@@ -34,6 +37,7 @@ struct KpGpioState {
     KpRegs regs;
     uint32_t board_ver;  /* property: strap pins, 0..15 */
     uint32_t boot_pins;  /* property: level of the boot-decision buttons */
+    uint32_t held;       /* held-pins */
     uint8_t levels[PORTS];  /* input levels by port */
 };
 
@@ -72,6 +76,32 @@ bool kp_gpio_get_level(unsigned port, uint8_t mask)
     return obj && (KP_GPIO(obj)->levels[port / 4] & mask);
 }
 
+/* Levels of the three boot pins from `held` (a set bit holds the pin low). */
+static void apply_held(KpGpioState *s)
+{
+    static const struct { uint8_t port, mask; } pin[3] = { { P0, 0x20 }, { PD, 0x02 }, { P9, 0x02 } };
+
+    for (int i = 0; i < 3; i++) {
+        uint8_t *level = &s->levels[pin[i].port / 4];
+
+        *level = s->held >> i & 1 ? *level & ~pin[i].mask : *level | pin[i].mask;
+    }
+}
+
+static void gpio_held_set(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    KpGpioState *s = KP_GPIO(obj);
+
+    if (visit_type_uint32(v, name, &s->held, errp)) {
+        apply_held(s);
+    }
+}
+
+static void gpio_held_get(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    visit_type_uint32(v, name, &KP_GPIO(obj)->held, errp);
+}
+
 static void kp_gpio_realize(DeviceState *dev, Error **errp)
 {
     KpGpioState *s = KP_GPIO(dev);
@@ -87,6 +117,8 @@ static void kp_gpio_realize(DeviceState *dev, Error **errp)
     s->levels[P9 / 4] = 0xFD | boot << 1;
     s->levels[P3 / 4] = 0x7F;
     s->levels[P6 / 4] = 0xFB;
+    apply_held(s);
+    object_property_add_alias(qdev_get_machine(), "kp-gpio-held-pins", OBJECT(dev), "held-pins");
 }
 
 static const Property kp_gpio_props[] = {
@@ -100,6 +132,7 @@ static void kp_gpio_class_init(ObjectClass *oc, const void *data)
 
     dc->realize = kp_gpio_realize;
     device_class_set_props(dc, kp_gpio_props);
+    object_class_property_add(oc, "held-pins", "uint32", gpio_held_get, gpio_held_set, NULL, NULL);
 }
 
 static const TypeInfo kp_gpio_info = {

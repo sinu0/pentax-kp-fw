@@ -142,3 +142,53 @@ def session(lens=None, dial=None, sfd=None):
                 cam.proc.wait()
     else:
         raise SystemExit(f"KP_BACKEND={BACKEND!r}: use python or qemu")
+
+
+def sdwriter(tmp, name, files=None, bad="", blocks=256, settle_ms=0):
+    """Run the SD Writer (boot pins 0) on a card holding `files` and a raw NAND model of `blocks` blocks, `bad` ("1,3") marked
+    bad, to its first "complete!" or error, then `settle_ms` more. Returns (UART text, NAND file path)."""
+    tmp = Path(tmp)
+    nand = str(tmp / f"{name}.nand")
+    card = None
+    if files:
+        card = tmp / name
+        card.mkdir()
+        for fname, blob in files.items():
+            (card / fname).write_bytes(blob)
+    if BACKEND == "python":
+        from emu.soc.machine import Machine
+        board = {"boot_pins": 0, "nand": nand, "nand_blocks": blocks, "nand_bad": bad}
+        if card:
+            board["sdcard"] = str(card)
+        m = Machine(mips=10, board=board)
+        m.bus.poll_limit = 0
+        reason = m.run(ms=60000, until=0x40000B24)  # ShutDown
+        assert reason.startswith("pc:"), reason
+        m.run(ms=settle_ms)
+        return bytes(m.dev["usio"].tx).decode("latin-1"), nand
+    args = ["-global", "kp-gpio.boot-pins=0", "-global", f"kp-nandc.file={nand}", "-global", f"kp-nandc.blocks={blocks}"]
+    if bad:
+        args += ["-global", f"kp-nandc.bad={bad}"]
+    out = _qemu_run(r"complete!|Error occur", args, sdcard=card, after=1000 + settle_ms)
+    return out, nand
+
+
+def boot_nand(nand, blocks, until, ms):
+    """Boot the firmware from the NAND file as the boot ROM would; True when the UART line `until` comes within `ms` of guest
+    (python) or host (qemu) time, False when the machine stops or runs out of time first."""
+    if BACKEND == "python":
+        from emu.soc.machine import Machine
+        return Machine(cores=2, board={"nand": nand, "boot": "nand"}).run(ms=ms, until=until).startswith("log:")
+    args = ["-machine", "kp,boot-nand=on", "-global", f"kp-nandc.file={nand}", "-global", f"kp-nandc.blocks={blocks}"]
+    return "stop: log:" in _qemu_run(until, args, ms=ms, raw=True)
+
+
+def _qemu_run(until, args, sdcard=None, after=0, ms=90_000, raw=False):
+    """`kpemu.py qemu run` with extra QEMU arguments; the UART lines (stub lines dropped) or, with raw, the whole output."""
+    cmd = [sys.executable, "-I", str(ROOT / "tools/kpemu.py"), "qemu", "run", "--ms", str(ms), "--until", until,
+           "--after", str(after)]
+    if sdcard:
+        cmd += ["--sdcard", str(sdcard)]
+    cmd += [f"--qemu-arg={a}" for a in args]
+    out = subprocess.run(cmd, capture_output=True, text=True, timeout=ms / 1000 + 60).stdout
+    return out if raw else "\n".join(line[11:] for line in out.splitlines() if line[11:18] != "qemu: ")

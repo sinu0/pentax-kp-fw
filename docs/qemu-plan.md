@@ -119,7 +119,7 @@ Acceptance: `soc view` on QEMU runs at 1 s host per guest s or better and the di
 - [x] Port capture, mech, jpeg (host `magick`, decode and encode), dma, rawcodec
 - [x] Live view: VSYNC and ColorProcess timers; frames from the same ffmpeg pipe as `emu/soc/framesource.py`, the source switched at run time through a QOM property: `kp-framesrc.c`, `kp-stub-liveview.c`, `tests/test_qemu_framesrc.py`
 - [x] Run the capture, playback and live-view scenarios: `tests/test_qemu_capture.py`, `test_qemu_playback.py`, `test_qemu_liveview.py`
-- [ ] Live view speed: an in-process scaler for the 2000x800 -> 720x480 resize instead of `magick` per frame (see the numbers below)
+- [x] Live view speed: an in-process scaler for the 2000x800 -> 720x480 resize instead of `magick` per frame (see the numbers below)
 
 Acceptance: `test_soc_capture.py`, `test_soc_playback.py` and `test_soc_liveview.py` scenarios pass on QEMU (met, MTTCG and `-icount`); a webcam or video source shows in `qemu view`.
 
@@ -134,15 +134,24 @@ Acceptance: `test_soc_capture.py`, `test_soc_playback.py` and `test_soc_liveview
 - Live view: steady in mode 3, no errors for seconds; a lavfi `testsrc` clip shows different frames from one screendump to the next, and `qom-set /machine/kp-framesrc source` to another clip (`smptebars`) changes the picture.
 - Tests (all skip without `qemu-system-arm`, and without `magick` or `ffmpeg`): capture, playback and live view each run MTTCG twice (`QEMU_CAPTURE_RUNS`, `QEMU_PLAYBACK_RUNS`, `QEMU_LIVEVIEW_RUNS`) and once `-icount`; each file also ran in 3 batches of 2 MTTCG + 1 icount, all passed, and about 20 single capture runs after the fixes. The icount runs are deterministic. Wall time: capture 55 s, playback about 90 s, live view about 100 s.
 - Live-view speed (`kp-stub-capture.c` resizes the 2000x800 live frame to the 720x480 display layer with `magick` for every new frame; the clock stands still meanwhile): with a 1280x720 30 fps lavfi clip the screen changes **11.8 times per wall second** (screendump polling, 15 s) while the guest runs at 0.37 guest s per host s, i.e. 32 frames per guest second (the clip's 30 fps). The viewer polls the LCD at 10 Hz, so it shows at most 10 per second. The Python emulator needs 85 s of wall for 12 s of guest. An in-process scaler instead of `magick` is the next speed-up (open box above).
+- **Live-view speed after the scaler** (`scale_plane` in `kp-stub-capture.c`: separable triangle filter on the Y, Cb, Cr planes, bilinear up and box-like down; the resize takes 6 to 9 ms for 2000x800 -> 720x480 with its checksum and plane copies; `magick` stays for JPEG encode and decode and for the `logo:`/photo develop). Same 1280x720 30 fps clip, no polling (the host was loaded by other agents, load average 6 to 14): **0.23 -> 0.69 guest s per host s**, display updates **6.8 -> 20.8 per host s** (30 per guest s, one per clip frame). Polling with `screendump` costs more than it shows (about 140 ms of PNG encode with the BQL held each), so the bench counts the `capture: resized` log lines instead. Not yet real time: what is left is not the resize but the host load and the other hook work (ring-buffer fill, checksums); to measure on an idle host. The `kp-framesrc` side was not changed (it already scales each ring buffer to its size; the 2000x800 frame is the firmware's own resizer input).
+- Reset: the live-view and JPEG stubs reset with the machine (`qemu_register_reset`: timers, recipes, filled-frame cache, pending interrupts); kp-framesrc and the capture stub keep nothing that must start over (the frame source keeps the selected source; the resize cache is keyed by content). `tests/test_qemu_wake_liveview.py`: auto power off, key wake-up, live view, frames change.
 - Open: webcam source was not tried (no camera attached here; the framesrc code path for `/dev/videoN` is the one `test_qemu_framesrc.py` covers); the QEMU runs leave no stub for `soc view`'s `speed` field.
 
 ### Q5: recovery path
 
 - [x] Port the Denali NAND model and `romboot.py` (`boot=nand`): `kp-nandc.c`, `kp-romboot.c`, `kp-relc.c`, `kp-nand.h`; tested by `tests/test_qemu_nand.py`; `kp.c` wiring done (`-machine kp,boot-nand=on`)
 - [x] Boot from the SD Writer's NAND image: `tests/test_qemu_bootnand.py` (the Python SD Writer run writes the NAND, `-machine kp,boot-nand=on -global kp-nandc.file=...` reaches "New Mode Id 1" and draws the status screen, 23 s)
-- [ ] Run the SD Writer scenarios on QEMU (`tests/test_soc_sdwriter.py`, `test_soc_sdwriter_entry.py`, `test_soc_rx113_boot.py`)
+- [x] Run the SD Writer scenarios on QEMU: `tests/test_qemu_sdwriter.py` (runs `test_soc_sdwriter.py` with `KP_BACKEND=qemu`), `test_qemu_sdwriter_entry.py`, `test_qemu_rx113_boot.py` (see Result of Q5)
 
 Acceptance: the stage 1 to 3 recovery tests pass on QEMU.
+
+Result of Q5:
+
+- The SD Writer runs from main.bin +0 with `-global kp-gpio.boot-pins=0` (or `held-pins=7`), the card on the generic SDHCI (`--sdcard DIR` builds the FAT32 image), the NAND model `-global kp-nandc.file=F -global kp-nandc.blocks=256` (`kp-nandc.bad=1,3`). Two things were missing for the card: (1) the SD Writer's driver wants an SDHC card (OCR CCS), so `card_args` now makes the image a sparse 4 GiB file (QEMU sets CCS above 2 GiB); (2) its driver sends ACMD41 twice, and QEMU's card rejects CMD55 and ACMD41 in the ready state: `qemu/patches/sd-repeat-acmd41.patch` allows both (a real card accepts them). Then the card reads, the NAND is written and "complete!" comes after about 6 s.
+- `tests/test_qemu_sdwriter.py`: the five scenarios of `test_soc_sdwriter.py` ((a) no card, (b) complete and NAND layout, (c) boot from that NAND, (d) damaged DATA.BIN, (e) bad blocks) through `tests/backend.py` (`sdwriter()`, `boot_nand()`); 67 s. The same file on the Python backend is unchanged in meaning (it now goes through the same helpers).
+- `tests/test_qemu_sdwriter_entry.py`: 16 board versions x 8 pin combinations (new kp-gpio properties `board-ver` and `held-pins`, the latter also settable at run time as `/machine` property `kp-gpio-held-pins`), 18 entries, and the CC switch block bits; 37 s (4 QEMUs in parallel). The P9.2 LED blinks are not counted (Python test only).
+- `tests/test_qemu_rx113_boot.py`: dead DC (the SD Writer never calls HandShake): the four log lines, "HS error, SD BOOT mode." at 12075 ms guest, no further lines 8 s later; normal boot silent; 23 s.
 
 ### Q6: switch over
 

@@ -1,0 +1,21 @@
+diff --git a/hw/sd/sd.c b/hw/sd/sd.c
+index 780e9f6..1ee86dc 100644
+--- a/hw/sd/sd.c
++++ b/hw/sd/sd.c
+@@ -2173,7 +2173,6 @@ static sd_rsp_type_t sd_cmd_LOCK_UNLOCK(SDState *sd, SDRequest req)
+ static sd_rsp_type_t sd_cmd_APP_CMD(SDState *sd, SDRequest req)
+ {
+     switch (sd->state) {
+-    case sd_ready_state:
+     case sd_identification_state:
+     case sd_inactive_state:
+     case sd_sleep_state:
+@@ -2268,7 +2267,7 @@ static sd_rsp_type_t sd_acmd_SET_WR_BLK_ERASE_COUNT(SDState *sd, SDRequest req)
+ /* ACMD41 */
+ static sd_rsp_type_t sd_cmd_SEND_OP_COND(SDState *sd, SDRequest req)
+ {
+-    if (sd->state != sd_idle_state) {
++    if (sd->state != sd_idle_state && sd->state != sd_ready_state) {
+         return sd_invalid_state_for_cmd(sd, req);
+     }
+ 

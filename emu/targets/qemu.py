@@ -77,7 +77,9 @@ def card_args(sdcard, tmp):
         image = Path(tmp) / "card.img"
         data = fatimage.build(path)
         image.write_bytes(data)
-        os.truncate(image, 1 << (len(data) - 1).bit_length())  # QEMU wants a power of two (the filesystem keeps its size)
+        # QEMU wants a power of two (the filesystem keeps its size); over 2 GiB (sparse) makes it an SDHC card (OCR CCS),
+        # which the SD Writer's driver insists on, as in the Python model
+        os.truncate(image, max(4 << 30, 1 << (len(data) - 1).bit_length()))
         machine = ["-machine", f"kp,sdcard={path}"]
     else:
         image, machine = path, []
@@ -99,8 +101,8 @@ class Session:
     stubs' stderr lines collect in q.log (host ms, text; stub lines start with `qemu: `). Time is host time
     (MTTCG: guest time too; mode "icount" runs `-icount shift=0,sleep=off` with one thread, slower than real time)."""
 
-    def __init__(self, sdcard=None, photo=None, mode="mttcg", root=ROOT / "unpacked", lens="none"):
-        self.sdcard, self.photo, self.mode, self.root, self.lens = sdcard, photo, mode, Path(root), lens
+    def __init__(self, sdcard=None, photo=None, mode="mttcg", root=ROOT / "unpacked", lens="none", args=()):
+        self.sdcard, self.photo, self.mode, self.root, self.lens, self.args = sdcard, photo, mode, Path(root), lens, list(args)
         self.log, self.proc = [], None
         self.scale = 1 if mode == "mttcg" else 6  # host ms per guest ms, about (icount: 4 to 5, and magick runs on top)
 
@@ -111,7 +113,7 @@ class Session:
                  "icount": ["-accel", "tcg,thread=single", "-icount", "shift=0,sleep=off"]}[self.mode]
         machine = "kp" + (f",photo={self.photo}" if self.photo else "")
         cmd = [str(QEMU), "-M", machine, "-kernel", str(self.root / "main.bin"), "-display", "none", "-monitor", "none",
-               "-serial", "stdio", "-S", "-qmp", f"unix:{sock},server=on,wait=off", *accel, *card_args(self.sdcard, self.tmp.name)]
+               "-serial", "stdio", "-S", "-qmp", f"unix:{sock},server=on,wait=off", *accel, *card_args(self.sdcard, self.tmp.name), *self.args]
         self.proc = spawn(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.lines, self.seen = queue.Queue(), 0
         threading.Thread(target=lambda: [self.lines.put(raw) for raw in self.proc.stdout], daemon=True).start()
