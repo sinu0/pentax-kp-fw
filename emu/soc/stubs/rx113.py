@@ -4,7 +4,7 @@ The DC talks to it over CSIO channel 2 with two handshake lines (MSHS out on PB5
 external interrupt 17). None of that wire traffic is modelled. Three firmware functions are
 replaced instead:
 
-    CpuHandShakeService::HandShake   the power-up handshake succeeds at once
+    CpuHandShakeService::HandShake   the power-up handshake succeeds at once if the DC calls it in time
     CpuCommunication::Transact       one packet exchange: request packet in, answer packet out
     CpuCommunication::IsSshsHigh     "the RX113 wants to talk": true while a message waits here
 
@@ -38,6 +38,14 @@ memory 0x41300020. Bytes 12..15 of that block are bytes 0..3 of the RX113 switch
 layout and the key names are in emu/soc/keys.py.
 
 `--set rx113_log=1` logs every exchange as `#D->C` / `#C->D` lines.
+
+Boot supervision (subcpu.bin, docs/rx113-boot.md). The model starts with the DSP powered at time 0.
+The RX113 then wants DSP_TO_CPU_2 low within 2 s and DSP_TO_CPU_1 high within 10 s more; the DC does
+both in HandShake (MTOS2 = PB7 low, MTOS = PB6 high). If HandShake comes later than 2 s or never, the
+model logs the RX113's own lines ("HS Timeout, ...", "HS error, SD BOOT mode.") and `state` becomes
+"sd_boot_hold": the RX113 drives no pin and keeps the DSP powered. The real one leaves that state only
+when its P1.0 goes low and high again (then it resets itself and powers the DSP off); nothing here
+drives P1.0, so the hold lasts. A HandShake after 12 s gets no answer (result 1).
 """
 import struct
 
@@ -45,7 +53,8 @@ HANDSHAKE = 0x4041B48C     # CpuHandShakeService::HandShake(this) -> 0 ok, 1 / 2
 TRANSACT = 0x40378CC8      # CpuCommunication::Transact(this, Packet *request, Packet *answer) -> 0 ok; error at this+0x2c
 IS_SSHS_HIGH = 0x4037922C  # CpuCommunication::IsSshsHigh(this)
 SSHS_IRQ = 189             # GIC id of external interrupt 17
-SSHS_RETRY_MS = 5          # the real line stays high until served; here the interrupt is pulsed again
+SSHS_RETRY_MS = 5
+HS_DTOC2_MS, HS_DTOC1_MS = 2000, 10000  # RX113 0xfffe4687: wait DSP_TO_CPU_2 low, then DSP_TO_CPU_1 high          # the real line stays high until served; here the interrupt is pulsed again
 # CpuCommunication+0x34 selects the packet size: 0 = byte by byte with a length byte, else fixed
 # packets of this many bytes (command, data, checksum) by DMA.
 PACKET_SIZE = (None, 0x10, 0x18, 0x20, 0x30)
@@ -72,6 +81,9 @@ class Rx113:
         self.parts = []      # rest of the message being sent: (command, index, data)
         self.timer = False   # an SSHS pulse is scheduled
         self.log = bool(machine.board.get("rx113_log"))
+        self.state = "handshake"  # -> "active" or "sd_boot_hold"
+        self.dsp_power = True     # the model never powers the DSP off
+        machine.at(HS_DTOC2_MS, self._dtoc2_timeout)
 
     def install(self, cpu):
         cpu.stub(HANDSHAKE, self.handshake)
@@ -102,10 +114,31 @@ class Rx113:
             self._schedule(SSHS_RETRY_MS)
 
     def handshake(self, cpu):
+        if self.state == "handshake" and self.machine.now_ms > HS_DTOC2_MS:
+            self._hs_error()  # too late: the RX113 still answers, but counts the handshake as failed
+        elif self.state == "sd_boot_hold":  # after 12 s nobody answers on STOM
+            self.machine.write(cpu.arg(0) + 0x2C, b"\1")
+            return 1
+        else:
+            self.state = "active"
+            for cmd in STARTUP:
+                self.send(cmd)
         self.machine.write(cpu.arg(0) + 0x2C, b"\0")
-        for cmd in STARTUP:
-            self.send(cmd)
         return 0
+
+    def _rx_log(self, text):
+        self.machine.add_log("rx113: " + text)
+
+    def _dtoc2_timeout(self):
+        if self.state == "handshake":
+            self._rx_log("HS Timeout, waiting for DSP_TO_CPU_2 Low.")
+            self.machine.at(HS_DTOC1_MS, lambda: self.state == "handshake" and self._hs_error())
+
+    def _hs_error(self):
+        self._rx_log("HS Timeout, waiting for DSP_TO_CPU_1 High.")
+        self._rx_log("HS Timeout, waiting for DSP_TO_CPU_1 Low.")
+        self._rx_log("HS error, SD BOOT mode.")
+        self.state = "sd_boot_hold"
 
     def transact(self, cpu):
         m = self.machine
