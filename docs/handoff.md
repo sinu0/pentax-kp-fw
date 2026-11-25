@@ -14,7 +14,9 @@ Read next:
 **Emulator now (decision #27, `docs/qemu-plan.md`).** QEMU 11.1.3 with our board and devices in C (`qemu/`, built by `tools/qemu/build.sh` into `ext/qemu`). Real time on 2 cores (MTTCG), deterministic with `-icount`. Works: boot, status screen (pixel-identical to Python), keys and dials, auto power-off and wake, SD card, capture, playback, live view from a camera/video/picture source, SD Writer + NAND + boot from NAND, AF.S to focus OK (Q7, `docs/af-loop-model.md`). All 43 tests pass (2026-11-25).
 - Run: `.venv/bin/python -I tools/kpemu.py qemu view [--lens kaf] [--sdcard DIR] [--window]` then http://127.0.0.1:8765/ (MJPEG stream, source dropdown); `qemu run` for scripts; `tests/backend.py` (`KP_BACKEND=qemu`) runs scenario tests on QEMU.
 - Doom/homebrew (made with the owner's other tool, branch `fw-mods`, merged): build the loader firmware as `tests/test_qemu_homebrew.py` does, card with `KPHB/AUTOEXEC.BIN` = `mods/assets/kphb/doom.kphb` + `KPHB/DOOM1.WAD`, then `qemu view --root <unpacked> --sdcard <card>`.
-- Next: AF parameter sweep and MODS.INI proposals (agent running at hand-off), LCD goes dark on half press in QEMU (same agent), Q6 switch-over (QEMU as default), AF calibration against the real camera (R_max), contrast AF statistics in live view.
+- AF sweep done (`docs/af-loop-model.md` section 8, `tools/af_sweep.py`, QOM `poke` on `/machine/kp-af`): gains are small (2–14 %) because ~90 % of the drive already runs at full power; the ceiling is the motor. Proposed MODS.INI lines (to check on the camera first: I-cache on the CC, overshoot, clutch, repeatability): `patch32=0x4006E97C,0xE30051F4,0xE3005064` (level 1 off 500→100 µs, best), `patch32=0x4006E9B4,0xE30053E8,0xE30051F4` + `patch32=0x4006EA04,0xE30057D0,0xE30053E8` (levels 2/3), optional `patch32=0x4006E3F8,0xE3500010,0xE3500008` (slow down at 12 pulses).
+- The LCD going dark on a half press is the firmware's own doing (`UiService::DoSwitch` sets FDOEN and clears OSD0/1 AREN after ~195 ms); Python does the same; QEMU matches it.
+- Next: Q6 switch-over (QEMU as default), AF calibration against the real camera (R_max), contrast AF statistics in live view, smoother Doom (~20 fps ceiling now).
 - The Python/Unicorn emulator (`soc run`/`soc view`) stays as the reference.
 
 **State.** Branch `emu-level1`, all finished work committed. Level 2 runs the camera on 2 cores to the status screen, the menu and keys work, and `soc view` gives a live browser view. Ghidra pseudo-C for 51k functions is in `unpacked/decomp/` (regenerate: `docs/code-map.md`).
@@ -193,5 +195,6 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Find how the "Development Menu1/2" is reached
 - [ ] Plan the QEMU + Rust level-2 emulator (decision #27) from a recon of qemu-expeed and QEMU's Rust device support
 - [x] Feed the laptop webcam (`/dev/video0` via ffmpeg) into live view and capture
+- [ ] Fix docs/af-loop-model.md sections 2.3 and 5.1: table 0x40103a3a is the slow-down distance (100/200/300 pulses), not a brake time (section 8 is right)
 - [ ] Drop `emu/soc/kp_rear.jpg` from history (commit 83a45d5) before any public push
 - [x] Trace what the smart function dial and the 3rd dial change in the firmware, then check it in `tests/test_soc_lens_dials.py` (positions in `cc_keys.py`; the first 3rd-dial click was lost, fixed)
