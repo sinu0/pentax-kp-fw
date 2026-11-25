@@ -173,7 +173,8 @@ Design and results: `docs/af-loop-model.md` (section 7 has the constants, the pr
 - [x] Reset the AF stubs and timers with the machine (power-off and wake): `tests/test_qemu_af_wake.py`
 - [x] `tests/test_qemu_af.py`: two targets, focus OK, final position within 60 pulses, timings printed
 - [ ] Vary the speed parameters of section 5.1 at run time and compare the table
-- [ ] Check the AF frame and the beep on focus OK; the LCD goes dark on a half press (DC DPU command 0x7C00)
+- [ ] Check the AF frame and the beep on focus OK
+- [x] LCD dark on a half press: the firmware blanks it itself (FDOEN), Python does too; tests/test_qemu_af.py checks it (docs/af-loop-model.md 8)
 - [ ] End stops, acceleration and brake pulses in the lens model; the real `R_max`
 
 ## Risks

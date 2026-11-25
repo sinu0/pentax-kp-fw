@@ -6,6 +6,7 @@ Run: .venv/bin/python -I tests/test_qemu_af.py. Skips without a QEMU build."""
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,6 +52,25 @@ def half_press(q, delta):
     return error, points
 
 
+def lcd_half_press():
+    """The firmware itself blanks the LCD during a half press (the DC's UiService::DoSwitch path writes FDOEN = 1 and clears the OSD
+    area enables of the LCD; the Python emulator does the same, its PNG writer only skips single-colour frames) and draws the status
+    screen again after the release. kp-disp must show both: a picture before, one colour during, the same picture after."""
+    shot = Path(tempfile.mkdtemp()) / "lcd.png"
+    with Session(mode="icount", lens="kaf") as q:
+        assert q.wait(r"New Mode Id 1$", 20_000), q.text()[-1500:]
+        q.run(1700)
+        before = q.screendump(shot)
+        assert before[3] > 2, f"status screen has {before[3]} colours"
+        q.hold("sws")
+        q.run(400)
+        assert q.screendump(shot)[3] == 1, "LCD not blank during the half press (the firmware blanks it)"
+        q.hold("sws", False)
+        q.run(600)
+        after = q.screendump(shot)
+        assert after[:3] == before[:3], "status screen not back, or different, after the half press"
+
+
 def main():
     if not QEMU.exists():
         print(f"skip: {QEMU} is missing (tools/qemu/build.sh)")
@@ -64,6 +84,7 @@ def main():
             print(f"target +{delta} pulses: final error {error:+d} pulses, " + ", ".join(f"{k} {v}" for k, v in points.items()))
             assert points["focus OK"] is not None, f"no focus OK for target +{delta}: {points}"
             assert abs(error) <= TOLERANCE, f"lens {error:+d} pulses off the target +{delta}"
+    lcd_half_press()
     print("ok")
 
 
