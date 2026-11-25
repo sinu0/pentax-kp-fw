@@ -45,6 +45,9 @@ keys start released.
    `EDIAL_READ` (0x400d4104, ch 0 = fd, ch 1 = rd) into switch block bytes 8 and 9. The 3rd
    (setting) dial (`sd`, byte 10) is a 14-step Gray-like code in matrix row 3 bits 0..3
    (0x400d252c / 0x400d24f0), and the smart function dial (`sfd`, 0..7) is row 2 bits 0..2.
+   The 3rd dial sets the value of the function the smart function dial selects; positions seen on the
+   screen: 0 Continuous Shooting (CH/CL), 1 Outdoor View Setting (C3), 2 HDR Capture, 3 AE Metering,
+   4 Custom Image (C1), 5 AA Filter Simulator (C2), 6 and 7 none.
 
 `machine.dev["cc_keys"].set(name, pressed)` changes one key; `set_dial`, `set_sfd` and `turn`
 operate the dials at run time; emu/soc/keys.py is the front end.
@@ -115,12 +118,14 @@ class CcKeys(Device):
         if lens not in LENS_MODES:
             raise SystemExit(f"--set lens={lens}: unknown lens model; use {', '.join(LENS_MODES)}")
         self.lens = lens
-        self.row = [0xFF, 0xFF, 0xFF, dial << 4]  # low nibble 0: the code the CC has always seen here
+        # low nibble: a valid 3rd-dial code from the start; FUN_400d24f0 takes the first valid one as the rest
+        # position (delta 0), so starting on code 0 (no position) lost the first turn
+        self.row = [0xFF, 0xFF, 0xFF, dial << 4 | SD_CODES[0]]
         self.port = {SWITCH_PORT: 0xFF, LENS_PORT: LENS_MODES[lens]}
         self.wake = [0x0E]                        # main switch on
         self.selected = 0                         # port 7 as the CC last wrote it
         self._edial = [0, 0]                      # pending signed clicks for fd (0) and rd (1)
-        self._sd_idx = 0                          # current index into SD_CODES once turned
+        self._sd_idx = 0                          # current index into SD_CODES
         if len(machine.cpus) > 1:
             cc = machine.cpus[1]
             cc.tap(PORT_WRITE, self._port_write)

@@ -1,4 +1,4 @@
-"""Lens model (--set lens=kaf) and runtime dial rotation (mode dial, fd, rd, sfd, sd) acceptance test (~25 s wall).
+"""Lens model (--set lens=kaf) and runtime dial rotation (mode dial, fd, rd, sfd, sd) acceptance test (~35 s wall).
 
 The mode dial is checked on the screen, not on the emulator's own state: without a lens on A the firmware
 shows Av for P, Sv, Tv, TAv and AUTO (as the camera does with the aperture ring off A), so the dial is
@@ -38,7 +38,7 @@ assert reason.startswith("time:"), reason
 assert frame.render(m.dev["disp"], m.read)[2] != before, "e-dial rotation did not update the status screen"
 
 # 2. Mode dial turned at run time, P -> M: the firmware draws the same icon as when it starts in M
-m2 = Machine(cores=2, board={"lens": "kaf", "dial": "P", "keys": "wait 1000; dial M; wait 100; sfd 2; sd +2"})
+m2 = Machine(cores=2, board={"lens": "kaf", "dial": "P", "keys": "wait 1000; dial M"})
 reason = m2.run(ms=950)
 assert reason.startswith("time:"), reason
 icon_p = icon(m2)
@@ -46,6 +46,30 @@ assert icon_p != icon_m, "P and M draw the same icon"
 reason = m2.run(ms=1000)
 assert reason.startswith("time:"), reason
 assert icon(m2) == icon_m, "runtime turn P -> M did not reach the status screen"
-# sfd and sd: only the input side is checked (what the firmware does with them is not traced yet)
-assert m2.dev["cc_keys"].sfd_pos == 2
-print(f"soc lens+dials ok: KAF M-mode e-dials change the screen, runtime dial P -> M shown ({m2.dev['disp'].frames} frames)")
+
+# 3. Smart function dial, then the 3rd dial, without a lens (with the KAF lens the CC is too busy with
+# AF-sensor errors to answer them in time): each must change the screen. Position 2 = HDR Capture;
+# one click turns HDR OFF -> AUTO (the first click used to be lost, see cc_keys.py).
+m3 = Machine(cores=2, board={"dial": "Av"})
+assert m3.run(ms=1000).startswith("time:")
+
+
+def left(m):
+    """The left 480x420 of the screen: the function's value and title. Without a lens "F --" (top right)
+    and E000 (bottom bar) blink by themselves."""
+    width, _, rgba, _ = frame.render(m.dev["disp"], m.read)
+    return b"".join(rgba[4 * width * y:4 * (width * y + 480)] for y in range(420))
+
+
+def changes(action):
+    shown = left(m3)
+    action()
+    assert m3.run(ms=1000).startswith("time:")  # the function overlay animates for ~800 ms
+    return left(m3) != shown
+
+
+assert not changes(lambda: None), "the screen changes by itself; the checks below would prove nothing"
+assert changes(lambda: m3.dev["cc_keys"].set_sfd(2)), "smart function dial did not change the screen"
+assert not changes(lambda: None), "the screen changes by itself; the 3rd-dial check would prove nothing"
+assert changes(lambda: m3.dev["cc_keys"].turn("sd", 1)), "3rd dial did not change the screen"
+print(f"soc lens+dials ok: KAF M-mode e-dials change the screen, runtime dial P -> M, sfd and 3rd dial shown ({m2.dev['disp'].frames} frames)")
