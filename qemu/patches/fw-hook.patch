@@ -1,15 +1,16 @@
 diff --git a/target/arm/cpu.h b/target/arm/cpu.h
-index c0492c8..439e2f6 100644
+index c0492c8..51fb8a5 100644
 --- a/target/arm/cpu.h
 +++ b/target/arm/cpu.h
-@@ -2716,4 +2716,13 @@ extern const uint64_t pred_esz_masks[5];
+@@ -2716,4 +2716,14 @@ extern const uint64_t pred_esz_masks[5];
  #define LOG2_TAG_GRANULE 4
  #define TAG_GRANULE      (1 << LOG2_TAG_GRANULE)
  
 +/*
 + * Firmware function hooks, set by a board: the translator calls fw_hook_at(pc)
 + * for each A32/T32 insn and, if true, emits a call to fw_hook_run(cpu, pc)
-+ * before it. fw_hook_run returns true when it changed the pc (the TB is left).
++ * before it. fw_hook_run returns true when it changed the pc: the TB is left
++ * with the exception_index it set (-1, or EXCP_YIELD to let another vCPU run).
 + * Hooks must be set before the first translation.
 + */
 +extern bool (*arm_fw_hook_at)(uint32_t pc);
@@ -29,7 +30,7 @@ index 0077aeb..9a81595 100644
  DEF_HELPER_2(pre_smc, void, env, i32)
  DEF_HELPER_1(vesb, void, env)
 diff --git a/target/arm/tcg/op_helper.c b/target/arm/tcg/op_helper.c
-index 56d7983..75d528a 100644
+index 56d7983..f5f29ca 100644
 --- a/target/arm/tcg/op_helper.c
 +++ b/target/arm/tcg/op_helper.c
 @@ -737,6 +737,16 @@ void HELPER(wfet)(CPUARMState *env, uint32_t rd)
@@ -42,7 +43,7 @@ index 56d7983..75d528a 100644
 +void HELPER(fw_hook)(CPUARMState *env, uint32_t pc)
 +{
 +    if (arm_fw_hook_run(env_archcpu(env), pc)) {
-+        cpu_loop_exit_noexc(env_cpu(env));
++        cpu_loop_exit(env_cpu(env));  /* exception_index as the hook left it: -1 or EXCP_YIELD */
 +    }
 +}
 +

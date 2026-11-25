@@ -24,6 +24,7 @@ static bool kp_hook_at(uint32_t pc)
 static bool kp_hook_run(ARMCPU *cpu, uint32_t pc)
 {
     BQL_LOCK_GUARD();
+    CPU(cpu)->exception_index = -1;
     for (KpHook *h = g_hash_table_lookup(kp_hooks, GUINT_TO_POINTER(pc)); h; h = h->next) {
         if ((h->cpus >> CPU(cpu)->cpu_index & 1) && h->fn(cpu, h->opaque)) {
             return true;

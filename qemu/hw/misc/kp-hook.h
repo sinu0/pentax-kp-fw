@@ -7,7 +7,8 @@
  * may touch devices, raise IRQs and set timers, from either core under MTTCG):
  * - a tap observes and returns false: the instruction there then runs;
  * - a stub ends with `return kp_return(cpu, r0)`: r0 is set and the function
- *   returns to lr. Any hook that sets the pc itself returns true.
+ *   returns to lr. Any hook that sets the pc itself returns true;
+ * - a wait ends with `return kp_wait(cpu, pc)`: the instruction is not run yet.
  * Hooks are added at machine init, before the first translation.
  */
 #ifndef HW_MISC_KP_HOOK_H
@@ -90,6 +91,16 @@ static inline bool kp_return(ARMCPU *cpu, uint32_t r0)
 {
     cpu->env.regs[0] = r0;
     return kp_jump(cpu, cpu->env.regs[14]);
+}
+
+/*
+ * Busy-wait: run the hooked instruction at pc again later (its hook then decides again),
+ * after the other vCPU had a turn (EXCP_YIELD, which also hands over in thread=single).
+ */
+static inline bool kp_wait(ARMCPU *cpu, uint32_t pc)
+{
+    CPU(cpu)->exception_index = EXCP_YIELD;
+    return kp_jump(cpu, pc | cpu->env.thumb);
 }
 
 /* Firmware C string at addr into buf (always terminated). */

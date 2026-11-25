@@ -14,7 +14,6 @@
  */
 #include "qemu/osdep.h"
 #include "qemu/units.h"
-#include "qemu/timer.h"
 #include "hw/arm/machines-qom.h"
 #include "hw/core/boards.h"
 #include "hw/core/loader.h"
@@ -64,25 +63,22 @@ static bool kp_log_to_uart(ARMCPU *cpu, void *opaque)
 }
 
 /*
- * CPU1 starts KP_CPU1_DELAY_NS of virtual time after CPU0. The DC releases it
- * (its wfe loop at 0x403001d4 polls the flag at 0x413ffff0) before its own log
- * ring (0x413b0010) is set up, and the CC's first log line writes into that
- * ring: with both cores free-running the CC wins and takes a data abort at
- * 0x40029fe4. The Python emulator ran CPU0 first by construction.
- * shortcut: a fixed delay, not the boot ROM's real release; replace it if a
- * firmware version needs another order.
+ * Both cores run from reset; the firmware parks CPU1 itself (its wfe loop at
+ * 0x403001d4 polls the flag at 0x413ffff0). The DC releases it a few ms before
+ * it sets up the CC's log ring (0x413b0000, buffer pointer at +0x10), and the
+ * CC's first log line writes into that ring: if the CC gets there first it
+ * takes a data abort at 0x40029fe4 (seen with the DC's thread stalled 50 ms).
+ * The Python emulator only avoids it by running CPU0 first in each quantum.
+ * Here the CC waits at the entry of its ring writer until the ring has a buffer.
  */
-#define KP_CPU1_DELAY_NS (100 * SCALE_MS)
-static QEMUTimer *kp_cpu1_timer;
+#define KP_CC_RING_WRITE 0x40029EAC  /* (entry) */
+#define KP_CC_RING_PTR 0x40201EE4    /* -> the ring; its buffer pointer at +0x10 */
 
-static void kp_cpu1_start(void *opaque)
+static bool kp_cc_ring_wait(ARMCPU *cpu, void *opaque)
 {
-    CPUState *cs = CPU(kp_cpus[1]);
+    uint32_t ring = kp_r32(cpu, KP_CC_RING_PTR);
 
-    /* Not arm_set_cpu_on(): its reset would drop the event the DC's SEV has already left. */
-    kp_cpus[1]->power_state = PSCI_ON;
-    cs->halted = 0;
-    qemu_cpu_kick(cs);
+    return !(ring && kp_r32(cpu, ring + 0x10)) && kp_wait(cpu, KP_CC_RING_WRITE);
 }
 
 static void kp_cpu_reset(void *opaque)
@@ -91,9 +87,6 @@ static void kp_cpu_reset(void *opaque)
 
     cpu_reset(cs);
     cpu_set_pc(cs, KP_RESET_PC);
-    if (cs->cpu_index == 1) {  /* reset left it powered off */
-        timer_mod(kp_cpu1_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + KP_CPU1_DELAY_NS);
-    }
 }
 
 static DeviceState *kp_map(const char *type, hwaddr base)
@@ -139,9 +132,6 @@ static void kp_init(MachineState *machine)
         Object *cpuobj = object_new(machine->cpu_type);
 
         object_property_set_int(cpuobj, "reset-cbar", KP_PERIPHBASE, &error_fatal);
-        if (i == 1) {
-            object_property_set_bool(cpuobj, "start-powered-off", true, &error_fatal);
-        }
         qdev_realize(DEVICE(cpuobj), NULL, &error_fatal);
         kp_cpus[i] = ARM_CPU(cpuobj);
     }
@@ -210,6 +200,7 @@ static void kp_init(MachineState *machine)
 
     kp_hooks_init(gic, exiu);
     kp_hook(KP_LOG_PREPARE_RET, KP_DC, kp_log_to_uart, NULL);
+    kp_hook(KP_CC_RING_WRITE, KP_CC, kp_cc_ring_wait, NULL);
     kp_stub_nand_init();
     kp_stub_flash_init();
     if (machine->kernel_filename) {
@@ -229,7 +220,6 @@ static void kp_init(MachineState *machine)
             exit(1);
         }
     }
-    kp_cpu1_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, kp_cpu1_start, NULL);
     for (int i = 0; i < machine->smp.cpus; i++) {
         qemu_register_reset(kp_cpu_reset, kp_cpus[i]);
     }
