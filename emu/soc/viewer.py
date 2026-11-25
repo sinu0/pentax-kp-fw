@@ -431,10 +431,14 @@ class Viewer:
                 self.end_headers()
                 last = 0
                 try:
+                    # Chrome paints a part only once the next part's headers arrive (a still picture waited for the
+                    # 1 s repeat): the boundary and headers of the next part go right after each frame
+                    part = b"--kpframe\r\nContent-Type: image/jpeg\r\n\r\n"
+                    self.wfile.write(part)
                     while not viewer.quit.is_set():
                         last, jpeg = viewer.stream.wait(last)
                         if jpeg:
-                            self.wfile.write(b"--kpframe\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n%s\r\n" % (len(jpeg), jpeg))
+                            self.wfile.write(jpeg + b"\r\n" + part)
                             self.wfile.flush()
                 except OSError:   # the page went away
                     pass

@@ -17,7 +17,7 @@ Read next:
 - AF sweep done (`docs/af-loop-model.md` section 8, `tools/af_sweep.py`, QOM `poke` on `/machine/kp-af`): gains are small (2–14 %) because ~90 % of the drive already runs at full power; the ceiling is the motor. Proposed MODS.INI lines (to check on the camera first: I-cache on the CC, overshoot, clutch, repeatability): `patch32=0x4006E97C,0xE30051F4,0xE3005064` (level 1 off 500→100 µs, best), `patch32=0x4006E9B4,0xE30053E8,0xE30051F4` + `patch32=0x4006EA04,0xE30057D0,0xE30053E8` (levels 2/3), optional `patch32=0x4006E3F8,0xE3500010,0xE3500008` (slow down at 12 pulses).
 - Playback zoom (rear dial in mode 190 -> 191) used to hang the DC: ResizePipeService's rectangle op (message 0x708003, `FUN_403b51c0`) calls `ResolutionConvertService::ConvertResolution` and waits for a resizer interrupt nobody raised. `kp-stub-capture.c` `zoom_convert` (hook on the call at 0x403b5428) scales the window itself; the unused wait at 0x403be020 is skipped. `tests/test_qemu_playback_zoom.py`. Not modelled: the navigator thumbnail in the corner stays grey/black; the Python emulator hangs the same way (not fixed). Test: zoom from the viewer with `/dial rd 1`.
 - The LCD going dark on a half press is the firmware's own doing (`UiService::DoSwitch` sets FDOEN and clears OSD0/1 AREN after ~195 ms); Python does the same; QEMU matches it.
-- Browser lag: key to new frame in the browser is 100–190 ms, while the QEMU GTK window (`qemu view --window`) feels snappy to the owner, so most of the lag is our stream path (ffmpeg JPEG encode, MJPEG, page). First task next session: measure each stage and cut it (in-process JPEG, no buffering, WebSocket + canvas).
+- Browser lag fixed (2026-11-25): Chrome paints a multipart part only when the next part's headers arrive, so a still picture showed up with the 1 s repeat (key to paint ~1100 ms). `/stream.mjpg` now sends the boundary and headers of the next part right after each JPEG: key to paint 83–149 ms. What is left is the firmware itself (key to new LCD frame 57–165 ms: the DC's switch scan every 85–130 ms; key to CC switch block 6–50 ms, what Doom polls); our path adds ~10 ms (run loop 10 ms sleep, ffmpeg ~5 ms).
 - Next: Q6 switch-over (QEMU as default), AF calibration against the real camera (R_max), contrast AF statistics in live view, smoother Doom (~20 fps ceiling now).
 - The Python/Unicorn emulator (`soc run`/`soc view`) stays as the reference.
 
@@ -185,7 +185,7 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Write a read-only dump mod (bootloader / NAND start to SD); flash only with the owner's OK
 - [ ] Find free RAM at run time (allocator pools, unused regions) and the RAM size
 - [ ] Write an SD-card code loader mod (load a binary into RAM, start it as a task); test in the emulator
-- [ ] Port doomgeneric (OSD layer output, CC switch block input, SD files, 1 ms tick) and play it in `soc view`
+- [x] Port doomgeneric (OSD layer output, CC switch block input, SD files, 1 ms tick) and play it in `soc view`
 - [ ] Owner: decide whether to flash the Doom build after the recovery path is verified
 - [x] Read FujiMod's SD-boot entry, card layout and recovery flow; compare with the M-7M (stage 3) (`docs/milbeaut-related.md`)
 - [ ] Compare Samsung NX mini (M7MU) `sdram_param`/`nand_param` with our PAR layouts
