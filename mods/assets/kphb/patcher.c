@@ -25,9 +25,13 @@
 
 #define RAM_BASE           0x40000000u
 #define RAM_RO_END         0x41000000u
-#define RAM_RW_ALIAS       0xC0000000u
+#define RAM_RW_MMU_VA      0xB0000000u  /* mapped via live L1 table 0x01000000 -> PA 0x40000000 (AP=3, CB=0) */
+#define RAM_RW_FALLBACK    0xC0000000u  /* L2 flat emulator fallback (when no PL310/MMU) */
+#define FW_PL310_BASE      0xF8102000u  /* PL310 CACHE_ID != 0 on real M-7M & QEMU */
 #define FW_PL310_CLEAN_INV 0x403124A0u  /* clean+invalidate all PL310 L2 ways (reg 0x7FC) */
 #define DEBUG_BANNER_VA    0x40E31370u  /* "DebugMode\0\0\0" (12 B .rodata slot, GUI table 0x40A60C40) */
+
+static uint32_t g_rw_base = RAM_RW_FALLBACK;
 
 /* Verified fw 1.31 addresses (from mods/ and emu/targets/bitrate.py) */
 #define BITRATE_ADDR_0     0x409AAA2Cu  /* movw   r4, #21000 (cond=0xE AL) */
@@ -67,9 +71,31 @@ static void cache_sync_range(uint32_t addr, uint32_t len) {
     __asm__ volatile("dsb\n\tisb" ::: "memory");
 }
 
+static void init_rw_window(const kphb_api_t *api) {
+    /* On real Pentax KP M-7M silicon (verified 2026-11-26), PA 0xC0000000 does NOT alias
+     * PA 0x40000000 DRAM. However, the live ARMv7-A MMU L1 page table at 0x01000000 is
+     * AP=3 (USR RW), and L1[0xB00..0xB0F] are unused AP=0 entries (never cached in TLB).
+     * Map VA 0xB0000000..0xB0FFFFFF -> PA 0x40000000..0x40FFFFFF (AP=3, TEX=4, CB=0). */
+    uint32_t pl310_id = *(const volatile uint32_t *)FW_PL310_BASE;
+    if (pl310_id != 0u && api->mmu_l1_table != 0u) {
+        volatile uint32_t *l1 = (volatile uint32_t *)api->mmu_l1_table;
+        for (uint32_t i = 0u; i < 16u; i++) {
+            l1[0xB00u + i] = ((0x400u + i) << 20) | 0x00004C22u;
+        }
+        api->dcache_clean((const void *)(api->mmu_l1_table + 0xB00u * 4u), 64u);
+        __asm__ volatile("dsb\n\tisb" ::: "memory");
+        g_rw_base = RAM_RW_MMU_VA;
+        api->printf("[PATCHER] MMU L1 RW window 0x%08x -> PA 0x40000000 (pl310=0x%08x)\n",
+                    g_rw_base, pl310_id);
+    } else {
+        g_rw_base = RAM_RW_FALLBACK;
+        api->printf("[PATCHER] flat RW window 0x%08x\n", g_rw_base);
+    }
+}
+
 static uint32_t to_rw_addr(uint32_t va) {
     if (va >= RAM_BASE && va < RAM_RO_END) {
-        return (va - RAM_BASE) + RAM_RW_ALIAS;
+        return (va - RAM_BASE) + g_rw_base;
     }
     return va;
 }
@@ -286,6 +312,9 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
 
     logbuf_t lb = { log_mem, 0, 4096u };
     log_str(&lb, "KPHB Runtime Patcher v1 (fw 1.31)\r\n");
+
+    init_rw_window(api);
+    log_str(&lb, "RW_BASE "); log_hex(&lb, g_rw_base); log_str(&lb, "\r\n");
 
     uint32_t ok_cnt = 0, err_cnt = 0;
     char *p = ini;
