@@ -31,6 +31,10 @@ def run(argv):
     ap.add_argument("--board-ver", type=number, help="board version straps, 0..15 (default 4)")
     ap.add_argument("--set", dest="settings", action="append", default=[], metavar="KEY=VALUE",
                     help="set machine.board[KEY]: options of devices and stubs that have no flag of their own; repeatable")
+    for flag, what in (("uart", 'debug UART output: "-" for stdout or a file for raw bytes'),
+                       ("sdcard", "host directory served as the SD card (drive C:)"),
+                       ("flash", "host file backing the flash-memory records; keeps them between runs")):
+        ap.add_argument(f"--{flag}", help=f"{what}; same as --set {flag}=...")
     ap.add_argument("--patch", action="append", default=[], metavar="ADDR:HEX", help="poke bytes after loading; repeatable")
     ap.add_argument("--stubs", help='comma-separated stub files to install, or "none" (default: all in emu/soc/stubs/)')
     ap.add_argument("--break", dest="breaks", action="append", type=number, default=[], metavar="ADDR",
@@ -53,6 +57,7 @@ def run(argv):
             with contextlib.suppress(ValueError):  # a number when it parses as one, else the text
                 value = int(value, 0)
             board[key] = value
+        board.update({k: v for k in ("uart", "sdcard", "flash") if (v := getattr(opts, k)) is not None})
         stubs = None if opts.stubs is None else [s for s in opts.stubs.split(",") if s not in ("", "none")]
         m = Machine(root=root, cores=opts.cores, mips=opts.mips, board=board, stubs=stubs)
         for patch in opts.patch:

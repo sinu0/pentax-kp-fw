@@ -220,10 +220,6 @@ Emulator limits:
 - The 32-bit Thumb `wfi` encoding is not recognised (the firmware does not use it); it would act as a no-op.
 - With two cores the order inside a quantum is fixed: CPU0 first, then CPU1.
 
-## Temporary constants
-
-`emu/soc/devices/__init__.py` holds the class `Temp`, a fallback device with the eight register values the boot needs before package A's device files exist (GPIO boot pins and board straps, MXIC ready, NAND glue acknowledge, SD host present state and clock). A fallback row is used only while no real device claims its address, so each real device file replaces its rows without a conflict. Pages served by it show `[TEMP]` in `--mmio-report`. Package A deletes the class when its devices cover all eight.
-
 ## Notes for the parallel packages
 
 All packages:
@@ -235,7 +231,6 @@ All packages:
 - `--poll-limit 0` plus `--ms` lets a run continue through a known poll.
 
 Package A (boot peripherals, UART):
-- Remove `Temp` as described above. `bootprobe.py`'s `Gpio` reads unconnected inputs as 1; `Temp` returns 0 for every pin except the boot pins and straps. `machine.board["board_ver"]` and `["boot_pins"]` are the inputs the GPIO model must honour.
 - The firmware reads USIO registers bytewise (0x2c090050..0x2c09005c for the debug UART): use byte rows.
 - With `--cores 2` the first poll is on CPU1: 0x2c090013 (USIO channel 1 status) at 0x4003ac88, at 81.6 ms.
 
