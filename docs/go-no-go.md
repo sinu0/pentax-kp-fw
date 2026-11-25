@@ -29,6 +29,8 @@ Build commands (output always verified before writing):
 
 All three bundles leave the first ~199 RELC blocks (SD Writer, CC image, DC reset, `main`, button check, RTOS kernel) **100% byte-identical** to stock fw 1.31.
 
+> **Recommended runtime workflow (no second flash needed):** once **Stage 4 dump-only (`dump`)** is flashed once, copy `mods/assets/kphb/patcher.kphb` to `C:\KPHB\AUTOEXEC.BIN` and configure `C:\KPHB\MODS.INI` on the SD card to toggle bitrate (`bitrate_factor_pct`), 25-minute limit (`no_25min_limit`), dual-band zebra (`zebra_high`, `zebra_low`), movie AF speed/wobble (`movie_af_speed`, `movie_af_wobble_pct`), and arbitrary `patch32`/`patch16` Q7 AF-C parameters dynamically at boot without ever re-flashing NAND. Removing the SD card (or renaming `MODS.INI`) instantly reverts the camera to 100% stock behaviour.
+
 ---
 
 ## 2. Go / No-Go Checklist Before First Flash (Stage 4: `dump` only)
@@ -38,8 +40,8 @@ Every item below must be **YES** (owner decides):
 ### Emulator & build gates (already verified in repo)
 - [x] **Stage 1 (SD Writer):** `tests/test_soc_sdwriter.py` passes — SD Writer writes NAND cleanly and `rom_nand_boot` boots to Mode 1.
 - [x] **Stage 2 (Physical trigger — emulator):** `tests/test_soc_sdwriter_entry.py` passes; no-card SD Writer hangs safely before `FUN_400012c8`.
-- [x] **Stage 4 (Dump mod — emulator):** `tests/test_soc_dump.py` passes — raw NAND blocks 0..4, `LOWRAM.BIN`, `INFO.TXT` match byte-for-byte; without `C:\DUMP.REQ` and without SD card, boot matches stock.
-- [x] **Stage 6 (KPHB loader — emulator):** `tests/test_soc_homebrew.py` passes — `hello.kphb` and `doom.kphb` run on OSD1 and exit cleanly back to stock MENU.
+- [x] **Stage 4 (Dump mod — L2 + QEMU):** `tests/test_soc_dump.py` and `tests/test_qemu_dump.py` (MTTCG + icount) pass — raw NAND blocks 0..4, `LOWRAM.BIN`, `INFO.TXT` match; without `C:\DUMP.REQ` and without SD card, boot matches stock.
+- [x] **Stage 6 (KPHB loader & runtime patcher — L2 + QEMU):** `tests/test_soc_homebrew.py`, `tests/test_qemu_homebrew.py` (`hello.kphb` + Doom), and `tests/test_qemu_patcher.py` (18 runtime patches via `0xC0000000` RW alias) all pass cleanly.
 - [x] **Early blocks untouched:** `mods/dump.py` reuses 807/811 Pentax RELC blocks; first stream blocks (SD Writer + DC reset + `main`) are byte-identical to stock.
 - [x] **Read-only guarantee:** `mods/dump.py` never writes to NAND, never alters `subcpu.bin`, and does nothing when `C:\DUMP.REQ` and `C:\KPHB\AUTOEXEC.BIN` are absent.
 - [x] **`kpmod.py verify` green** on the exact file and SHA-256 recorded (`d63bfef182e24f11e45b0ccbe48fb37755d95ff8a9db9b7fb6bc1de203af09c2`).

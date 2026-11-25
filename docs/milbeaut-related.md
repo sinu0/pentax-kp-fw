@@ -132,14 +132,16 @@ Read **[code]** `tools/m7mu.py`; **[summary]** blog and wiki pages.
 5. **Registers to reuse in the emulator:** timer (stride 0x10, TMCSR/TMR/TMRLR1/2), USIO (SMR, SCR, ESCR, SSR, DR, BGR, FCR, FBYTE), SDHCI + F_SDH30 words and the bridge words at +0x200..+0x230 and force-card-insert (+0x158 bit 6), as in section 3. Bases differ per chip: the M10V and EXPEED 6 maps are not the M-7M map. The only M-7M-specific bases we know are our own (SD Writer at 0x2c011000 timer, 0x32800000 NAND, 0xd0000000 mode/clock/power).
 6. **Not found:** any boot ROM dump of a Milbeaut chip; the M-7M ROM code; the byte layout of the ROM's own header; the strap on the KP board. Nothing in these projects can be run against our emulator as a ROM.
 
-## Open tasks
+## Open tasks (updated with SD.DAT, F_SDH30, and 0xd0000000 audit)
 
-- [ ] Compare our `emu/soc/devices/sdhci.py` with the F_SDH30 + Milbeaut bridge words (+0x100..+0x230, +0x158 bit 6 force card insert) and add them if the SD Writer touches them
-- [ ] Check the SD Writer's own SD init (`FUN_40002d84`) for writes to +0x100..+0x230 and +0x158
+- [x] **Check the SD Writer's own SD init (`FUN_40002d84`) for writes to +0x100..+0x230 and +0x158:** confirmed `FUN_40002d84` writes Milbeaut bridge `SOFT_RESET` (`+0x200 = 1`), F_SDH30 `ESD_CONTROL` (`+0x124 |= 0x200`), and polls standard SDHCI `PRESENT_STATE` (`+0x24` bit 16).
+- [x] **Read `m8m-nand-SD.DAT` and `SD/SD.DAT` from stubby:**
+  - `m8m-nand-SD.DAT` (65 752 B, ARM) is **word-for-word the same Fujitsu ARM reset prologue** as KP `main.bin` at `0x40000000` (`0xee110f10 0xe3c00001 0xe3c00004 0xe3c00a01 0xee010f10 [isb] 0xe3a00000 0xee080f17 0xee070fd5 0xee070f15`), linked at **`0x40000000`**, using the exact same timer (`0x2c011000`), Denali NAND (`0x32000000`/`0x32800000`), and FAT12/16/32 reader for `SDRAM.PAR`, `NAND.PAR`, `DATA.BIN`. This confirms that KP's embedded SD Writer (`main.bin[0:0x17000]`) IS the M-7M `SD.DAT` binary.
+  - `SD/SD.DAT` (35 392 B, SC2000/GP1) is Cortex-M0 Thumb code linked at `0x3ffe0400` reading `BOOT.PAR`, `SDRAM.PAR`, `NAND.PAR`, `PARDATA.PAR`, `DEVICE.PAR`, `SECURE.PAR`, and `MILBEAUT`-headered `DATA.BIN`.
+- [x] **Compare the stubby `nand.par` generator with our KP `NAND.PAR`:** documented in `docs/sdwriter.md` (1-to-1 match on words 12..27 Denali timings + ECC + pins; words 0..5 match load addr / LUT block counts).
+- [x] **Look in KP firmware 1.31 for strings or code of `SD.DAT`, `BOOT.PAR`, `PARDATA.PAR`, `MILBEAUT`, and audit `0xd0000000`:** zero hits for `SD.DAT`, `BOOT.PAR`, `PARDATA.PAR`, `MILBEAUT` in `main.bin`; only 3 `FUJITSU` hits (REALOS copyright). Aligned `0xd0000000` literal readers in `main.bin`: `FUN_40006adc` (SD Writer checks `[0xd0000000] & 7` in `{0, 4}` — bit 2 = SD boot vs NAND boot), `main` (`0x40313a3c` -> `0x010041e4`), plus GPIO base computation `0xd0000000 + 0x2000` in `FUN_40034214` (CC) and `FUN_40a400ac` (DC).
+- [ ] Compare our `emu/soc/devices/sdhci.py` with the F_SDH30 + Milbeaut bridge words (+0x100..+0x230, +0x158 bit 6 force card insert) and add them if needed
 - [ ] Check our timer device against `timer-milbeaut.c` (stride 0x10, TMCSR bits 0..5)
-- [ ] Read `m8m-nand-SD.DAT` and `SD/SD.DAT` from stubby (data only, no run): first words, load address, what they read from the card
-- [ ] Compare the stubby `nand.par` generator (word 2 load address, word 3 block count, words 5..6 jump) with our NAND.PAR words 0..11
-- [ ] Look in KP firmware 1.31 for strings or code of `SD.DAT`, `BOOT.PAR`, `PARDATA.PAR`, `MILBEAUT`
 - [ ] Find the KP board's SD-recovery entry (pads, switch) in teardown photos or the Pentax service manual; look at Samsung NX service manuals for the "shorted triangle pads" step
 - [ ] Check Fujifilm EXR II header (`0x00ffaa55 0x01234567 0x89abcdef`) against our NAND block 0 page 0 once a dump exists; look for the same words in KP data
 - [ ] Read the pentaxforums PHDK and K-3 III threads for SD boot or service-mode facts (needs a browser, login walls)

@@ -1,0 +1,385 @@
+/*
+ * Runtime Mod Patcher for Pentax KP fw 1.31 (KPHB v1, KPHB_FLAG_SYNC).
+ *
+ * Reads C:\KPHB\MODS.INI at boot (before GUI, LiveView, Movie, or AF run) and
+ * applies runtime patches via the hardware non-cacheable RW DRAM alias at
+ * 0xC0000000..0xC1000000 (MMU L1 AP=3, CB=0, verified on QEMU & fw 1.31).
+ *
+ * No firmware re-flashing needed: flash mods/dump.py once, place this binary
+ * at C:\KPHB\AUTOEXEC.BIN, and edit C:\KPHB\MODS.INI on the SD card.
+ *
+ * Supported MODS.INI keys:
+ *   bitrate_factor_pct=150        # 100..200 (150 = x1.5: 31.5/21/12 Mbit/s)
+ *   no_25min_limit=1              # lift 1500 s clip cap -> 0xFFFFFFFF
+ *   zebra_high=235                # 1..255 (stock 254; highlights blink red)
+ *   zebra_low=16                  # 0..254 (stock 0=off; shadows blink yellow)
+ *   movie_af_speed=1250           # pulses/s (400..2500; stock 800)
+ *   movie_af_wobble_pct=75        # % of stock 1275.0 (25..150)
+ *   patch32=0xADDR,0xOLD,0xNEW    # generic 32-bit patch (for Q7 AF-C etc.)
+ *   patch16=0xADDR,0xOLD,0xNEW    # generic 16-bit patch (for tables)
+ *
+ * Writes summary log to UART and C:\KPHB\PATCHER.LOG.
+ */
+#include <stdint.h>
+#include "kphb_api.h"
+
+#define RAM_BASE           0x40000000u
+#define RAM_RO_END         0x41000000u
+#define RAM_RW_ALIAS       0xC0000000u
+#define FW_PL310_CLEAN_INV 0x4031246Cu  /* clean+invalidate all PL310 L2 ways */
+
+/* Verified fw 1.31 addresses (from mods/ and emu/targets/bitrate.py) */
+#define BITRATE_ADDR_0     0x409AAA2Cu  /* movw   r4, #21000 (cond=0xE AL) */
+#define BITRATE_ADDR_1     0x409AAA18u  /* movweq r4, #14000 (cond=0x0 EQ) */
+#define BITRATE_ADDR_2     0x409AAA24u  /* movweq r4, #8000  (cond=0x0 EQ) */
+
+#define LIMIT_25MIN_0      0x408E7524u  /* 150000000 (1500 s in 10 us units) */
+#define LIMIT_25MIN_1      0x408E910Cu  /* 150000000 */
+#define LIMIT_25MIN_OLD    150000000u
+
+#define ZEBRA_HIGH_0       0x4052255Cu  /* ldrb r2, [r0] = 0xe5d02000 */
+#define ZEBRA_HIGH_1       0x40527260u  /* ldrb r2, [r1] = 0xe5d12000 */
+#define ZEBRA_LOW_0        0x40522554u  /* ldrb r3, [r0] = 0xe5d03000 */
+#define ZEBRA_LOW_1        0x40527258u  /* ldrb r3, [r1] = 0xe5d13000 */
+
+#define AF_ROW_16_85       0x40AAA740u  /* u16 999 */
+#define AF_ROW_18_135      0x40AAA750u  /* u16 1250 */
+#define AF_ROW_18_50_A     0x40AAA758u  /* u16 1250 */
+#define AF_ROW_18_50_B     0x40AAA760u  /* u16 1250 */
+#define AF_DEF_0           0x406CA02Cu  /* movw r5, #1250 */
+#define AF_DEF_1           0x406CA0D4u  /* movw r5, #1250 */
+
+#define AF_WOBBLE_LIT      0x4091E7B0u  /* float 1275.0f = 0x449f6000 */
+
+static uint32_t arm_movw(uint32_t rd, uint32_t imm16, uint32_t cond) {
+    return (cond << 28) | 0x03000000u | (((imm16 >> 12) & 0xFu) << 16)
+         | ((rd & 0xFu) << 12) | (imm16 & 0xFFFu);
+}
+
+static void cache_sync_range(uint32_t addr, uint32_t len) {
+    /* SVC 13: Clean+Invalidate L1 D-cache range + DSB (USR-mode safe) */
+    register uint32_t r0 __asm__("r0") = addr & ~31u;
+    register uint32_t r1 __asm__("r1") = len + (addr & 31u) + 32u;
+    __asm__ volatile("svc #13" : "+r"(r0), "+r"(r1) :: "memory");
+    /* Clean+Invalidate PL310 L2 ways so cached VA 0x40xxxxxx reloads from DRAM */
+    ((void (*)(void))FW_PL310_CLEAN_INV)();
+    __asm__ volatile("dsb\n\tisb" ::: "memory");
+}
+
+static uint32_t to_rw_addr(uint32_t va) {
+    if (va >= RAM_BASE && va < RAM_RO_END) {
+        return (va - RAM_BASE) + RAM_RW_ALIAS;
+    }
+    return va;
+}
+
+static int patch_u32(uint32_t va, uint32_t old_val, uint32_t new_val) {
+    if (va < RAM_BASE || va >= 0x41300000u || (va & 3u) != 0u) return -1;
+    volatile uint32_t *rw = (volatile uint32_t *)to_rw_addr(va);
+    if (*rw != old_val) return 0;
+    *rw = new_val;
+    cache_sync_range(va, 4u);
+    return (*(volatile uint32_t *)va == new_val) ? 1 : -2;
+}
+
+static int patch_u16(uint32_t va, uint16_t old_val, uint16_t new_val) {
+    if (va < RAM_BASE || va >= 0x41300000u || (va & 1u) != 0u) return -1;
+    volatile uint16_t *rw = (volatile uint16_t *)to_rw_addr(va);
+    if (*rw != old_val) return 0;
+    *rw = new_val;
+    cache_sync_range(va, 2u);
+    return (*(volatile uint16_t *)va == new_val) ? 1 : -2;
+}
+
+/* --- Minimal integer division & string / number helpers (freestanding Cortex-A9) --- */
+
+static uint32_t udivmod32(uint32_t n, uint32_t d, uint32_t *rem_out) {
+    if (d == 0u) {
+        if (rem_out) *rem_out = 0u;
+        return 0u;
+    }
+    uint32_t q = 0u, r = 0u;
+    for (int i = 31; i >= 0; i--) {
+        r = (r << 1) | ((n >> i) & 1u);
+        if (r >= d) {
+            r -= d;
+            q |= (1u << i);
+        }
+    }
+    if (rem_out) *rem_out = r;
+    return q;
+}
+
+static int str_eq(const char *a, const char *b) {
+    while (*a && *b) {
+        if (*a != *b) return 0;
+        a++; b++;
+    }
+    return *a == *b;
+}
+
+static uint32_t str_len(const char *s) {
+    uint32_t n = 0;
+    while (s[n]) n++;
+    return n;
+}
+
+static char *skip_ws(char *s) {
+    while (*s == ' ' || *s == '\t') s++;
+    return s;
+}
+
+static void trim_end(char *s) {
+    uint32_t n = str_len(s);
+    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n')) {
+        s[--n] = '\0';
+    }
+}
+
+static int parse_u32(const char *s, uint32_t *out, const char **endp) {
+    while (*s == ' ' || *s == '\t') s++;
+    uint32_t base = 10u;
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+        base = 16u;
+        s += 2;
+    }
+    uint32_t v = 0, digits = 0;
+    while (*s) {
+        uint32_t d;
+        if (*s >= '0' && *s <= '9') d = (uint32_t)(*s - '0');
+        else if (base == 16u && *s >= 'a' && *s <= 'f') d = (uint32_t)(*s - 'a' + 10);
+        else if (base == 16u && *s >= 'A' && *s <= 'F') d = (uint32_t)(*s - 'A' + 10);
+        else break;
+        v = v * base + d;
+        digits++;
+        s++;
+    }
+    if (!digits) return 0;
+    *out = v;
+    if (endp) *endp = s;
+    return 1;
+}
+
+/* Append a formatted line to an in-memory log buffer */
+typedef struct {
+    char *buf;
+    uint32_t len;
+    uint32_t cap;
+} logbuf_t;
+
+static void log_str(logbuf_t *lb, const char *s) {
+    while (*s && lb->len + 1u < lb->cap) lb->buf[lb->len++] = *s++;
+    lb->buf[lb->len] = '\0';
+}
+
+static void log_hex(logbuf_t *lb, uint32_t v) {
+    static const char H[] = "0123456789abcdef";
+    log_str(lb, "0x");
+    for (int i = 28; i >= 0; i -= 4) {
+        if (lb->len + 1u < lb->cap) lb->buf[lb->len++] = H[(v >> i) & 0xFu];
+    }
+    lb->buf[lb->len] = '\0';
+}
+
+static void log_dec(logbuf_t *lb, uint32_t v) {
+    char tmp[12];
+    int n = 0;
+    if (v == 0) tmp[n++] = '0';
+    while (v > 0) {
+        uint32_t rem = 0;
+        v = udivmod32(v, 10u, &rem);
+        tmp[n++] = (char)('0' + rem);
+    }
+    while (n > 0 && lb->len + 1u < lb->cap) lb->buf[lb->len++] = tmp[--n];
+    lb->buf[lb->len] = '\0';
+}
+
+static void apply_patch32_logged(const kphb_api_t *api, logbuf_t *lb,
+                                 const char *tag, uint32_t va, uint32_t oldv, uint32_t newv,
+                                 uint32_t *ok_cnt, uint32_t *err_cnt) {
+    int rc = patch_u32(va, oldv, newv);
+    if (rc == 1) {
+        (*ok_cnt)++;
+        log_str(lb, "OK  "); log_str(lb, tag); log_str(lb, " @"); log_hex(lb, va);
+        log_str(lb, " "); log_hex(lb, oldv); log_str(lb, " -> "); log_hex(lb, newv); log_str(lb, "\r\n");
+    } else {
+        (*err_cnt)++;
+        log_str(lb, "ERR "); log_str(lb, tag); log_str(lb, " @"); log_hex(lb, va);
+        log_str(lb, " rc="); log_dec(lb, (uint32_t)(rc < 0 ? -rc : 0)); log_str(lb, "\r\n");
+    }
+    api->printf("[PATCHER] %s @0x%08x -> 0x%08x rc=%d\n", tag, va, newv, rc);
+}
+
+static void apply_patch16_logged(const kphb_api_t *api, logbuf_t *lb,
+                                 const char *tag, uint32_t va, uint16_t oldv, uint16_t newv,
+                                 uint32_t *ok_cnt, uint32_t *err_cnt) {
+    int rc = patch_u16(va, oldv, newv);
+    if (rc == 1) {
+        (*ok_cnt)++;
+        log_str(lb, "OK  "); log_str(lb, tag); log_str(lb, " @"); log_hex(lb, va);
+        log_str(lb, " "); log_dec(lb, oldv); log_str(lb, " -> "); log_dec(lb, newv); log_str(lb, "\r\n");
+    } else {
+        (*err_cnt)++;
+        log_str(lb, "ERR "); log_str(lb, tag); log_str(lb, " @"); log_hex(lb, va); log_str(lb, "\r\n");
+    }
+    api->printf("[PATCHER] %s @0x%08x -> %u rc=%d\n", tag, va, (unsigned)newv, rc);
+}
+
+/* Exact IEEE-754 float32 for (num / 100.0) without VFP (safe when FPEXC.EN=0). */
+static uint32_t u32_div100_to_f32(uint32_t x) {
+    if (x < 100u) return 0u;
+    uint32_t exp = 0u;
+    while (exp < 24u && (100u << (exp + 1u)) <= x) exp++;
+    uint32_t denom = 100u << exp;
+    uint32_t rem = x - denom;
+    uint32_t mant = 0u;
+    for (int i = 22; i >= 0; i--) {
+        rem <<= 1;
+        if (rem >= denom) {
+            rem -= denom;
+            mant |= (1u << i);
+        }
+    }
+    rem <<= 1;
+    if (rem > denom || (rem == denom && (mant & 1u))) {
+        mant++;
+        if (mant == (1u << 23)) {
+            mant = 0u;
+            exp++;
+        }
+    }
+    return ((127u + exp) << 23) | mant;
+}
+
+void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
+    if (!api || api->version != KPHB_API_VER) return;
+
+    uint32_t fh = 0, fsz = 0;
+    if (!api->file_open("C:\\KPHB\\MODS.INI", KPHB_O_RDONLY, &fh)) {
+        api->printf("[PATCHER] no C:\\KPHB\\MODS.INI, nothing to apply\n");
+        return;
+    }
+    if (!api->file_size(fh, &fsz) || fsz == 0 || fsz > 16384u) {
+        api->file_close(fh);
+        api->printf("[PATCHER] invalid C:\\KPHB\\MODS.INI size=%u\n", fsz);
+        return;
+    }
+
+    char *ini = (char *)api->alloc(fsz + 2u);
+    char *log_mem = (char *)api->alloc(4096u);
+    if (!ini || !log_mem) {
+        api->file_close(fh);
+        if (ini) api->free(ini);
+        if (log_mem) api->free(log_mem);
+        return;
+    }
+
+    int read_ok = api->file_read(fh, ini, fsz);
+    api->file_close(fh);
+    if (!read_ok) {
+        api->free(ini);
+        api->free(log_mem);
+        return;
+    }
+    ini[fsz] = '\0';
+
+    logbuf_t lb = { log_mem, 0, 4096u };
+    log_str(&lb, "KPHB Runtime Patcher v1 (fw 1.31)\r\n");
+
+    uint32_t ok_cnt = 0, err_cnt = 0;
+    char *p = ini;
+    while (*p) {
+        char *line = p;
+        while (*p && *p != '\n') p++;
+        if (*p == '\n') *p++ = '\0';
+        line = skip_ws(line);
+        trim_end(line);
+        if (!*line || *line == '#' || *line == ';' || *line == '[') continue;
+
+        char *eq = line;
+        while (*eq && *eq != '=') eq++;
+        if (*eq != '=') continue;
+        *eq = '\0';
+        char *key = line;
+        char *val = skip_ws(eq + 1);
+        trim_end(key);
+        trim_end(val);
+
+        uint32_t num = 0;
+        if (str_eq(key, "bitrate_factor_pct") && parse_u32(val, &num, (const char **)0)) {
+            if (num >= 100u && num <= 200u) {
+                uint32_t b0 = udivmod32(21000u * num + 50u, 100u, (uint32_t *)0);
+                uint32_t b1 = udivmod32(14000u * num + 50u, 100u, (uint32_t *)0);
+                uint32_t b2 = udivmod32(8000u  * num + 50u, 100u, (uint32_t *)0);
+                if (udivmod32(b0 * 10u, 9u, (uint32_t *)0) <= 65535u) {
+                    apply_patch32_logged(api, &lb, "bitrate_3star", BITRATE_ADDR_0,
+                                         arm_movw(4, 21000u, 0xEu), arm_movw(4, b0, 0xEu), &ok_cnt, &err_cnt);
+                    apply_patch32_logged(api, &lb, "bitrate_2star", BITRATE_ADDR_1,
+                                         arm_movw(4, 14000u, 0x0u), arm_movw(4, b1, 0x0u), &ok_cnt, &err_cnt);
+                    apply_patch32_logged(api, &lb, "bitrate_1star", BITRATE_ADDR_2,
+                                         arm_movw(4, 8000u,  0x0u), arm_movw(4, b2, 0x0u), &ok_cnt, &err_cnt);
+                }
+            }
+        } else if (str_eq(key, "no_25min_limit") && parse_u32(val, &num, (const char **)0) && num != 0u) {
+            apply_patch32_logged(api, &lb, "no_25min_0", LIMIT_25MIN_0, LIMIT_25MIN_OLD, 0xFFFFFFFFu, &ok_cnt, &err_cnt);
+            apply_patch32_logged(api, &lb, "no_25min_1", LIMIT_25MIN_1, LIMIT_25MIN_OLD, 0xFFFFFFFFu, &ok_cnt, &err_cnt);
+        } else if (str_eq(key, "zebra_high") && parse_u32(val, &num, (const char **)0)) {
+            if (num >= 1u && num <= 255u) {
+                apply_patch32_logged(api, &lb, "zebra_high_0", ZEBRA_HIGH_0,
+                                     0xE5D02000u, arm_movw(2, num, 0xEu), &ok_cnt, &err_cnt);
+                apply_patch32_logged(api, &lb, "zebra_high_1", ZEBRA_HIGH_1,
+                                     0xE5D12000u, arm_movw(2, num, 0xEu), &ok_cnt, &err_cnt);
+            }
+        } else if (str_eq(key, "zebra_low") && parse_u32(val, &num, (const char **)0)) {
+            if (num <= 254u) {
+                apply_patch32_logged(api, &lb, "zebra_low_0", ZEBRA_LOW_0,
+                                     0xE5D03000u, arm_movw(3, num, 0xEu), &ok_cnt, &err_cnt);
+                apply_patch32_logged(api, &lb, "zebra_low_1", ZEBRA_LOW_1,
+                                     0xE5D13000u, arm_movw(3, num, 0xEu), &ok_cnt, &err_cnt);
+            }
+        } else if (str_eq(key, "movie_af_speed") && parse_u32(val, &num, (const char **)0)) {
+            if (num >= 400u && num <= 2500u) {
+                uint16_t period = (uint16_t)udivmod32(1000000u, num, (uint32_t *)0);
+                apply_patch16_logged(api, &lb, "af_16_85",   AF_ROW_16_85,   999u,  period, &ok_cnt, &err_cnt);
+                apply_patch16_logged(api, &lb, "af_18_135",  AF_ROW_18_135,  1250u, period, &ok_cnt, &err_cnt);
+                apply_patch16_logged(api, &lb, "af_18_50a",  AF_ROW_18_50_A, 1250u, period, &ok_cnt, &err_cnt);
+                apply_patch16_logged(api, &lb, "af_18_50b",  AF_ROW_18_50_B, 1250u, period, &ok_cnt, &err_cnt);
+                apply_patch32_logged(api, &lb, "af_def_0",   AF_DEF_0,
+                                     arm_movw(5, 1250u, 0xEu), arm_movw(5, period, 0xEu), &ok_cnt, &err_cnt);
+                apply_patch32_logged(api, &lb, "af_def_1",   AF_DEF_1,
+                                     arm_movw(5, 1250u, 0xEu), arm_movw(5, period, 0xEu), &ok_cnt, &err_cnt);
+            }
+        } else if (str_eq(key, "movie_af_wobble_pct") && parse_u32(val, &num, (const char **)0)) {
+            if (num >= 25u && num <= 150u) {
+                uint32_t fbits = u32_div100_to_f32(1275u * num);
+                apply_patch32_logged(api, &lb, "af_wobble", AF_WOBBLE_LIT,
+                                     0x449F6000u, fbits, &ok_cnt, &err_cnt);
+            }
+        } else if (str_eq(key, "patch32") || str_eq(key, "patch16")) {
+            const char *c1 = (const char *)0, *c2 = (const char *)0;
+            uint32_t addr = 0, oldv = 0, newv = 0;
+            if (parse_u32(val, &addr, &c1) && *c1 == ',' &&
+                parse_u32(c1 + 1, &oldv, &c2) && *c2 == ',' &&
+                parse_u32(c2 + 1, &newv, (const char **)0)) {
+                if (str_eq(key, "patch32")) {
+                    apply_patch32_logged(api, &lb, "patch32", addr, oldv, newv, &ok_cnt, &err_cnt);
+                } else {
+                    apply_patch16_logged(api, &lb, "patch16", addr, (uint16_t)oldv, (uint16_t)newv, &ok_cnt, &err_cnt);
+                }
+            }
+        }
+    }
+
+    log_str(&lb, "TOTAL ok="); log_dec(&lb, ok_cnt);
+    log_str(&lb, " err="); log_dec(&lb, err_cnt); log_str(&lb, "\r\n");
+    api->printf("[PATCHER] done: ok=%u err=%u\n", ok_cnt, err_cnt);
+
+    uint32_t lh = 0;
+    if (api->file_open("C:\\KPHB\\PATCHER.LOG", KPHB_O_CREATE, &lh)) {
+        api->file_write(lh, lb.buf, lb.len);
+        api->file_close(lh);
+    }
+
+    api->free(ini);
+    api->free(log_mem);
+}

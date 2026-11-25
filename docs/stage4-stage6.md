@@ -81,7 +81,18 @@ Defined in `mods/assets/kphb/kphb_api.h`:
 - Loader reads the image, zeroes `.bss`, runs `api->dcache_clean`, and calls `entry(&g_kphb_api)` (either synchronously or as a new µITRON task with `itskpri = 20`).
 
 ### Apps
-- **Hello app** (`mods/assets/kphb/hello.c` -> `hello.kphb`, 936 bytes): draws a 720×480 RGBA8888 border + RGB bars on LCD OSD1, writes `C:\KPHB\HELLO.TXT`, exits on `OK` restoring the stock GUI (`tests/test_soc_homebrew.py`).
+- **Hello app** (`mods/assets/kphb/hello.c` -> `hello.kphb`, 936 bytes): draws a 720×480 RGBA8888 border + RGB bars on LCD OSD1, writes `C:\KPHB\HELLO.TXT`, exits on `OK` restoring the stock GUI (`tests/test_soc_homebrew.py`, `tests/test_qemu_homebrew.py`).
+- **Runtime Mod Patcher** (`mods/assets/kphb/patcher.c` -> `patcher.kphb`, 5409 bytes, `KPHB_FLAG_SYNC`, pure integer / no VFP so it is safe inside `Scheduler` where `FPEXC.EN = 0`):
+  - Uses the **hardware non-cacheable RW DRAM alias** at `0xC0000000..0xC1000000` (verified in live QEMU `LOWRAM.BIN` MMU L1 table: `VA 0x40300000` is `AP=6` RO cached, while `VA 0xC0300000` is `AP=3` USR RW, `CB=0` non-cacheable, aliased to `0x40000000` DRAM in both real M-7M hardware and `qemu/hw/arm/kp.c`), followed by `svc #13` (L1 D-cache clean+invalidate range) + `FUN_4031246C` (PL310 L2 clean+invalidate all) + `dsb; isb`.
+  - Runs synchronously at boot (`0x404AA268`) **before** GUI, Live View, Movie, or AF start, reads `C:\KPHB\MODS.INI`, verifies every expected original word before writing, logs every patch to UART and `C:\KPHB\PATCHER.LOG`, and returns to stock boot — **zero firmware re-flashing needed** after flashing `mods/dump.py` once!
+  - Supported `C:\KPHB\MODS.INI` keys:
+    - `bitrate_factor_pct=100..200` (e.g. `150` -> 31.5 / 21 / 12 Mbit/s at `0x409AAA2C`/`0x409AAA18`/`0x409AAA24`)
+    - `no_25min_limit=1` (lifts 1500 s clip cap `150000000` -> `0xFFFFFFFF` at `0x408E7524`/`0x408E910C`)
+    - `zebra_high=1..255` (highlights blink red, stock 254; patches `0x4052255C` & `0x40527260`)
+    - `zebra_low=0..254` (shadows blink yellow, stock 0=off; patches `0x40522554` & `0x40527258`)
+    - `movie_af_speed=400..2500` (pulses/s, stock 800; patches lens speed table `0x40AAA740..0x40AAA760` + defaults `0x406CA02C`/`0x406CA0D4`)
+    - `movie_af_wobble_pct=25..150` (% of stock `1275.0f` at `0x4091E7B0`, computed in exact integer IEEE-754 without VFP)
+    - `patch32=0xADDR,0xOLD,0xNEW` and `patch16=0xADDR,0xOLD,0xNEW` — generic runtime patching hooks ready for Q7 AF-C thresholds/hold times, custom button bindings, and table tuning directly from SD.
 - **Doom** (`mods/assets/kphb/doom/` -> `doom.kphb`, ~290 KB): full `doomgeneric` port (320×200 scaled 2× to 640×400 centered on 720×480 LCD OSD1), freestanding ARMv7-A Thumb-2 (`VFPv3-D16 softfp`) with minimal `kp_libc.c` backed by `kphb_api_t`. Reads `C:\KPHB\DOOM1.WAD` from the SD card.
   - Controls: D-pad (`UP`/`DOWN`/`LEFT`/`RIGHT`) = move/turn, `OK` = Enter, `MENU` = Escape, `INFO`/`GREEN` = Use, Shutter (`SWR`/`SWS`)/`AFSTART` = Fire, `ERASE` = quit cleanly back to stock Pentax GUI.
 
@@ -89,24 +100,28 @@ Build and run:
 ```sh
 .venv/bin/python -I mods/assets/kphb/build.py
 .venv/bin/python -I mods/assets/kphb/doom/build_doom.py
-.venv/bin/python -I tests/test_soc_homebrew.py
+.venv/bin/python -I tests/test_qemu_dump.py
+.venv/bin/python -I tests/test_qemu_homebrew.py
+.venv/bin/python -I tests/test_qemu_patcher.py
 ```
 
 Captured LCD frames from the level-2 emulator: `docs/img/doom-title.png` (241 colours, title screen) and `docs/img/doom-e1m1.png` (154 colours, E1M1 Hangar after scripted `OK` presses, followed by clean `ERASE` exit back to stock GUI `MENU` mode 74).
 
 ---
 
-## 4. QEMU compatibility & items to watch out for
+## 4. QEMU compatibility & verification results (`-M kp`, MTTCG + icount)
 
-The patched firmware (`mods/dump.py`) and KPHB payloads (`hello.kphb`, `doom.kphb`) need **no ARM binary changes** to run on QEMU (`-M kp`): same memory map (`0x01000000`, `0x40000000`, `0x200C0000`), same `FatFileSystemWrapper` and raw-NAND hook addresses, and full Cortex-A9 + VFPv3-D16 support.
+The patched firmware (`mods/dump.py`) and KPHB payloads (`hello.kphb`, `patcher.kphb`, `doom.kphb`) run directly on real-time QEMU (`-M kp`) with **no ARM binary changes to `loader.bin`**, using the same memory map (`0x01000000`, `0x40000000`, `0xC0000000`, `0x200C0000`), real Cortex-A9 MMU, GIC, PL310 (`l2x0`), `kp-disp`, `kp-keys`, and `kp-stub-files` (`sdcard=DIR`).
 
-### QEMU-side prerequisites (currently being finished in Q2–Q5)
-- [ ] **`C:` host-directory mapping (`sdcard=DIR`) in `qemu/hw/misc/kp-stub-files.c`:** currently `C:` is always an empty temp directory removed on exit. Needs a machine/device property so tests and `qemu view` can pass `DUMP.REQ`, `KPHB/AUTOEXEC.BIN`, `DOOM1.WAD` and read back `C:\DUMP\*`.
-- [ ] **Wire `kp-disp` and `kp-keys` in `qemu/hw/arm/kp.c` (`kp_init`):** both devices already exist (`kp-disp.c`, `kp-keys.c`), but until wired into `kp.c` (Q2/Q3), KPHB apps will not see active LCD output (`LCD_OUT_TRG == 3`, `LCD_OUT_FDOEN == 0`) or button presses.
-- [ ] **Wire raw NAND backing file behind `0x4062D5F8` (`qemu/hw/misc/kp-stub-nand.c` / `kp-nandc.c`, Q5):** currently `read_raw` returns erased `0xFF` pages. Dump mod runs without it, but `NAND_B0.BIN` / `NAND_STM.BIN` will be all `0xFF` until wired.
+### Verified on QEMU (`tests/test_qemu_dump.py`, `tests/test_qemu_homebrew.py`, `tests/test_qemu_patcher.py`)
+- [x] **`C:` host-directory mapping (`sdcard=DIR`) in `qemu/hw/misc/kp-stub-files.c`:** wired (`Session(sdcard=...)` passes `DUMP.REQ`, `KPHB/AUTOEXEC.BIN`, `MODS.INI`, `DOOM1.WAD` and reads back `C:\DUMP\*`, `HELLO.TXT`, `PATCHER.LOG`).
+- [x] **`kp-disp` and `kp-keys` wired in `qemu/hw/arm/kp.c`:** `hello.kphb` and `doom.kphb` render to LCD OSD1 (`q.screendump`), respond to `ok` / `erase` / `menu` presses, and restore the stock GUI cleanly.
+- [x] **Stage 4 dump on QEMU (`tests/test_qemu_dump.py`):** passes in both **MTTCG** and **icount** modes (`NAND_B0.BIN`, `NAND_STM.BIN`, `LOWRAM.BIN`, `BOOTROM.BIN`, `INFO.TXT`) plus clean stock boot without `DUMP.REQ`.
+- [x] **`BOOTROM.BIN` probe & PL310 L2 clean under real QEMU MMU / `l2x0`:** confirmed no Data Abort on `0xFFFF0000`, `LOWRAM.BIN` confirms live MMU L1 entries (`0x40300000 AP=6`, `0xC0300000 AP=3 CB=0`), and `api_dcache_clean()` (`svc #12` + `FUN_403124A0`) / `cache_sync_range()` (`svc #13` + `FUN_4031246C`) complete cleanly without hanging.
+- [x] **Stage 6 homebrew & real Doom on QEMU (`tests/test_qemu_homebrew.py`):** `hello.kphb` (OSD1 pixels + `HELLO.TXT` + `OK` exit + `MENU` Mode 74) and real `doom.kphb` + `DOOM1.WAD` (title screen -> scripted `OK` into E1M1 -> `ERASE` exit -> `MENU` Mode 74) pass in real-time MTTCG.
+- [x] **Runtime mod patcher on QEMU (`tests/test_qemu_patcher.py`):** caught & fixed a real Cortex-A9 hardware issue (`Scheduler` task ID 116 runs with `FPEXC.EN = 0`, so `KPHB_FLAG_SYNC` apps must not emit VFP instructions — fixed with pure-integer IEEE-754 conversion in `patcher.c`). All 18 runtime patches from `C:\KPHB\MODS.INI` (bitrate x1.5, no 25-min limit, dual-band zebra HIGH+LOW, movie AF speed + wobble, plus generic `patch32`/`patch16`) verified live in QEMU RAM via QMP `xp` with clean boot to Mode 1 and MENU Mode 74.
 
-### Loader / runtime checks on first QEMU run (and before real hardware)
-- [ ] **`BOOTROM.BIN` probe under real QEMU MMU (`loader.c`):** verify that the L1 descriptor check (`0x01000000`) cleanly skips `0xFFFF0000` / `0x00000000` on QEMU without taking a Data Abort (since `kp.c` maps no memory there).
-- [ ] **PL310 L2 clean (`FUN_403124A0`) against QEMU `l2x0`:** verify `api_dcache_clean()` (`svc #12` + `FUN_403124A0`) completes cleanly against QEMU's `l2x0` model (doesn't spin on sync/way-clean status bits).
-- [ ] **L1 I-cache invalidation for future in-place reload (real hardware):** `api_dcache_clean()` currently cleans L1 D-cache (`svc #12`) and L2 PL310, which is safe for QEMU TCG (tracks code writes automatically) and for a first-time load to unused RAM (`0x48000000`) on real Cortex-A9. If a future launcher reloads a second `.kphb` into the *same* address without rebooting, check whether a firmware SVC exposes `ICIALLU` (USR mode cannot execute `mcr p15` directly).
-- [ ] **Run `tests/test_soc_dump.py` and `tests/test_soc_homebrew.py` on QEMU (Q6):** plus verify interactive real-time Doom in `kpemu.py qemu view`.
+### Remaining items (for Q5 / real hardware)
+- [ ] **Wire raw NAND backing file behind `0x4062D5F8` (`qemu/hw/misc/kp-stub-nand.c` / `kp-nandc.c`, Q5):** currently QEMU's `read_raw` returns erased `0xFF` pages (the Python L2 test `tests/test_soc_dump.py` verifies real `NAND_B0.BIN` / `NAND_STM.BIN` contents byte-for-byte).
+- [ ] **L1 I-cache invalidation for future in-place reload (real hardware):** `api_dcache_clean()` cleans L1 D-cache (`svc #12`) and L2 PL310, which is safe for first-time load to unused RAM (`0x48000000`) and for `patcher.kphb` (runs before GUI/Movie/AF code is ever fetched into I-cache). A future multi-app launcher reloading a second `.kphb` into the *same* address without rebooting should allocate a fresh Pool-0 address (PIC) or add a 2-instruction `ICIALLU` SVC.
+- [ ] **Interactive real-time Doom check in `kpemu.py qemu view`.**
