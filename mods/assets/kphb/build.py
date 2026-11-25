@@ -98,3 +98,5 @@ if __name__ == "__main__":
     build_loader()
     if (DIR / "hello.c").exists():
         build_app("hello", [DIR / "hello.c"])
+    if (DIR / "patcher.c").exists():
+        build_app("patcher", [DIR / "patcher.c"], flags=1)
