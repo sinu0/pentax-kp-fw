@@ -142,6 +142,7 @@ def main(argv):
     ap.add_argument("--root", default=str(q.ROOT / "unpacked"), help="unpacked firmware: main.bin (default: unpacked)")
     ap.add_argument("--machine", default="kp", help="QEMU machine (default kp; kp-devtest has only the UI devices)")
     ap.add_argument("--media-dir", help="folder of live-view videos and pictures, also where uploads go (default: a temporary one)")
+    ap.add_argument("--sdcard", help="SD card: a folder (photos land in it) or a FAT image, as `kpemu.py qemu run --sdcard`")
     ap.add_argument("--qemu-arg", action="append", default=[], metavar="ARG", help="extra QEMU argument; repeatable")
     opts = ap.parse_args(argv)
     if not q.QEMU.exists():
@@ -154,7 +155,7 @@ def main(argv):
         cmd = [str(q.QEMU), "-M", opts.machine, *kernel, "-display", "none", "-monitor", "none", "-serial", "stdio", "-S",
                "-global", f"kp-framesrc.media-dir={media}",
                "-qmp", f"unix:{sock},server=on,wait=off",
-               "-accel", "tcg,thread=single" if opts.single else "tcg,thread=multi", *opts.qemu_arg]
+               "-accel", "tcg,thread=single" if opts.single else "tcg,thread=multi", *q.card_args(opts.sdcard, tmp), *opts.qemu_arg]
         proc = q.spawn(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         lines = queue.Queue()
         threading.Thread(target=lambda: [lines.put(raw) for raw in proc.stdout] and lines.put(None), daemon=True).start()
