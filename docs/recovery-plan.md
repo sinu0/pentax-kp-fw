@@ -264,4 +264,4 @@ At most 2 subagents at once, on the cheaper models by default (decisions #20, #2
 
 Suggested order: stages 1 (formats) + 3 together, then stage 1 (model) + stage 2, then stage 4, then stage 6.
 
-- [ ] Start stage 1 formats and stage 3 as the first two agents
+- [x] Start stage 1 formats and stage 3 as the first two agents
