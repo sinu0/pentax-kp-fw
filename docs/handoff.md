@@ -17,11 +17,9 @@ Read next:
 
 **Work cut off by the limit (uncommitted in the tree; check `git status` before using it):**
 - **M6 fake photo** (`emu/soc/stubs/capture.py`, `mech.py`, edits in `stubs/jpeg.py`). Goal: shutter → JPEG on the emulated SD card from a host image. Sample KP RAWs are in `ext/samples/` (IMGP0237.PEF, IMGP0236.DNG). A PEF is not the raw sensor readout: OB margins, black level and packing differ. Scratch notes: `ext/wip/M6/`, if copied.
-- **Function tracing** (`emu/soc/trace.py`, `tools/trace_diff.py`, `--trace` in `emu/targets/soc.py`). Goal: per-scenario lists of executed functions → `docs/scenarios.md`. Scratch: `ext/wip/TRC/`.
 - Before committing: run `soc selftest`, `tests/test_soc_storage.py`, `tests/test_soc_viewer.py`, `tests/test_kpmod.py`. Finish or revert each part.
 
 **Next, in order (emulation and understanding):**
-1. Finish tracing and `docs/scenarios.md` (boot, MENU, navigation, INFO/playback).
 2. Finish M6 capture.
 3. Live view with an image source (sensor/PPU input), which unblocks zebra checks in real LV.
 4. A lens model (contacts on port-chip port 25).
@@ -111,7 +109,9 @@ Read next:
 - [x] Set up headless Ghidra (ext/, outside git) and export pseudo-C for all 51k functions to unpacked/decomp/ (`docs/code-map.md`)
 - [x] Grow symbol coverage via vtables and log strings (5829 names)
 - [ ] Spot-check `Class::vfunc_N` names in the emulator for a few classes
-- [ ] Add function-entry tracing to the L2 emulator per scenario (boot, main screen, key press, capture)
+- [x] Add function-entry tracing to the L2 emulator (`--trace`, `tools/trace_diff.py`; `docs/scenarios.md`)
+- [ ] Name mode-74 menu class (ctor FUN_407bd08c) and the CreateMode id→class table (~260 cases)
+- [ ] Put a JPEG in --sdcard and trace playback mode
 - [x] Map phase AF-C (viewfinder): chain, thresholds, hold times, 3 patch proposals (`docs/af.md`, `kpemu.py afc`)
 - [ ] Write AF-C mods (motion threshold W+10, AF hold High 2000 ms) once a full AF-C loop can be checked
 - [ ] Name the `Wobbling` states and thresholds

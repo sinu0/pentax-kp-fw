@@ -37,6 +37,8 @@ Speed: about 2–2.7 s of host time per guest second with 2 cores, under 1 s wit
 | `--flash FILE` | host file for the flash-memory records; keeps settings between runs |
 | `--png PATH` | write each new display frame here; `--until frame` stops at the first one |
 | `--keys SCRIPT` | camera buttons, e.g. `"wait 1000; menu; wait 300; down; ok"` (names: `emu/soc/keys.py`) |
+| `--trace OUT.tsv` | record every known function entry per core (core, addr, name, decomp file, first_ms, hits); about 3.5x slower. `tools/trace_diff.py A B` lists what B runs that A does not |
+| `--trace-window A:B` | also write `OUT.seq.txt`: entries between A and B ms, in order (first 20 per function) |
 | `--set KEY=VALUE` | sets `machine.board[KEY]`: options of devices and stubs that have no flag of their own. `--set boot_pins=0` boots the SD Writer |
 | `--patch ADDR:HEX` | poke bytes after loading, before the first instruction runs. Repeatable |
 | `--stubs a,b` | install only these stub files; `none` for none. Default: every file in `emu/soc/stubs/` |

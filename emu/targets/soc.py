@@ -3,6 +3,7 @@
     kpemu.py soc run [--root DIR | --fw FILE] [--cores N] [--ms N] [--until X] [--mips N]
                      [--board-ver N] [--set KEY=VALUE] [--patch ADDR:HEX] [--stubs a,b]
                      [--break ADDR] [--poll-limit N] [--mmio-report] [--quiet]
+                     [--trace OUT.tsv [--trace-window A:B]]   function entries (emu/soc/trace.py)
     kpemu.py soc view [--port N] [soc run options]     live viewer in a local web page (emu/soc/viewer.py)
     kpemu.py soc selftest
 """
@@ -45,6 +46,8 @@ def run(argv, view=False):
     ap.add_argument("--poll-limit", type=int, help="same-value reads of one register that count as a stuck poll; 0 = never stop")
     ap.add_argument("--mmio-report", action="store_true", help="print every MMIO page touched and its busiest registers")
     ap.add_argument("--quiet", action="store_true", help="do not print the firmware's log lines")
+    ap.add_argument("--trace", metavar="OUT.tsv", help="write the known functions each core entered, first time and hits (emu/soc/trace.py)")
+    ap.add_argument("--trace-window", metavar="A:B", help="with --trace: also write OUT.seq.txt, the entry order from A to B ms")
     if view:
         ap.prog, ap.description = "kpemu.py soc view", "Run the firmware continuously; show the LCD and take keys in a web page."
         ap.add_argument("--port", type=int, default=8765, help="port on 127.0.0.1 (default 8765)")
@@ -78,6 +81,10 @@ def run(argv, view=False):
         if opts.poll_limit is not None:
             m.bus.poll_limit = opts.poll_limit
         m.echo = not opts.quiet
+        tracer = None
+        if opts.trace:
+            from emu.soc.trace import Trace
+            tracer = Trace(m, opts.trace_window and tuple(float(x) for x in opts.trace_window.split(":")))
         if view:
             from emu.soc.viewer import Viewer
             return Viewer(m, board["png"]).serve(opts.port)
@@ -88,6 +95,8 @@ def run(argv, view=False):
         start = time.monotonic()
         reason = m.run(ms=opts.ms, until=until)
         wall = time.monotonic() - start
+        if tracer:
+            tracer.write(opts.trace)
         if opts.png and not any(line.startswith("frame ") for line in m.log):
             from emu.soc import frame
             frame.save(m, opts.png)
