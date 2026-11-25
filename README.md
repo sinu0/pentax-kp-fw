@@ -19,9 +19,10 @@ loaded from the SD card on a stock camera (zero-flash), and firmware mods. Nothi
 | Command | What it does |
 |---|---|
 | `./kp view [--lens kaf] [--dial M] [--sdcard DIR] [--window]` | The camera in the browser: click the body or use the keyboard (M=MENU, I=INFO, arrows+Enter, P=Playback, L=Live view, S=Shutter, Space=half press). `--window` also opens QEMU's own window. |
+| `./kp app launcher` | The launcher menu (hold GREEN+INFO): apps from `C:\KPHB\APPS.INI`, Doom and Hello. Add an app: copy its `.kphb` to `KPHB/APPS/` and add `[Name]`, `bin=`, `desc=` to `APPS.INI` (section order = menu order). |
 | `./kp app doom` | Doom on the stock firmware, loaded from the SD card the way the real camera does it (zero-flash). Needs the shareware `DOOM1.WAD` in `ext/dl/doom1.wad`. Also `hello`, `patcher`. The card stays in `ext/kp-app/<app>/sd`. |
 | `./kp run --until 'New Mode Id 1$'` | Boot without a viewer, for scripts (`--ms N`, `--screendump FILE.png`, `--lens`, `--dial`). |
-| `./kp card SD_DIR --mode doom` | Make an SD card for the **real camera** (`dump`, `hello`, `patcher`, `doom`); see below. |
+| `./kp card SD_DIR --mode doom` | Make an SD card for the **real camera** (`launcher [--mods]`, `dump`, `hello`, `patcher`, `doom`); see below. |
 | `./kp test [NAME]` | Run `tests/test_*NAME*.py`; logs go to `ext/<test>.log`. |
 | `./kp build` | Rebuild QEMU (`./kp view` and friends also do it when `qemu/` changed). |
 
