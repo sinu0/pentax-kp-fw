@@ -4,7 +4,8 @@
 The reference is `soc run --cores 2 --ms 3000 --png` (the screen is still by then). QEMU runs 1.5 s after the first
 "New Mode Id 1" and takes a QMP screendump; MTTCG QEMU_STATUS_RUNS times (default 3) per lens, and once `--single`
 with -icount (deterministic; 3 s after the line, in host time, as it runs slower than real time).
-The PNG encoders differ (palette vs RGBA), so the pixels are compared, not the files. No tolerance is needed.
+The PNG encoders differ (palette vs RGBA), so the pixels are compared, not the files. The one allowance is the
+blinking "F --" box of the no-lens screen (a real firmware blink, see same_frame); with a lens the frame is exact.
 """
 import os
 import subprocess
@@ -29,6 +30,18 @@ def rgba(path):
     return w, h, pixels
 
 
+BLINK = (499, 75, 623, 117)  # "F --" (top right, no lens) blinks by itself, as tests/test_soc_lens_dials.py notes
+
+
+def same_frame(got, want):
+    """Equal pixels, except inside the blinking "F --" box (no lens only): the firmware blinks it, so its phase
+    depends on when the screendump lands. The Python reference is dumped at a fixed guest time, QEMU's at a
+    host time that a loaded machine shifts."""
+    w, (x0, y0, x1, y1) = want[0], BLINK
+    outside = lambda i: not (x0 <= i // 4 % w < x1 and y0 <= i // 4 // w < y1)
+    return got[:2] == want[:2] and all(a == b for i, (a, b) in enumerate(zip(got[2], want[2])) if outside(i))
+
+
 def main():
     if not QEMU.exists():
         print("skip")
@@ -48,9 +61,9 @@ def main():
                                      capture_output=True, text=True, timeout=120).stdout
                 assert "stop: log:" in out, out[-1500:]
                 got = rgba(shot)
-                assert got == want, f"lens={lens} run {i} {' '.join(mode) or 'mttcg'}: " \
+                assert same_frame(got, want) if lens == "none" else got == want, f"lens={lens} run {i} {' '.join(mode) or 'mttcg'}: " \
                     f"{sum(a != b for a, b in zip(got[2], want[2])) // 4} pixels differ (images in {tmp})"
-    print(f"ok: {runs} MTTCG runs and 1 icount run per lens, 720x480 pixel-exact")
+    print(f"ok: {runs} MTTCG runs and 1 icount run per lens, 720x480 pixel-exact (outside the blink box without a lens)")
 
 
 if __name__ == "__main__":
