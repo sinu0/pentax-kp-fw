@@ -45,7 +45,7 @@ Read next:
 ## Limits to keep in mind
 
 - 4K is out of reach: no PRIME IV body has it, so it is most likely limited by the hardware.
-- Phase AF (SAFOX 12) is a separate module. Firmware can tune the AF logic, but cannot add AF points.
+- Phase AF: only the SAFOX 12 sensor is hardware. AF-C prediction and tracking are firmware in the CC image (CPU1); movie AF is contrast AF in the DC image (`docs/af.md`). Firmware can tune them, but cannot add AF points.
 - Sony code cannot be ported. Only the ideas can be reimplemented.
 - There is no known unbrick path. A broken main stream would pass the updater's checks and then fail at boot.
 
@@ -67,9 +67,14 @@ Read next:
 - [ ] Level 2 M2: all init stages, NAND/file stubs, RX113 fake, UART log
 - [ ] Level 2 M3: first GUI frame as PNG
 - [ ] Level 2 M4: key injection changes the frame
-- [ ] Map the CAF/AF tracking parameters (`CAF_SetSearchParam`, `FocusPositionCalculator`)
+- [x] Map the contrast/movie AF parameters (`docs/af.md`; 3 patch proposals verified in the emulator)
 - [ ] Find the overheating stop for movie recording
 - [ ] Confirm the movie menu's quality, size and fps lists (setting 0x21b)
 - [ ] Read the board version from the real KP (strap pins PA0, PA1, PB3, PB4)
-- [ ] List Sony-style features worth reimplementing (zebras, false colour, longer recording, AF tracking UX) and rate their feasibility
+- [x] Rate the Sony-style features by feasibility (`docs/features.md`)
+- [ ] Recover CC-image symbols and find the phase AF-C thresholds
+- [ ] Name the `Wobbling` states and thresholds
+- [ ] Check whether the highlight alarm (zebra), histogram and tracking run in movie mode
+- [ ] Find where temperature status 0..4 is computed (CC/RX113 side)
+- [ ] Write mods: movie AF speed cap, zebra thresholds (after the movie-mode check)
 - [ ] Owner: decide whether to flash a first, minimal mod (e.g. ×1.5 bitrate) after reviewing `docs/mods.md`

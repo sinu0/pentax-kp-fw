@@ -1,0 +1,193 @@
+# Autofocus map and tunable parameters (fw 1.31)
+
+Source: disassembly of `unpacked/main.bin` and the emulator target `emu/targets/af.py`, 2026-11-25.
+A line marked **verified** was produced by the firmware's own code running in the emulator. **Read** means it was read from the disassembly and not run. **Inferred** means it is a conclusion from names, strings or context.
+
+```sh
+.venv/bin/python -I tools/kpemu.py af --check          # tables below, with asserts
+.venv/bin/python -I tools/kpemu.py af --check --patch  # the patch proposals: before -> after
+```
+
+## Summary
+
+- The KP has two separate AF systems, in two different images of `main.bin`:
+  - **Phase AF** (viewfinder, SAFOX sensor) lives in the **CC image** (CPU1, 0x40020000..0x40300000), in 52 source files `Af*.cpp`. The whole algorithm is firmware: correlation, defocus, AF-C prediction, moving-object tracking, point selection. `docs/handoff.md` calls it "a separate module"; only the sensor is.
+  - **Contrast AF** (live view and movie) lives in the **DC image**: `ContrastAfService` (0x405c4b5c, one 12 000-line source file), `ContrastAfLensInfo` (0x406c8440), `ContrastAfDetection` (0x40917010), `FocusService` (0x40919468) and `Wobbling` (0x4091cc68..0x40923a84).
+- Movie AF is contrast AF. AF-C during video is the `Wobbling` state machine: it moves the lens back and forth by a small step each frame group and follows the direction in which contrast rises.
+- The search speed is computed, not stored: **step per frame = K × 0.06 mm × F × m**, with m = 4.8 (coarse), 2.4 or 1.2 (verified). The speed is step × frame rate, then clamped by per-lens limits.
+- **In movie mode the search speed is capped at 800 pulses/s for most lenses** (verified). The cap is a period of 1250 µs per pulse in a 5-row table at 0x40aaa73c, with the same default in code for lenses outside the table. Still live view allows up to 6944 pulses/s for the same lenses. This is the main lever for faster video AF.
+- The wobble step is **0.01275 × F × K pulses** (verified), about a fifth of the 0.06 × F depth used by the search. One float literal sets it.
+- A debug override exists: `CAF_SetSearchParam <pulses/s>` stores a value at service +0x15d68 that replaces the computed speed (verified). It is the way to try speeds on a camera with a debug shell before patching.
+- Not found: the AF-C thresholds of the phase AF (hold time, prediction limits), and what the contrast thresholds inside `Wobbling` mean. The constants are listed below with their addresses.
+
+## The two systems
+
+| | Phase AF | Contrast AF |
+|---|---|---|
+| Image, CPU | CC, CPU1 | DC, CPU0 |
+| Code | 0x4004e000..0x400a9000, `Af*.cpp` | 0x405c4b5c..0x405d2000, 0x406c8440..0x406ca8c0, 0x40917010..0x40923a84 |
+| Sensor | SAFOX module read over a serial link through the PPU (`AfSensorCommunication`, `AfPPUDriver`, "PPU AfSensor ReadRequest") | image sensor; AF values (H, V high-pass and Y) per area from the pre-process block at 0x20042000 (`CAF_AfValueTest`) |
+| Used for | viewfinder AF.S / AF.C | live view AF.S, movie AF.S and AF.C |
+| Debug commands | `SW_afstart`, `SW_afmode`, `SW_afareasel`, `SW_afmdsel` (key emulation); the AF log columns below | `CAF_SearchTest`, `CAF_Result`, `CAF_AfValueTest`, `CAF_SetSearchParam`, `CAF_SetLensOffsetPulseParam`, `camctl_setcafmode`, `camctl_drivefocus` |
+| Emulator | not run: the CC image is loaded but its data is not initialised | pure functions run (`af.py`) |
+
+The DC image also holds the display and metadata side of phase AF: `FocusPositionCalculator` (0x40991b08..) and `CameraInformation::PhaseAfPointToAfSettingArea` (0x40737438) convert AF-point codes for playback and the makernote. They do not take part in focusing.
+
+## Phase AF (CC image)
+
+All of this is **read** from strings and from names recovered out of `__func__` literals (112 `Af*` names; the list is not in `symbols.txt`).
+
+| Class | Role (inferred from names) | Entry points found |
+|---|---|---|
+| `AfControl` | top-level sequence, release timing ("AFC_Release_TIMEOUT" at 0x40056cde) | `Initialize` 0x4005629c, `WaitLensStopBeforeExposure` 0x40056a94, `OutFocusProcessInPredictorNg` 0x4005838c |
+| `AfSensor*` (14 files) | sensor read-out, AGC, integration time, wave data | 0x40099258.. |
+| `AfCorrelation`, `AfContrast`, `AfFilter`, `AfDefocus` | phase correlation, wave contrast check, defocus in 1/256 mm | — |
+| `AfPredictor` | AF-C predictive drive | `Create` 0x40099258 |
+| `AfMovableObject` | moving-subject handling | `MovableObjectProcess` 0x40073eb8 |
+| `AfOperationAlgorithm` | point choice and tracking | `CalcMoveObjectDriveDefocus` 0x40083348, `GetObjectTrackingBlock` 0x4008c960, `CheckReliabilityInAuto` 0x4008dd8c |
+| `AfOperationAutoAlgorithm`, `...SelectAlgorithm`, `...ExpandSelectAlgorithm` | auto area, single point, expanded area | `AutoProcessInRepetition` 0x4008e5b4, `Algorithm` 0x400930cc |
+| `AfAuto` | subject-movement detection for auto area | `RenewAfAutoObjectMoveDetectData` 0x400559b4 |
+| `AfMotor`, `AfPulse`, `AfLens*`, `AfFocus` | body motor PWM, pulse counting, lens communication, backlash | `AfBacklashDriveSequence` 0x4006fc18, `ConvertPulseIntoDefocus` 0x40077efc |
+| `AfAdjustData`, `AfManufactureRamData`, `AfTestData` | calibration and test parameters | — |
+
+So the AF-C and tracking decisions for the viewfinder are in `AfPredictor`, `AfMovableObject` and `AfOperationAlgorithm`. The tracking in the viewfinder also uses the RGB metering sensor: the DC side has `AeSensorTrack` (0x409f400c) and `AeSensorRGBToAFService` (0x409c9a18).
+
+The AF debug log (`AfDebug.cpp`, strings at 0x4005c4b3 and 0x4011deb0) names the per-cycle values the algorithm works with: MotorDrive, PredictorOk, Infocus, Search, Overlap, Backlash, LensDirection, Pwm (DC, PWM1-3, reverse), BlockId, Predictor, Defocus [1/256 mm], FocusWidth [1/256 mm], Afp count, PastTime [ms], IntegralTime [4 µs/step], AGC offset, OperationType (SA, SB, SA&SB, STAG, ADD_PIXEL, ADD_SCO, SLANT), ShiftNo, KValue [pulse/mm], Gain (1x..64x), STATE.
+
+The point table has **33 entries** (verified, `af.py` runs both converters over it). The KP's sensor has 27 points, so the code is shared with the 33-point bodies (inferred).
+
+No phase-AF threshold was located. Finding them needs symbol recovery for the CC image and a CC data model in the emulator.
+
+## Contrast AF
+
+### Objects and fields
+
+`ContrastAfService` is reached through the package at 0x405728ac (`[+4]` is the service). Its fields, named by the firmware's own dump functions (`DumpContrastAfTagData` 0x405c6fdc, printer 0x405c53c0, and `CAF_Result` 0x405d0cf0):
+
+| Offset | Name in the dump | Notes |
+|---|---|---|
+| +0x68, +0x6c, +0x78, +0x84 | — | `FocusService`, `ContrastAfLensInfo`, exposure info, `Wobbling` |
+| +0x3d5c | Contrast AF Area Center Line | |
+| +0x3ec4 | CAF FlameRate | float |
+| +0x3ec8, +0x3ecc, +0x3ed0, +0x3ed4 | Hsync ns, Vsync us, Integ time us, Gain | copied from the exposure info at 0x405cc524 |
+| +0x3ed8 | CurrentFno10 | used by the speed code as an aperture value in 1/16 EV: F = 2^(x/32) (verified); the label and the use disagree |
+| +0x3edc | — | 1 while `GetDisplayState()` 0x4070ab74 returns 0x1a or 0x27; treated as "movie" here (inferred) |
+| +0x3f02 | — | step per frame in pulses, cached |
+| +0x3f04, +0x3f08, +0x3f0a, +0x3f0e | OpenFno10, InnerLensKfpMultiple, Search K value, Search Speed | lens block at +0x3f00 |
+| +0x3f10, +0x3f12 | — | max and min search speed, pulses/s |
+| +0x3f14, +0x3f16 | — | movie max and min search speed |
+| +0x3f22, +0x3f26, +0x3f32, +0x3f34 | LensNumber, RomType, LromBackLash, BackLash | |
+| +0xbf5c, +0xbf60 | Detect End Focus Pulse, In Focus Pulse | |
+| +0xbfa2 | SearchFarDir | |
+| +0x13074, +0x13076 | CAF StepWidth, Search K value 240conv | |
+| +0x1307a, +0x13119, +0x1311a | FarEndPointState, LastEndPointStart, BeforeSameContrast / ElegantQuickSearch | +0x1311a selects the quick search in the speed code |
+| +0x15d68 | — | debug speed override (`CAF_SetSearchParam`, `CAF_SearchTest`) |
+
+The dump also has fields for **eye detection** (`EyeDetectStatus`, left and right eye rectangles, `EyeFaceDetectPeakPulse(Face/Eye1/Eye2)`) and for multi-point areas. Face-detect AF therefore already evaluates the eyes separately (read).
+
+### Search speed (verified)
+
+`0x405ca3b0 (this, av, frameRate)` returns the search speed in pulses per second. The lens is driven continuously and one AF value is taken per frame, so speed and step are the same thing: step = speed / frame rate.
+
+```
+depth = 0.06 mm × F                       F = 2^(av/32)
+step  = K × depth × m                     K = pulses per mm, from ContrastAfLensInfo 0x406c91a0
+speed = step × frame rate                 still live view
+        step × 30                         movie, lens with its own pulse-driven motor
+        step × 40, capped at 4500 or 6000 movie, body-driven lens (read)
+speed = clamp(speed, min, max)            per-lens limits; in movie also the movie limits
+if [this+0x15d68] != 0: speed = [this+0x15d68]
+```
+
+| Mode (flags) | m | Step at K = 1000, f/2.8 | Speed, no limits, 30 / 60 fps |
+|---|---|---|---|
+| still, coarse | 4.8 | 814 | 24420 / 48840 |
+| still, quick search (+0x1311a) | 1.2 | 203 | 6090 / 12180 |
+| movie | 4.8 | 814 | 24420 / 24420 |
+| movie, quick search | 1.2 | 203 | 6090 / 6090 |
+| movie, +0xc011 = 1 and +0xc013 = 3 | 2.4 | 407 | 12210 / 12210 |
+| movie, +0xc011 = 1 and +0xc013 = 4 | 1.2 | 203 | 6090 / 6090 |
+
+With the limits of the DA 18-135 DC (max 6944, movie max 800), every movie row gives **800 pulses/s** and every still row up to 6944. A body-driven lens with limits 15000/600 gives 7000 in still mode (the `movweq r6, #7000` at 0x405ca6e8) and 4500 in movie.
+
+What the flags +0xbf93, +0xbfc7, +0xc011, +0xc013 mean in the state machine was not traced.
+
+### Per-lens tables (verified through the getters)
+
+The lens is identified by two numbers from `LensInformationService` (ids 1 and 0xf). The names below come from the public lens-ID lists; the focal ranges in table 0x40aaa94c match them.
+
+| Lens | Max / min speed, pulses/s (table 0x40aaa6f4, period 144 / 333 or 4000 µs) | Movie max / min (table 0x40aaa73c) |
+|---|---|---|
+| 4 226 DA★ 55 SDM, 4 227 DA★ 60-250 SDM, 4 232 DA 17-70 SDM, 4 234 DA★ 300 SDM, 4 235 DA★ 200 SDM, 4 241 DA★ 50-135 SDM, 4 242 DA★ 16-50 SDM | 6944 / 3003 | 800 (default) |
+| 8 210 DA★ 70-200 DC | 6944 / 250 | 800 (default) |
+| 8 215 DA 18-135 DC | 6944 / 250 | 800 / 503 (1250 / 1990 µs) |
+| 8 209 DA 16-85 DC | not in the table | 1001 / 1001 (999 µs) |
+| 8 61 D FA 28-105 DC | not in the table | 500 / 333 (2000 / 3000 µs) |
+| 8 199 and 8 198 DA 18-50 DC RE | not in the table | 800 / 800 (1250 µs) |
+| any other lens | not in the table | 800 (default `movw r5, #1250` at 0x406ca02c and 0x406ca0d4) |
+
+- The getters are 0x406c9ec8, 0x406c9fa8 (still) and 0x406ca020, 0x406ca074 (movie). They return 1 000 000 / period.
+- If bit 1 of the lens flags (0x406c87f8) is set, the still limits come from the lens ROM (lens commands 0x8233 and 0x8235) instead of the table (read). Newer lenses probably take this path (inferred).
+- `ContrastAfService` stores the four values at +0x3f10..+0x3f16 only for lenses where 0x406c8594 returns 1 (`LensInformation(3) & 1`; a lens driven by pulse commands, inferred). For other lenses it takes the limits from `FocusService` with defaults 15000 / 600 and a movie max of 4500 (0x405cc4bc.., read).
+- More per-lens data sits next to these tables and was not decoded in full: K value against focal length for the 18-135 (0x40aaa458, 0x40aaa498) and for the SDM lenses (0x40aaa518), and a lens list at 0x40aaa420 that sets +0x3f44.
+
+### Movie AF-C: `Wobbling`
+
+- `ContrastAfService` starts it in 0x405cbbf8 / 0x405cbeb4 (two variants). It passes: max, min and search speed (`0x40922400`, to +0xfac, +0xfae, +0xfb0), the frame rate and 40.0 (`0x4091e26c`), integration time, Hsync and Vsync times (`0x4091e4d0`, `0x4091e4d8`), aperture and focal length (`0x4091e304`), and the lens backlash (`0x4091e35c`).
+- The state is a byte at +0xc4 with 15 values; 0xe is "idle". The per-frame entry is 0x4091e154, which dispatches on the state (read).
+- The number of frames per wobble phase is +0x184 = 2 + (value at +0x10c >> 13), at most 10 (0x4091cd04, read).
+- `0x4091de10` computes the steps (verified): **+0xd2 = F × K × 1275 / 100000 pulses**, at least 4. With K = 1000 that is 36 pulses at f/2.8 and 71 at f/5.6. +0xd0 and +0xd4 follow from it (equal to it or twice it).
+- The same function estimates the time of one wobble cycle from the steps, the backlash and the speed. If it is 6.0 s or more it gives up (status 2, state 0xe).
+- The backlash per reversal (+0xd6) comes from a table for eight lenses, interpolated over the focal length (verified): DA★ 55: 8 pulses; DA★ 60-250: 11..12; DA 17-70: 22..64; DA★ 300: 12; DA★ 200: 22; DA★ 50-135: 33..42; DA★ 16-50: 0; DA 18-135: 93. A lens outside the table gets 30, or its ROM backlash if `LensInformation(3)` is not available.
+- Contrast-change thresholds in the state machine (float literals, **meaning not traced**): 0.008 (0x4091fc00, 0x4092135c, 0x409213e8, 0x409228f0), 0.016 (0x4091fc24), 0.02 (0x4091fda0, 0x409203a8, 0x40921e7c), 0.05 (0x40920440, 0x40923340, 0x4092335c, 0x40923440), 0.012 (0x40921c4c, 0x40922114), 0.01 (0x4092056c), 0.001 (0x4091e814, 0x4091ea28). These are the hunting sensitivity: how much the AF value must change before the direction is trusted or the search restarts (inferred).
+
+The movie menu has a mode for the contrast-AF setting (`MovieContrastAfSettingMode` 0x407ffec0), and `LiveViewUiState::StartContrastAfMovieRec` 0x406cd8c4 starts AF during recording through action 0xb. `ExecuteMicromotionFocus` 0x406cd990 → 0x405cf6f0 is a small fixed focus move (focus bracketing or fine adjust, inferred).
+
+## What a patch can reasonably change
+
+| Parameter | Where | Effect of a change |
+|---|---|---|
+| Movie speed cap per lens | table 0x40aaa73c, defaults at 0x406ca02c and 0x406ca0d4 | faster or slower focus pulls in video |
+| Still speed limits per lens | table 0x40aaa6f4 | faster live view AF for the listed SDM and DC lenses |
+| Still cap for body-driven lenses | `movweq r6, #7000` at 0x405ca6e8 | faster live view AF with screw-drive lenses |
+| Search step multipliers 4.8 / 2.4 / 1.2 | doubles built by `add r3, r2, #imm`: 1.2 at 0x405ca4e0 and 0x405ca5d8 (`#0xcc00000`), 2.4 at 0x405ca594 and 0x405ca604 (`#0xcd00000`), 4.8 at 0x405ca500 and 0x405ca56c (`#0xce00000`) | coarser or finer scan; only matters when the speed cap is not reached |
+| Depth constant 0.06 | double 0x3faeb851eb851eb8 in the literal pool at 0x405cb2c8 (a second copy at 0x405d1ef4 serves `CAF_SetSearchParam`) | scales every step |
+| Wobble step | float 1275.0 at 0x4091e7b0 | visible focus breathing against tracking reliability |
+| Wobble backlash per lens | table 0x40aaa90c (values), 0x40aaa94c (focal range) | wrong values make the wobble asymmetric; leave alone |
+| Hunting thresholds | the float literals listed above | not understood yet; do not patch |
+
+## Patch proposals
+
+Proposals only; nothing is applied. Bytes are little-endian, file offset = address − 0x40000000. `af --patch` applies all three with `emu.patch()` and checks the result.
+
+| # | What | Address | Old → new | Expected effect |
+|---|---|---|---|---|
+| 1a | Movie speed cap, DA 18-135 DC: 1250 → 800 µs | 0x40aaa750 | `e2 04` → `20 03` | movie search speed 800 → 1250 pulses/s (verified) |
+| 1b | Same for lenses outside the table | 0x406ca02c and 0x406ca0d4 | `e2 54 00 e3` → `20 53 00 e3` | same, for SDM lenses and every unlisted lens (verified) |
+| 2 | Wobble step × 0.75 | 0x4091e7b0 | `00 60 9f 44` → `00 00 6f 44` (1275.0 → 956.0) | wobble step 36 → 27 pulses at f/2.8, K = 1000 (verified) |
+| 3 | Still cap for body-driven lenses 7000 → 9000 | 0x405ca6e8 | `58 6b 01 03` → `28 63 02 03` | live view search 7000 → 9000 pulses/s (verified) |
+
+Notes:
+- **1** is the low-risk one. It is data plus one immediate, the new value stays far below the still limit of the same lens (6944 pulses/s), and the same rows also feed the raw-period getters 0x406ca0c8 / 0x406ca10c that `FocusService` uses, so both views stay consistent. The other rows are at 0x40aaa740 (16-85, 999 µs), 0x40aaa748 (28-105, 2000 µs), 0x40aaa758 and 0x40aaa760 (18-50, 1250 µs); patch only the row of a lens you own. Expected side effects: more motor noise on the soundtrack and more overshoot at the end of a pull. The 28-105 is set slower than the rest by Pentax, so there is probably a reason; do not raise it first.
+- **2** reduces the visible breathing of AF-C in video. The cost is a weaker contrast difference per wobble, so the direction decision gets less reliable in low contrast. Only `0x4091df74` loads this literal.
+- **3** does not affect video. It makes the coarse scan faster and so more likely to overshoot the peak, which costs a second pass.
+- How to verify on the camera: with a debug shell, `CAF_SetSearchParam <pulses/s>` first (no patch needed for speed tests); otherwise time a near-to-far pull in movie AF with a stopwatch on the recorded clip, before and after, and listen for motor noise.
+- Open before flashing: which display states 0x1a and 0x27 are; whether the user's lens takes the table path or the lens-ROM path (flag bit 1 of 0x406c87f8).
+
+## Appendix: overheating and menu lists
+
+**Overheating (partly found).**
+- `SensorTempGuardService` (0x409aac18..0x409ab9f0) only measures. A 1000 ms cyclic handler reads two thermistor channels, converts them (0x409ab368, 0x409ab3ec), clamps them to −20.0..+80.0 °C (0x409ab2d4) and notifies listeners with events 0x2010003 (sensor) and 0x2010004 (sub). It stores the value / 10 in `TemperatureInformationService` (0x409ab310). With the debug flag it logs to `C:\Temp.csv` and `C:\TempAd.csv`.
+- `GuiApplicationBase::OnNotifyTemperatureStatus` 0x404d10ac takes a **status of 0..4**, not a temperature. Status 4 sends event 0x130001; all five go to `LiveViewUiState` 0x406ce510.
+- A forced stop is shutdown cause 6 in `Scheduler` (0x404a8e64, log "OverheatStop!!!!!!"). The cause comes from `PowerManagementService` 0x4054f288, which reports the "dsp off factor" it got from the body CPU ("cpu power on info" strings at 0x4054efd0).
+- **The thresholds were not found.** The code that turns a temperature into status 0..4 is not in the functions above. The CC image has `ThermistorAdService` and the command `CPU_tempad`, so the decision may be on the CC or RX113 side (inferred). `CardTemperatureMonitor` (0x404f33b4) and `WlanTemperatureMonitor` (0x40461498) are separate monitors for the card and the Wi-Fi module.
+- No link between temperature and the 25-minute cap of `docs/bitrate.md` was seen.
+
+**Movie menu lists (setting 0x21b): not done.** Nothing new beyond `docs/bitrate.md`.
+
+## Open questions
+
+- Phase AF: recover CC symbols, then find the AF-C hold and predictor limits.
+- `Wobbling`: name the 15 states and the meaning of each contrast threshold.
+- Where the temperature status 0..4 is computed, and its thresholds.
+- The exact meaning of the mode flags +0xbf93, +0xbfc7, +0xc011, +0xc013 in the speed function.
