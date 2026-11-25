@@ -16,6 +16,7 @@ from unicorn import (UC_ARCH_ARM, UC_ERR_INSN_INVALID, UC_HOOK_BLOCK, UC_HOOK_CO
                      UC_MODE_ARM, UC_PROT_ALL, Uc, UcError)
 from unicorn import arm_const
 from unicorn.unicorn_py3.unicorn import uclib
+from unicorn.unicorn_py3.arch.arm import UcRegCP
 from unicorn.arm_const import (UC_ARM_REG_CP_REG, UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0,
                                UC_ARM_REG_SP, UC_ARM_REG_SPSR, UC_CPU_ARM_CORTEX_A9)
 
@@ -68,6 +69,7 @@ class Cpu:
         # quirk: the binding's reg_read and reg_write cost 3x the C call; _get and _set call it directly
         self._val = ctypes.c_uint32()
         self._ref, self._uch = ctypes.byref(self._val), uc._uch
+        self._vbar = [(c, ctypes.byref(c)) for c in (UcRegCP(*cp, 0) for cp in (CP_VBAR_S, CP_VBAR))]  # exception() reads them often
         for base, size, ptr in machine.ram:
             uc.mem_map_ptr(base, size, UC_PROT_ALL, ptr)  # quirk: regions may share a host buffer (alias, other core)
         for base, size in machine.mmio:
@@ -97,6 +99,10 @@ class Cpu:
     def _set(self, ident, value):
         self._val.value = value
         uclib.uc_reg_write(self._uch, ident, self._ref)
+
+    def _cp(self, reg, ref) -> int:
+        uclib.uc_reg_read(self._uch, UC_ARM_REG_CP_REG, ref)
+        return reg.val
 
     @property
     def pc(self) -> int:
@@ -205,14 +211,13 @@ class Cpu:
 
     def exception(self, mode, vector, lr):
         """ARM exception entry: bank lr and spsr, mask IRQs, continue at the vector in ARM state."""
-        uc = self.uc
         cpsr = self._get(UC_ARM_REG_CPSR)
         # clear the IT bits, T and the mode; set I, and A for everything but SVC
         self._set(UC_ARM_REG_CPSR, cpsr & ~0x0600FC3F | mode | CPSR_I | (CPSR_A if mode != MODE_SVC else 0))
         self._set(UC_ARM_REG_SPSR, cpsr)
         self._set(UC_ARM_REG_LR, lr)
         # quirk: with SCR = 0 the guest writes the secure VBAR, and the non-secure id reads 0
-        vbar = uc.reg_read(UC_ARM_REG_CP_REG, CP_VBAR_S) or uc.reg_read(UC_ARM_REG_CP_REG, CP_VBAR)
+        vbar = self._cp(*self._vbar[0]) or self._cp(*self._vbar[1])
         self._set(UC_ARM_REG_PC, vbar + vector)
 
     def _on_intr(self, uc, intno, _):
