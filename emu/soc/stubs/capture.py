@@ -3,7 +3,8 @@
     soc run --cores 2 --keys "wait 1200; +sws; +swr; wait 300; -swr; -sws" --set photo=PICTURE
 
 `photo` is any picture `magick` reads, RAW files (PEF, DNG) included: it is developed on the host and
-stretched to the frame. Default: ImageMagick's built-in `logo:`. Nothing fills the sensor's bayer buffer
+stretched to the frame. Default: ImageMagick's built-in `logo:`; but while the live-view source is a camera or
+a video (framesource.py) and `photo` is not set, the shot is that source's latest live-view frame. Nothing fills the sensor's bayer buffer
 (6112x4060, 16 bits, at the develop config's +0xc): the two macros that would read it are not modelled.
 
 What the release needs here, in the order the firmware gets there (mech.py moves the mirror):
@@ -31,6 +32,7 @@ What the release needs here, in the order the firmware gets there (mech.py moves
 import struct
 import zlib
 
+from emu.soc import framesource
 from emu.soc.stubs import jpeg
 
 RELEASE_CHECK_UPDATE = 0x4045F5A4   # ReleaseCheckService: refresh of its state bytes (this)
@@ -77,6 +79,15 @@ def install(machine):
                 return width, height
         return None
 
+    def photo_source():
+        """(magick input, data): `photo` if set; else the live-view frame of a camera or video; else the picture."""
+        grab = None if "photo" in machine.board else framesource.current(machine.board)
+        grab = grab and grab.live and grab.latest()
+        if not grab:
+            return [str(machine.board.get("photo", "logo:"))], None
+        w, h, sampling, data = grab
+        return ["-size", f"{w}x{h}", "-depth", "8", "-sampling-factor", sampling, "-interlace", "plane", "yuv:-"], data
+
     def develop(cpu):
         config = cpu.reg("r4")
         for out in OUTPUTS:
@@ -85,7 +96,8 @@ def install(machine):
             size = enabled and size_of(config, luma, chroma, pitch)
             if not enabled:
                 continue
-            planes = size and jpeg.planes_from([str(machine.board.get("photo", "logo:"))], *size, pitch)
+            source, data = photo_source()
+            planes = size and jpeg.planes_from(source, *size, pitch, data=data)
             if not planes:
                 machine.add_log(f"capture: output at 0x{luma:08x} not filled (size {size}; magick missing or failed)")
                 continue

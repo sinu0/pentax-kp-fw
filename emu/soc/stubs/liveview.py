@@ -2,8 +2,9 @@
 
     soc run --cores 2 --keys "wait 1000; +live" --set liveview=PICTURE --png out.png
 
-The image source is `--set liveview=PATH` (falling back to `--set photo=PATH`, then ImageMagick's
-built-in `logo:`). Flipping the live-view lever (`+live`, or `+movie` for the movie position) raises the mirror
+The image source is `--set liveview=SPEC` (falling back to `--set photo=PATH`, then ImageMagick's built-in
+`logo:`): a picture, a video file, or a camera `/dev/videoN` (framesource.py; the viewer switches it at run time).
+Flipping the live-view lever (`+live`, or `+movie` for the movie position) raises the mirror
 (mech.py) and starts `LiveViewService`:
 
 - Sensor VSYNC (0x2004002c enable / 0x20040030 status, GIC IRQ 65 -> ImageInterruptService factor
@@ -16,10 +17,11 @@ built-in `logo:`). Flipping the live-view lever (`+live`, or `+movie` for the mo
   hardware status at 0x20060004).
 - When `LiveViewProcessRecipe::SetupImageDevelopmentProcessConfig` (0x409c7a68) configures the
   four ring buffers of Ch0 (e.g. 2000x800 4:2:0) and Ch1 (256x192 4:2:0), they are filled from
-  the host picture. `capture.py`'s resizer then scales Ch0 into the 720x480 4:2:0 display buffer.
+  the source, and again on every VSYNC while it is a camera or video (all four buffers). `capture.py`'s resizer then scales Ch0 into the 720x480 4:2:0 display buffer.
 """
 import struct
 
+from emu.soc import framesource
 from emu.soc.device import Device, reg
 from emu.soc.stubs import jpeg
 
@@ -93,11 +95,10 @@ def install(machine):
     machine.bus.add(vsync)
     machine.bus.add(cp)
     running = [False]
-    cache = {}
+    recipes = []        # recipes whose ring buffers are being fed
+    filled = {}         # (recipe, channel) -> the frame bytes last written
+    reported = set()
     dc = machine.cpus[0]
-
-    def image_source():
-        return str(machine.board.get("liveview") or machine.board.get("photo", "logo:"))
 
     def fill_recipe(recipe):
         res = machine.r32(recipe + 0x46C)
@@ -107,32 +108,35 @@ def install(machine):
         samp_code = machine.read(res + 0x12, 1)[0]
         w1, h1, p1 = struct.unpack_from("<3H", machine.read(res + 0x14, 6))
         sampling = jpeg.SAMPLINGS.get(samp_code, "4:2:0")
-        src = image_source()
-        for en_off, base_off, w, h, p in ((0x114, 0x118, w0, h0, p0), (0x188, 0x18C, w1, h1, p1)):
+        src = framesource.current(machine.board)
+        for ch, (en_off, base_off, w, h, p) in enumerate(((0x114, 0x118, w0, h0, p0), (0x188, 0x18C, w1, h1, p1))):
             if not (machine.read(recipe + en_off, 1)[0] and w and h and p):
                 continue
-            key = (src, w, h, p, sampling)
-            planes = cache.get(key)
-            if planes is None:
-                planes = jpeg.planes_from([src], w, h, p, sampling=sampling)
-                cache[key] = planes
-                if planes:
-                    machine.add_log(f"liveview: filled {w}x{h} ({sampling}) from {src}")
-                else:
-                    machine.add_log(f"liveview: {w}x{h} not filled from {src} (magick missing or failed)")
-            if not planes:
+            data = src.frame(w, h, sampling)
+            if src.error and src.error not in reported:
+                reported.add(src.error)
+                machine.add_log(f"liveview: {src.error}")
+            if data is None or filled.get((recipe, ch)) is data:
                 continue
+            filled[recipe, ch] = data
+            luma, chroma = framesource.to_planes(data, w, h, p, sampling)
+            # shortcut: which of the four ring buffers the firmware processes next is not known; all four get the frame
             for i in range(4):
                 y, uv = struct.unpack_from("<2I", machine.read(recipe + base_off + 12 * i, 8))
                 if y and uv:
-                    machine.write(y, planes[0])
-                    machine.write(uv, planes[1])
+                    machine.write(y, luma)
+                    machine.write(uv, chroma)
+            if (recipe, ch, id(src)) not in reported:
+                reported.add((recipe, ch, id(src)))
+                machine.add_log(f"liveview: filled {w}x{h} ({sampling}) from {src.spec}")
 
     def on_setup_dev(cpu):
         recipe, lr = cpu.arg(0), cpu.reg("lr")
 
         def after(_cpu):
             dc.untap(lr, after)
+            if recipe not in recipes:
+                recipes.append(recipe)
             fill_recipe(recipe)
 
         dc.tap(lr, after)
@@ -140,6 +144,8 @@ def install(machine):
     def tick():
         if not running[0]:
             return
+        for recipe in recipes:  # a camera or video gives a new frame; a picture only after a source switch
+            fill_recipe(recipe)
         vsync.pulse()
         machine.at(CP_DELAY_MS, lambda: running[0] and cp.done())
         machine.at(VSYNC_MS, tick)

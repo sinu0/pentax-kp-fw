@@ -34,6 +34,8 @@ import shutil
 import struct
 import subprocess
 
+from emu.soc import framesource
+
 ANALYZE = 0x40508E30        # JpegCodecService::AnalyzeMarker(this, _, param)
 DECODE = 0x4050904C         # JpegCodecService::Decode(this, param)
 INT_ENABLE, INT_FLAGS, INT_CLEAR = 0x405F0CB0, 0x405F0CC4, 0x405F0CD8  # read 0x24138028; read and write 0x2413802c
@@ -90,14 +92,7 @@ def planes(stream, width, height, pitch, sampling="4:2:0", resize=False):
     if done.returncode or len(done.stdout) != width * height + 2 * cw * ch:
         return None
     out = done.stdout
-    luma, chroma = bytearray(pitch * height), bytearray(pitch * ch)
-    cb, cr = width * height, width * height + cw * ch
-    for row in range(height):
-        luma[row * pitch:row * pitch + width] = out[row * width:(row + 1) * width]
-    for row in range(ch):
-        chroma[row * pitch:row * pitch + 2 * cw:2] = out[cb + row * cw:cb + (row + 1) * cw]
-        chroma[row * pitch + 1:row * pitch + 2 * cw:2] = out[cr + row * cw:cr + (row + 1) * cw]
-    return bytes(luma), bytes(chroma)
+    return framesource.to_planes(out, width, height, pitch, sampling)
 
 
 def pack(luma, chroma, width, height, pitch, sampling):
