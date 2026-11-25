@@ -2,18 +2,21 @@
 
 Boots the camera firmware from its reset vector: MMU setup, scatterload, `main`, the REALOS kernel, the 1 ms tick, tasks and the idle loop all run as on the camera. Hardware is modelled by small device files; what is not worth modelling is faked at function level by stub files. Plan and platform facts: `docs/soc-plan.md`. Register notes: `docs/mmio.md`.
 
-Current state (2 cores, all stubs): the camera boots to the normal status screen at about 0.7 s guest time, the menu, keys, runtime mode/e-dials (`dial`, `sfd`, `fd`, `rd`, `sd`) and K-mount lens models (`--set lens=none|ka|kaf`) work, `soc view` shows the screen live in a browser with keyboard and dial controls, live view streams a host image (`--set liveview=PATH`), a full shutter press develops a host image (`--set photo=PATH`, default `logo:`) into an Exif JPEG on the emulated SD card with instant review, and pressing `disp` plays the captured JPEG back in mode 190. `docs/img/` has the frames.
+Current state (2 cores, all stubs): the camera boots to the normal status screen at about 1.3 s guest time (no lens; with `lens=kaf` 0.8 s), the menu, keys, runtime mode/e-dials (`dial`, `sfd`, `fd`, `rd`, `sd`) and K-mount lens models (`--set lens=none|ka|kaf`) work, `soc view` shows the screen live in a browser with keyboard and dial controls, live view streams a host image (`--set liveview=PATH`), a full shutter press develops a host image (`--set photo=PATH`, default `logo:`) into an Exif JPEG on the emulated SD card with instant review, and pressing `disp` plays the captured JPEG back in mode 190. `docs/img/` has the frames.
 
 | Guest time | Event (`--cores 2`) |
 |---|---|
 | 62 ms | `System is started`, `BasicFactory is started` |
-| 134 ms | NAND drives B, E, A mounted (stubs), `FileSystem is started` |
-| ~196 ms | `Service is initialized`, `RootFactory is started` |
-| ~380 ms | SD card mounted (C: = `--sdcard DIR` or an empty temp dir) |
-| ~382 ms | `StartupMode : Normal`, GUI mode 259 |
-| ~505 ms | mode 1 (StatusDisplayMode); first frame about 0.7 s |
+| 79 ms | NAND drives B, E mounted (stubs) |
+| 251 ms | NAND drive A mounted, `FileSystem is started` |
+| 314 ms | `Service is initialized`, `RootFactory is started` |
+| 840 ms | `StartupMode : Normal` |
+| 1144 ms | GUI mode 259 |
+| 1271 ms | mode 1 (StatusDisplayMode); first frame at 1506 ms (with `lens=kaf`: mode 1 at 812 ms, frame 1 at 1023 ms) |
 
-Speed: about 2–2.7 s of host time per guest second with 2 cores, under 1 s with 1 core. A 1-core run stops after `RootFactory is started`, because the DC waits for the CC.
+The CC scans the keys from about 1500 ms, so use `wait 1500` before the first key.
+
+Speed: about 2.0 s of host time per guest second (`soc run --cores 2 --ms 8000 --quiet`: 16.1 s wall) with 2 cores, under 1 s with 1 core. A 1-core run stops after `RootFactory is started`, because the DC waits for the CC.
 
 ## Run
 
@@ -37,7 +40,7 @@ Speed: about 2–2.7 s of host time per guest second with 2 cores, under 1 s wit
 | `--nand FILE` | host file of the raw NAND model, 64 pages x (2048 + 64) bytes per block; `--set boot=nand` starts from it like a boot ROM would (`docs/sdwriter.md`) |
 | `--flash FILE` | host file for the flash-memory records; keeps settings between runs |
 | `--png PATH` | write each new display frame here; `--until frame` stops at the first one |
-| `--keys SCRIPT` | camera buttons, e.g. `"wait 1000; menu; wait 300; down; ok"` (names: `emu/soc/keys.py`) |
+| `--keys SCRIPT` | camera buttons, e.g. `"wait 1500; menu; wait 300; down; ok"` (names: `emu/soc/keys.py`) |
 | `--trace OUT.tsv` | record every known function entry per core (core, addr, name, decomp file, first_ms, hits); about 3.5x slower. `tools/trace_diff.py A B` lists what B runs that A does not |
 | `--trace-window A:B` | also write `OUT.seq.txt`: entries between A and B ms, in order (first 20 per function) |
 | `--set KEY=VALUE` | sets `machine.board[KEY]`: options of devices and stubs that have no flag of their own. `--set boot_pins=0` boots the SD Writer |
@@ -237,7 +240,7 @@ Emulator limits:
 - Symbols always come from `unpacked/` (`cmd_dc.txt`, `cmd_cc.txt`, `symbols.txt`), also with `--root` and `--fw`.
 - The log comes from taps on `Log`, `Log2` and `printf` on the DC (the asserts print through `Log`). It is formatted on the host, and the firmware's own level filter is not applied, so it shows more than the UART will. CC output is not tapped.
 - The RAM alias at 0xc0000000 covers the first 256 MB. The page table also maps 0x30000000 and 0x34000000 (16 MB each) as memory; nothing backs them, and an access is a fault.
-- A busy-wait on the private timer (`ptimer_wait`, 0x403152e0) spins until the end of its quantum. The firmware has only five such waits; the LED blink on the SD Writer path (`--set boot_pins=0`) is the slow one, about 20 s of host time per guest second.
+- A busy-wait on the private timer (`ptimer_wait`, 0x403152e0) spins until the end of its quantum (measured before the real-wait change below). The firmware has only five such waits; the LED blink on the SD Writer path (`--set boot_pins=0`) is the slow one, about 20 s of host time per guest second.
 - The 32-bit Thumb `wfi` encoding is not recognised (the firmware does not use it); it would act as a no-op.
 - With two cores the order inside a quantum is fixed: CPU0 first, then CPU1.
 
@@ -302,7 +305,7 @@ The status screen now draws at about 0.7 s (see the table at the top of this fil
 
 ### Limits and open points
 
-- Speed: about 3.5 s of host time per guest second, because the CC rarely idles (about 70 idles per second). It busy-waits on reload timers 1 and 4 (0x40100638, called from 0x400CE1E4) and in `CMainApplication::WaitFlashCom` (0x40021B54, 4.6 ms each).
+- Speed (measured before the real-wait change; now about 2.0 s, see the top): about 3.5 s of host time per guest second, because the CC rarely idles (about 70 idles per second). It busy-waits on reload timers 1 and 4 (0x40100638, called from 0x400CE1E4) and in `CMainApplication::WaitFlashCom` (0x40021B54, 4.6 ms each).
 - Not from the CC: 2.3 s of the boot is the DC's wait for the card mount (454.6 to 2747.4 ms), and the frame is blocked by the JPEG decoder.
 - Not investigated: why the CC needs 947 ms to answer command 0x7100.
 - The CC's second log function 0x4002A3F0 (same arguments as `cc_Log`) is not tapped. It prints `Accelerometer Init Error.` about 15 times per second: the level sensor behind `cc_i2c` reads 0.
@@ -327,4 +330,6 @@ Faked or unknown: the pixel data (the DMA buffers stay zero), integration and co
 
 Half press with `--set lens=kaf` (`--keys "wait 1200; +sws; wait 600; -sws"`): AF.S runs without errors. `AfControl::OutFocusProcessInPredictorNg` and `AfPulse::ConvertPulseIntoDefocus` run, then `AfMotor::AfBacklashDriveSequence` and `AfMotor::SetStartPwmDrive` (about 9000 calls in 600 ms): the body AF motor is driven and the CC waits for its encoder pulses (`AfMotor::OnInterrupt`), which nothing sends. Focus OK needs (inferred) sensor data with a phase difference that converges, and motor encoder pulses that move the lens.
 
-Side effects of the strictly moving TMR (`timer32.py`): CC waits on elapsed time now last their real time. With no lens this moves the boot: the CC sends CC → DC command 0xA001 at 460 ms, while a DC task waits 200 ms on flag 0x4c (`twai_flg` at `CameraInstructionService::vfunc_4+0x6a0`); the DC answers at 661 ms, mode 1 comes at 822 ms instead of 486 ms and frame 1 at 1056 ms instead of 706 ms. Not traced further. With the KAF lens the boot is unchanged (frame 1 at 640 ms), and the CC answers a mode-dial turn in about 300 ms, as without a lens (it was about 350 ms with the AF errors). DC command 0x7100 is not sent in today's boots; 0x7304 is answered 390–430 ms after it is sent, with or without the AF model.
+Side effects of the strictly moving TMR (`timer32.py`): CC waits on elapsed time now last their real time. With no lens this moves the boot: the CC sends CC → DC command 0xA001 at 460 ms, while a DC task waits 200 ms on flag 0x4c (`twai_flg` at `CameraInstructionService::vfunc_4+0x6a0`); the DC answers at 661 ms, mode 1 comes at 822 ms instead of 486 ms and frame 1 at 1056 ms instead of 706 ms (all times in this paragraph measured before the real-wait change). Not traced further. With the KAF lens the boot was unchanged (frame 1 at 640 ms), and the CC answers a mode-dial turn in about 300 ms, as without a lens (it was about 350 ms with the AF errors). DC command 0x7100 is not sent in today's boots; 0x7304 is answered 390–430 ms after it is sent, with or without the AF model.
+
+Real waits on reload timers (`timer32.py`, `Machine.park`): a core that reads a reload timer's UF bit `SPIN_LIMIT` (16) times without it being set is parked until the real underflow, and an interrupt wakes it early. Waits keep their real length (before, the timer was skipped ahead after 1000 reads and the wait was cut short). Runs are about 26% faster in host time; the boot takes longer in guest time (mode 1 at 1271 ms instead of 822 ms with no lens).

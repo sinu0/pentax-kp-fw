@@ -320,7 +320,7 @@ Count: 253 classes; 123 named with confidence, 26 named or described as (inferre
 | 6 | "No image" | `OperationWarningMode` |
 | 120 | focal-length prompt | `FocalLengthMode` |
 | 4 | instant review | `ImageViewMode` |
-| 2 / 3 | "LiveViewMode" | **2 is `ShootingGuideMode`**, 3 is `LiveViewMode`. Re-checked: `soc run --cores 2 --ms 7000 --keys "wait 1000; +live"` logs `New Mode Id 2` at 1201.6 ms (ctor `FUN_40748ed8` in the trace, a progress bar and `TranceGuideTime`) and `New Mode Id 3` at 4410 ms. `tests/test_soc_liveview.py` and the handoff call mode 2 `LiveViewMode`; that label is wrong. |
+| 2 / 3 | "LiveViewMode" | **2 is `ShootingGuideMode`**, 3 is `LiveViewMode`. Re-checked: `soc run --cores 2 --ms 7000 --keys "wait 1500; +live"` logs `New Mode Id 2` at 1551.4 ms (ctor `FUN_40748ed8` in the trace, a progress bar and `TranceGuideTime`) and `New Mode Id 3` at 4757.8 ms. `tests/test_soc_liveview.py` and the handoff call mode 2 `LiveViewMode`; that label is wrong. |
 | 190 | single-image playback | `PlaybackSingleMode` |
 
 ## Open questions

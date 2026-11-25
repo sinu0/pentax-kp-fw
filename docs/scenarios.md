@@ -1,5 +1,7 @@
 # Scenarios: what code runs (fw 1.31, level-2 emulator)
 
+Times in this file (and the `wait 1000` key scripts) were measured before the real-wait change of the timer32 device: the boot is now longer (mode 1 at 1271 ms, keys work from about 1500 ms), so use `wait 1500` and add about 450 ms to the times after the boot. Re-measured: `--keys "wait 1500; menu"` gives `New Mode Id 74` at 1559 ms and the menu frame at 1806 ms; `--keys "wait 1500; info"` gives `New Mode Id 28` at 1559 ms.
+
 Function-entry traces of `soc run --cores 2`, made to find the code behind a screen or a key. Paths are under `unpacked/decomp/`; `first` is the guest ms of the first entry, `hits` the entries in the 2 s run.
 
 ## Tracing

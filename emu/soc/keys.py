@@ -13,8 +13,8 @@ Script commands, separated by `;`:
     dial POS     turn the mode dial (P, Sv, Tv, Av, TAv, M, B, AUTO, U1..U5, or code)
     sfd N        set the smart function dial (0..7)
     fd N / rd N / sd N   turn the front, rear or 3rd (setting) dial by signed clicks N (e.g. fd +3, rd -1)
-The CC scans its keys every 42 ms once it is up (from about 870 ms of guest time; three scans
-before that), so a press shorter than that can be lost, and afstart and sws are released one
+The CC scans its keys every 42 ms once it is up (from about 1500 ms of guest time: a press at 1450 ms is lost, one at 1500 ms works;
+three scans before that), so a press shorter than that can be lost, and afstart and sws are released one
 scan late (the CC debounces them). `main` is down from the start: the camera is on, and
 `-main` switches it off. `live` and `movie` are the positions of one lever.
 `python -I emu/soc/keys.py` runs a self-check of the script reader.

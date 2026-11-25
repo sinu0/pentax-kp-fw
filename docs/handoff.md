@@ -126,7 +126,7 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [x] Level 2: CC AF sensor (M100) start-up OK, no AF asserts (`emu/soc/stubs/afsensor.py`, timer32 TMR strictly moving; `docs/soc.md` "CC AF sensor")
 - [ ] Level 2: CC inputs left (PPU comm, 0xD0004008 switch poll, accelerometer)
 - [ ] Level 2: AF.S focus OK: AF motor encoder pulses (`AfMotor::OnInterrupt`; the CC spins in `AfMotor::SetStartPwmDrive`) and AF-sensor pixel data with a converging phase difference
-- [ ] Level 2: trace the no-lens boot race: CC→DC 0xA001 at 460 ms vs the DC's 200 ms wait on flag 0x4c (`CameraInstructionService::vfunc_4+0x6a0`); it moves frame 1 from ~700 to ~1060 ms
+- [ ] Level 2: trace the no-lens boot race: CC→DC 0xA001 at 460 ms vs the DC's 200 ms wait on flag 0x4c (`CameraInstructionService::vfunc_4+0x6a0`); it moved frame 1 from ~700 to ~1060 ms (measured before the real-wait change; frame 1 is now at 1506 ms)
 - [ ] Add the AF-sensor pins (P17.2 SP, P5.4 TINT, P0.4 ADEND = EXIU ch 28) to `docs/mmio.md`
 - [x] Level 2 M4: key injection changes the frame (`--keys`, `emu/soc/keys.py`; menu in docs/img/l2-m4-menu.png)
 - [x] Trace the E000 camera warning shown in the status bar (`FUN_405f0994`: unadjusted `0xffffffff` `E:\Adjust.bin` / `E:\WLan.bin` templates vs `0xa55a5aa5` magic; see `docs/soc.md`)
