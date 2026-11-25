@@ -26,7 +26,9 @@
 #define C_DARK   0xFF101010u
 
 static const kphb_api_t *api;
-static uint32_t *fb;
+static uint32_t *fb;        /* the buffer being drawn: never the one on screen */
+static uint32_t *bufs[2], *shown;
+static uint32_t retakes;   /* times OSD1 was found on another buffer (a stock flip): logged at close */
 
 typedef struct {
     char name[24];
@@ -88,9 +90,27 @@ static int text(int x, int y, const char *s, uint32_t c, int sc) {
     return x;
 }
 
+/* double buffered: draw() fills the hidden buffer, show() puts it on screen in one register update */
 static void show(void) {
     api->dcache_clean(fb, W * H * 4u);
     api->osd_set_fb((uint32_t)fb, W, H, KPHB_LCD_PITCH);
+    shown = fb;
+}
+
+/* Keep OSD1 on our buffer: something outside the paused tasks may still flip it to a stock buffer. */
+static void keep_osd(void) {
+    if (shown && api->osd_get_fb(0, 0, 0) != (uint32_t)shown) {
+        api->osd_set_fb((uint32_t)shown, W, H, KPHB_LCD_PITCH);
+        retakes++;
+    }
+}
+
+/* what the info tab shows: uptime seconds and the held keys; it is redrawn only when this changes */
+static uint32_t info_state(void) {
+    uint32_t s = api->ticks_ms() / 1000u;
+    for (uint32_t i = 0; i < N_KEYS; i++)
+        if (api->key_is_down(KEYS[i].id)) s ^= 1u << (i + 12u);
+    return s;
 }
 
 /* --- APPS.INI --- */
@@ -130,6 +150,7 @@ static void load_apps(void) {
 /* --- screens --- */
 
 static void draw(int tab, int sel) {
+    fb = shown == bufs[0] ? bufs[1] : bufs[0];
     fill(0, 0, W, H, C_BG);
     fill(0, 0, W, 48, C_BAR);
     text(16, 8, "KPHB", C_TEXT, 2);
@@ -189,6 +210,9 @@ static void menu_session(void) {
     api->printf("[MENU] open\n");
     status[0] = 0;
     int tab = 0, sel = 0;
+    uint32_t info = 0;
+    retakes = 0;
+    shown = 0;
     uint8_t prev[5] = {1, 1, 1, 1, 1};   /* held at open: not a press */
     static const uint8_t nav[5] = {KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_LEFT, KPHB_KEY_RIGHT, KPHB_KEY_OK};
     draw(tab, sel);
@@ -196,7 +220,11 @@ static void menu_session(void) {
     for (;;) {
         if (api->key_is_down(KPHB_KEY_MENU) || api->key_is_down(KPHB_KEY_ERASE)) break;
         if (main_on && !api->key_is_down(KPHB_KEY_MAIN)) break;
-        int dirty = tab == 1;   /* the info tab is live */
+        int dirty = 0;
+        if (tab == 1 && info_state() != info) {
+            info = info_state();
+            dirty = 1;
+        }
         for (int k = 0; k < 5; k++) {
             uint8_t down = (uint8_t)api->key_is_down(nav[k]);
             if (down && !prev[k]) {
@@ -211,19 +239,21 @@ static void menu_session(void) {
                     char *p = put_s(status, rc == 0 ? "back from " : (rc == -3 ? "power cycle first: " : "failed: "));
                     copy_str(p, apps[sel].name, sizeof(apps[sel].name), sizeof(status) - (uint32_t)(p - status));
                     wait_release();
+                    shown = 0;   /* the app had OSD1: put ours back */
                     down = 0;
                 }
             }
             prev[k] = down;
         }
         if (dirty) draw(tab, sel);
-        else if (api->osd_get_fb(0, 0, 0) != (uint32_t)fb) show();   /* a late stock redraw took OSD1 back */
-        api->sleep_ms(30);
+        else keep_osd();
+        api->sleep_ms(10);
     }
     api->osd_set_fb(ofb, ow, oh, op);
+    shown = 0;
     wait_release();
     api->camera_pause(0);
-    api->printf("[MENU] close\n");
+    api->printf("[MENU] close (OSD1 taken back %u times)\n", retakes);
 }
 
 __attribute__((section(".text.entry")))
@@ -233,8 +263,9 @@ void app_main(const kphb_api_t *a) {
         api->printf("[MENU] needs KPHB API v2 (loader_ram.bin)\n");
         api->exit_task();
     }
-    fb = (uint32_t *)api->alloc(W * H * 4u);
-    if (!fb) {
+    bufs[0] = (uint32_t *)api->alloc(W * H * 4u);
+    bufs[1] = (uint32_t *)api->alloc(W * H * 4u);
+    if (!bufs[0] || !bufs[1]) {
         api->printf("[MENU] no memory\n");
         api->exit_task();
     }
