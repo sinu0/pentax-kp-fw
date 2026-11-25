@@ -35,14 +35,14 @@ The DC image also holds the display and metadata side of phase AF: `FocusPositio
 
 ## Phase AF (CC image)
 
-All of this is **read** from strings and from names recovered out of `__func__` literals (112 `Af*` names; the list is not in `symbols.txt`).
+All of this is **read** from strings and from names recovered out of `__func__` literals (the CC assert names are now in `symbols.txt`: 275 `Af*` functions in 51 classes; `grep -E "^Af" unpacked/symbols.txt`). Addresses in this table come from the first pass and may point inside functions; prefer `symbols.txt`.
 
 | Class | Role (inferred from names) | Entry points found |
 |---|---|---|
 | `AfControl` | top-level sequence, release timing ("AFC_Release_TIMEOUT" at 0x40056cde) | `Initialize` 0x4005629c, `WaitLensStopBeforeExposure` 0x40056a94, `OutFocusProcessInPredictorNg` 0x4005838c |
 | `AfSensor*` (14 files) | sensor read-out, AGC, integration time, wave data | 0x40099258.. |
 | `AfCorrelation`, `AfContrast`, `AfFilter`, `AfDefocus` | phase correlation, wave contrast check, defocus in 1/256 mm | — |
-| `AfPredictor` | AF-C predictive drive | `Create` 0x40099258 |
+| `AfPredictor` | AF-C predictive drive | `Create` 0x40097b20 |
 | `AfMovableObject` | moving-subject handling | `MovableObjectProcess` 0x40073eb8 |
 | `AfOperationAlgorithm` | point choice and tracking | `CalcMoveObjectDriveDefocus` 0x40083348, `GetObjectTrackingBlock` 0x4008c960, `CheckReliabilityInAuto` 0x4008dd8c |
 | `AfOperationAutoAlgorithm`, `...SelectAlgorithm`, `...ExpandSelectAlgorithm` | auto area, single point, expanded area | `AutoProcessInRepetition` 0x4008e5b4, `Algorithm` 0x400930cc |

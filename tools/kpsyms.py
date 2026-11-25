@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Recover function names for the KP fw 1.31 image; writes unpacked/symbols.txt.
 
-Sources: assert call sites (File::Func), debug command lists, iTRON services,
+Sources: assert call sites (File::Func) in the DC and the CC image, debug command lists, iTRON services,
 known functions (docs/emu-plan.md section 2).
 """
 import re
@@ -19,7 +19,9 @@ from emu.stubs.itron import SERVICES  # noqa: E402  single source of verified iT
 BIN = ROOT / "unpacked/main.bin"
 OUT = ROOT / "unpacked/symbols.txt"
 BASE = 0x40000000
-ASSERTS = (0x40742290, 0x40743b60)
+# assert, assert_msg: each image has its own copy, same arguments (r2 = file, [sp] = function).
+# No Thumb `blx` reaches either pair, so only ARM `bl` is scanned.
+ASSERTS = {"DC": (0x40742290, 0x40743b60), "CC": (0x4002a650, 0x4002a740)}  # CC: 0x40020000..0x40300000
 
 
 # Thumb entries keep their odd address, as in the plan.
@@ -39,6 +41,7 @@ KNOWN = {
     0x4033cedc: "div10", 0x4073fd14: "itron_trace_hook", 0x4073fd18: "itron_trace_hook2",
     0x403ee184: "GetDebugService", 0x4073f0c0: "GetFileService",
     0x403f1800: "GetBackendPipeline",
+    0x4002a278: "cc_Log", 0x4002a650: "cc_assert", 0x4002a740: "cc_assert_msg",  # CC copies of Log/assert
 }
 
 
@@ -104,11 +107,11 @@ def track(md, d, start, end):
     return regs.get(arm.ARM_REG_R2), sp0
 
 
-def from_asserts(d):
+def from_asserts(d, targets):
     md = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_ARM)
     md.detail = True
     votes = defaultdict(Counter)
-    for off in bl_sites(d, ASSERTS):
+    for off in bl_sites(d, targets):
         start = func_start(d, off)
         if start is None:
             continue
@@ -136,7 +139,8 @@ def from_itron():
 
 def main():
     d = BIN.read_bytes()
-    sources = {"asserts": from_asserts(d), "cmd": from_cmd_lists(), "itron": from_itron(), "known": KNOWN}
+    sources = {f"asserts {img}": from_asserts(d, targets) for img, targets in ASSERTS.items()}
+    sources |= {"cmd": from_cmd_lists(), "itron": from_itron(), "known": KNOWN}
     syms = {}
     for name, src in sources.items():  # later sources win: hand-verified names last
         print(f"{name}: {len(src)}")
@@ -151,6 +155,8 @@ def main():
     print(f"wrote {len(lines)} symbols to {OUT}")
     for a, n in ((0x409aaad0, "GetMaxBitRate"), (0x4099ce0c, "IconDecode"), (0x4099cc1c, "HuffmanDecode"), (0x40316954, "get_tid")):
         assert n in syms.get(a, ""), f"missing {n} at 0x{a:08x}: {syms.get(a)}"
+    for a, n in ((0x40097b20, "AfPredictor::Create"), (0x40073eb8, "AfMovableObject::MovableObjectProcess")):  # CC
+        assert syms.get(a) == n, f"missing {n} at 0x{a:08x}: {syms.get(a)}"
     assert len(lines) >= 2000, len(lines)
 
 

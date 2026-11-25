@@ -19,6 +19,8 @@ A mod is one file in `mods/`. `tools/kpmod.py` applies mods to the original firm
 | `no_25min_limit` | Both 1500 s literals become 0xFFFFFFFF | the clip-budget function and the per-GOP runtime check, for all 60 modes |
 | `startup_screen` | Replaces `A:\Jpeg\StartUp.jpg` with `mods/assets/startup.jpg` | the firmware's `JpegDecoder::Create` and `LoadEncodedJpegData` on a fake file system |
 | `icon_example` | Icon 2 with yellow letters, from `mods/assets/icon_0002.png` | the firmware's `IconDecode` on the rebuilt `Icon.bin` |
+| `movie_af_speed` | Movie contrast-AF search cap 800 → 1250 pulses/s: four rows of table 0x40aaa73c and the two `movw r5, #1250` defaults; the D FA 28-105 row stays at 500 (`docs/af.md`, proposal 1) | the firmware's `ContrastAfLensInfo` movie getters for every listed lens and an unlisted one, and `ContrastAfService`'s search speed in movie mode |
+| `movie_af_wobble` | Movie AF-C wobble step × 0.75 (float 1275.0 → 956.0): less focus breathing, less reliable direction in low contrast (`docs/af.md`, proposal 2) | the firmware's `Wobbling` step calculation at f/2.8 and f/5.6 |
 
 ## Writing a mod
 
@@ -49,7 +51,7 @@ def verify(emu):
 | `fw.resource(name, path_or_bytes)` | Replace an existing `A:\` file. Size limits below. |
 | `fw.read(name)`, `fw.main` | Read a resource, or `main.bin` as it is now. |
 
-`verify(emu)` is optional but a mod without it is reported as "NOT checked". It gets a fresh `Emu` loaded with the **rebuilt** `main.bin` (API: `docs/emu-plan.md`, section 4), with `emu.fw` for the rebuilt resources. It should call the firmware function the mod changes and `assert` the new behaviour. A good `verify` fails on the original firmware; all four shipped ones do.
+`verify(emu)` is optional but a mod without it is reported as "NOT checked". It gets a fresh `Emu` loaded with the **rebuilt** `main.bin` (API: `docs/emu-plan.md`, section 4), with `emu.fw` for the rebuilt resources. It should call the firmware function the mod changes and `assert` the new behaviour. A good `verify` fails on the original firmware; all shipped ones do.
 
 The tool stops with an error when:
 - two mods patch overlapping bytes, or replace the same icon or resource;
@@ -97,13 +99,13 @@ The manifest lists the mods, every patched range (`patch <address> <length> <mod
 Read this before flashing.
 
 - **No rebuilt file has ever been flashed.** Everything above is the emulator and our own tools.
-- **The boot loader's decoder.** The camera's updater copies the main LZ stream to NAND without decoding it. The loader that decodes it at boot is not in the update file. The packer copies Pentax's own blocks wherever it can, so only the few blocks around a patch come from our encoder (5 of 811 with all four sample mods). Those blocks are valid for our decoder but have never been through the real one.
+- **The boot loader's decoder.** The camera's updater copies the main LZ stream to NAND without decoding it. The loader that decodes it at boot is not in the update file. The packer copies Pentax's own blocks wherever it can, so only the few blocks around a patch come from our encoder (5 of 811 with the first four sample mods). Those blocks are valid for our decoder but have never been through the real one.
 - **Header word 0x38** is unknown and kept as it was. The updater never reads it (`docs/fw-format.md`).
 - **Hardware stages.** The emulator runs single functions. It does not run the JPEG decoder, the Huffman stage of the icon decoder, the H.264 encoder, or anything on the screen. So:
   - the start-up JPEG is only known to load into its buffer and to have the same headers as the original;
   - a higher bitrate is known to reach the encoder's parameters, not to be sustained (`docs/bitrate.md`, Risks);
   - nobody has seen a replaced icon on the LCD.
-- **Free space on the camera's `A:` drive.** When the `A:\` files grow in total, `build` prints a note and puts it in the manifest. All four shipped mods together add 1422 bytes. How the updater behaves when the drive is full has not been read.
+- **Free space on the camera's `A:` drive.** When the `A:\` files grow in total, `build` prints a note and puts it in the manifest. All shipped mods together add 1422 bytes. How the updater behaves when the drive is full has not been read.
 - **Heat.** The 25-minute cap may protect the body. The thermal stop has not been found.
 - **The whole system.** A patch that is right in one function can still break a caller that the mod's `verify` does not run.
 
@@ -125,4 +127,4 @@ The steps are Ricoh's official update procedure, written from memory. Compare th
 
 To go back, flash the original `download/fwdc232b.bin` the same way. That works only while the camera still boots.
 
-Start with the smallest change. A build with one mod, checked on the camera, tells more than four mods at once.
+Start with the smallest change. A build with one mod, checked on the camera, tells more than all of them at once.
