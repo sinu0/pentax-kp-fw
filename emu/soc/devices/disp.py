@@ -3,7 +3,8 @@
 Each interface has four 4 KB blocks: main layer (YCbCr picture), output, OSD 0 and OSD 1. The
 register names are those of the firmware's own dump (`GUI_lcdreg`, `GUI_hdmireg`), shortened.
 Modelled: every register is storage; a trigger reads back "running" or "stopped"; a running
-output raises the vsync interrupt at 60 Hz; the interrupt flags are write-1-to-clear. The
+output raises the vsync interrupt at 60 Hz; the interrupt flags are write-1-to-clear; the main
+layer's luminance alarm (YW* registers) is drawn by frame.py, blinking by the vsync count. The
 picture itself is composed in emu/soc/frame.py from these registers and guest RAM.
 
 At every LCD vsync the composed picture is compared with the last one. A new one that is not a
@@ -80,6 +81,7 @@ class Disp(Device):
         for off in range(TRG, SIZE, 0x1000):
             self.mem[off] = TRG_STOPPED
         self.ticking = [False, False]         # per interface: the vsync event is scheduled
+        self.vsyncs = [0, 0]                  # per interface, for the luminance alarm's blink (frame.py)
         self.frames = 0                       # LCD frames logged so far
         self._shown = None                    # frame.signature of the last frame looked at
 
@@ -120,6 +122,7 @@ class Disp(Device):
             self.ticking[iface] = False
             return
         self.at(VSYNC_MS, lambda: self._vsync(iface))
+        self.vsyncs[iface] += 1
         self._flags(iface, self.r(out | INTF) | INT_VSYNC)
         if iface == LCD:
             self._frame()

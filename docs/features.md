@@ -8,7 +8,7 @@ Effort: S = a few patched bytes, M = small code changes in existing paths, L = n
 
 | # | Feature | Effort | Risk | Built on | Main blocker |
 |---|---|---|---|---|---|
-| 1 | Zebra-like highlight / shadow warning with a chosen threshold | S–M | low | hardware luminance alarm in the display block, `ScreenControl` 0x4072e87c | it blinks a solid colour, it does not draw stripes; movie-mode gating not checked |
+| 1 | Zebra-like highlight / shadow warning with a chosen threshold | S (done) | low | `mods/zebra.py`, hardware luminance alarm in the display block | it blinks a solid colour, it does not draw stripes; behaviour while recording not traced |
 | 2 | Higher bitrate | S (done) | medium | `docs/bitrate.md` | encoder and card throughput, shorter clips |
 | 3 | Faster, calmer movie AF | S | low–medium | per-lens movie speed table, wobble step (`docs/af.md`) | must be tuned per lens on the camera |
 | 4 | Longer clips: lift the 25-minute cap | S (done) | medium (heat) | `docs/bitrate.md` | the 4 GB cap ends most clips first |
@@ -24,19 +24,33 @@ Effort: S = a few patched bytes, M = small code changes in existing paths, L = n
 
 ## 1. Zebra-like exposure warning
 
-The display block has a hardware luminance alarm, and the firmware already drives it for the highlight alert.
+Done: `mods/zebra.py` (one constant, `HIGH = 235`). The display block has a hardware luminance alarm, and the firmware already drives it for the highlight alert.
 
-- `GUI_lcdreg` (0x4037b83c, runs in the emulator) prints the register names of the main display input, in Japanese: luminance warning level (+0x310), high-luminance warning processing 0/1 (+0x318, +0x31c), low-luminance warning processing 0/1 (+0x320, +0x324), warning display period (+0x328). The base is 0x200c0000 for HDMI and 0x200c4000 for the LCD (verified).
-- Driver setters in `DiplayDmaDriverBase` (read): high threshold 0x4064de3c, low threshold 0x4064de80, high enable 0x4064dec4, high colour Y/Cb/Cr 0x4064dee0, low enable 0x4064df28, low colour 0x4064df44, blink period 0x4064df8c.
-- `ScreenLcdController` 0x406c531c and `ScreenHdmiController::SetLevelAlarm` 0x406c217c take `(this, enable, params)`. `params` is 9 bytes: set-colours flag, high threshold, low threshold, high colour Y/Cb/Cr, low colour Y/Cb/Cr.
-- **Verified** in a one-off emulator run: calling 0x406c531c with thresholds 235 and 16 writes 0xebff and 0x1000 into the two halves of +0x310, the colours into +0x318..+0x324, both enable bits, and a blink period of 29 into +0x328. Calling it with enable = 0 writes 0xffff / 0 into +0x310.
-- `ScreenControl` 0x4072e87c `(this, 1, high, low, [sp] = colour index, [sp+4] = colour index)` is the entry the GUI uses; 0x4072e964 turns the alarm off. Callers: `LiveViewMode` at 0x40522564 and 0x40527268, and the playback modes.
-- `LiveViewMode` passes **high = 254 and low = 0**, read from the bytes at 0x40d97950 and 0x40d97951, with colour indices 0x15 and 0x17. It does so only when its byte +0x104 is 1 and the `LiveViewUiState` byte +0x889f is not 0 (read).
+**Registers** (main input block, base 0x200c0000 HDMI, 0x200c4000 LCD; names from `GUI_lcdreg` 0x4037b83c; setters in `DiplayDmaDriverBase`, read):
 
-What a patch would do:
-- Threshold: replace the two `ldrb r2, [rN]` that load the high threshold with `mov r2, #imm`: 0x4052255c (`00 20 d0 e5`) and 0x40527260 (`00 20 d1 e5`). For 235 (100 % video level) the new word is `eb 20 a0 e3`. The bytes at 0x40d97950 and 0x40d97951 are shared with other code (six and at least nine literal references), so do not change the data itself.
-- The low threshold (`ldrb r3`, one instruction earlier at each site) gives a second band, for example crushed blacks at 16.
-- Effort S for the threshold. Effort M if the alarm turns out to be off in movie mode or while recording, because the conditions above then need a patch too. That was not checked.
+| Offset | Content | Setter |
+|---|---|---|
+| +0x310 | bits 15..0: high threshold as Y << 8, the low byte filled with 0xff for 8-bit input (IDT & 0xf = 4); bits 31..16: low threshold as Y << 8. Off = 0xffff / 0 | 0x4064de3c, 0x4064de80 |
+| +0x318 | bit 0: high alarm on; bits 31..16: its colour Y << 8 | 0x4064dec4, 0x4064dee0 |
+| +0x31c | high colour: Cb << 8 in bits 15..0, Cr << 8 in bits 31..16 | 0x4064dee0 |
+| +0x320, +0x324 | the same for the low alarm | 0x4064df28, 0x4064df44 |
+| +0x328 | blink: bits 5..0 and 13..8, both "frames − 1" | 0x4064df8c |
+
+- Compare direction (inferred from the "off" values, which must never match): a pixel blinks when luma > high or luma < low. So `HIGH = 235` flags 236..255.
+- `ScreenLcdController` 0x406c531c `(this, enable, params)` writes both blink fields as 60 / 2 − 1 = 29 (`0x4037668c` returns 60): 30 frames on, 30 off at 60 Hz. `ScreenHdmiController::SetLevelAlarm` 0x406c217c takes the count from its output mode (15, 12, 30 or 25 frames). Both alarm bits follow `params[0]`, so high and low are always switched together; the low one is harmless while its threshold is 0.
+- `ScreenControl` 0x4072e87c `(this, 1, high, low, [sp] = colour index, [sp+4] = colour index)` caches the last values at +0x80..+0x89 and calls both controllers; 0x4072e964 turns the alarm off. The colours come from the table at ScreenControl + 0x5c1 + 4 × index. Seen in the level-2 run: index 0x15 = Y 111, Cb 93, Cr 230 (red) for the high alarm, index 0x17 = Y 225, Cb 0, Cr 148 (yellow) for the low one.
+
+**When the firmware turns it on** (read):
+- `LiveViewMode`, both still live view and movie: 0x40522228 (display state 1, when its byte +0x104 is 1 and `LiveViewUiState` +0x889f, "live view running", is set) and event 7 of 0x405270bc (state 1, +0x58 = 1, +0x104 = 1). Both pass high = 254 and low = 0 from the bytes at 0x40d97950 / 0x40d97951, so only clipped pixels blink.
+- `LiveViewMode` +0x104 is set when the mode starts (0x40524b74) from 0x40713a14: setting **0x8e** in still live view or **0x1c7** in movie mode (the Highlight Alert items of the two menus; 0x8e is also read by a still menu screen at 0x407d75a4, 0x1c7 by a movie one at 0x40805e78), forced to 0 when setting 0x90 (still) or 0x1bd (movie) is on. Those two were not identified; the menu screens seem to grey the item out with them (inferred).
+- Off: 0x40522a44 (display state 5/6), 0x405258ac (mode end), 0x406cd2b0 (live view stops), 0x4052b824.
+- Playback uses the same shared bytes: instant review `ImageViewMode` 0x407501e0 and the playback modes 0x40873ca4, 0x40875c68.
+
+**Movie mode does not disable it.** It reads its own setting, 0x1c7, which is the movie menu's Highlight Alert. Not checked: whether `LiveViewMode` stays in display state 1 while a clip is recorded (the off path 0x40522a44 runs on display states 5 and 6, which were not identified).
+
+**The mod.** It replaces the two `ldrb r2` that load the high threshold with `movw r2, #HIGH`: 0x4052255c (`00 20 d0 e5`) and 0x40527260 (`00 20 d1 e5`). The bytes at 0x40d97950/51 are shared with playback and other code, so the data stays. `verify` runs event 7 of 0x405270bc through the real `ScreenControl` and both controllers and checks +0x310 = 0xebff, the enable bit and a blink of 29/29 on HDMI and LCD; the other site's loads run alone. The camera's Highlight Alert menu items stay the on/off switch. The low threshold (`ldrb r3`, one instruction earlier at each site) could give a second band, for example crushed blacks below 16, in yellow.
+
+**Seen in the level-2 emulator.** `emu/soc/frame.py` draws the alarm over the main layer. Live view does not start there yet (no sensor model), so a scratch harness boots to the status screen, hides the OSDs, points the LCD main layer at a luma gradient (0..255 over 640 columns, then 80 columns at 255) and makes cpu0 call event 7 of 0x405270bc with a fake `LiveViewMode` on the real `ScreenControl`. Stock firmware: the 80 clipped columns blink red. With `zebra`: everything from luma 236 blinks, 130 columns.
 
 Limits: the hardware replaces the whole over-threshold area with a blinking solid colour. It cannot draw stripes and has only two bands, so this is "blinkies with a chosen level", not a true zebra.
 

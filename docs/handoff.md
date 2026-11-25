@@ -95,5 +95,7 @@ Read next:
 - [ ] Check whether the highlight alarm (zebra), histogram and tracking run in movie mode
 - [ ] Find where temperature status 0..4 is computed (CC/RX113 side)
 - [x] Write mods: movie AF speed cap, movie AF wobble
-- [ ] Write a zebra-threshold mod (after the movie-mode check)
+- [x] Write a zebra-threshold mod (`mods/zebra.py`, 254 → 235; alarm modelled in the L2 renderer)
+- [ ] Re-check zebra in real live view once the sensor/live-view input works
+- [ ] Trace LiveViewMode display states 5/6 (do they switch the alarm off while recording?)
 - [ ] Owner: decide whether to flash a first, minimal mod (e.g. ×1.5 bitrate) after reviewing `docs/mods.md`

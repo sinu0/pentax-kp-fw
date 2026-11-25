@@ -21,6 +21,7 @@ A mod is one file in `mods/`. `tools/kpmod.py` applies mods to the original firm
 | `icon_example` | Icon 2 with yellow letters, from `mods/assets/icon_0002.png` | the firmware's `IconDecode` on the rebuilt `Icon.bin` |
 | `movie_af_speed` | Movie contrast-AF search cap 800 → 1250 pulses/s: four rows of table 0x40aaa73c and the two `movw r5, #1250` defaults; the D FA 28-105 row stays at 500 (`docs/af.md`, proposal 1) | the firmware's `ContrastAfLensInfo` movie getters for every listed lens and an unlisted one, and `ContrastAfService`'s search speed in movie mode |
 | `movie_af_wobble` | Movie AF-C wobble step × 0.75 (float 1275.0 → 956.0): less focus breathing, less reliable direction in low contrast (`docs/af.md`, proposal 2) | the firmware's `Wobbling` step calculation at f/2.8 and f/5.6 |
+| `zebra` | Live-view and movie highlight alert at luma > 235 instead of 254: the two `ldrb r2` that load the threshold in `LiveViewMode` become `movw r2, #235`; playback keeps 254. Turn on Highlight Alert in the menu as before (`docs/features.md`, item 1) | the firmware's `LiveViewMode` event 7 through `ScreenControl` and both screen controllers, checking the alarm registers of HDMI and LCD |
 
 ## Writing a mod
 
