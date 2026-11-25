@@ -2,7 +2,8 @@
 """Recover function names for the KP fw 1.31 image; writes unpacked/symbols.txt.
 
 Sources: assert call sites (File::Func) in the DC and the CC image, debug command lists, iTRON services,
-known functions (docs/emu-plan.md section 2).
+known functions (docs/emu-plan.md section 2). Weaker sources only fill unnamed functions: unique log strings
+(`Class::Method...`, `[Tag] ...`) and vtables (Class::vfunc_<idx>); both read the Ghidra export in unpacked/decomp/.
 """
 import re
 import struct
@@ -18,6 +19,7 @@ sys.path.insert(0, str(ROOT))  # -I keeps the repo root off sys.path
 from emu.stubs.itron import SERVICES  # noqa: E402  single source of verified iTRON entries
 BIN = ROOT / "unpacked/main.bin"
 OUT = ROOT / "unpacked/symbols.txt"
+GHIDRA_DIR = ROOT / "unpacked/decomp"  # index.tsv, strings.tsv from tools/ghidra/run.sh
 BASE = 0x40000000
 # assert, assert_msg: each image has its own copy, same arguments (r2 = file, [sp] = function).
 # No Thumb `blx` reaches either pair, so only ARM `bl` is scanned.
@@ -62,10 +64,13 @@ def func_start(d, off):
     return None
 
 
+def words(d):
+    return struct.unpack(f"<{len(d) // 4}I", d[:len(d) & ~3])
+
+
 def bl_sites(d, targets):
     """Offsets of ARM `bl` instructions calling any of targets."""
-    words = struct.unpack(f"<{len(d) // 4}I", d[:len(d) & ~3])
-    for i, w in enumerate(words):
+    for i, w in enumerate(words(d)):
         if (w & 0x0f000000) == 0x0b000000 and w >> 28 != 0xf:
             imm = w & 0xffffff
             if BASE + i * 4 + 8 + ((imm - (imm >> 23 << 24)) << 2) in targets:
@@ -137,6 +142,65 @@ def from_itron():
     return {addr: name for name, (addr, _fncd, _fn) in SERVICES.items()}
 
 
+LOG_RE = re.compile(r"(?:([A-Za-z_]\w*)::(~?[A-Za-z_]\w*)|\[([A-Za-z_]\w*)\])")
+
+
+def ghidra_tsv(name):
+    """Rows of a Ghidra export (tools/ghidra/run.sh) without the header; [] before the first run."""
+    path = GHIDRA_DIR / name
+    if not path.exists():
+        print(f"{name}: missing, run tools/ghidra/run.sh first")
+        return []
+    return [line.split("\t") for line in path.read_text().splitlines()[1:]]
+
+
+def from_log_strings():
+    """Functions that alone reference a string starting with Class::Method or [Tag] (Ghidra strings.tsv).
+
+    [Tag] only names the module, Tag::fn_<addr>: the text after it often names a callee, not the caller.
+    """
+    users, text = defaultdict(set), {}
+    for func, _name, saddr, s in ghidra_tsv("strings.tsv"):
+        if m := LOG_RE.match(s):
+            users[saddr].add(int(func, 16))
+            text[saddr] = f"{m[1]}::{m[2]}" if m[1] else f"{m[3]}::"
+    names = defaultdict(set)
+    for saddr, fs in users.items():
+        if len(fs) == 1:
+            names[next(iter(fs))].add(text[saddr])
+    out = {}
+    for a, ns in names.items():
+        full = {n for n in ns if not n.endswith("::")}
+        if len(full) == 1:
+            out[a] = full.pop()
+        elif not full and len(ns) == 1:
+            out[a] = f"{ns.pop()}fn_{a:08x}"
+    return out
+
+
+def from_vtables(w, syms):
+    """Runs of function pointers after a 0 word (vtable header) with a named Class::Method entry.
+
+    The run's most common class names its other entries; a function seen in several classes stays unnamed.
+    """
+    starts = {int(row[0], 16) for row in ghidra_tsv("index.tsv")}
+    classes = defaultdict(dict)  # func -> {class: idx}
+    i = 0
+    while i < len(w):
+        j = i
+        while j < len(w) and w[j] & ~1 in starts:
+            j += 1
+        run = w[i:j]
+        named = Counter(syms[v].rpartition("::")[0] for v in run if "::" in syms.get(v, ""))
+        if len(run) >= 2 and i and w[i - 1] == 0 and named:
+            cls = named.most_common(1)[0][0]
+            for idx, v in enumerate(run):
+                classes[v].setdefault(cls, idx)
+        i = j + 1
+    return {v: f"{cls}::vfunc_{idx}" for v, c in classes.items() if len(c) == 1 and v not in syms
+            for cls, idx in c.items()}
+
+
 def main():
     d = BIN.read_bytes()
     sources = {f"asserts {img}": from_asserts(d, targets) for img, targets in ASSERTS.items()}
@@ -145,6 +209,11 @@ def main():
     for name, src in sources.items():  # later sources win: hand-verified names last
         print(f"{name}: {len(src)}")
         syms.update(src)
+    weak = (("log strings", from_log_strings()), ("vtables", from_vtables(words(d), syms)))  # both see strong names only
+    for name, src in weak:
+        new = {a: n for a, n in src.items() if a not in syms}
+        print(f"{name}: {len(src)} ({len(new)} new)")
+        syms |= new
     seen = Counter()
     lines = []
     for addr in sorted(syms):

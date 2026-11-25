@@ -86,8 +86,9 @@ Read next:
 - [ ] Read the board version from the real KP (strap pins PA0, PA1, PB3, PB4)
 - [x] Rate the Sony-style features by feasibility (`docs/features.md`)
 - [x] Recover CC-image symbols (392 from CC asserts, 275 Af* functions)
-- [ ] Set up headless Ghidra (outside git), import main.bin with map + symbols, export pseudo-C for all ~35k functions to unpacked/decomp/
-- [ ] Grow symbol coverage beyond 13% via C++ vtables (methods of named classes) and log-string names
+- [x] Set up headless Ghidra (ext/, outside git) and export pseudo-C for all 51k functions to unpacked/decomp/ (`docs/code-map.md`)
+- [x] Grow symbol coverage via vtables and log strings (5829 names)
+- [ ] Spot-check `Class::vfunc_N` names in the emulator for a few classes
 - [ ] Add function-entry tracing to the L2 emulator per scenario (boot, main screen, key press, capture)
 - [ ] Find the phase AF-C thresholds in AfPredictor / AfOperationAutoAlgorithm
 - [ ] Name the `Wobbling` states and thresholds

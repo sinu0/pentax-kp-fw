@@ -3,3 +3,4 @@ unpacked/
 unpacked.log
 __pycache__/
 .venv/
+ext/
