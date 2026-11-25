@@ -60,3 +60,7 @@ What the scripts do:
 4. Walk up and down the call graph in the Ghidra GUI (`ext/ghidra-proj/kp.gpr`): references to a vtable slot show which class implements it.
 5. Confirm in the emulator. Run the candidate function, or the path that reaches it, with tracing on, and check that the values you see match the pseudo-C (see `docs/emu-plan.md`). Patch addresses only after this check.
 6. When you name something by hand, add it to `KNOWN` in `tools/kpsyms.py`, then run `kpsyms.py` and `tools/ghidra/run.sh update`.
+
+## Sub-CPU (RX113)
+
+`tools/ghidra/rx.sh` imports `unpacked/subcpu.bin` as `RX:LE:32:RXv2` at 0xfffe0000 into the same project (program `subcpu.bin`) and writes pseudo-C to `unpacked/decomp-rx/` in the same layout. Ghidra has no RX processor, so the script installs the SLEIGH module `redballoonsecurity/rx-proc-ghidra` (pinned commit) into `ext/ghidra_12.2_PUBLIC` first. `tools/ghidra/RxSetup.java` adds the RAM and I/O blocks, functions at both vector tables and the names in `tools/ghidra/rx113-names.txt`; `rx.sh update` re-applies them. What the code does: `docs/rx113-boot.md`.

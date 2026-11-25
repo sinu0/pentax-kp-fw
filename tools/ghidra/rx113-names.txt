@@ -1,0 +1,69 @@
+# RX113 (subcpu.bin, base 0xfffe0000) names: addr  name  f|l  [comment]; f = function, l = label.
+# Ports: PDR 0x8c000+n, PODR 0x8c020+n, PIDR 0x8c040+n, PMR 0x8c060+n, PCR 0x8c0c0+n (n: 0..5, 9, a..e = 0xa..0xe).
+# State machine and pin roles: docs/rx113-boot.md.
+0xfffe82a8  crt_init_sections   f  zero .bss (0x4..0x2af, 0x2f6..0x628, 0x63c..0x854), copy .data from ROM
+0xfffe0cb0  main                f  board mode from P0.7/P0.2, init, then loop: active_run while state bit 7, else standby_run
+0xfffe0d82  init_hw             f
+0xfffe0e4d  init_power_check    f  after 100 ms: main switch on, or a cold start with P1.0 low, makes the DSP active
+0xfffe0f57  active_run          f  DSP power on, boot handshake, "System Activate." / "HS error, SD BOOT mode.", then the active loop
+0xfffe1151  standby_run         f  DSP power off, wait for a wake factor
+0xfffe1331  boot_factor_eval    f  "Boot : " -> power-on factor at 0x6 (0..3 valid, 0xfc..0xff errors)
+0xfffe4ef0  sample_wake_pins    f  1 ms AND of P1.0, P1.1, PD.1, P5.6, PD.0 into 0x4
+0xfffe1480  boot_int_wait       f
+0xfffe14d4  boot_int_check      f
+0xfffe12f7  hs_error_hold       f  after "HS error": main switch on -> wait P1.0 low, then high (no timeout); then sw_reset
+0xfffe4e56  sw_reset            f  PRCR=0xa502, SWRR=0xa501: software reset of the RX113 itself
+0xfffe4687  dsp_boot_handshake  f  0 ok, -1 timeout (HS error), -2 main switch went off
+0xfffe49a3  dsp_power_on        f  power rails, PE.2 pulse train, PB.6/PB.7 last
+0xfffe4a7d  dsp_power_off       f  reverse order, P2.7 pulse, "DSP Power OFF"
+0xfffe4e68  pe2_pulse_train     f  210 pulses on PE.2, then PE.2 high
+0xfffe25b7  ports_init          f  all PODR 0; outputs: see PDR values
+0xfffe4893  ports_init2         f
+0xfffe11fa  release_mode        f  "Enter ReleaseMode." ... "System Reset." when not active
+0xfffe6927  fw_loader           f  "RamCodeCopy." / "FW up start." / HS01 / HS02 / "Error - FW loader Timeout."
+0xfffe6afb  fw_wait_dsp_write   f  "Waiting for DSP FW write.": DTOC1 high/low handshake, then wait for main switch off
+0xfffe6b9a  fw_update_cpu       f  "FirmwareLoaderService_UpdateCpuDspFirmware": RX113 reflash from RAM code
+0xfffe4640  msg_hs_high         f  SSHS (P9.0) high, wait MSHS (PD.3) high, 200 ms: "HS(H) Timeout."
+0xfffe4666  msg_hs_low          f  SSHS low, wait MSHS low, 200 ms: "HS(L) Timeout."
+0xfffe3ab0  dc_send             f  send message <cmd> to the DC (0x58, 0x4e, 0x41, 0x40, 0x53 after activation)
+0xfffe50a6  switch_scan         f  switch block: byte 0 = P1 & 0x83 | 0x78, byte 1 = PA & 0x2d | PD.0 << 4 | 0xc2
+0xfffe1a2a  cmt0_init           f  CMT0 1 ms tick (PCLK 32 MHz / 8 / 4000)
+0xfffe1aef  ms_now              f
+0xfffe1b6d  ms_elapsed          f  (start, ms) -> 1 when more than ms passed
+0xfffe1b02  delay_us            f
+0xfffe1807  run_deferred        f
+0xfffe6d4c  log_puts            f
+0xfffe6db0  log_putdec          f
+0xfffe6e3b  log_puthex          f
+0xfffe2a37  set_sshs_p90        f  RX P9.0 -> DC external interrupt 17 (SSHS)
+0xfffe2a50  set_ctod1_p91       f  RX P9.1 -> DC P6.3, external interrupt 14 (STOM)
+0xfffe2a71  set_ctod2_p92       f
+0xfffe2a65  get_p91             f
+0xfffe2a86  get_p92             f
+0xfffe2ed9  get_dtoc1_pe6       f  DSP_TO_CPU_1 <- DC PB6 (MTOS)
+0xfffe2ee5  get_dtoc2_pe7       f  DSP_TO_CPU_2 <- DC PB7 (MTOS2); also IRQ7
+0xfffe2e03  get_mshs_pd3        f  MSHS <- DC PB5
+0xfffe2dc1  get_main_sw_pd1     f  1 = main switch on (inferred); IRQ1
+0xfffe2db7  get_pd0             f
+0xfffe278f  get_p10             f
+0xfffe27cd  get_p11             f
+0xfffe27d9  get_door_p17        f  1 = card door closed (switch byte 0 bit 7)
+0xfffe2a2b  get_p56             f
+0xfffe29e9  set_p54             f  DSP power step 1
+0xfffe29fe  get_p54             f
+0xfffe2807  set_p27             f  low while powered; 16 ms high pulse in power off (discharge?)
+0xfffe2ab4  set_pa4             f
+0xfffe2a0a  set_p55             f
+0xfffe2eb8  set_pe5             f
+0xfffe2ecd  get_pe5             f
+0xfffe2b0f  set_pb0             f
+0xfffe2c73  set_pb6             f  DSP power-on last steps (reset release candidate)
+0xfffe2c94  set_pb7             f
+0xfffe2e76  set_pe3             f
+0xfffe2aed  set_pa7             f
+0xfffe2e55  set_pe2             f
+0x00000004  wake_pins           l
+0x00000006  boot_factor         l
+0x00000007  board_mode          l  0..3, 3 = "PP Final"
+0x0000063f  state_flags         l  bit 7 DSP active, bit 0 power-off pending
+0x00000854  ms_ticks            l
