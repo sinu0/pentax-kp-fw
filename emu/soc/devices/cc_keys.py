@@ -18,10 +18,12 @@ keys start released.
        row 3   bits 4..7 mode dial code, not inverted; bits 0..3 a 4-bit dial code that the CC
                turns into the count of block byte 10
 
-   Mode dial: `--set dial=P|Sv|Tv|Av|TAv|M|B|AUTO|U1..U5|N` (aliases: `still` = `P`, `movie` = `U1`).
+   Mode dial: `--set dial=P|Sv|Tv|Av|TAv|M|B|AUTO|U1..U5|N` (default P). The dial has no movie position:
+   movie is the `movie` lever key, and the firmware itself labels code 2 "USER 1".
    The DC takes codes 1, 2, 3, 5..12, 14, 15 (0x403751a8); 0, 4 and 13 are no position, and without
    one `CaptureProcessService` waits 100 x 10 ms (0x4063d480) for the dial to equal mode information
-   0x36. All 13 valid positions have been verified on the status screen (see `DIAL_POSITIONS`).
+   0x36. All 13 positions were checked on the status screen. Without a lens on A (`lens=none`) the
+   firmware shows Av for P, Sv, Tv, TAv and AUTO, as the camera does with the aperture ring off A.
 2. Port 1 of the same chip: bit 0 switch id 0x15, bit 1 id 0x19, bit 2 usb (debounced over 12
    scans), bit 3 xvavset, bit 5 green.
    Port 25, bits 0..4 (0x400bad54, 0x4002dd50): the K-mount lens contacts (`--set lens=none|ka|kaf`).
@@ -82,14 +84,14 @@ DIAL_POSITIONS = [
 ]
 DIAL = {name: code for name, code in DIAL_POSITIONS}
 _DIAL_BY_CODE = {code: name for name, code in DIAL_POSITIONS}
-_DIAL_LOOKUP = {**{k.lower(): v for k, v in DIAL.items()}, "still": 1, "movie": 2}
+_DIAL_LOOKUP = {k.lower(): v for k, v in DIAL.items()}
 DIAL_VALID = set(_DIAL_BY_CODE)
 # 14-step cyclic code of the 3rd (setting) dial in row 3 bits 0..3 (inverse of CC FUN_400d252c)
 SD_CODES = (0xF, 0xD, 0x9, 0xB, 0x3, 0x1, 0x5, 0x7, 0x6, 0x2, 0xA, 0x8, 0xC, 0xE)
 
 
 def parse_dial(pos) -> int:
-    """Resolve a mode-dial name (P, Av, M, U1..U5, still, movie) or code number to its 4-bit code."""
+    """Resolve a mode-dial name (P, Av, M, U1..U5) or code number to its 4-bit code."""
     s = str(pos).strip()
     code = _DIAL_LOOKUP.get(s.lower())
     if code is None:

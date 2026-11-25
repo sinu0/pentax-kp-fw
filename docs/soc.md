@@ -62,7 +62,7 @@ Stop reasons (the first word is the kind):
 | `fault` | CPU exception or invalid memory access; registers follow |
 | `halt` | every core waits in `wfi` and no event is scheduled, so nothing can happen any more |
 
-Other `--set` keys: `dial=P|Sv|Tv|Av|TAv|M|B|AUTO|U1..U5|still|movie|N` (mode dial at start; can also be turned at run time via `--keys` or `soc view`), `lens=none|ka|kaf` (K-mount contacts on port-chip port 25; `kaf` mounts the firmware's built-in f/1.4 test ROM from CC `0x400bb85c`), `photo=PATH` (host image for fake photo capture, default `logo:`), `liveview=PATH` (host image for live view, falls back to `photo` then `logo:`), `wake=<bit>` (power monitor wake cause), `boot_pins=0` (SD Writer).
+Other `--set` keys: `dial=P|Sv|Tv|Av|TAv|M|B|AUTO|U1..U5|N` (mode dial at start; without a lens on A the firmware shows Av for P/Sv/Tv/TAv/AUTO; can also be turned at run time via `--keys` or `soc view`), `lens=none|ka|kaf` (K-mount contacts on port-chip port 25; `kaf` mounts the firmware's built-in f/1.4 test ROM from CC `0x400bb85c`), `photo=PATH` (host image for fake photo capture, default `logo:`), `liveview=PATH` (host image for live view, falls back to `photo` then `logo:`), `wake=<bit>` (power monitor wake cause), `boot_pins=0` (SD Writer).
 
 ### The red `E000` status-bar warning
 

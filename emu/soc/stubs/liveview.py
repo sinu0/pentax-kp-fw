@@ -3,7 +3,7 @@
     soc run --cores 2 --keys "wait 1000; +live" --set liveview=PICTURE --png out.png
 
 The image source is `--set liveview=PATH` (falling back to `--set photo=PATH`, then ImageMagick's
-built-in `logo:`). Flipping the live-view lever (`+live`, or `--set dial=movie`) raises the mirror
+built-in `logo:`). Flipping the live-view lever (`+live`, or `+movie` for the movie position) raises the mirror
 (mech.py) and starts `LiveViewService`:
 
 - Sensor VSYNC (0x2004002c enable / 0x20040030 status, GIC IRQ 65 -> ImageInterruptService factor
