@@ -120,6 +120,9 @@ class Cpu:
             if ret is not None:
                 uc.reg_write(UC_ARM_REG_R0, ret & 0xFFFFFFFF)
             uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))  # bit 0 of lr selects Thumb
+            # quirk: a PC written in a code hook was sometimes ignored (single steps after an IRQ),
+            # so the stubbed body ran on; ending the slice makes the next one start at lr
+            uc.emu_stop()
         elif self.machine.stopping:
             self._refire = addr
 
