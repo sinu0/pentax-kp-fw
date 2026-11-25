@@ -36,7 +36,14 @@
 #define FW_PRINTF          0x407425A4u  /* printf(fmt, ...) */
 #define FW_SPRINTF         0x40740B4Du  /* sprintf(buf, fmt, ...) [Thumb] */
 #define FW_NAND_READ_RAW   0x4062D5F8u  /* (block, page, count, buf) -> 0 ok */
+#define FW_PL310_CLEAN_INV 0x4031246Cu  /* clean+invalidate all PL310 L2 ways */
 #define FW_PL310_CLEAN_ALL 0x403124A0u  /* clean all PL310 L2 cache ways */
+#define FW_SYS_MM_VA       0x4055D590u  /* SYS_mm shell command entry */
+#define FW_SYS_MM_RW       0xC055D590u  /* RW non-cacheable DRAM alias of SYS_mm */
+#define FW_SYS_MM_ORIG0    0xE92D4073u  /* stmdb sp!, {r0, r1, r4, r5, r6, lr} */
+#define FW_SYS_MM_ORIG1    0xE24DD018u  /* sub sp, sp, #24 */
+#define FW_SYS_MM_ORIG2    0xE1A04001u  /* mov r4, r1 */
+#define FW_SYS_MM_ORIG3    0xE28D0018u  /* add r0, sp, #24 */
 
 #define FW_SYSTEM_TIME     0x410120C8u  /* u64 ms tick counter */
 #define FW_BOARD_VER       0x41011B61u  /* u8 cached board version */
@@ -462,8 +469,32 @@ static void run_kphb_loader(void) {
     }
 }
 
-/* --- Entry point hooked from 0x404aa268 (replaces `bl 0x404e1770`) --- */
+/* --- Entry points --- */
 
+#ifdef KPHB_RAM_LOADER
+/* Zero-flash RAM loader entry (loaded via C:\script\startup.ttl + SYS_rcftb + SYS_mm hook at 0x48F00000). */
+__attribute__((section(".text.entry")))
+int kphb_ram_entry(int argc, char **argv) {
+    (void)argc; (void)argv;
+    /* Restore original 4 SYS_mm instructions via RW DRAM alias 0xC055D590 */
+    volatile uint32_t *rw = (volatile uint32_t *)FW_SYS_MM_RW;
+    rw[0] = FW_SYS_MM_ORIG0;
+    rw[1] = FW_SYS_MM_ORIG1;
+    rw[2] = FW_SYS_MM_ORIG2;
+    rw[3] = FW_SYS_MM_ORIG3;
+    register uint32_t r0 __asm__("r0") = FW_SYS_MM_VA & ~31u;
+    register uint32_t r1 __asm__("r1") = 64u;
+    __asm__ volatile("svc #13" : "+r"(r0), "+r"(r1) :: "memory");
+    ((void (*)(void))FW_PL310_CLEAN_INV)();
+    __asm__ volatile("dsb\n\tisb" ::: "memory");
+
+    g_kphb_api.printf("[KPHB] zero-flash RAM loader active (stock fw 1.31!)\n");
+    run_stage4_dump();
+    run_kphb_loader();
+    return 0;
+}
+#else
+/* Hooked from 0x404aa268 (replaces `bl 0x404e1770`) */
 __attribute__((section(".text.entry")))
 void kphb_boot_hook(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
     /* Always execute the original Developers/Script check first */
@@ -477,3 +508,4 @@ void kphb_boot_hook(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
     run_stage4_dump();
     run_kphb_loader();
 }
+#endif

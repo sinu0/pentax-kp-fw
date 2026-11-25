@@ -125,3 +125,21 @@ The patched firmware (`mods/dump.py`) and KPHB payloads (`hello.kphb`, `patcher.
 - [ ] **Wire raw NAND backing file behind `0x4062D5F8` (`qemu/hw/misc/kp-stub-nand.c` / `kp-nandc.c`, Q5):** currently QEMU's `read_raw` returns erased `0xFF` pages (the Python L2 test `tests/test_soc_dump.py` verifies real `NAND_B0.BIN` / `NAND_STM.BIN` contents byte-for-byte).
 - [ ] **L1 I-cache invalidation for future in-place reload (real hardware):** `api_dcache_clean()` cleans L1 D-cache (`svc #12`) and L2 PL310, which is safe for first-time load to unused RAM (`0x48000000`) and for `patcher.kphb` (runs before GUI/Movie/AF code is ever fetched into I-cache). A future multi-app launcher reloading a second `.kphb` into the *same* address without rebooting should allocate a fresh Pool-0 address (PIC) or add a 2-instruction `ICIALLU` SVC.
 - [ ] **Interactive real-time Doom check in `kpemu.py qemu view`.**
+
+---
+
+## 5. Zero-Flash Entry Point on 100% Stock fw 1.31 (`C:\script\startup.ttl`)
+
+Instead of flashing `mods/dump.py` into NAND, Pentax's own built-in `SCRIPT_EN_MODE` (`Development Menu1` -> `SCRIPT EN MODE <EN>`, or `[SCRIPT_EN_MODE EN]` in `00078380.581`) executes **`C:\script\startup.ttl`** (TeraTerm Language) in the background at every boot while the stock GUI continues normally:
+
+1. `SYS_rcftb C:\KPHB\LOADER.BIN 0x48F00000 0x4000` loads the 4 KiB-padded `mods/assets/kphb/loader_ram.bin` (8192 B, linked at `0x48F00000`) directly into RWX DRAM.
+2. `SYS_reg set` writes a 4-word trampoline over the never-called `SYS_mm` shell command (`0x4055D590`) via the non-cacheable RW DRAM alias `0xC055D590`: `svc #10` (Clean+Invalidate ALL L1 D-cache + DSB), `isb`, `ldr pc, [pc, #-4]`, `0x48F00000`.
+3. `SYS_reg set 0xF81027BC 4 0x000000FF` + `mpause 20` cleans+invalidates all 8 PL310 L2 ways.
+4. `SYS_mm` jumps to `kphb_ram_entry` at `0x48F00000`, which restores the 4 original `SYS_mm` words and runs `run_stage4_dump()` + `run_kphb_loader()`.
+
+Helper & full end-to-end verification (`tests/test_zeroflash.py` — **PASSED** on 100% unmodified stock `main.bin` in L2 + real QEMU Cortex-A9 + PL310, covering Stage 4 dump, 16-patch `patcher.kphb`, `hello.kphb`, and real Doom):
+```sh
+.venv/bin/python -I tools/zeroflash_sd.py /path/to/SD --enable-script-mode
+.venv/bin/python -I tools/zeroflash_sd.py /path/to/SD --mode dump      # or hello / patcher / doom
+.venv/bin/python -I tests/test_zeroflash.py
+```

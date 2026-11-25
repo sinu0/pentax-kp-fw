@@ -46,6 +46,36 @@ def build_loader() -> Path:
     return out
 
 
+def build_ram_loader(load_addr: int = 0x48F00000) -> Path:
+    """Build zero-flash RAM loader linked at 0x48F00000 (launched via C:\\script\\startup.ttl)."""
+    obj = DIR / "loader_ram.o"
+    ld = DIR / "loader_ram.ld"
+    elf = DIR / "loader_ram.elf"
+    out = DIR / "loader_ram.bin"
+    ld.write_text(f"""ENTRY(kphb_ram_entry)
+SECTIONS {{
+    . = 0x{load_addr:08x};
+    .text : {{ *(.text.entry) *(.text*) }}
+    .rodata : ALIGN(4) {{ *(.rodata*) }}
+    .data : ALIGN(4) {{ *(.data*) }}
+    .bss : ALIGN(4) {{ *(.bss*) *(COMMON) }}
+    /DISCARD/ : {{ *(.ARM.exidx*) *(.ARM.extab*) *(.comment*) *(.note*) }}
+}}
+""")
+    run(["clang", *CFLAGS_COMMON, "-marm", "-DKPHB_RAM_LOADER", "-c", str(DIR / "loader.c"), "-o", str(obj)])
+    run(["ld.lld", "-T", str(ld), str(obj), "-o", str(elf)])
+    run(["llvm-objcopy", "-O", "binary", str(elf), str(out)])
+    # Pad to a 4 KiB multiple so FileSystemService::Read performs whole-sector SDHCI DMA without tail memcpy
+    raw = out.read_bytes()
+    pad = (-len(raw)) % 4096
+    if pad:
+        out.write_bytes(raw + b"\x00" * pad)
+    for p in (obj, ld, elf):
+        p.unlink(missing_ok=True)
+    print(f"built {out.name}: {out.stat().st_size} bytes (load=0x{load_addr:08x}, raw={len(raw)})")
+    return out
+
+
 def pack_kphb(raw_bin: bytes, load_addr: int, entry: int, bss_size: int = 0,
               flags: int = 0, stack_size: int = 65536) -> bytes:
     hdr = struct.pack("<8I", KPHB_MAGIC, KPHB_API_VER, load_addr, len(raw_bin),
@@ -96,6 +126,7 @@ SECTIONS {{
 
 if __name__ == "__main__":
     build_loader()
+    build_ram_loader()
     if (DIR / "hello.c").exists():
         build_app("hello", [DIR / "hello.c"])
     if (DIR / "patcher.c").exists():
