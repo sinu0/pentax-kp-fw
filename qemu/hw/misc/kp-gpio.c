@@ -65,6 +65,13 @@ void kp_gpio_set_level(unsigned port, uint8_t mask, bool high)
     }
 }
 
+bool kp_gpio_get_level(unsigned port, uint8_t mask)
+{
+    Object *obj = object_resolve_path_type("", TYPE_KP_GPIO, NULL);
+
+    return obj && (KP_GPIO(obj)->levels[port / 4] & mask);
+}
+
 static void kp_gpio_realize(DeviceState *dev, Error **errp)
 {
     KpGpioState *s = KP_GPIO(dev);

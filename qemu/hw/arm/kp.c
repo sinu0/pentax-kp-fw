@@ -28,6 +28,7 @@
 #include "target/arm/cpu.h"
 #include "hw/misc/kp-hook.h"
 #include "hw/misc/kp-nand.h"
+#include "hw/misc/kp-liveview.h"
 #include "hw/misc/kp-ui.h"
 
 #define KP_LOW_RAM_BASE 0x01000000   /* page table, vectors, exception stacks */
@@ -231,6 +232,12 @@ static void kp_init(MachineState *machine)
     kp_stub_i2c_init();
     kp_stub_ppu_init();
     kp_stub_capture_init();
+    kp_stub_keys_init();
+    kp_stub_afsensor_init();
+    kp_stub_dma_init();
+    kp_stub_jpeg_init();
+    kp_stub_rawcodec_init();
+    kp_stub_liveview_init();
 
     if (kp_boot_nand) {
         kp_romboot_load(nandc, KP_RAM_BASE, &error_fatal);

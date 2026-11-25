@@ -1,6 +1,7 @@
 """Level-2 emulator on QEMU: boot the firmware on the `kp` machine in C (docs/qemu-plan.md).
 
-    kpemu.py qemu run [--ms N] [--until REGEX [--after MS]] [--single] [--root DIR] [--regs] [--qemu-arg ARG ...]
+    kpemu.py qemu run [--ms N] [--until REGEX [--after MS]] [--single] [--root DIR] [--regs] [--lens L] [--dial D] [--sfd N]
+                      [--screendump FILE.png] [--qemu-arg ARG ...]
     kpemu.py qemu view [--port N] [--dial POS] [--sfd N] [--lens L] ...     browser viewer (emu/targets/qemu_view.py)
 
 Starts ext/qemu/build/qemu-system-arm (tools/qemu/build.sh) with main.bin as -kernel, the debug UART
@@ -70,6 +71,10 @@ def run(argv):
     ap.add_argument("--single", action="store_true", help="single-thread TCG (-accel tcg,thread=single) instead of MTTCG")
     ap.add_argument("--root", default=str(ROOT / "unpacked"), help="unpacked firmware: main.bin (default: unpacked)")
     ap.add_argument("--regs", action="store_true", help="print both cores' registers when the run ends")
+    ap.add_argument("--lens", choices=["none", "ka", "kaf"], help="lens contacts (kp-keys property; default none)")
+    ap.add_argument("--dial", help="mode dial: P, Av, M, ... (default P)")
+    ap.add_argument("--sfd", type=int, help="smart function dial, 0..7 (default 7)")
+    ap.add_argument("--screendump", metavar="FILE", help="when the run ends, save the LCD as a PNG")
     ap.add_argument("--qemu-arg", action="append", default=[], metavar="ARG", help="extra QEMU argument; repeatable")
     opts = ap.parse_args(argv)
     if not QEMU.exists():
@@ -79,7 +84,7 @@ def run(argv):
     with tempfile.TemporaryDirectory() as tmp:
         sock = Path(tmp) / "qmp"
         cmd = [str(QEMU), "-M", "kp", "-kernel", str(Path(opts.root) / "main.bin"), "-display", "none", "-monitor", "none",
-               "-serial", "stdio", "-qmp", f"unix:{sock},server=on,wait=off",
+               "-serial", "stdio", "-S", "-qmp", f"unix:{sock},server=on,wait=off",
                "-accel", "tcg,thread=single" if opts.single else "tcg,thread=multi", *opts.qemu_arg]
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         lines = queue.Queue()
@@ -87,6 +92,13 @@ def run(argv):
         # QEMU's own messages and the stubs' log lines (kp_log) on stderr, apart so they never split a UART line
         threading.Thread(target=lambda: [lines.put(b"qemu: " + raw) for raw in proc.stderr], daemon=True).start()
         qmp = Qmp(sock)
+        from emu.soc.devices.cc_keys import parse_dial  # -S: the keys device is set before the first instruction
+        for prop, value in (("lens", opts.lens), ("dial", opts.dial and parse_dial(opts.dial)), ("sfd", opts.sfd)):
+            if value is not None:
+                reply = qmp.call("qom-set", path="/machine/kp-keys", property=prop, value=value)
+                if reply != {}:
+                    raise SystemExit(f"--{prop} {value}: {reply.get('desc', reply)}")
+        qmp.call("cont")
         t0 = time.monotonic()
         log, reason, limit = [], f"time: {opts.ms:g} ms of host time passed", opts.ms / 1000
         while (left := limit - (time.monotonic() - t0)) > 0:
@@ -107,6 +119,8 @@ def run(argv):
         regs = ""
         if proc.poll() is None:
             qmp.call("stop")
+            if opts.screendump:
+                qmp.call("screendump", filename=str(Path(opts.screendump).resolve()), format="png")
             if opts.regs:
                 regs = qmp.hmp("info registers -a")
             qmp.call("quit")

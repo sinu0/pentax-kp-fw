@@ -35,6 +35,11 @@ void kp_stub_sric_init(void);
 void kp_stub_i2c_init(void);
 void kp_stub_ppu_init(void);
 void kp_stub_capture_init(void);
+void kp_stub_keys_init(void);       /* the CC taps of cc_keys.py, over kp-keys.c */
+void kp_stub_afsensor_init(void);
+void kp_stub_dma_init(void);
+void kp_stub_jpeg_init(void);
+void kp_stub_rawcodec_init(void);
 /* The KP board's GIC input for interrupt id (as in emu/soc: 32 + SPI number). */
 qemu_irq kp_irq(int id);
 /* External interrupt pin n of the EXIU (GIC 172 + n, 208 + n - 20 from n = 20); a pulse latches in an edge channel. */

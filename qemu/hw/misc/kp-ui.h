@@ -34,5 +34,6 @@ void kp_keys_rx113_notify(void (*notify)(void *opaque), void *opaque);
 
 /* kp-gpio.c: set the level of input pins in port byte `port` (offset in PDR, 0x00 = P0) */
 void kp_gpio_set_level(unsigned port, uint8_t mask, bool high);
+bool kp_gpio_get_level(unsigned port, uint8_t mask);
 
 #endif

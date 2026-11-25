@@ -3,12 +3,13 @@
  * the protocol notes are there). HandShake succeeds if the DC calls it within 2 s; Transact answers a
  * command with its information block, or with the next message the RX113 queued (power-on, version,
  * switch after the handshake); IsSshsHigh says a message waits, and SSHS (external interrupt 17) is pulsed for it.
- * shortcut: the information blocks stay at their start values (all zero, switch: door closed, buttons
- * released) and there is no `rx113_log`; add a way to change them when a test presses disp/light/gps.
+ * The switch block follows kp-keys (disp, light, gps buttons: kp_keys_rx113_switch); the other information
+ * blocks stay at zero. shortcut: no `rx113_log`.
  */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
 #include "kp-hook.h"
+#include "kp-ui.h"
 
 #define HANDSHAKE 0x4041B48C     /* CpuHandShakeService::HandShake(this) -> 0 ok, 1 timeout; result byte at this+0x2c */
 #define TRANSACT 0x40378CC8      /* CpuCommunication::Transact(this, Packet *request, Packet *answer) -> 0 ok */
@@ -22,7 +23,6 @@
 #define CMD_SWITCH 0x41
 #define CMD_VERSION 0x4E
 #define CMD_POWER_ON 0x58
-#define SWITCH_START 0xE4        /* door closed (0x80), disp, light, gps released (0x04, 0x20, 0x40) */
 
 /* CpuCommunication+0x34 selects the packet size: 0 = byte by byte, else fixed packets (command, data, checksum) */
 static const int packet_size[] = { 0, 0x10, 0x18, 0x20, 0x30 };
@@ -69,6 +69,15 @@ static void schedule(int ms)
     if (!rx.timer_set && (rx.queue.length || rx.parts.length)) {
         rx.timer_set = true;
         timer_mod(rx.sshs, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + ms);
+    }
+}
+
+static void switch_changed(void *opaque)
+{
+    rx.info[CMD_SWITCH][0] = kp_keys_rx113_switch();
+    if (rx.state == ACTIVE) {
+        send_msg(CMD_SWITCH);
+        schedule(1);
     }
 }
 
@@ -180,7 +189,8 @@ static bool is_sshs_high(ARMCPU *cpu, void *opaque)
 
 void kp_stub_rx113_init(void)
 {
-    rx.info[CMD_SWITCH][0] = SWITCH_START;
+    rx.info[CMD_SWITCH][0] = kp_keys_rx113_switch();
+    kp_keys_rx113_notify(switch_changed, NULL);
     rx.start_ms = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
     rx.sshs = timer_new_ms(QEMU_CLOCK_VIRTUAL, raise_sshs, NULL);
     rx.dtoc = timer_new_ms(QEMU_CLOCK_VIRTUAL, dtoc_timeout, NULL);
