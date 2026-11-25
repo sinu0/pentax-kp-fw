@@ -28,6 +28,9 @@ DeviceState *kp_framesrc_get(void);
 GBytes *kp_framesrc_frame(DeviceState *dev, int w, int h, KpYuv fmt);
 /* The biggest frame so far, for a one-off full-size grab (capture); NULL if none. */
 GBytes *kp_framesrc_latest(DeviceState *dev, int *w, int *h, KpYuv *fmt);
+/* A fresh w x h frame of a camera, video or picture for a photo: opens the source on demand and waits up to timeout_ms
+ * (real time) for the first frame. NULL for the test pattern, on timeout or on error (see kp_framesrc_error). */
+GBytes *kp_framesrc_grab(DeviceState *dev, int w, int h, KpYuv fmt, int timeout_ms);
 /* True while the source is a camera or a video (frames keep coming), false for a picture or the test pattern. */
 bool kp_framesrc_live(DeviceState *dev);
 /* Source spec and last error ("" for none); owned by the device, valid until the next change. */

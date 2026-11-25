@@ -38,6 +38,7 @@ static const uint32_t waits_skipped[] = {
 static const uint32_t outputs[] = { 0x30, 0xA4, 0x118 };   /* develop config: +0 enabled, +4 luma, +8 chroma, +0x3c pitch */
 
 static char *photo;
+#define GRAB_TIMEOUT_MS 5000
 static GHashTable *resize_cache;   /* checksum -> GBytes of luma then chroma */
 
 static bool ae_sensor_off(ARMCPU *cpu, void *opaque)
@@ -260,7 +261,25 @@ static bool develop(ARMCPU *cpu, void *opaque)
         if (size_of(cpu, config, luma, chroma, pitch, &w, &h)) {
             int fw, fh;
             KpYuv fmt;
-            GBytes *grab = photo ? NULL : kp_liveview_latest(&fw, &fh, &fmt);
+            GBytes *grab = NULL;
+
+            if (!photo) {   /* live view's newest frame, else a fresh grab (a camera opens now, with the clock frozen) */
+                DeviceState *fs = kp_framesrc_get();
+
+                grab = kp_liveview_latest(&fw, &fh, &fmt);
+                if (!grab && fs) {
+                    fw = 1920;
+                    fh = 1080;
+                    fmt = KP_YUV420;
+                    grab = kp_framesrc_grab(fs, fw, fh, fmt, GRAB_TIMEOUT_MS);
+                    if (!grab && *kp_framesrc_error(fs)) {
+                        kp_log("capture: no frame from the source (%s); using the test picture\n", kp_framesrc_error(fs));
+                    } else if (!grab && strcmp(kp_framesrc_spec(fs), "test:")) {
+                        kp_log("capture: source %s gave no frame in %d ms; using the test picture\n", kp_framesrc_spec(fs),
+                               GRAB_TIMEOUT_MS);
+                    }
+                }
+            }
 
             lp = g_malloc((size_t)pitch * h);
             cp = g_malloc((size_t)pitch * h);

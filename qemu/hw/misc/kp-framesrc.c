@@ -421,6 +421,21 @@ GBytes *kp_framesrc_frame(DeviceState *dev, int w, int h, KpYuv fmt)
     return f;
 }
 
+GBytes *kp_framesrc_grab(DeviceState *dev, int w, int h, KpYuv fmt, int timeout_ms)
+{
+    KpFrameSrc *s = KP_FRAMESRC(dev);
+    int64_t end = g_get_monotonic_time() + timeout_ms * 1000LL;
+    GBytes *f;
+
+    if (s->kind == K_TEST) {
+        return NULL;
+    }
+    while (!(f = kp_framesrc_frame(dev, w, h, fmt)) && !*s->error && g_get_monotonic_time() < end) {
+        g_usleep(10000);
+    }
+    return f;
+}
+
 GBytes *kp_framesrc_latest(DeviceState *dev, int *w, int *h, KpYuv *fmt)
 {
     KpFrameSrc *s = KP_FRAMESRC(dev);
