@@ -76,7 +76,7 @@ Read next:
 - [ ] Model e-dial / smart-function-dial / mode-dial rotation at run time
 - [ ] Model a lens (contacts on port-chip port 25) so the status screen shows P and an aperture
 - [ ] Give USIO a per-channel CSIO slave hook and turn the CC port chip into a real slave
-- [ ] Refresh docs/soc.md (CC section, --set notes) and docs/mmio.md (0xD0004008, JPEG 0x24138000, P3.7/P4.1/P6.2)
+- [x] Refresh docs/soc.md and docs/mmio.md after M4/M5
 - [x] Level 2 M5: live viewer (`soc view`, http://127.0.0.1:8765/) with keyboard → camera buttons
 - [ ] Mode-dial changes at run time in keys.py/cc_keys.py (viewer dial selector)
 - [ ] Level 2 M6: fake photo — shutter/mirror/AF report OK, sensor read-out serves a host image, host JPEG encode, file lands on the emulated SD card

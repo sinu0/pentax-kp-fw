@@ -2,32 +2,41 @@
 
 Boots the camera firmware from its reset vector: MMU setup, scatterload, `main`, the REALOS kernel, the 1 ms tick, tasks and the idle loop all run as on the camera. Hardware is modelled by small device files; what is not worth modelling is faked at function level by stub files. Plan and platform facts: `docs/soc-plan.md`. Register notes: `docs/mmio.md`.
 
-State after package C0 (the core): the DC image boots to the NAND driver and stops there with a poll report, because nothing answers for the NAND yet.
+Current state (2 cores, all stubs): the camera boots to the normal status screen at about 0.7 s guest time, the menu opens and can be navigated with injected keys, and `soc view` shows the screen live in a browser with keyboard control. `docs/img/` has the frames.
 
-| Guest time | Event |
+| Guest time | Event (`--cores 2`) |
 |---|---|
-| 61.4 ms | kernel started, first tick |
-| 62.4 ms | log `BoardVer : 04`, `System is started` |
-| 64.2 ms | log `BasicFactory is started` |
-| 73.6 ms | first idle (`wfi`) |
-| 85.4 ms | stop: poll on 0x32800410 (NAND controller status) |
+| 62 ms | `System is started`, `BasicFactory is started` |
+| 134 ms | NAND drives B, E, A mounted (stubs), `FileSystem is started` |
+| ~196 ms | `Service is initialized`, `RootFactory is started` |
+| ~380 ms | SD card mounted (C: = `--sdcard DIR` or an empty temp dir) |
+| ~382 ms | `StartupMode : Normal`, GUI mode 259 |
+| ~505 ms | mode 1 (StatusDisplayMode); first frame about 0.7 s |
+
+Speed: about 2–2.7 s of host time per guest second with 2 cores, under 1 s with 1 core. A 1-core run stops after `RootFactory is started`, because the DC waits for the CC.
 
 ## Run
 
 ```sh
 .venv/bin/python -I tools/kpemu.py soc selftest
 .venv/bin/python -I tools/kpemu.py soc run [options]
+.venv/bin/python -I tools/kpemu.py soc view [--port 8765] [options]   # live screen + keyboard at http://127.0.0.1:8765/
 ```
 
 | Option | Meaning |
 |---|---|
 | `--root DIR` | unpacked firmware: `DIR/main.bin` and `DIR/res/`. Default `unpacked` |
 | `--fw FILE` | packed firmware file; unpacked with `tools/pfw.py` into a temporary directory first, so the emulator boots what the packer produced |
-| `--cores N` | 1 = DC only (default), 2 = DC and CC |
+| `--cores N` | 1 = DC only (default), 2 = DC and CC. The GUI needs 2 |
 | `--ms N` | guest time limit, default 10000 |
 | `--until X` | stop at `idle`, at an address (`0x40313a3c`), or when a new log line matches the regex X |
 | `--mips N` | million guest instructions per guest second, default 100 |
 | `--board-ver N` | board version straps, default 4 (the value of a production camera is not known) |
+| `--uart FILE\|-` | debug UART output (the firmware's own log) |
+| `--sdcard DIR` | host directory served as the SD card (C:) |
+| `--flash FILE` | host file for the flash-memory records; keeps settings between runs |
+| `--png PATH` | write each new display frame here; `--until frame` stops at the first one |
+| `--keys SCRIPT` | camera buttons, e.g. `"wait 1000; menu; wait 300; down; ok"` (names: `emu/soc/keys.py`) |
 | `--set KEY=VALUE` | sets `machine.board[KEY]`: options of devices and stubs that have no flag of their own. `--set boot_pins=0` boots the SD Writer |
 | `--patch ADDR:HEX` | poke bytes after loading, before the first instruction runs. Repeatable |
 | `--stubs a,b` | install only these stub files; `none` for none. Default: every file in `emu/soc/stubs/` |
@@ -51,7 +60,7 @@ Stop reasons (the first word is the kind):
 | `fault` | CPU exception or invalid memory access; registers follow |
 | `halt` | every core waits in `wfi` and no event is scheduled, so nothing can happen any more |
 
-Speed on the development machine, per 1000 ms of guest time at the default 100 MIPS: 0.55 s when the guest computes (about 180 million instructions per second), 0.07 s when it idles, about 7 s when it spins in a register poll (MMIO callbacks cost about 0.5 µs each).
+Other `--set` keys: `dial=still|movie|N` (mode dial at start), `wake=<bit>` (power monitor wake cause), `boot_pins=0` (SD Writer).
 
 ## Layout
 
@@ -272,27 +281,12 @@ Mailboxes as used in a boot (word 0 of the data is the message id):
 
 ### What a 2-core boot reaches
 
-`soc run --cores 2`, all stubs, no card:
+The first measurement (before the SD card, settings and key fixes) reached `UiService::Start` only at 4107 ms and then mode 148, the first-boot language screen. Since then:
+- the SD card mounts at about 380 ms (tap in `files.py` on `SdMemoryDriver`);
+- a default USER_DATA flash record has the three "already set up" flags (`flash.py`), so mode 148 is gone;
+- the CC key matrix reads released (`cc_keys.py`), so the half-press switch no longer blanks the LCD.
 
-| Guest time | Event |
-|---|---|
-| 196.4 ms | DC: `RootFactory is started` |
-| 197.4 ms | CC: `WaitDspCoreRootFactoryStarted is done`, `RootFactory is started`, `Main-Perform.` |
-| 203.2 ms | DC: first `SendCommand` (0x7C00); the CC replies at 215.0 ms |
-| 448.4 ms | DC: `StartProductMode` |
-| 454.6 ms | DC: waits for the media mount |
-| 2747.4 ms | DC: "no card or mount error", then `Scheduler::TriggerDispatch` and `StartupMode : Normal` |
-| 3155.2 ms | DC: command 0x7100; the CC sends 0xA001 at 4102.4 ms |
-| 4107.2 ms | DC: `UiService::Start` (mode 259) |
-| 4120.0 ms | DC: mode 148, opens `A:\Jpeg\Menu.jpg`; the hardware JPEG decoder is not modelled, so no frame follows |
-
-Mode 148 is chosen by event 3 in the handler at 0x404998EC, because the state getter 0x4071B244 returns 0 (0x4070BDB0 and 0x4071B264 would select modes 149 and 129). Which settings they read is not determined; (inferred) a first-boot setup screen of a camera whose settings are blank. With the three getters patched to return 1 the GUI goes to mode 258 and draws the first frame at 4233 ms: white `Memory card error` on black, 720x480.
-
-```sh
-R=0100a0e31eff2fe1   # mov r0, #1; bx lr
-.venv/bin/python -I tools/kpemu.py soc run --cores 2 --ms 5000 --set png=f.png --until "^frame " \
-    --patch 0x4071b244:$R --patch 0x4070bdb0:$R --patch 0x4071b264:$R
-```
+The status screen now draws at about 0.7 s (see the table at the top of this file).
 
 ### Limits and open points
 

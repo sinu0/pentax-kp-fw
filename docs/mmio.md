@@ -209,6 +209,20 @@ Unicorn behaviour the emulator depends on (2.1.4):
 - `wfi` ends `emu_start` without an error, and `wfe` raises "invalid instruction". The probe stops at the idle `wfi` itself.
 - Writing CPSR, SPSR, LR and PC from an interrupt or block hook is enough to enter an exception; the firmware's `movs pc, lr` and `subs pc, lr, #4` returns work.
 
+### Added by level-2 packages
+
+| Address | What | Source |
+|---|---|---|
+| 0x200C0000 / 0x200C4000 | display interfaces HDMI / LCD: main layer +0, output +0x1000, OSD0 +0x2000, OSD1 +0x3000; vsync GIC 77 / 76 (flag bit 16) | `devices/disp.py` |
+| 0x200D0000 | rectangle fill/copy engine (`TransRectService`), completion GIC 90 | `stubs/dma.py` |
+| 0x24138000 | JPEG codec, completion GIC 68 | `stubs/jpeg.py` |
+| 0xD0004000 | power monitor: +0x04 wake cause bits 8..12, +0x0C backup magic 0x3215 | `devices/pmon.py` |
+| 0xD0004008 | switch levels: bit 0 main, bit 1 half press (0 = on) | `devices/cc_keys.py` |
+| 0xFFF50000 | IPCU: 8 mailboxes at +0x100 + 0x80·n, GIC 48 + unit (DC 0, CC 2), +0x900 taken bitmap; mailbox 2 = inter-core lock | `devices/cc_ipcu.py` |
+| 0x2C090030 +0xE | USIO ch3 FBYTE (FIFO byte counts), CC AF-sensor link | `devices/usio.py` |
+| GPIO P4.1 / P3.7 / P6.2 | mechanics: mirror up, mirror down, shutter charge (rest: 1 / 0 / 0) | `devices/gpio.py` |
+| 0x41300020 | 17-byte switch block, CC → DC, active-low | `emu/soc/keys.py` (table) |
+
 ## Inferred
 
 | Address | What | Evidence |
