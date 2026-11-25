@@ -1,0 +1,185 @@
+/*
+ * doomgeneric platform backend for Pentax KP (fw 1.31, KPHB API v1).
+ *
+ * Video:  320x200 DG_ScreenBuffer (0x00RRGGBB) -> 2x scaled (640x400) centered
+ *         at (40, 40) on 720x480 RGBA8888 LCD OSD1 (0x200C7000).
+ * Input:  CC switch block (0x41300020) via api->key_is_down:
+ *           UP/DOWN/LEFT/RIGHT -> arrows
+ *           OK                 -> ENTER
+ *           MENU               -> ESCAPE
+ *           INFO / GREEN       -> USE (space)
+ *           SWR / SWS / AF     -> FIRE
+ *           ERASE              -> quit Doom cleanly back to stock Pentax GUI
+ * WAD:    C:\KPHB\DOOM1.WAD
+ */
+#include <stdint.h>
+#include <stddef.h>
+#include "kphb_api.h"
+#include "doomgeneric.h"
+#include "doomkeys.h"
+
+const kphb_api_t *g_kphb_api = NULL;
+
+static uint32_t *g_osd_fb = NULL;
+static uint32_t g_orig_fb = 0;
+static uint32_t g_orig_w = 0;
+static uint32_t g_orig_h = 0;
+static uint32_t g_orig_pitch = 0;
+static uint32_t g_frame_count = 0;
+static int g_quit = 0;
+
+/* Key mapping & event queue */
+typedef struct {
+    uint32_t kp_id;
+    unsigned char doom_key;
+} key_map_t;
+
+static const key_map_t g_keymap[] = {
+    { KPHB_KEY_UP,      KEY_UPARROW    },
+    { KPHB_KEY_DOWN,    KEY_DOWNARROW  },
+    { KPHB_KEY_LEFT,    KEY_LEFTARROW  },
+    { KPHB_KEY_RIGHT,   KEY_RIGHTARROW },
+    { KPHB_KEY_OK,      KEY_ENTER      },
+    { KPHB_KEY_MENU,    KEY_ESCAPE     },
+    { KPHB_KEY_INFO,    KEY_USE        },
+    { KPHB_KEY_GREEN,   KEY_USE        },
+    { KPHB_KEY_SWR,     KEY_FIRE       },
+    { KPHB_KEY_SWS,     KEY_FIRE       },
+    { KPHB_KEY_AFSTART, KEY_FIRE       },
+};
+
+#define KEYMAP_LEN (sizeof(g_keymap) / sizeof(g_keymap[0]))
+#define KEYQ_SIZE  32u
+
+static uint8_t  g_prev_state[KEYMAP_LEN];
+static uint16_t g_keyq[KEYQ_SIZE];
+static uint32_t g_keyq_r = 0;
+static uint32_t g_keyq_w = 0;
+
+static void keyq_push(int pressed, unsigned char key) {
+    uint32_t next = (g_keyq_w + 1u) % KEYQ_SIZE;
+    if (next != g_keyq_r) {
+        g_keyq[g_keyq_w] = (uint16_t)(((pressed ? 1u : 0u) << 8) | key);
+        g_keyq_w = next;
+    }
+}
+
+static void poll_keys(void) {
+    if (g_kphb_api->key_is_down(KPHB_KEY_ERASE)) {
+        g_quit = 1;
+        return;
+    }
+    for (uint32_t i = 0; i < KEYMAP_LEN; i++) {
+        uint8_t down = (uint8_t)g_kphb_api->key_is_down(g_keymap[i].kp_id);
+        if (down != g_prev_state[i]) {
+            g_prev_state[i] = down;
+            keyq_push(down, g_keymap[i].doom_key);
+        }
+    }
+}
+
+void kp_doom_exit(int code) {
+    g_kphb_api->printf("[DOOM] exit(%d) frames=%u at %u ms\n",
+                       code, g_frame_count, g_kphb_api->ticks_ms());
+    if (g_orig_fb) {
+        g_kphb_api->osd_set_fb(g_orig_fb, g_orig_w, g_orig_h, g_orig_pitch);
+    }
+    if (g_osd_fb) {
+        g_kphb_api->free(g_osd_fb);
+        g_osd_fb = NULL;
+    }
+    g_kphb_api->exit_task();
+}
+
+void DG_Init(void) {
+    /* Wait until stock GUI brings up and unblanks LCD OSD1 */
+    for (uint32_t i = 0; i < 200; i++) {
+        uint32_t out_trg = *(volatile uint32_t *)0x200C5100u;
+        uint32_t out_fdo = *(volatile uint32_t *)0x200C5410u;
+        g_orig_fb = g_kphb_api->osd_get_fb(&g_orig_w, &g_orig_h, &g_orig_pitch);
+        if ((out_trg & 3u) == 3u && (out_fdo & 1u) == 0u &&
+            g_orig_fb != 0u && g_orig_w == KPHB_LCD_W && g_orig_h == KPHB_LCD_H) {
+            break;
+        }
+        g_kphb_api->sleep_ms(20);
+    }
+
+    uint32_t fb_bytes = KPHB_LCD_W * KPHB_LCD_H * 4u;
+    g_osd_fb = (uint32_t *)g_kphb_api->alloc(fb_bytes);
+    if (g_osd_fb) {
+        for (uint32_t i = 0; i < KPHB_LCD_W * KPHB_LCD_H; i++) {
+            g_osd_fb[i] = 0xFF000000u; /* opaque black border */
+        }
+        g_kphb_api->dcache_clean(g_osd_fb, fb_bytes);
+        g_kphb_api->osd_set_fb((uint32_t)g_osd_fb, KPHB_LCD_W, KPHB_LCD_H, KPHB_LCD_PITCH);
+    }
+    g_kphb_api->printf("[DOOM] DG_Init ok fb=0x%08x (orig=0x%08x) at %u ms\n",
+                       (uint32_t)g_osd_fb, g_orig_fb, g_kphb_api->ticks_ms());
+}
+
+void DG_DrawFrame(void) {
+    if (!g_osd_fb || !DG_ScreenBuffer) return;
+
+    /* 320x200 (0x00RRGGBB) -> 2x scaled 640x400 centered at (40, 40) on 720x480 RGBA8888 */
+    const uint32_t x_off = (KPHB_LCD_W - DOOMGENERIC_RESX * 2u) / 2u; /* 40 */
+    const uint32_t y_off = (KPHB_LCD_H - DOOMGENERIC_RESY * 2u) / 2u; /* 40 */
+
+    for (uint32_t y = 0; y < DOOMGENERIC_RESY; y++) {
+        const uint32_t *src = (const uint32_t *)DG_ScreenBuffer + y * DOOMGENERIC_RESX;
+        uint32_t *dst0 = g_osd_fb + (y_off + y * 2u) * KPHB_LCD_W + x_off;
+        uint32_t *dst1 = dst0 + KPHB_LCD_W;
+        for (uint32_t x = 0; x < DOOMGENERIC_RESX; x++) {
+            uint32_t p = src[x];
+            uint32_t px = 0xFF000000u | ((p & 0xFFu) << 16) | (p & 0xFF00u) | ((p >> 16) & 0xFFu);
+            dst0[x * 2u]      = px;
+            dst0[x * 2u + 1u] = px;
+            dst1[x * 2u]      = px;
+            dst1[x * 2u + 1u] = px;
+        }
+    }
+
+    g_kphb_api->dcache_clean(g_osd_fb, KPHB_LCD_W * KPHB_LCD_H * 4u);
+    g_kphb_api->osd_set_fb((uint32_t)g_osd_fb, KPHB_LCD_W, KPHB_LCD_H, KPHB_LCD_PITCH);
+
+    g_frame_count++;
+    if (g_frame_count <= 5u || (g_frame_count % 30u) == 0u) {
+        g_kphb_api->printf("[DOOM] frame %u at %u ms\n", g_frame_count, g_kphb_api->ticks_ms());
+    }
+    poll_keys();
+}
+
+void DG_SleepMs(uint32_t ms) {
+    g_kphb_api->sleep_ms(ms);
+}
+
+uint32_t DG_GetTicksMs(void) {
+    return g_kphb_api->ticks_ms();
+}
+
+int DG_GetKey(int *pressed, unsigned char *key) {
+    poll_keys();
+    if (g_keyq_r == g_keyq_w) return 0;
+    uint16_t ev = g_keyq[g_keyq_r];
+    g_keyq_r = (g_keyq_r + 1u) % KEYQ_SIZE;
+    *pressed = (ev >> 8) & 1;
+    *key = (unsigned char)(ev & 0xFFu);
+    return 1;
+}
+
+void DG_SetWindowTitle(const char *title) {
+    if (title) g_kphb_api->printf("[DOOM] title: %s\n", title);
+}
+
+__attribute__((section(".text.entry")))
+void app_main(const kphb_api_t *api) {
+    g_kphb_api = api;
+    api->printf("[DOOM] task started at %u ms\n", api->ticks_ms());
+
+    char *argv[] = { "doom", "-iwad", "C:\\KPHB\\DOOM1.WAD", NULL };
+    doomgeneric_Create(3, argv);
+
+    while (!g_quit) {
+        doomgeneric_Tick();
+    }
+    kp_doom_exit(0);
+}

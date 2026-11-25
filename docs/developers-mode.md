@@ -1,38 +1,101 @@
 # When the camera enters the Developers application (fw 1.31)
 
-All addresses are in main.bin (base 0x40000000). Pseudo-C is in `unpacked/decomp/`. Read `docs/modeset-file.md` first. Short answer: it is not started by a file on the card. The card files only take effect after the camera has already been put in Developers mode by flags that live outside the card.
+All addresses are in main.bin (base 0x40000000). Pseudo-C is in `unpacked/decomp/`. Read `docs/modeset-file.md` first.
 
-## Facts: who decides
+**Short answer:** On a **100% stock camera** (all debug flags off), placing `C:\00078380.581` and `C:\DEVELOP.MOD` on the SD card is **not** enough on a normal closed-door boot, **but opening the SD card door while switching the camera on IS enough**. No button combination and no pre-set flag are required for the first entry. Once `[DEBUG_MODE EN]` or `[SW_DEBUG_MENU EN]` is persisted to NAND (`CAMERA_MODE`), the camera can also enter with the card door closed (either via the card files or via **OK + Playback** at power-on).
 
-- Call chain at start-up: `Scheduler::Perform` (0x404aa510) -> `FUN_404aa170` (0x404aa170, logs "StartupMode : ...") -> `FUN_404e1770` (0x404e1770). `FUN_404aa170` calls `FUN_404e1770` twice: after the normal start-up check, and in the `StartupMode : DspOnly` branch. Emulator: `FUN_404aa170` is entered at 832 ms and `FUN_404e1770` at 839.7 ms, once.
-- `FUN_404e1770` branch 1: `if (FUN_404e66f0(sched+8) && FUN_404ddf90(sched+0x1c, state))` then `BuildOrderDevelopers(.., 1)` plus `BuildSubOrderIdle`, and return.
-- `FUN_404e66f0` (0x404e66f0) -> `FUN_40416e2c` (0x40416e2c): true if the word at +0x18 of a flag block equals the magic 0x5aa5a55a (`DAT_40417264`). The same block has more magic flags: +4 (`FUN_40416d50`), +8, +0x10 (`FUN_40416dd4`), +0x28, +0x3c, +0x40, +0x44 and others. Setters `FUN_40416e18` (+0x18), `FUN_40416dc0` (+0x10), `FUN_40416d68` (+8) store 0x5aa5a55a for "on" and 0xffffffff for "off".
-- That block belongs to `DebugService` (0x405e6a88; it asserts `m_pcSharedMemory != NULL`, assert strings at 0x405e68e4..). `FUN_405e709c` (0x405e709c) resets all its flags to 0 and `FUN_405e6d04`/`FUN_405e6c64`/`FUN_405e6bdc` are one-argument wrappers on +0x18/+0x10/+8.
-- `FUN_404ddf90` (0x404ddf90): gets the Developers application (`FUN_404dddb4(sched+0x1c, 1)` -> `ApplicationCreator::GetApplication`), then `FUN_40532050` (0x40532050). That asks the start-up info object `state` (vtable slot +8, a "is item set" query) for item 0 and item 0x31. Both must be true. What items 0 and 0x31 mean was not traced.
-- Branch 2 (reached only if `FUN_404e66e0` (+0x10 flag) or `FUN_404e66bc` (+4 flag) is true, or `state` item 0x34 is true): script branches, then `FUN_404ddf60` (0x404ddf60) -> `FUN_40532028` (0x40532028) -> `FUN_40553344` and `FUN_4055491c`. If that returns non-zero, `BuildOrderDevelopers(.., mode = 1)` with mode 0 as the last argument.
-- `BuildOrderDevelopers` (0x404e1680) passes the mode to `FUN_40532260` (0x40532260), which picks the first state: 0 `FUN_405529a0`, 1 `ModeSetOperation` (`FUN_40553344`), 2 `FUN_408d06ec`, 3 `FUN_408ce8a4`, 4 `FUN_40559498`, 5 `FUN_40552dc4`. `eDevelopersMode` is therefore either the constant 1 (branch 1) or the out value of `FUN_40532028`, which is only ever 0 or 1 (set at 0x40532028). Nothing in these two paths produces 2..5. Those modes need another caller of `BuildOrderDevelopers`; none was found (it has one caller, `FUN_404e1770`).
-- Nothing in this chain reads a setting or a card file to choose the mode. The only card access is in `FUN_4055491c`, and it runs inside branch 2 only.
+## Facts: who decides (`FUN_404e1770`)
+
+- Call chain at start-up: `Scheduler::Perform` (0x404aa510) -> `FUN_404aa170` (0x404aa170, logs `StartupMode : ...`) -> `FUN_404e1770` (0x404e1770). `FUN_404e1770` is the **only** caller of `SchedulerDispatchControl::BuildOrderDevelopers` (0x404e1680) in the firmware.
+- `param_3 + 4` (`piVar2`) passed into `FUN_404e1770` is the start-up `SwitchInformation` snapshot. Its vtable slot `+8` checks whether a switch ID is active (pressed / open):
+  - `0x00` = **OK** (CC key matrix row 0 bit 0)
+  - `0x31` = **Playback / `disp`** (RX113 switch byte 0 bit 2, active low)
+  - `0x34` = **SD card door open** (RX113 switch byte 0 bit 7 = `0x80`, 1 = closed -> active/true when 0 = **open**; confirmed in `subcpu.bin` `switch_scan` P1.7 and `emu/soc/keys.py`)
+- The flag block queried by `FUN_404e66bc` / `FUN_404e66c4` / `FUN_404e66e0` / `FUN_404e66f0` is **`CameraModeData`** inside `FlashMemoryService` record 3 (`pcCameraModeInfo`, `FUN_40737d00(flash, 3)` -> `FUN_404171f0`), **not** external shared memory (earlier guess corrected; `m_pcSharedMemory` is a separate field `this+0x4c` in `DebugService`).
+  - Storage (`FUN_40a335bc`, 0x40a335bc): raw NAND sector **`0x1108`** (header `"CAMERA_MODE"`, 1 sector) with backup file **`B:\Mode.bin`**.
+  - Magic values: `0x5aa5a55a` = enabled, `0xffffffff` (or `0`) = disabled.
+  - Offsets inside `CameraModeData`:
+    - `+0x04`: `DEBUG_MODE` (`FUN_40416d3c`/`FUN_40416d50`, scheduler wrapper `FUN_404e66bc`)
+    - `+0x08`: `CFDOOR_OPEN` (`FUN_40416d68`/`FUN_40416d7c`, wrapper `FUN_404e66c4`) — suppresses shutdown when the card door is open
+    - `+0x0c`: `WRITE_CF_VNDR` (`FUN_40416d94`/`FUN_40416da8`)
+    - `+0x10`: `SCRIPT_EN_MODE` (`FUN_40416dc0`/`FUN_40416dd4`, wrapper `FUN_404e66e0`)
+    - `+0x14`: `AUTO_TEST_MODE` (`FUN_40416dec`/`FUN_40416e00`)
+    - `+0x18`: `SW_DEBUG_MENU` (`FUN_40416e18`/`FUN_40416e2c`, wrapper `FUN_404e66f0`)
+
+### Entry path 1: Card door OPEN + card files (works on a stock camera)
+
+1. At power-on with the **SD card door open** (`switch 0x34 == 1`):
+   - `FUN_404e0ee0` returns `0` (disables `HighSpeed` startup), so `FUN_404e14f0` takes `StartupMode : Normal` (0).
+   - `FUN_404aa170` waits for the SD card to mount (`SchedulerCardControl::WaitRequest(..., 1, 2)`), then calls `FUN_404e15b8` (firmware update check on MENU key `0x22`), then calls `FUN_404e1770`.
+2. In `FUN_404e1770` branch 2:
+   - Gate: returns early **only if** `SCRIPT_EN_MODE == 0 && DEBUG_MODE == 0 && switch_is_on(0x34) == 0`.
+   - With the card door open (`0x34 == 1`), it passes the gate even when all `CameraModeData` flags are 0.
+   - It skips the script / TTL-script sub-branches (both require `SCRIPT_EN_MODE`), then calls `FUN_404ddf60` -> `FUN_40532028` -> `FUN_4055491c`.
+3. `FUN_4055491c` checks:
+   - `C:\00078380.581` exists (any size), **and**
+   - `C:\DEVELOP.MOD` exists, is exactly 10 bytes, and matches Key A or Key B (`FUN_408ce7bc`).
+   - Disassembly of `0x40532028` confirms `r0` (return value of `FUN_4055491c`, 0 or 1) is preserved and returned to `FUN_404ddf60`; on match it also writes `*out = 1`.
+4. If `FUN_4055491c` returns 1:
+   - `FUN_404e1770` stores `*(order + 8) = 1` (`ModeSetOperation`) and calls `BuildOrderDevelopers(sched, order, 0)` (passing `0` skips `FUN_404e1650`, keeping `*(order + 8) = 1` and setting `*(order + 4) = 1` = `DevelopersApplication`).
+   - Back in `FUN_404aa170`, `FUN_404e1914` checks whether to abort for an open card door (`door_open && !CFDOOR_OPEN && startupMode < 3 && *(order + 4) != 1`). Because `*(order + 4) == 1`, it does **not** shut down, and `Scheduler::TriggerDispatch` starts `DevelopersApplication` in state 1 (`ModeSetOperation`).
+   - `ModeSetOperation` (`FUN_405548b4`) parses `C:\00078380.581` (`AnalyzeModeSetFile`) and executes the tokens in `FUN_40554af4`.
+   - If the files are missing or `DEVELOP.MOD` is invalid, `*(order + 4)` stays non-1, `FUN_404e1914` returns 1, and `FUN_404aa170` calls `TriggerShutDown(3)`.
+
+### Entry path 2: Persistent `DEBUG_MODE` (card door closed + card files)
+
+- After running `[DEBUG_MODE EN]` once via path 1 (which persists `0x5aa5a55a` at `CameraModeData+0x04` in NAND sector `0x1108` and `B:\Mode.bin` via `FUN_405e7080` -> `FUN_4073a754`), branch 2 of `FUN_404e1770` passes even with the **card door closed**:
+  - With valid `C:\00078380.581` + `C:\DEVELOP.MOD` on the card, the camera boots straight into `ModeSetOperation`.
+  - Without those files, the camera boots normally into the shooting GUI with a red **`DebugMode`** banner in the bottom-right corner.
+
+### Entry path 3: Persistent `SW_DEBUG_MENU` + OK + Playback at power-on (no card files needed)
+
+- After running `[SW_DEBUG_MENU EN]` once (persists `0x5aa5a55a` at `CameraModeData+0x18`), branch 1 of `FUN_404e1770` checks:
+  - `FUN_404e66f0` (`SW_DEBUG_MENU` == ON) **and**
+  - `FUN_404ddf90` -> `FUN_40532050`: **OK (`0x00`)** and **Playback (`0x31`)** both held at power-on.
+- It calls `BuildOrderDevelopers(sched, order, 1)` + `BuildSubOrderIdle`.
+- Correction to earlier notes: `BuildOrderDevelopers(..., 1)` calls `FUN_404e1650(sched, 1)` which maps `1 -> 0`, `2 -> 1`, `3 -> 2`, `4 -> 3`. So branch 1 enters **Developers state 0 = `DisplayVersion`** (`FUN_405529a0` / `FUN_40552830`), **not** `ModeSetOperation`.
+- `DisplayVersion` shows `PENTAX KP / DSP VER / CPU VER` for 5 seconds (`FUN_40552a74`) and runs a `PasswordState` key sequence (`FUN_40552830` / `FUN_40904f5c`): pressing **Playback (`0x31`), Playback (`0x31`), INFO (`0x05`), MENU (`0x22`)** transitions to **`Development Menu1`** (`FUN_408ce8a4`), which is linked in a ring with Menus 1..9 (`DevelopersApplicationFactory::BuildPackage`, 0x4053252c).
 
 ## Facts: `C:\DEVELOP.MOD` (reader `FUN_4055491c`, 0x4055491c)
 
-- Gate 1: `C:\00078380.581` must exist (file info only, any size, even empty). Gate 2: `C:\DEVELOP.MOD` must exist and have a non-zero size.
-- It is read whole. `FUN_408ce7ac` (0x408ce7ac) copies the data into the object only if the size is exactly 10 bytes (a memcpy, `FUN_40748d9c`); other sizes leave the object empty.
-- `FUN_408ce7bc` (0x408ce7bc) compares those 10 bytes (`FUN_4030b7cc`, memcmp) with two fixed 10-byte values, read from main.bin through the literal pointers at 0x408ce830 and 0x408ce834:
-  - value A at 0x40a9266b: `07 01 2c 1f 10 03 1e 16 05 2d`, stores 1 at object+0xe and returns 1.
-  - value B at 0x40a92675: `07 1a 02 0a 19 18 1b 1c 05 11`, stores 2 at object+0xe and returns 1.
-  - anything else returns 0.
-- So the file is a 10-byte key, raw binary (not text), and only these two contents pass. These are probably obfuscated strings; I did not decode them (the 0x40554cd0 name used `~b ^ 0xd6`; the same was not tried here).
-- What it changes: only the return value of `FUN_4055491c` (0/1) that makes `FUN_40532028` give mode 1. The stored byte +0xe (1 or 2) is in the object from `FUN_408ce764`; its readers were not looked for. Guess: it is a "developer level" (1 or 2).
+- Gate 1: `C:\00078380.581` must exist (file info only, any size). Gate 2: `C:\DEVELOP.MOD` must exist and have a non-zero size.
+- `FUN_408ce7ac` copies the data into the singleton at `0x4102445c` (`FUN_408ce764`) only if the size is **exactly 10 bytes**.
+- `FUN_408ce7bc` compares (`memcmp`, `FUN_4030b7cc`) those raw 10 bytes with two fixed 10-byte keys in `main.bin` (literal pointers at `0x408ce830` and `0x408ce834`):
+  - **Key A** (`0x40a9266b`): `07 01 2c 1f 10 03 1e 16 05 2d` -> stores `1` at `obj+0xe`, returns `1`.
+  - **Key B** (`0x40a92675`): `07 1a 02 0a 19 18 1b 1c 05 11` -> stores `2` at `obj+0xe`, returns `1`.
+  - Anything else stores `0` and returns `0`.
+- Nothing else in `main.bin` reads `0x4102445c` or `obj+0xe` (only `BuildPackage` and `FUN_4055491c` call `FUN_408ce764`), so Key A and Key B behave identically in fw 1.31.
 
-## Facts: what was seen in the emulator
+## Facts: verified in the level-2 emulator
 
-Command: `.venv/bin/python -I tools/kpemu.py soc run --cores 2 --ms 2500 --set sdcard=DIR --set uart=- --trace OUT.tsv`. Scratch dirs under `/tmp/claude-1000/dev/`: a = empty card; b = `00078380.581` with one line `[INFORMATION]`; c = b plus `DEVELOP.MOD` = value A; d = b plus `DEVELOP.MOD` = value B.
-
-- All four runs are identical: `New Mode Id 259` at 1143.8 ms, `New Mode Id 1` at 1271.2 ms; the 4 function traces (9479 functions each) are byte-identical.
-- `FUN_404ddf90`, `FUN_404ddf60`, `FUN_4055491c` and `FUN_405548b4` were never entered. `FUN_404e66f0` was entered once (839.7 ms) and returned false; `FUN_404e66e0` and `FUN_404e66bc` returned false, and the `state` query for item 0x34 was false, so `FUN_404e1770` returned early.
-- So with a normal start-up the camera never looks at `DEVELOP.MOD` or the mode-set file, with any of these files. Putting the files on the card does not by itself change the boot.
-
-## Not done / guesses
-
-- Guess: the flag block (+0x18 etc.) is shared memory filled from outside the main CPU or by a factory/service tool (the name `m_pcSharedMemory`, the 0x5aa5a55a magic). Who writes it at power-on (sub-CPU message, a key combination, a RAM block kept across reset) was not traced.
-- Not traced: meaning of `state` items 0, 0x31, 0x34; what sets the +4/+0x10/+0x18 flags outside `FUN_405e709c`; any caller that would give modes 2..5; a test with the flag +0x18 forced in the emulator (the next experiment: write 0x5aa5a55a to it and also make the two `state` items true, then see whether `New Mode Id` changes).
+1. **Card door CLOSED, stock flags (all 0):**
+   - Empty card, `00078380.581` only, or `00078380.581` + `DEVELOP.MOD` (Key A or Key B): all four runs are identical normal boots (`New Mode Id 259` -> `New Mode Id 1`); `FUN_404ddf60` and `FUN_4055491c` are never entered.
+2. **Card door OPEN (`rx113.info[CMD_SWITCH][0] &= ~SWITCH_DOOR_CLOSED`), stock flags (all 0):**
+   - Empty card, `00078380.581` without `DEVELOP.MOD`, or `00078380.581` + wrong 10-byte `DEVELOP.MOD`: `FUN_404e1770` -> `FUN_404ddf60` -> `FUN_4055491c` returns 0 -> `TriggerShutDown(3)!` (camera powers off).
+   - `00078380.581` = `[INFORMATION]\r\n` + `DEVELOP.MOD` = Key A (or Key B): enters `BuildOrderDevelopers` -> `ModeSetOperation` -> `AnalyzeModeSetFile` -> `FUN_40554af4`, and renders on the 720×480 LCD:
+     ```
+     PENTAX KP
+     DSP VER:1.31.20.11
+     REGION CODE : 00
+     DEBUG  MODE: DIS
+     ```
+   - `00078380.581` = `[OPEN_DEBUG_MENU]\r\n` + `DEVELOP.MOD` = Key A: enters `ModeSetOperation` and opens **`Development Menu1`** (`DEBUG MODE <DIS>`, `CARDDOOR OPEN <DIS>`, `WRITE CARD VNDR <DIS>`, `SCRIPT EN MODE <DIS>`, `AUTO TEST MODE <DIS>`, `USER DATA CLEAR`, `REGION CODE <00>`, `[MENU]Cancel [OK]OK`).
+3. **Persistence (`[DEBUG_MODE EN]\r\n[SW_DEBUG_MENU EN]\r\n`, note the space before `EN`!) with `--flash`:**
+   - Run 1 (door open + files): `FUN_405e7080` flushes `CAMERA_MODE` to raw NAND sector `0x1108` and `B:\Mode.bin`, then exits and shuts down (door open, no hold screen).
+   - Run 2 (door **closed**, same `--flash`, `[INFORMATION]\r\n` + `DEVELOP.MOD`): enters `ModeSetOperation` with the door closed and renders `DEBUG  MODE: ENA`.
+   - Run 3 (door **closed**, same `--flash`, empty card): boots into the normal shooting status screen (Mode 1) with a red **`DebugMode`** label in the bottom-right corner.
+   - Run 4 (door **closed**, same `--flash`, empty card, **OK + Playback** held at power-on): enters `DisplayVersion` (`PENTAX KP / DSP VER:1.31.20.11 / CPU VER:0.00.00.00`), and entering **Playback, Playback, INFO, MENU** (`PasswordState`) opens **`Development Menu1`** showing `DEBUG MODE <EN>`. (Emulator timing quirk: CC's first key-matrix scan debounces `ok` one cycle after `Scheduler` snapshots `param_3+4`, so `snap[0]` had to be synced with live `0x41300020[0]` = `0xfe` at `0x404e1770`.)
+4. **Dump tokens note (`[SAVE_NANDFS]`, `[FW_CODE_AREA_DUMP]`, `[NAND_TMP_AREA_READ]`):**
+   - `[SAVE_NANDFS]` with door open + `DEVELOP.MOD` enters `DebugService::SaveNandFsImage` (0x405ecd94). In the emulator it currently crashes because `emu/soc/stubs/nand.py` puts bytes-per-page `2048` into geometry field `+0x48` instead of sectors-per-page (`4`), overflowing the 32-bit allocation size to `0`.
+   - On real hardware, `SaveNandFsImage` reads `(N - 0xc0)` blocks through the FTL (logical sectors 0..end), which **excludes** physical blocks `0..0xbf` (the `FUJITSU!` block-0 boot header and compressed firmware stream); it dumps the FTL / FAT / parameter partitions, not block 0.
+   - `[FW_CODE_AREA_DUMP]` (`FUN_405f0a64`) writes `C:\KB581.DMP` from RAM `0x40020000..0x41300000` (CC+DC image).
+   - `[NAND_TMP_AREA_READ]` (`FUN_405ecc70`) writes `C:\KB581TMP.BIN` (0x2d blocks from logical sector `0x100`).
+5. **Hidden MENU Tab 4 (Mode 91 `0x5b`) and service modes 15, 182–185:**
+   - Enabling `DEBUG_MODE` (`[DEBUG_MODE EN]`, persisted in `CAMERA_MODE+0x04`) makes `FUN_4071c3d8()` (`IsDebugMode`) return 1.
+   - In `MenuModeBase::HandleSwitchDown` (`FUN_408f9b60`) -> `FUN_406ed554`, MENU tab index **4** (`Mode 91`, `0x5b`, table `0x40a5f940`) is skipped whenever `IsDebugMode() == 0` and becomes reachable via the front e-dial (`MENU` -> `fd-` -> Mode 87 Custom -> `fd-` -> **Mode 91**) when `DEBUG_MODE` is ON.
+   - Mode 91 (`TestMenuLineParts`, table `0x41000474`) exposes 4 items (all verified live in the level-2 emulator):
+     - Line 0 -> **Mode 183 (`0xb7`, `CapSysTestMode`)** — `CAPTURE SYSTEM TEST` (edits 5 `DebugInfoOfferer` test items via `FUN_407293f4`).
+     - Line 1 -> **Mode 182 (`0xb6`, `AfTestMode`)** — `AF TEST`.
+     - Line 2 -> **Mode 185 (`0xb9`, `BV LIGHT SOURCE ADJUST`)** — live `BVAD F4/F3/F5/D4/H4` AF-sensor readout.
+     - Line 3 -> **Mode 184 (`0xb8`, `DEBUG MODE DISABLE`)** — OK calls `CaptureAssociatedDataHelper::EnableDebugMode(0)` (`0x4071c3f8`), clearing all 6 `CAMERA_MODE` flags in NAND sector `0x1108`.
+   - **Mode 15 (`0xf`, `AeSensorAfePhaseAdjustMode`):** registered in `GuiModeManager::CreateMode` (`FUN_40791800`) and exits cleanly to `0x106` on OK/MENU, but has **no caller** anywhere in fw 1.31 (`FUN_406e34bc`, `FUN_405524a0`, `FUN_404d06c0`, menu/control-panel tables, or debug shell commands) — orphaned factory screen.

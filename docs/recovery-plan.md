@@ -193,12 +193,12 @@ Result (2026-11-25, `docs/rx113-boot.md`): the hypothesis is rejected. On a fail
 - Without `DUMP.REQ`, the run is identical to stock: same UART log, same screen.
 - A missing card, a full card or a write error must not stop the boot.
 
-**Go/no-go checklist (all must be yes; the owner decides).**
-- [ ] Confirm stage 1 boots the emulator from a NAND written by the SD Writer with files built by us
-- [ ] Confirm stage 2 shows how to enter the SD Writer on this KP, or the owner accepts the risk without it
-- [ ] Confirm the mod leaves the first stream blocks byte-identical to Pentax's
-- [ ] Confirm the mod writes nothing to NAND and does nothing without `DUMP.REQ`
-- [ ] Confirm `kpmod verify` passes on the exact file to be installed and its sha256 is recorded
+**Go/no-go checklist (all must be yes; the owner decides; full checklist and bundle hashes in `docs/go-no-go.md`).**
+- [x] Confirm stage 1 boots the emulator from a NAND written by the SD Writer with files built by us
+- [ ] Confirm stage 2 shows how to enter the SD Writer on this KP, or the owner accepts the risk without it (emulator verified; awaits owner no-card button test)
+- [x] Confirm the mod leaves the first stream blocks byte-identical to Pentax's (`mods/dump.py`: 807/811 Pentax blocks reused)
+- [x] Confirm the mod writes nothing to NAND and does nothing without `DUMP.REQ`
+- [x] Confirm `kpmod verify` passes on the exact file to be installed and its sha256 is recorded (`d63bfef182e24f11e45b0ccbe48fb37755d95ff8a9db9b7fb6bc1de203af09c2`)
 - [ ] Confirm the stock fw 1.31 file is on hand to re-install right after the dump
 - [ ] Confirm the battery is full and the camera has a fresh, FAT32-formatted card
 - [ ] Get the owner's explicit approval in this session
@@ -207,12 +207,12 @@ Result (2026-11-25, `docs/rx113-boot.md`): the hypothesis is rejected. On a fail
 
 **Parallel.** The hook and the payload can be built beside stage 1 step 5. The checklist needs stages 1 and 2 done.
 
-- [ ] Choose the hook point after SD mount and before the GUI starts
-- [ ] Find a free code area in a late DC block
-- [ ] Find the SoC boot ROM address candidates
-- [ ] Write `mods/dump.py` with a general "load file and call" hook and the dump payload
-- [ ] Write `tests/test_soc_dump.py` for with, without and failing-card cases
-- [ ] Run the go/no-go checklist with the owner
+- [x] Choose the hook point after SD mount and before the GUI starts (`0x404AA268`)
+- [x] Find a free code area in a late DC block (`0x40FF0000`, 636 KB zero cave)
+- [x] Find the SoC boot ROM address candidates (`0xFFFF0000`, safe L1 descriptor check)
+- [x] Write `mods/dump.py` with a general "load file and call" hook and the dump payload (`docs/stage4-stage6.md`)
+- [x] Write `tests/test_soc_dump.py` for with, without and failing-card cases
+- [ ] Run the go/no-go checklist with the owner (`docs/go-no-go.md`)
 
 ## Stage 5: risk register
 
@@ -261,12 +261,12 @@ Result (2026-11-25, `docs/rx113-boot.md`): the hypothesis is rejected. On a fail
 
 **Parallel.** API research (OSD layer, task creation, pools) can start beside stages 1–3. Doom can be built against a host stub of the API.
 
-- [ ] Define the app header and the API table
-- [ ] Find the OSD overlay layer and how to draw into it
-- [ ] Measure free RAM and pool headroom in the emulator under capture and live view
-- [ ] Extend the stage 4 hook into the loader that starts an app task
-- [ ] Write a hello app and `tests/test_soc_homebrew.py`
-- [ ] Port doomgeneric to the API and play it in `soc view`
+- [x] Define the app header and the API table (`mods/assets/kphb/kphb_api.h`)
+- [x] Find the OSD overlay layer and how to draw into it (LCD OSD1 `0x200C7000`, 720×480 RGBA8888)
+- [x] Measure free RAM and pool headroom in the emulator under capture and live view (`docs/stage4-stage6.md`: `IMAGE` pool peak `0x5F422C00`, 423 MB untouched below it)
+- [x] Extend the stage 4 hook into the loader that starts an app task (`mods/assets/kphb/loader.c`)
+- [x] Write a hello app and `tests/test_soc_homebrew.py`
+- [x] Port doomgeneric to the API and play it in `soc view` (`mods/assets/kphb/doom/`, verified in `tests/test_soc_homebrew.py`)
 
 ## Stage 7: agent and model budget
 

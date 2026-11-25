@@ -36,14 +36,14 @@ All addresses are in main.bin (base 0x40000000). Pseudo-C is in `unpacked/decomp
 
 ## Tokens (`FUN_405536ec`, 0x405536ec)
 
-`AnalyzeModeSetFile` only sets bytes in the flag block (`this+0x8d`); nothing is executed there. Unknown token: returns 0, ignored. Flag offsets below are in that block.
+`AnalyzeModeSetFile` only sets bytes in the flag block (`this+0x8d`); nothing is executed there. Unknown token: returns 0, ignored. **Important:** tokens with arguments (`EN`/`DIS`, `ON`/`OFF`, numbers, log levels) use a **space** before the argument in `main.bin`, e.g. `[DEBUG_MODE EN]`, `[SW_DEBUG_MENU EN]`, `[REGION_CODE 0]`, `[WIFI_ADJ ON]` (Ghidra's symbol names replaced spaces with underscores). Flag offsets below are in that block.
 
-- Enable/disable pairs (byte = 1 for `_EN`/`_ON`, 2 for `_DIS`/`_OFF`; setters 0x405534a8-0x405536d8). RAM only in the parser. At run time `FUN_40554af4` passes them to the service object (`this+4`) and shows e.g. `OP1_MODE: ON` on the OSD. Whether the service persists them was not checked.
-  - +0 `DEBUG_MODE`, +1 `CFDOOR_OPEN`, +2 `WRITE_CF_VNDR`, +3 `SCRIPT_EN_MODE`, +0x1d `SW_DEBUG_MENU`, +0x26 `LIVE_VIEW_TEST_MODE`, +0x27 `OP1_MODE`, +0x28 `DBG_LOG_STORE_EN_MODE`, +0x2c `SERIAL_INPUT_EN_MODE`, +0x31 `THERMAL_SHUTDOWN`, +0x32 `STROBE_MELT_MEASURES`, +0x33 `SLIMPORT_UART`, +0x34 `WIFI_ADJ_ON`/`WIFI_ADJ_OFF`.
+- Enable/disable pairs (byte = 1 for ` EN`/` ON`, 2 for ` DIS`/` OFF`; setters 0x405534a8-0x405536d8). RAM only in the parser. At run time `FUN_40554af4` passes them to `DebugService` (`this+4`), updates `CameraModeData` (`FlashMemoryService` record 3, NAND sector `0x1108` / `B:\Mode.bin`) and flushes to NAND (`FUN_405e7080`):
+  - +0 `DEBUG_MODE EN/DIS`, +1 `CFDOOR_OPEN EN/DIS`, +2 `WRITE_CF_VNDR EN/DIS`, +3 `SCRIPT_EN_MODE EN/DIS`, +0x1d `SW_DEBUG_MENU EN/DIS`, +0x26 `LIVE_VIEW_TEST_MODE EN/DIS`, +0x27 `OP1_MODE EN/DIS`, +0x28 `DBG_LOG_STORE_EN_MODE EN/DIS`, +0x2c `SERIAL_INPUT_EN_MODE EN/DIS`, +0x31 `THERMAL_SHUTDOWN EN/DIS`, +0x32 `STROBE_MELT_MEASURES EN/DIS`, +0x33 `SLIMPORT_UART EN/DIS`, +0x34 `WIFI_ADJ ON/OFF`.
 - Value tokens (store a number; 0xff = unset):
-  - +0x1e `REGION_CODE_0..3` = 0..3.
-  - +0x25 `RELEASE_COUNT_0/10/25/50/100` = 0/10/25/50/100.
-  - +0x29 `DBG_LOG_STORE_LV_DEBUG/PRINT/WARNING/CRIT/ASSERT` = 0..4.
+  - +0x1e `REGION_CODE 0`/`1`/`3` (note: check `2` if needed) = 0..3.
+  - +0x25 `RELEASE_COUNT 0/10/25/50/100` = 0/10/25/50/100.
+  - +0x29 `DBG_LOG_STORE_LV DEBUG/PRINT/WARNING/CRIT/ASSERT` = 0..4.
 - Action flags (byte = 1; run once by `FUN_40554af4`). Parser is RAM only; the action is the second column.
   - Write a file (seen in code): +0x3a `SAVE_NANDFS` writes `C:\NANDFS.IMG` (see `docs/nandfs-img.md`). +0x2f `FW_CODE_AREA_DUMP` and +0x30 `NAND_TMP_AREA_READ` write `C:\KB%03ld.DMP` (`FUN_405f0a64`) and `C:\KB%03ldTMP.BIN` (`FUN_405ecc70`) by the order of the if-chain; the pairing of token and file is a guess from that order. +0x20 `CAM_LOG_DAT_READ`, +0x2a `DEBUG_LOG_READ`, +0x2b `EXCEPTION_LOG_READ` call service functions, not traced.
   - Names suggest writes to NAND or other chips, not traced: +4 `USR_DAT_CLEAR`, +0xb `DSP_ROM_STORE`, +0xd `ICCD_PINT_OFF_CLEAR`, +0xe `COLOR_PINT_COR_CLEAR`, +0x11 `CPU_ADJ_DAT_WRITE`, +0x13 `DSP_ADJ_DAT_WRITE`, +0x16 `DSP_USR_DAT_WRITE`, +0x22 `USR_CLEAR_CAM_DISP`, +0x1b `LENS_CPU_FIRMUP`, +0x23 `HDMI_FW_UPDATE`.
@@ -54,6 +54,6 @@ All addresses are in main.bin (base 0x40000000). Pseudo-C is in `unpacked/decomp
 ## Not done
 
 - [x] Values of 0x412fff10/14: 78380 and 581, from main.bin.
-- What triggers `FUN_404ddf90` and who calls `FUN_404e1770`.
-- Content format of `C:\DEVELOP.MOD`.
+- [x] What triggers `FUN_404ddf90` and who calls `FUN_404e1770` (see `docs/developers-mode.md`: card door open `0x34` on stock camera, or `CAMERA_MODE` flags in NAND sector `0x1108` / `B:\Mode.bin`, plus OK + Playback for `DisplayVersion`).
+- [x] Content format of `C:\DEVELOP.MOD` (10-byte raw binary Key A or Key B; see `docs/developers-mode.md`).
 - Per-token trace of what the `_WRITE`/`_CLEAR` actions write.

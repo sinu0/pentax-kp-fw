@@ -1,0 +1,118 @@
+#ifndef KPHB_API_H
+#define KPHB_API_H
+
+#include <stdint.h>
+
+/*
+ * Pentax KP Homebrew (KPHB) binary format and runtime API v1 (fw 1.31).
+ *
+ * File layout of C:\KPHB\AUTOEXEC.BIN:
+ *   [0x00..0x1F] kphb_header_t (32 bytes, little-endian)
+ *   [0x20..    ] raw binary image of `image_size` bytes
+ */
+
+#define KPHB_MAGIC      0x4248504Bu  /* "KPHB" */
+#define KPHB_API_VER    1u
+
+/* Header flags */
+#define KPHB_FLAG_SYNC  (1u << 0)    /* Run synchronously in boot hook (before GUI starts) */
+
+/* FileSystemService open modes (emu/soc/stubs/files.py) */
+#define KPHB_O_CREATE   0
+#define KPHB_O_RDONLY   1
+#define KPHB_O_RDWR     2
+#define KPHB_O_APPEND   3
+#define KPHB_O_TRUNC    4
+
+/* Seek origins */
+#define KPHB_SEEK_SET   0
+#define KPHB_SEEK_CUR   1
+#define KPHB_SEEK_END   2
+
+/* DC switch IDs (emu/soc/keys.py, table 0x40AA74E0) */
+#define KPHB_KEY_OK       0x00u
+#define KPHB_KEY_LEFT     0x01u
+#define KPHB_KEY_RIGHT    0x02u
+#define KPHB_KEY_UP       0x03u
+#define KPHB_KEY_DOWN     0x04u
+#define KPHB_KEY_INFO     0x05u
+#define KPHB_KEY_LIVE     0x06u
+#define KPHB_KEY_AFMODE   0x08u
+#define KPHB_KEY_ERASE    0x09u
+#define KPHB_KEY_RAW      0x0Au
+#define KPHB_KEY_AFMDSEL  0x0Bu
+#define KPHB_KEY_MOVIE    0x0Du
+#define KPHB_KEY_XVAVSET  0x14u
+#define KPHB_KEY_GREEN    0x1Du
+#define KPHB_KEY_AFSTART  0x1Eu
+#define KPHB_KEY_SWR      0x1Fu
+#define KPHB_KEY_SWS      0x21u
+#define KPHB_KEY_MENU     0x22u
+#define KPHB_KEY_MAIN     0x23u
+#define KPHB_KEY_DISP     0x31u
+#define KPHB_KEY_LIGHT    0x32u
+#define KPHB_KEY_GPS      0x33u
+#define KPHB_KEY_DOOR     0x34u
+
+/* LCD OSD1 dimensions */
+#define KPHB_LCD_W        720u
+#define KPHB_LCD_H        480u
+#define KPHB_LCD_PITCH    (720u * 4u)
+
+typedef struct {
+    uint32_t magic;       /* KPHB_MAGIC */
+    uint32_t api_ver;     /* KPHB_API_VER */
+    uint32_t load_addr;   /* Fixed VA (e.g. 0x48000000), or 0 for dynamic pool alloc */
+    uint32_t image_size;  /* Bytes of image immediately following this header */
+    uint32_t bss_size;    /* Zero-initialized bytes after image_size */
+    uint32_t entry;       /* Entry VA (bit 0 = 1 for Thumb); if load_addr==0, offset from base */
+    uint32_t flags;       /* KPHB_FLAG_* */
+    uint32_t stack_size;  /* Task stack bytes (0 -> 65536) */
+} kphb_header_t;
+
+typedef struct kphb_api {
+    uint32_t version;
+    uint32_t size;
+
+    /* Logging & time */
+    int      (*printf)(const char *fmt, ...);
+    uint32_t (*ticks_ms)(void);
+    void     (*sleep_ms)(uint32_t ms);
+    void     (*exit_task)(void);
+
+    /* Memory (Pool 0, 946 MB) */
+    void    *(*alloc)(uint32_t size);
+    void     (*free)(void *ptr);
+
+    /* FAT file I/O (C:\ = SD card) */
+    int      (*file_open)(const char *path, int mode, uint32_t *handle_out);
+    int      (*file_close)(uint32_t handle);
+    int      (*file_read)(uint32_t handle, void *buf, uint32_t len);
+    int      (*file_write)(uint32_t handle, const void *buf, uint32_t len);
+    int      (*file_seek)(uint32_t handle, int32_t offset, int whence);
+    int      (*file_size)(uint32_t handle, uint32_t *size_out);
+    int      (*file_mkdir)(const char *path);
+    int      (*file_delete)(const char *path);
+
+    /* Raw NAND read: 2048-byte pages, physical block & page */
+    int      (*nand_read_raw)(uint32_t block, uint32_t page, uint32_t count, void *buf);
+
+    /* Cache maintenance (USR-mode safe: L1 D-cache clean + PL310 clean) */
+    void     (*dcache_clean)(const void *addr, uint32_t len);
+
+    /* LCD OSD1 (720x480 RGBA8888, 0xAABBGGRR) */
+    uint32_t (*osd_get_fb)(uint32_t *w_out, uint32_t *h_out, uint32_t *pitch_out);
+    void     (*osd_set_fb)(uint32_t fb_addr, uint32_t w, uint32_t h, uint32_t pitch);
+
+    /* Input: live 17-byte CC switch block (0x41300020) and helper */
+    const volatile uint8_t *switch_block;
+    uint32_t (*key_is_down)(uint32_t sw_id);
+
+    /* Hardware metadata */
+    uint32_t board_ver_addr;
+    uint32_t mmu_l1_table;
+} kphb_api_t;
+
+typedef void (*kphb_entry_fn)(const kphb_api_t *api);
+
+#endif /* KPHB_API_H */

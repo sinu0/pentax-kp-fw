@@ -289,3 +289,23 @@ With a card it is different. After one error, the flow goes on. The harness run 
 - Whether bit 3 of 0xd0004000 cuts power at once on the camera.
 - Which SD port the camera's slot is on (port 1 is tried first, then port 0).
 - Real timings: the emulator's tick and timer 0 speeds are not calibrated, so the guest times above are not real seconds.
+
+## Comparison with `hypoxic/stubby` (`[M7M]`) and Samsung M7MU PAR tables
+
+Comparing our decoded KP `SDRAM.PAR` (36 words) and `NAND.PAR` (33 lines) against `hypoxic/stubby-1.60.1/m8m-gen-nand-metadata.sh` (`[M7M] parameter file generator`, 47 lines for M8M) and `ge0rg/samsung-nx-hacks/tools/m7mu.py` (`fimc-is-device-m7mu.h`):
+
+- **`SDRAM.PAR` (36 u32 = `0x90` bytes):** matches Samsung M7MU `sdram_param_size = 0x90` (144 bytes, same Milbeaut M-7M DRAM controller generation; M8M `stubby` uses 89 lines for DDR3).
+- **`NAND.PAR` words 0..5:** in `stubby`'s `[M7M]` generator, word 0 = flags (`0`), word 1 = SDRAM load address (`0x41000000` on M8M; `0x40000000` on KP), word 2 = SDRAM code size in 128 KiB blocks (matches `FUN_40001024`'s LUT page calculation `ceil(2 * v / 2048)`), word 4 = entry/load address, word 5 = SRAM code LUT count.
+- **`NAND.PAR` words 12..27 (16 words copied to block 0 page 0 `+0xd8..+0x117`):** exact **1-to-1 positional match** with `stubby` lines 22..37:
+  - word 12 = clock generator (`0x004410e0` in KP `main`, `0x03000000` in M8M stubby);
+  - words 13..21 = 9 Denali timing registers (M8M stubby reference: `9, 5, 5, 1, 3, 0x143F, 0x3F, 0x1432, 0x3F`);
+  - words 22..23 = `0, 0`;
+  - word 24 = `ECC_ENABLE` (`1`), word 25 = `ECC_CORRECTION` (`8`), word 26 = NAND `+0xb0` (`0`), word 27 = `0`.
+- **`NAND.PAR` words 28..29 (pins):** M8M uses `P37`/`P41`; on KP, pin 1 is **`P92`** (green card-access LED verified in Stage 2) and pin 2 stays `PZ1` (harmless dummy word) until read from a factory file or schematic.
+- **Safety rule:** DRAM (`SDRAM.PAR`) and Denali NAND timing words are PCB- and chip-specific. M8M/Samsung values must **never** be flashed to a real KP. Real KP recovery files must be built from the camera's own Stage 4 block-0 dump (`C:\DUMP\NAND_B0.BIN`) using:
+
+```sh
+.venv/bin/python -I tools/analyze_dump.py /path/to/DUMP --build-recovery /path/to/RECOVERY_CARD
+```
+
+This extracts the camera's real 36 `SDRAM.PAR` words and 28 `NAND.PAR` header words from `FUJITSU!` block 0 page 0, pairs them with the verified stock fw 1.31 16 MiB stream + dumped SRAM code, refuses placeholder `0xdead00NN` values by default, and writes `SHA256SUMS.txt` so the recovery card can be hash-checked before use (defending against the SD Writer's lack of checksums).

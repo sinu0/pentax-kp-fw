@@ -21,6 +21,7 @@ Effort: S = a few patched bytes, M = small code changes in existing paths, L = n
 | 11 | Audio level meters | L | medium | `AudioDriver` codec controls | no meter code or data path found |
 | 12 | False colour | XL | high | only the two-level luminance alarm | needs per-pixel processing of the display image |
 | 13 | Punch-in magnification while recording | XL | high | `ZoomProcess`, display scaler | the zoom crops the stream that is being encoded; the display buffer is 720x480 |
+| 14 | Home Wi-Fi client mode (STA) — deferred / end-of-roadmap | L | medium | Marvell 88W8801 SDIO (`14.68.36.p45`, `uapsta` family), KASAGO TCP/IP, `HTTPd` (`/v1/*`) + KPHB loader | stock `WLD_ss*` driver is AP-only (no `wlan_ops_sta_*`); cannot test real radio in emulator |
 
 ## 1. Zebra-like exposure warning
 
@@ -140,9 +141,26 @@ Only the two-band luminance alarm of item 1 exists. A real false-colour view nee
 
 Rating XL: it needs a second, cropped read-out path beside the encoder path.
 
+## 14. Home Wi-Fi client mode (STA) — deferred to later
+
+Goal: let the camera join a home 2.4 GHz Wi-Fi network as a client (STA) so PC/phone/NAS can reach the existing Ricoh/Pentax REST & WebSocket API (`/v1/props`, `/v1/photos`, `/v1/camera/shoot`, liveview) directly on the home LAN instead of switching to the camera's `192.168.0.1` hotspot.
+
+What exists in fw 1.31 (read from `unpacked/main.bin` and decompilation):
+- **Hardware & chip firmware.** Marvell Avastar **88W8801 (`SD8801`)** over SDIO (2.4 GHz 802.11b/g/n only). Its firmware image is embedded in `main.bin` at `0x4104c9ef..0x4108a99f` (**253 872 B**, 247 Marvell SDIO chunks, version `$Id: w8801-B0, RF8XXX, FP68, 14.68.36.p45 $`, string `Marvell Micro AP`) and downloaded to chip RAM on every Wi-Fi start by `download_firmware` (`0x41229358`). That branch/size matches standard Marvell `sd8801_uapsta.bin` (which supports both uAP and STA with on-chip WPA2-PSK supplicant offload); if needed, the loader can also swap in a standard `linux-firmware` `mrvl/sd8801_uapsta.bin` at runtime.
+- **Wi-Fi driver (`WLD_ss*`, `0x41204858..`).** Banner `MARVELL iTRON AP DRIVER VER.0101`. Compiled **AP-only + test mode**: only `wlan_ops_uap_*`, `wlan_ops_tp*`, `WLD_ssSetApMode` (`0x41205828`), and `WLD_ssApCtrl` (`0x41206220`) exist — **no `wlan_ops_sta_*` or hidden STA flag**. Some shared `mlan` code (`interpret_bss_desc_with_ie`, `RSN_IE`/`WPA_IE` helpers, pairwise/group key expansion) is still linked in.
+- **TCP/IP stack (KASAGO) & HTTPd.** `WlanService::JobStart` (`0x4040f874`) calls `NetworkCore_Start` (`0x40423688`), which calls `AssocIPAddress` (`0x404239a0`, `tfFinishOpenInterface`) with hardcoded `192.168.0.1` (`0xc0a80001` at `0x40423944`) / `255.255.255.0`, then starts a DHCP server via `StartDHCPd` (`0x40423a20`, `tfDhcpdStart`, pool starting at `192.168.0.2`), and finally starts `HTTPd` (`0x4043489c`).
+
+Implementation sketch (best done as a KPHB homebrew module after stage 4 / real-camera validation):
+1. Skip `StartDHCPd` (`0x40423a20`) so the camera does not run a rogue DHCP server on the home LAN.
+2. Pass a static home-subnet IP/mask (e.g. from `C:\WIFI.TXT`) to `AssocIPAddress` (`0x404239a0`); on the same `/24` subnet no DHCP client or default gateway is strictly needed for LAN clients to talk to `HTTPd`.
+3. After `WLD_ssDrvProbe` (`0x41204b60`) brings up SDIO and uploads the SD8801 firmware, issue Marvell STA host commands (`HOST_CMD_802_11_SCAN`, `HOST_CMD_SUPPLICANT_PMK` for on-chip WPA2-PSK, `HOST_CMD_802_11_ASSOCIATE`) instead of `WLD_ssSetApMode`, and adapt the TX/RX path (`WLD_ssDrvSend` `0x41206504`, `TxPD` `BSS_TYPE_STA = 0`, bypassing uAP's `STA_NOT_ASSOCIATED` check).
+
+Rating L, medium risk (if shipped as a `.kphb` app rather than flashing): cannot be verified in the emulator without a real SD8801 radio, so deferred until the real camera has a verified dump/recovery path. Stock-firmware zero-risk alternative: a small travel router / Pi Zero W in Wi-Fi client + NAT mode bridging `PENTAX_*` (`192.168.0.1`) onto the home LAN.
+
 ## Not checked
 
 - Whether the highlight alarm, the live-view histogram and object tracking are active in movie mode and during recording.
 - The meaning of image-tuning sets 5 and 13 (peaking) and the location of the gamma tables.
 - The menu option lists and their texts (needed for items 5 and 10).
 - The MOV writer's offset size (item 9).
+- Exact Marvell `HostCmd_DS_COMMAND` submission queue and KASAGO RX/TX Ethernet hook inside `0x41204858..`, whether `HTTPd` binds `INADDR_ANY`, and whether the embedded `14.68.36.p45` SD8801 blob accepts STA hostcmds without swapping in `sd8801_uapsta.bin` (item 14).
