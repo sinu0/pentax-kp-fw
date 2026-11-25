@@ -51,6 +51,7 @@ class Cpu:
     def __init__(self, machine, index):
         self.machine, self.index = machine, index
         self.halted = False      # in wfi: skipped by the scheduler until irq_line rises
+        self.asleep = False      # parked in a busy-wait (Machine.park): skipped until its wake event or irq_line
         self.irq_line = False    # driven by the interrupt controller model
         self.idles = 0           # wfi count
         self.epoch = (index, 0)  # changes at every wfi; the poll detector restarts its streaks on it
@@ -276,6 +277,7 @@ class Cpu:
             n -= 1
         while n > 0 and not machine.stopping:
             if self.irq_line:
+                self.asleep = False
                 if self.halted:
                     self.halted, self._woken = False, WAKE_STEPS
                 if self._get(UC_ARM_REG_CPSR) & CPSR_I:

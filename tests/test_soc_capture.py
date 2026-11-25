@@ -6,6 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # -I keeps the repo root off sys.path
 
+from emu.soc import keys
 from emu.soc.machine import Machine
 from emu.soc.stubs import jpeg
 
@@ -15,10 +16,10 @@ with tempfile.TemporaryDirectory() as tmp:
     m = Machine(cores=2, board={
         "sdcard": str(sd),
         "png": str(png),
-        "keys": "wait 1200; +sws; +swr; wait 300; -swr; -sws",
     })
-    reason = m.run(ms=3000, until=r"New Mode Id 1$")
+    reason = m.run(ms=3000, until=r"New Mode Id 1$")  # the GUI is up; the key script's clock starts here
     assert not reason.startswith("fault"), reason
+    keys.run(m, "wait 300; +sws; +swr; wait 300; -swr; -sws")
     # Wait until instant review (mode 4) has been entered and the file written
     if not any("IMGP0001.JPG" in l for l in m.log):
         reason = m.run(ms=2500, until=r"files: open C:\\DCIM\\.*IMGP0001\.JPG")

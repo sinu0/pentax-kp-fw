@@ -6,17 +6,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # -I keeps the repo root off sys.path
 
-from emu.soc import frame
+from emu.soc import frame, keys
 from emu.soc.machine import Machine
 
 with tempfile.TemporaryDirectory() as tmp:
     png = Path(tmp) / "lv.png"
     m = Machine(cores=2, board={
-        "keys": "wait 1000; +live; wait 1100; -live",
         "png": str(png),
     })
+    assert not m.run(ms=3000, until=r"New Mode Id 1$").startswith("fault")  # the GUI is up; the key script starts here
+    keys.run(m, "wait 200; +live; wait 1100; -live")
     # Boot -> ShootingGuideMode (mode 2, then LiveViewMode 3 after ~3 s) -> live frame rendered -> exit back to StatusDisplayMode (mode 1)
-    reason = m.run(ms=2100)
+    reason = m.run(ms=1300)
     assert reason.startswith("time:"), reason
     assert any("New Mode Id 2" in l for l in m.log), "ShootingGuideMode (2), the way into live view, not entered"
     assert any("liveview: filled" in l for l in m.log), "liveview buffers not filled"

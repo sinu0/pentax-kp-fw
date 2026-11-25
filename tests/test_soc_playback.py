@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # -I keeps the repo root off sys.path
 
-from emu.soc import frame
+from emu.soc import frame, keys
 from emu.soc.machine import Machine
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -16,8 +16,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # 1. Capture a photo to the SD card
     m1 = Machine(cores=2, board={
         "sdcard": str(sd),
-        "keys": "wait 1000; +sws; +swr; wait 350; -swr; -sws",
     })
+    reason = m1.run(ms=3000, until=r"New Mode Id 1$")  # the GUI is up; the key script's clock starts here
+    assert not reason.startswith("fault"), reason
+    keys.run(m1, "wait 200; +sws; +swr; wait 350; -swr; -sws")
     reason = m1.run(ms=3500, until=r"files: open C:\\DCIM\\.*IMGP0001\.JPG")
     assert not reason.startswith("fault"), reason
     m1.run(ms=300)
@@ -28,9 +30,10 @@ with tempfile.TemporaryDirectory() as tmp:
     m2 = Machine(cores=2, board={
         "sdcard": str(sd),
         "png": str(png),
-        "keys": "wait 1000; disp",
     })
-    reason = m2.run(ms=2300)
+    assert not m2.run(ms=3000, until=r"New Mode Id 1$").startswith("fault")
+    keys.run(m2, "wait 200; disp")
+    reason = m2.run(ms=1300)
     assert reason.startswith("time:"), reason
     assert any(l.endswith("New Mode Id 190") for l in m2.log), [l for l in m2.log if "New Mode" in l]
     assert not any("IsSuccessDecodeJpeg" in l for l in m2.log), "JPEG decode failed in playback"

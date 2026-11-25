@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # -I keeps the repo root off sys.path
 
-from emu.soc import frame
+from emu.soc import frame, keys
 from emu.soc.machine import Machine
 
 ICON = (60, 50)  # top-left corner of the status screen: the exposure-mode icon
@@ -24,7 +24,8 @@ def icon(m):
 
 # 1. KAF digital lens in M: no mode 120 focal-length prompt; the e-dials change the screen
 m = Machine(cores=2, board={"lens": "kaf", "dial": "M"})
-reason = m.run(ms=900)
+assert not m.run(ms=3000, until=r"New Mode Id 1$").startswith("fault")
+reason = m.run(ms=800)
 assert reason.startswith("time:"), reason
 modes = [l for l in m.log if "New Mode Id " in l]
 assert any(l.endswith("New Mode Id 1") for l in modes) and not any(l.endswith("New Mode Id 120") for l in modes), modes
@@ -32,13 +33,15 @@ icon_m = icon(m)
 before = frame.render(m.dev["disp"], m.read)[2]
 m.dev["cc_keys"].turn("fd", 3)   # shutter speed 1/125 -> 1/180
 m.dev["cc_keys"].turn("rd", -3)  # aperture F8.0 -> F5.6
-reason = m.run(ms=400)
+reason = m.run(ms=800)
 assert reason.startswith("time:"), reason
 assert frame.render(m.dev["disp"], m.read)[2] != before, "e-dial rotation did not update the status screen"
 
 # 2. Mode dial turned at run time, P -> M: the firmware draws the same icon as when it starts in M
-m2 = Machine(cores=2, board={"lens": "kaf", "dial": "P", "keys": "wait 1000; dial M"})
-reason = m2.run(ms=950)
+m2 = Machine(cores=2, board={"lens": "kaf", "dial": "P"})
+assert not m2.run(ms=3000, until=r"New Mode Id 1$").startswith("fault")
+keys.run(m2, "wait 500; dial M")
+reason = m2.run(ms=450)
 assert reason.startswith("time:"), reason
 icon_p = icon(m2)
 assert icon_p != icon_m, "P and M draw the same icon"
@@ -50,7 +53,8 @@ assert icon(m2) == icon_m, "runtime turn P -> M did not reach the status screen"
 # shows the mode guide, which ignores the smart function dial): each must change the screen. Position 2 = HDR Capture;
 # one click turns HDR OFF -> AUTO (the first click used to be lost, see cc_keys.py).
 m3 = Machine(cores=2, board={"dial": "Av"})
-assert m3.run(ms=1600).startswith("time:")  # no-lens boot: first frame ~1060 ms
+assert not m3.run(ms=3000, until=r"New Mode Id 1$").startswith("fault")
+assert m3.run(ms=500).startswith("time:")
 
 
 def left(m):

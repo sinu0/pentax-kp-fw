@@ -26,10 +26,18 @@ t.control(0x80, 0x3)
 m.run(ms=0.1)
 assert t.status(0x80) & 4 and t.counter(0x84) == 0
 print("timer32 ok", fired)
-# busy-wait on a 100 ms one-shot ends after SPIN_LIMIT status reads
+# busy-wait on a 100 ms one-shot: after SPIN_LIMIT status reads the reading core sleeps until the underflow
 from emu.soc.devices.timer32 import SPIN_LIMIT
+cpu = m.cpus[0]
 t.v[0x78] = 168749
 t.control(0x70, 0x803)
+start = m.now_ms
+m._running = cpu
 reads = [t.status(0x70) & 4 for _ in range(SPIN_LIMIT)]
-assert not any(reads[:-1]) and reads[-1], reads[-3:]
+m._running = None
+assert not any(reads) and cpu.asleep, reads[-3:]
+m.run(ms=99.0)
+assert cpu.asleep and not t.status(0x70) & 4
+m.run(ms=1.5)
+assert not cpu.asleep and t.status(0x70) & 4, (m.now_ms - start)
 print("spin ok")

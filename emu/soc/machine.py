@@ -172,6 +172,17 @@ class Machine:
         if self._running:
             self._running.uc.emu_stop()
 
+    def park(self, ms):
+        """Let the running core sleep `ms` of guest time instead of spinning: a busy-wait whose end is known."""
+        cpu = self._running
+        if cpu is None or cpu.irq_line:
+            return
+        cpu.asleep = True
+        token = self._seq + 1  # the seq `at` gives this wake-up; an older wake-up must not end a newer park
+        cpu._park = token
+        self.at(ms, lambda: cpu._park == token and setattr(cpu, "asleep", False))
+        cpu.uc.emu_stop()
+
     def run(self, ms=None, until=None) -> str:
         """Run until a stop condition and return the reason. Its first word is the kind:
 
@@ -199,7 +210,7 @@ class Machine:
                 self._fire()
                 if self._stop is not None:  # an event callback ended the run
                     break
-                busy = [cpu for cpu in self.cpus if not cpu.halted or cpu.irq_line]
+                busy = [cpu for cpu in self.cpus if not (cpu.halted or cpu.asleep) or cpu.irq_line]
                 due = self._events[0][0] if self._events else None
                 limit = min((t for t in (due, deadline) if t is not None), default=None)
                 if deadline is not None and self._insns >= deadline:
@@ -213,7 +224,7 @@ class Machine:
                         if self._stop is not None:
                             break
                     self._insns += n
-                elif until == "idle":
+                elif until == "idle" and not any(cpu.asleep for cpu in self.cpus):
                     self.stop("idle: every core waits in wfi")
                 elif limit is None:
                     self.stop("halt: every core waits in wfi and no event is scheduled")
