@@ -63,7 +63,7 @@ Read next:
 - [x] Check how the camera validates the file before flashing
 - [x] Decode, re-encode and rebuild Icon.bin, with the palette
 - [x] Build the mod pipeline `tools/kpmod.py` with the first mods (block-reusing packer)
-- [ ] Build the level-2 system emulator core (M1: reset to RTOS idle)
+- [x] Build the level-2 system emulator core (M1: reset to RTOS idle)
 - [ ] Level 2 M2: all init stages, NAND/file stubs, RX113 fake, UART log
 - [ ] Level 2 M3: first GUI frame as PNG
 - [ ] Level 2 M4: key injection changes the frame
