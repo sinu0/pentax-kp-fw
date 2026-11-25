@@ -17,14 +17,14 @@ Read next:
 
 **Done on 2026-11-25 by a Gemini agent (level-2 roadmap 1–6), reviewed afterwards; all tests pass:**
 1. **M6 fake photo capture** (`emu/soc/stubs/capture.py`, `mech.py`, `jpeg.py`, `dma.py`; `tests/test_soc_capture.py`): shutter press develops a host picture (`--set photo=PATH`, default `logo:`, PEF/DNG/PNG/JPEG) into a valid 6016×4000 Exif+APP7 JPEG on the emulated SD card and enters instant review (mode 4).
-2. **Live view with image source** (`emu/soc/stubs/liveview.py`; `tests/test_soc_liveview.py`): drives Sensor VSYNC (IRQ 65) + ColorProcess (IRQ 81) + AE-ready flag so `+live` streams 4:2:0 frames (`--set liveview=PATH`) into `LiveViewMode` (modes 2/3) and exits cleanly; real-LV zebra verified (`YWTH=0xfeff` stock vs `0xebff` with `mods/zebra.py`).
+2. **Live view with image source** (`emu/soc/stubs/liveview.py`; `tests/test_soc_liveview.py`): drives Sensor VSYNC (IRQ 65) + ColorProcess (IRQ 81) + AE-ready flag so `+live` streams 4:2:0 frames (`--set liveview=PATH`) into live view (mode 2 `ShootingGuideMode`, then 3 `LiveViewMode`; see `docs/gui-modes.md`) and exits cleanly; real-LV zebra verified (`YWTH=0xfeff` stock vs `0xebff` with `mods/zebra.py`).
 3. **K-mount lens model** (`emu/soc/devices/cc_keys.py`; `tests/test_soc_lens_dials.py`): `--set lens=none|ka|kaf` (port-chip port 25 + pentax built-in f/1.4 KAF test ROM from CC `0x400bb85c`); `kaf` boots straight to mode 1 showing `P` (and `F8.0` / `F1.4` etc. in Av/M/TAv/B) with no focal-length prompt. With the KAF lens the CC answers the dial about 400 ms late (busy with AF-sensor errors).
 4. **Runtime dial rotation** (`emu/soc/devices/cc_keys.py`, `emu/soc/keys.py`, `emu/soc/viewer.py`; `tests/test_soc_lens_dials.py`, `tests/test_soc_viewer.py`): all 13 KP mode-dial codes mapped (`P, Sv, Tv, Av, TAv, M, B, AUTO, U1..U5`), plus front/rear e-dials (`fd`/`rd`), 3rd setting dial (`sd`), and smart function dial (`sfd`) at run time in scripts and `soc view` (`POST /dial`). Without a lens on A (`lens=none`) the firmware shows Av for P/Sv/Tv/TAv/AUTO, as the camera does with the aperture ring off A; code 2 is USER 1 (the old `movie` alias was wrong and is gone). The test checks the mode dial, sfd and the 3rd dial on the screen. While the mode guide is shown after a mode-dial turn, the firmware ignores the smart function dial.
 5. **Playback of captured JPEG** (`emu/soc/stubs/jpeg.py`, `emu/soc/stubs/dma.py`, `emu/soc/stubs/capture.py`; `tests/test_soc_playback.py`, `docs/scenarios.md`): fixed uniform codec/resizer sampling codes (`1`=4:2:2, `2`=4:2:0) and added `FrameOperationPipeService::FillRectIip` (`0x403b1b00`); `disp` enters mode 190 and renders the captured photo cleanly.
 6. **`E000` status-bar warning traced** (`docs/soc.md`): `FUN_405f0994` (`0x405f0994`) checks `E:\Adjust.bin` (`0xa55a5aa5` magic) and `E:\WLan.bin` (`WirelessLanAdjustInformation+4 != 0`); both files in `unpacked/res/E/` are blank `0xffffffff` factory templates.
 
 **Next priorities (emulation and understanding):**
-- Read `docs/scenarios.md` (traced boot / MENU / keys / INFO / playback) to orient in the code.
+- Read `docs/scenarios.md` (traced boot / MENU / keys / INFO / playback) and `docs/gui-modes.md` (all GUI mode ids) to orient in the code.
 - Remaining emulator/RE tasks in the checklist below (e.g. CC inputs: AF sensor stub so KAF capture works in AF.S, USIO per-channel CSIO slave, mode-74 / `CreateMode` table, overheating stop, AF-C verification).
 - **Performance optimization** (deferred until after key feature implementations): interactive `soc view` currently runs ~2–2.5 s wall per guest s; optimize CC idle/spin loops, GUI redraw/PNG encoding overhead, and Unicorn quantum scheduling.
 
@@ -114,7 +114,9 @@ Read next:
 - [x] Grow symbol coverage via vtables and log strings (5829 names)
 - [ ] Spot-check `Class::vfunc_N` names in the emulator for a few classes
 - [x] Add function-entry tracing to the L2 emulator (`--trace`, `tools/trace_diff.py`; `docs/scenarios.md`)
-- [ ] Name mode-74 menu class (ctor FUN_407bd08c) and the CreateMode id→class table (~260 cases)
+- [x] Name mode-74 menu class (ctor FUN_407bd08c) and the CreateMode id→class table (~260 cases) (`docs/gui-modes.md`; 74 has no name string: unnamed `MenuModeBase` page)
+- [ ] Decode the control-panel item enum and menu line tables to name popups 32..73 and dialogs 92..189
+- [ ] Find how the service modes are reached (15 AE-sensor AFE adjust, 182 AfTestMode, 183 CapSysTestMode, 184, 185)
 - [x] Put a JPEG in --sdcard and trace playback mode (mode 190 verified in `tests/test_soc_playback.py`, documented in `docs/scenarios.md`)
 - [x] Map phase AF-C (viewfinder): chain, thresholds, hold times, 3 patch proposals (`docs/af.md`, `kpemu.py afc`)
 - [ ] Write AF-C mods (motion threshold W+10, AF hold High 2000 ms) once a full AF-C loop can be checked

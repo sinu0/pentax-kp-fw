@@ -15,10 +15,10 @@ with tempfile.TemporaryDirectory() as tmp:
         "keys": "wait 1000; +live; wait 1100; -live",
         "png": str(png),
     })
-    # Boot -> LiveViewMode (mode 2) -> live frame rendered -> exit back to StatusDisplayMode (mode 1)
+    # Boot -> ShootingGuideMode (mode 2, then LiveViewMode 3 after ~3 s) -> live frame rendered -> exit back to StatusDisplayMode (mode 1)
     reason = m.run(ms=2100)
     assert reason.startswith("time:"), reason
-    assert any("New Mode Id 2" in l for l in m.log), "LiveViewMode (2) not entered"
+    assert any("New Mode Id 2" in l for l in m.log), "ShootingGuideMode (2), the way into live view, not entered"
     assert any("liveview: filled" in l for l in m.log), "liveview buffers not filled"
     assert not any("VSYNC ERROR" in l or "WaitForProcess() NG" in l for l in m.log), [l for l in m.log if "LVS" in l]
     w, h, _rgba, colours = frame.render(m.dev["disp"], m.read)
