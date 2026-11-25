@@ -39,6 +39,14 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 
 **Agent budget:** at most 2 agents at once, on the cheaper models; Fable only for small, key pieces (decision #25). Small integration edits are done in the main session. Commit with explicit file lists, never `git commit -a`, because agents edit tracked files in parallel.
 
+## Related projects (looked up 2026-11-25, not yet read in depth)
+
+- **FujiMod** (fujimod.com, github.com/justjake/fujimod): Fujifilm bodies boot from the SD card through the boot ROM ("SD dual-boot"), entered by a button combination held at power-on, and recover bricked bodies that way (fujimod.com/recovery). The ROM reads the first 4 KiB of the card itself. They also asked for boot ROM dumps. Whether X-Processor 4 shares a boot ROM with the M-7M is unknown; their card layout and entry are the best model for the stage 3 question "can the SoC ROM start from the card".
+- **qemu-expeed** (github.com/abaeyens/qemu-expeed, arnebaeyens.com/blog/2026/doom-on-nikon-z6ii/): a QEMU machine for the Nikon Z6 II's two EXPEED 6 SoCs (Milbeaut-based) and a Doom port that runs as a T-Kernel task, loaded over USB PTP. The same goal as stage 6. EXPEED 6 peripherals resemble GoPro GP1/GP2, whose Linux kernel patches are public.
+- **Mainline Linux Milbeaut M10V (SC2000)**: drivers for USIO serial, timer, SDHCI, clocks; useful to check our register models.
+- **Pentax community**: PHDK (K-30, loads user modules from the SD card; github.com/i-am-shodan/PentaxFirmwareTool), pfwtool (npm), the K-3 III / GR III threads on PentaxForums (SC2000, the same RELC compression), github.com/hhornbacher/gr3x-fw-hack. Older bodies had a debug menu enabled by a card file (`DEVELOP.MOD`).
+- **Card files in KP fw 1.31 not yet traced**: `C:\SYSPARAM.TXT` (a "DEBUG INFO OFFERER" reads it), `C:\Debug.txt`, `C:\FTest*.txt`, `C:\NANDFS.IMG`, `C:\SDPTBL.bin`, `C:\REC1.dat`, plus "Development Menu1/2". A NAND image or debug menu reached from the card would be a read-only way to learn things from the real KP without flashing.
+
 ## Findings (fw 1.31, `fwdc232b.bin`, sha256 6c3cb030…734bb3)
 
 **File format**
@@ -147,5 +155,10 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Write an SD-card code loader mod (load a binary into RAM, start it as a task); test in the emulator
 - [ ] Port doomgeneric (OSD layer output, CC switch block input, SD files, 1 ms tick) and play it in `soc view`
 - [ ] Owner: decide whether to flash the Doom build after the recovery path is verified
+- [ ] Read FujiMod's SD-boot entry, card layout and recovery flow; compare with the M-7M (stage 3)
+- [ ] Read qemu-expeed and the Z6 II Doom loader; reuse what fits stage 6 and the L2 emulator
+- [ ] Check our USIO/SDHCI/timer models against the mainline Linux Milbeaut M10V drivers
+- [ ] Trace who reads `C:\SYSPARAM.TXT`, `Debug.txt`, `FTest*.txt`, `NANDFS.IMG`, `SDPTBL.bin` and what each does
+- [ ] Find how the "Development Menu1/2" is reached
 - [ ] Drop `emu/soc/kp_rear.jpg` from history (commit 83a45d5) before any public push
 - [x] Trace what the smart function dial and the 3rd dial change in the firmware, then check it in `tests/test_soc_lens_dials.py` (positions in `cc_keys.py`; the first 3rd-dial click was lost, fixed)
