@@ -28,7 +28,10 @@ Read next:
 2. **P9.1:** what drives it on a production board (button, test pad?) and the production board version (open task: read the straps on the real KP).
 3. **RX113 boot handshake:** `subcpu.bin` has "Boot trigger Error.", "HS error, SD BOOT mode.", "HS Timeout, waiting for DSP_TO_CPU_n". Check whether a failed M-7M boot makes the RX113 switch it to the SoC ROM's SD boot (a ROM-level unbrick path), and what that ROM expects on the card (header field 0x38?).
 4. Then, with the owner's OK: a read-only dump mod as the first flash (bootloader / NAND start / boot ROM to the SD card).
-5. After that: emulator work resumes (AF motor pulses for AF.S, the 0x4c/0xA001 boot race, performance).
+5. **Own code, with Doom as the test** (owner's request, after the recovery path): a small loader patched into the firmware loads a binary from the SD card into RAM and starts it as a task; the binary is doomgeneric (draw into an OSD layer, keys from the CC switch block, WAD and files on the SD card, the 1 ms tick). Built and played in the emulator (`soc view`) first; it proves code injection, display, keys, files and timing for later features.
+6. After that: emulator work resumes (AF motor pulses for AF.S, the 0x4c/0xA001 boot race, performance).
+
+Space for code: the update file is a fixed 0x1201610 bytes; the main stream slot is 16 MB (file+0x200..0x1000200, NAND blocks 1..0xbe) and the compressed main uses about 6.2 MB, so about 9.8 MB of compressed room. Unknown: whether the boot loader limits the decoded size (main.bin decodes to 19.9 MB), the camera's RAM size, and which RAM is free at run time. Code loaded from the SD card needs only a few hundred bytes in the firmware.
 
 No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the normal USB device). The first-stage loader that puts `main.bin` into RAM is not in the update file and has not been seen.
 
@@ -140,5 +143,9 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Find what drives P9.1 (third SD Writer condition) on a production board
 - [ ] Trace the RX113 boot handshake and its "SD BOOT mode" path
 - [ ] Write a read-only dump mod (bootloader / NAND start to SD); flash only with the owner's OK
+- [ ] Find free RAM at run time (allocator pools, unused regions) and the RAM size
+- [ ] Write an SD-card code loader mod (load a binary into RAM, start it as a task); test in the emulator
+- [ ] Port doomgeneric (OSD layer output, CC switch block input, SD files, 1 ms tick) and play it in `soc view`
+- [ ] Owner: decide whether to flash the Doom build after the recovery path is verified
 - [ ] Drop `emu/soc/kp_rear.jpg` from history (commit 83a45d5) before any public push
 - [x] Trace what the smart function dial and the 3rd dial change in the firmware, then check it in `tests/test_soc_lens_dials.py` (positions in `cc_keys.py`; the first 3rd-dial click was lost, fixed)
