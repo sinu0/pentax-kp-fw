@@ -15,8 +15,10 @@ fi
 # Back to pristine tracked files, then add ours (idempotent).
 git -C "$Q" checkout -q -- .
 cp -r "$ROOT"/qemu/hw "$Q"/
-printf '\nconfig KP\n    bool\n    default y\n    depends on TCG && ARM\n' >> "$Q/hw/arm/Kconfig"
+printf '\nconfig KP\n    bool\n    default y\n    depends on TCG && ARM\n    select A9MPCORE\n    select PL310\n    select SDHCI\n    select UNIMP\n' >> "$Q/hw/arm/Kconfig"
 printf "arm_common_ss.add(when: 'CONFIG_KP', if_true: files('kp.c'))\n" >> "$Q/hw/arm/meson.build"
+printf "system_ss.add(when: 'CONFIG_KP', if_true: files(%s))\n" \
+    "$(cd "$ROOT/qemu/hw/misc" && printf "'%s'," kp-*.c)" >> "$Q/hw/misc/meson.build"
 for p in "$ROOT"/qemu/patches/*.patch; do
     [ -e "$p" ] || continue
     echo "patch $p"

@@ -1,0 +1,97 @@
+/*
+ * KP GPIO ports at 0xD0002000 (port of emu/soc/devices/gpio.py).
+ *
+ * Per port n (8 bits): PDR data +4n, DDR direction +0x100 (1 = output), EPCR,
+ * PUDER and PUDCR plain storage. An output pin reads back what was written;
+ * an input reads its level from `levels`: unconnected inputs idle high (the
+ * buttons are active low), except the pins the boot decides on:
+ * - board-ver: PB4 PB3 PA1 PA0 = version bits 3..0 (get_board_version 0x408f66dc);
+ * - boot-pins: P0 bit 5, PD bit 1, P9 bit 1; 0 makes main jump to the SD Writer.
+ * P0 bit 6 (SRIC busy) reads 0; the mirror switches P3 bit 7 and P6 bit 2
+ * read 0 (mirror and shutter at rest).
+ */
+#include "qemu/osdep.h"
+#include "hw/core/qdev-properties.h"
+#include "hw/core/sysbus.h"
+#include "qom/object.h"
+#include "kp-regs.h"
+
+#define TYPE_KP_GPIO "kp-gpio"
+OBJECT_DECLARE_SIMPLE_TYPE(KpGpioState, KP_GPIO)
+
+#define PORTS 32
+#define P0 0x00
+#define P3 0x0C
+#define P6 0x18
+#define P9 0x24
+#define PA 0x28
+#define PB 0x2C
+#define PD 0x34
+
+struct KpGpioState {
+    SysBusDevice parent_obj;
+    KpRegs regs;
+    uint32_t board_ver;  /* property: strap pins, 0..15 */
+    uint32_t boot_pins;  /* property: level of the boot-decision buttons */
+    uint8_t levels[PORTS];  /* input levels by port */
+};
+
+static uint64_t gpio_data(void *opaque, hwaddr off)
+{
+    KpGpioState *s = opaque;
+    uint32_t ddr = s->regs.v[off + 0x100];
+
+    return (s->regs.v[off] & ddr) | (s->levels[off / 4] & ~ddr & 0xFF);
+}
+
+static const KpReg gpio_table[] = {
+    { 0x000, "PDR", .count = PORTS, .read = gpio_data },
+    { 0x100, "DDR", .count = PORTS },
+    { 0x200, "EPCR", .count = PORTS },
+    { 0x300, "PUDER", .count = PORTS },
+    { 0x400, "PUDCR", .count = PORTS },
+};
+
+static void kp_gpio_realize(DeviceState *dev, Error **errp)
+{
+    KpGpioState *s = KP_GPIO(dev);
+    uint32_t ver = s->board_ver, boot = s->boot_pins & 1;
+
+    kp_regs_realize(SYS_BUS_DEVICE(dev), &s->regs, "kp-gpio", s, gpio_table,
+                    ARRAY_SIZE(gpio_table), 0x1000);
+    memset(s->levels, 0xFF, sizeof(s->levels));
+    s->levels[PA / 4] = 0xFC | (ver & 3);
+    s->levels[PB / 4] = 0xE7 | (ver >> 2 & 3) << 3;
+    s->levels[P0 / 4] = 0x9F | boot << 5;
+    s->levels[PD / 4] = 0xFD | boot << 1;
+    s->levels[P9 / 4] = 0xFD | boot << 1;
+    s->levels[P3 / 4] = 0x7F;
+    s->levels[P6 / 4] = 0xFB;
+}
+
+static const Property kp_gpio_props[] = {
+    DEFINE_PROP_UINT32("board-ver", KpGpioState, board_ver, 4),
+    DEFINE_PROP_UINT32("boot-pins", KpGpioState, boot_pins, 1),
+};
+
+static void kp_gpio_class_init(ObjectClass *oc, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(oc);
+
+    dc->realize = kp_gpio_realize;
+    device_class_set_props(dc, kp_gpio_props);
+}
+
+static const TypeInfo kp_gpio_info = {
+    .name = TYPE_KP_GPIO,
+    .parent = TYPE_SYS_BUS_DEVICE,
+    .instance_size = sizeof(KpGpioState),
+    .class_init = kp_gpio_class_init,
+};
+
+static void kp_gpio_register_types(void)
+{
+    type_register_static(&kp_gpio_info);
+}
+
+type_init(kp_gpio_register_types)
