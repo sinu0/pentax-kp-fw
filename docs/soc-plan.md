@@ -269,7 +269,7 @@ def reg(off, name, reset=0, read=None, write=None, count=1, step=4)
 
 | Files | Owner |
 |---|---|
-| `emu/targets/soc.py`, `emu/soc/{__init__,machine,cpu,device}.py`, `emu/soc/devices/{a9,hwsem}.py`, `docs/soc.md` | C0 |
+| `emu/targets/soc.py`, `emu/soc/{__init__,machine,cpu,device}.py`, `emu/soc/devices/a9.py`, `docs/soc.md` | C0 |
 | `emu/soc/devices/{gpio,top,mxic,usio,timer32,pwm,exiu,rtc,sdhci}.py` | A |
 | `emu/soc/stubs/{nand,files,flash}.py` | B |
 | `emu/soc/stubs/{rx113,sric,ppu,i2c}.py` | C |

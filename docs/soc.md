@@ -242,9 +242,63 @@ Package C (external chips): nothing beyond the general notes.
 Package D (CC core):
 - `--cores 2` works: CPU1 leaves the `wfe` loop when `main` writes the release flag, enters the CC image, starts its own tick (its watchdog and GIC state are per core) and idles 11 times before the USIO poll above. The data abort at 0x40029fe4 from the plan did not occur in this run.
 - SPI targets as programmed by the firmware: ids 50, 61, 93, 95, 129, 130, 133, 154, 155, 188, 200, 208, 209 and 216 go to CPU1, the rest to CPU0. SGIs are implemented (ICDSGIR, source core in ICCIAR bits 10..12).
-- The hardware lock (`hwsem.py`) lets a claim stick only while the lock is free; the status at +0x900 is plain storage.
+- The block at 0xFFF50000 is the IPCU (`cc_ipcu.py`): eight mailboxes; mailbox 2 doubles as the inter-core lock.
 - The plan's MPIDR fix-up address 0x010074f4 is 0x010074c4 in this build (the read is at 0x010074bc). The image copy at 0x402011fc is never executed and is overwritten at run time, so it has no fix-up.
 
 Package E (display): a device that stores a whole range is one row list: `reg(0, "R", count=0x2000)`.
 
 Package F (input): a stub cannot call a firmware function. For the fallback "call 0x40a57538(id, value) from idle", ask the integrator for a call helper in `cpu.py`, or inject through the UART receive queue as planned.
+
+## CC core (package D)
+
+Decision: the real CC image runs on CPU1 (`--cores 2`) and answers the DC. The CC is not faked; a 1-core run still stops where it did (the DC idles after its first `SendCommand` at 203 ms, because nobody answers).
+
+Files: `emu/soc/devices/cc_ipcu.py` (the inter-core mailboxes), `emu/soc/devices/cc_periph.py` (two blocks only the CC waits on: I2C master 0x2C013000 and the A9 global timer), `emu/soc/cc.py` and `emu/soc/stubs/corecomm.py` (tap of the CC's log: lines start with `cc_Log`).
+
+### How the cores notify each other
+
+The block at 0xFFF50000 is an IPCU: eight mailboxes at +0x100 + 0x80·n, each with source, destination, mask, acknowledge and data words. A send interrupts the receiving unit on GIC line 48 + unit; the receiver reads its mailbox from MBADR. The DC is unit 0 (line 48), the CC unit 2 (line 50). The register layout and the rules marked `(inferred)` are in the docstring of `cc_ipcu.py`. The boot below needs no SGI. A message is an id and argument words in the mailbox data; where the bulk data lives (shared memory) was not traced.
+
+Mailboxes as used in a boot (word 0 of the data is the message id):
+
+| Mailbox | Direction | Content |
+|---|---|---|
+| 0 | DC → CC | data notifications, ids 0x2000..0x2800 |
+| 1 | CC → DC | data notifications, ids 0x0100..0x0E00 |
+| 2 | both | no messages: its source register is the hardware lock (0x40342190) |
+| 3 | CC unit 13 → DC unit 12 | no data words, acknowledge mode 2; purpose not determined |
+| 4 / 7 | DC → CC command / CC → DC reply | `CoreCommunicationService::SendCommand`; the reply repeats the id (0x7C00, 0x7304, 0x7100, 0x7E00) |
+| 5 / 6 | CC → DC command / DC → CC reply | ids 0xA001..0xA00F |
+
+### What a 2-core boot reaches
+
+`soc run --cores 2`, all stubs, no card:
+
+| Guest time | Event |
+|---|---|
+| 196.4 ms | DC: `RootFactory is started` |
+| 197.4 ms | CC: `WaitDspCoreRootFactoryStarted is done`, `RootFactory is started`, `Main-Perform.` |
+| 203.2 ms | DC: first `SendCommand` (0x7C00); the CC replies at 215.0 ms |
+| 448.4 ms | DC: `StartProductMode` |
+| 454.6 ms | DC: waits for the media mount |
+| 2747.4 ms | DC: "no card or mount error", then `Scheduler::TriggerDispatch` and `StartupMode : Normal` |
+| 3155.2 ms | DC: command 0x7100; the CC sends 0xA001 at 4102.4 ms |
+| 4107.2 ms | DC: `UiService::Start` (mode 259) |
+| 4120.0 ms | DC: mode 148, opens `A:\Jpeg\Menu.jpg`; the hardware JPEG decoder is not modelled, so no frame follows |
+
+Mode 148 is chosen by event 3 in the handler at 0x404998EC, because the state getter 0x4071B244 returns 0 (0x4070BDB0 and 0x4071B264 would select modes 149 and 129). Which settings they read is not determined; (inferred) a first-boot setup screen of a camera whose settings are blank. With the three getters patched to return 1 the GUI goes to mode 258 and draws the first frame at 4233 ms: white `Memory card error` on black, 720x480.
+
+```sh
+R=0100a0e31eff2fe1   # mov r0, #1; bx lr
+.venv/bin/python -I tools/kpemu.py soc run --cores 2 --ms 5000 --set png=f.png --until "^frame " \
+    --patch 0x4071b244:$R --patch 0x4070bdb0:$R --patch 0x4071b264:$R
+```
+
+### Limits and open points
+
+- Speed: about 3.5 s of host time per guest second, because the CC rarely idles (about 70 idles per second). It busy-waits on reload timers 1 and 4 (0x40100638, called from 0x400CE1E4) and in `CMainApplication::WaitFlashCom` (0x40021B54, 4.6 ms each).
+- Not from the CC: 2.3 s of the boot is the DC's wait for the card mount (454.6 to 2747.4 ms), and the frame is blocked by the JPEG decoder.
+- Not investigated: why the CC needs 947 ms to answer command 0x7100.
+- The CC's second log function 0x4002A3F0 (same arguments as `cc_Log`) is not tapped. It prints `Accelerometer Init Error.` about 15 times per second: the level sensor behind `cc_i2c` reads 0.
+- The CC polls 0xD0004008 (unmodelled, reads 0) from its SwitchService at 0x4003FB38, and logs `PPU ... Comm Rx Count Error` and the assertion `AfSensor.cpp:360`: PPU and AF sensor answers are missing.
+- Key injection through the CC was not tested: there is no keys stub yet.
