@@ -9,6 +9,10 @@ CSL 2 = 100 ms) on the machine clock, so a busy-wait on it ends at the next quan
 shortcut: SPIN_LIMIT status reads in a row without UF skip the timer ahead to its underflow, because
 the CC busy-waits 100 ms on timer 7 (0x40100634) and the poll detector would report it as stuck;
 the wait then ends early. Advance the machine clock instead if a driver needs the real delay.
+Within one quantum the machine clock stands still, so a core that reads one counter (TMR) SPIN_READS
+times in a quantum spins until the next one: its slice ends there (the CC's WaitFlashCom polls TMR6).
+shortcut: a loop bounded by its iteration count rather than by the time would run fewer iterations per
+quantum; status (UF) polls are left out for that reason (the DC's mechanics loop at 0x40447048 is one).
 """
 from emu.soc.device import Device, reg
 
@@ -17,6 +21,7 @@ TRG, CNTE, UF, INTE, RELD = 0x01, 0x02, 0x04, 0x08, 0x10
 IRQS = [*range(128, 136), 200, 201]
 TICKS_PER_MS = 27_000
 SPIN_LIMIT = 1000
+SPIN_READS = 64
 
 
 class Timer32(Device):
@@ -29,6 +34,7 @@ class Timer32(Device):
         self.count = [0] * TIMERS    # TMR while stopped
         self.seq = [0] * TIMERS      # invalidates scheduled interrupts after a reprogram
         self.spins = [0] * TIMERS    # status reads without UF since the last control write
+        self.polled, self.reads = None, 0  # (core, timer, guest time) of the last read, and its count
 
     def _ticks(self, n):
         rate = TICKS_PER_MS >> 2 * (self.v[0x10 * n] >> 10 & 7)
@@ -51,6 +57,7 @@ class Timer32(Device):
             self.acked[n] = self._underflows(n)
         self.v[off] = value & ~(TRG | UF)
         self.spins[n] = 0
+        self.polled = None
         self.irq(IRQS[n], 0)
         self.seq[n] += 1
         self._schedule(n)
@@ -69,6 +76,14 @@ class Timer32(Device):
         seq = self.seq[n]
         self.at(max(wait, 1 / rate), lambda: seq == self.seq[n] and self._schedule(n))
 
+    def _poll(self, n):
+        key = (self.core, n, self.machine.now_ms)
+        if key != self.polled:
+            self.polled, self.reads = key, 0
+        self.reads += 1
+        if self.reads == SPIN_READS:
+            self.machine.yield_core()
+
     def status(self, off):
         n = off >> 4
         if self._underflows(n) <= self.acked[n] and self.t0[n] is not None:
@@ -83,6 +98,7 @@ class Timer32(Device):
 
     def counter(self, off):
         n = off >> 4
+        self._poll(n)
         if self.t0[n] is None:
             return self.count[n]
         period = self.v[off + 4] + 1

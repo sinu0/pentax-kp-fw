@@ -9,11 +9,13 @@ Hooks run before the instruction at their address:
     cpu.stub(addr, fn)   replace a function: fn(cpu) -> r0 (None keeps r0), then return to lr
     cpu.tap(addr, fn)    observe: fn(cpu), execution continues
 """
+import ctypes
 import struct
 
-from unicorn import (UC_ARCH_ARM, UC_ERR_INSN_INVALID, UC_HOOK_CODE, UC_HOOK_INTR, UC_HOOK_MEM_INVALID,
+from unicorn import (UC_ARCH_ARM, UC_ERR_INSN_INVALID, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_INTR, UC_HOOK_MEM_INVALID,
                      UC_MODE_ARM, UC_PROT_ALL, Uc, UcError)
 from unicorn import arm_const
+from unicorn.unicorn_py3.unicorn import uclib
 from unicorn.arm_const import (UC_ARM_REG_CP_REG, UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0,
                                UC_ARM_REG_SP, UC_ARM_REG_SPSR, UC_CPU_ARM_CORTEX_A9)
 
@@ -41,6 +43,7 @@ WFI = {4: b"\x03\xf0\x20\xe3", 2: b"\x30\xbf"}  # by instruction size: ARM, Thum
 WFE = {4: b"\x02\xf0\x20\xe3", 2: b"\x20\xbf"}
 CODE = ((0x40000000, 0x41000000), (0x01004000, 0x0100A000))  # where a stack word is taken for a return address
 STACK_WORDS = 96
+HEAD_SCAN = 256    # words searched back from a hooked address for the start of its straight run of code
 
 
 class Cpu:
@@ -52,11 +55,19 @@ class Cpu:
         self.epoch = (index, 0)  # changes at every wfi; the poll detector restarts its streaks on it
         self._stubs, self._taps = {}, {}
         self._refire = None      # address of a tap that stopped the run before its instruction executed
+        self._blocks = set()     # hooked addresses served by a block hook (see _hook)
+        self._fired = None       # block-hooked tap that fired in this slice
+        self._skip = None        # that tap, when the slice ended right before its instruction
+        self._split = None       # (block start, hooked address inside that block) to step up to
+        self._stepping = False
         self._masked = 1         # next slice length while an interrupt is pending but masked
         self._woken = 0          # single steps left after leaving a wfi with the interrupt still masked
         self._bad = None         # address of the last access outside every mapping
         uc = self.uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9)
+        # quirk: the binding's reg_read and reg_write cost 3x the C call; _get and _set call it directly
+        self._val = ctypes.c_uint32()
+        self._ref, self._uch = ctypes.byref(self._val), uc._uch
         for base, size, ptr in machine.ram:
             uc.mem_map_ptr(base, size, UC_PROT_ALL, ptr)  # quirk: regions may share a host buffer (alias, other core)
         for base, size in machine.mmio:
@@ -67,8 +78,8 @@ class Cpu:
         uc.reg_write(UC_ARM_REG_CP_REG, (*CP_SCR, 0))
         uc.reg_write(UC_ARM_REG_PC, RESET_PC)
         if index:  # quirk: MPIDR always reads 0x80000000 and cannot be written
-            for site in MPIDR_READS:
-                self.tap(site + 4, Cpu._fix_mpidr)
+            for site in MPIDR_READS:  # each one starts a translation block (after bl, isb, movs pc)
+                uc.hook_add(UC_HOOK_BLOCK, self._fix_mpidr, begin=site, end=site)
 
     # --- registers and arguments ------------------------------------------------
 
@@ -79,15 +90,23 @@ class Cpu:
             self.uc.reg_write(ident, value & 0xFFFFFFFF)
         return self.uc.reg_read(ident)
 
+    def _get(self, ident) -> int:
+        uclib.uc_reg_read(self._uch, ident, self._ref)
+        return self._val.value
+
+    def _set(self, ident, value):
+        self._val.value = value
+        uclib.uc_reg_write(self._uch, ident, self._ref)
+
     @property
     def pc(self) -> int:
-        return self.uc.reg_read(UC_ARM_REG_PC)
+        return self._get(UC_ARM_REG_PC)
 
     def arg(self, i) -> int:
         """i-th argument of the function being entered (AAPCS); valid in a stub or tap at its entry."""
         if i < 4:
-            return self.uc.reg_read(ARG_REGS[i])
-        return self.machine.r32(self.uc.reg_read(UC_ARM_REG_SP) + 4 * (i - 4))
+            return self._get(ARG_REGS[i])
+        return self.machine.r32(self._get(UC_ARM_REG_SP) + 4 * (i - 4))
 
     # --- hooks ------------------------------------------------------------------
 
@@ -105,54 +124,105 @@ class Cpu:
         self._taps[addr & ~1].remove(fn)
 
     def _hook(self, addr):
-        addr &= ~1
-        if addr not in self._stubs and addr not in self._taps:
-            self.uc.hook_add(UC_HOOK_CODE, self._on_code, begin=addr, end=addr)  # quirk: a one-address hook is free
+        thumb, addr = addr & 1, addr & ~1
+        if addr in self._stubs or addr in self._taps:
+            return
+        # quirk: with emu_start(count=) even one code hook makes every instruction call into the hook list
+        # (1 hook: 2x slower, 56: 20x), so ARM sites get a block hook on the blocks that can contain them
+        head = None if thumb else self._block_head(addr)
+        if head is None:
+            self.uc.hook_add(UC_HOOK_CODE, self._on_code, begin=addr, end=addr)
+        else:
+            self._blocks.add(addr)
+            self.uc.hook_add(UC_HOOK_BLOCK, self._on_block, addr, head, addr)
+        # quirk: a hook is compiled into the translation; code translated before it was added ignores it,
+        # and ctl_remove_cache of the range was not enough (a split block then ran past its count)
+        self.uc.ctl_flush_tb()
+
+    def _block_head(self, addr):
+        """First address of the straight run of ARM code that ends at addr: just past the nearest
+        instruction before it that writes pc. A translation block that contains addr starts in
+        [head, addr]. None when there is none within HEAD_SCAN words, capstone is missing or it is not RAM.
+        shortcut: decodes as ARM; Thumb code must be hooked with bit 0 set (it then gets a code hook)."""
+        try:
+            import capstone
+            from capstone.arm import ARM_REG_PC
+            code = self.machine.read(addr - 4 * HEAD_SCAN, 4 * HEAD_SCAN)
+        except (ImportError, ValueError):
+            return None
+        md = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_ARM)
+        md.detail = True
+        for i in range(1, HEAD_SCAN + 1):
+            word = addr - 4 * i
+            insn = next(md.disasm(code[-4 * i:len(code) - 4 * (i - 1)], word), None)
+            if insn is not None and ARM_REG_PC in insn.regs_access()[1]:  # data words are scanned over
+                return word + 4
+        return None
+
+    def _on_block(self, uc, start, size, addr):
+        """Block hook of the site addr: a block that starts there runs the hooks; one that runs
+        through it is stopped before it starts and stepped up to addr by _slice."""
+        if self._stepping:
+            return
+        if start == addr:
+            self._on_code(uc, addr, size, None)
+        elif addr < start + size:
+            uc.emu_stop()
+            if self._split is None or addr < self._split[1]:
+                self._split = (start, addr)
 
     def _on_code(self, uc, addr, size, _):
         if self._refire == addr:  # quirk: a hook that stops the run fires again when the run resumes
             self._refire = None
+            return
+        if self._skip == addr:  # this block tap already ran just before the last slice ended
+            self._skip = None
             return
         for fn in self._taps.get(addr, ()):
             fn(self)
         if fn := self._stubs.get(addr):
             ret = fn(self)
             if ret is not None:
-                uc.reg_write(UC_ARM_REG_R0, ret & 0xFFFFFFFF)
-            uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))  # bit 0 of lr selects Thumb
+                self._set(UC_ARM_REG_R0, ret & 0xFFFFFFFF)
+            self._set(UC_ARM_REG_PC, self._get(UC_ARM_REG_LR))  # bit 0 of lr selects Thumb
             # quirk: a PC written in a code hook was sometimes ignored (single steps after an IRQ),
             # so the stubbed body ran on; ending the slice makes the next one start at lr
             uc.emu_stop()
         elif self.machine.stopping:
             self._refire = addr
+        elif addr in self._blocks:
+            self._fired = addr
 
-    def _fix_mpidr(self):
-        word = self.machine.r32(self.pc - 4)
+    def _fix_mpidr(self, uc, addr, size, _):
+        """Execute the mrc at addr with this core's MPIDR."""
+        word = self.machine.r32(addr)
         if word & ~0xF000 == MPIDR_MRC:  # the low-RAM site holds other data until the CC copies its vectors
-            self.uc.reg_write(UC_ARM_REG_R0 + (word >> 12 & 0xF), 0x80000000 | self.index)
+            self._set(UC_ARM_REG_R0 + (word >> 12 & 0xF), 0x80000000 | self.index)
+            self._set(UC_ARM_REG_PC, addr + 4)
+            uc.emu_stop()  # as after a stub: the next slice starts past the mrc
 
     # --- exceptions -------------------------------------------------------------
 
     def exception(self, mode, vector, lr):
         """ARM exception entry: bank lr and spsr, mask IRQs, continue at the vector in ARM state."""
         uc = self.uc
-        cpsr = uc.reg_read(UC_ARM_REG_CPSR)
+        cpsr = self._get(UC_ARM_REG_CPSR)
         # clear the IT bits, T and the mode; set I, and A for everything but SVC
-        uc.reg_write(UC_ARM_REG_CPSR, cpsr & ~0x0600FC3F | mode | CPSR_I | (CPSR_A if mode != MODE_SVC else 0))
-        uc.reg_write(UC_ARM_REG_SPSR, cpsr)
-        uc.reg_write(UC_ARM_REG_LR, lr)
+        self._set(UC_ARM_REG_CPSR, cpsr & ~0x0600FC3F | mode | CPSR_I | (CPSR_A if mode != MODE_SVC else 0))
+        self._set(UC_ARM_REG_SPSR, cpsr)
+        self._set(UC_ARM_REG_LR, lr)
         # quirk: with SCR = 0 the guest writes the secure VBAR, and the non-secure id reads 0
         vbar = uc.reg_read(UC_ARM_REG_CP_REG, CP_VBAR_S) or uc.reg_read(UC_ARM_REG_CP_REG, CP_VBAR)
-        uc.reg_write(UC_ARM_REG_PC, vbar + vector)
+        self._set(UC_ARM_REG_PC, vbar + vector)
 
     def _on_intr(self, uc, intno, _):
         # quirk: Unicorn reports a guest exception here instead of taking it
         if intno == EXCP_SWI:
-            self.exception(MODE_SVC, VEC_SVC, uc.reg_read(UC_ARM_REG_PC))  # pc is already past the svc
+            self.exception(MODE_SVC, VEC_SVC, self._get(UC_ARM_REG_PC))  # pc is already past the svc
             return
         what, addr = EXCP_NAMES.get(intno, f"CPU exception {intno}"), None
         if intno == EXCP_PREFETCH_ABORT:
-            addr = uc.reg_read(UC_ARM_REG_PC)
+            addr = self._get(UC_ARM_REG_PC)
         elif intno == EXCP_DATA_ABORT:
             text, addr = self._access()
             what += f" in `{text}`"
@@ -169,7 +239,7 @@ class Cpu:
         shown to a memory hook, so it is worked out from the instruction.
         """
         try:
-            import capstone  # only this report needs it
+            import capstone  # optional: only this report and _block_head need it
             from capstone.arm import ARM_OP_MEM, ARM_REG_PC
         except ImportError:
             return "?", None
@@ -203,7 +273,7 @@ class Cpu:
             if self.irq_line:
                 if self.halted:
                     self.halted, self._woken = False, WAKE_STEPS
-                if uc.reg_read(UC_ARM_REG_CPSR) & CPSR_I:
+                if self._get(UC_ARM_REG_CPSR) & CPSR_I:
                     # Masked. A full slice could run past the few instructions where I is clear and
                     # starve the interrupt (the idle loop unmasks for two instructions per turn).
                     # So step: single instructions after a wfi, else 1 and then MASKED_STEP at a time.
@@ -216,7 +286,7 @@ class Cpu:
                     n -= step
                     self._slice(step)
                     continue
-                self.exception(MODE_IRQ, VEC_IRQ, uc.reg_read(UC_ARM_REG_PC) + 4)  # handler returns with subs pc, lr, #4
+                self.exception(MODE_IRQ, VEC_IRQ, self._get(UC_ARM_REG_PC) + 4)  # handler returns with subs pc, lr, #4
             elif self.halted:
                 return
             self._masked, self._woken = 1, 0
@@ -226,11 +296,11 @@ class Cpu:
     def _slice(self, n):
         """Execute n instructions, fewer when the core idles (wfi), yields (wfe), faults or the run is stopped."""
         uc = self.uc
-        pc = uc.reg_read(UC_ARM_REG_PC)
-        thumb = uc.reg_read(UC_ARM_REG_CPSR) >> 5 & 1
+        pc = self._get(UC_ARM_REG_PC)
+        thumb = self._get(UC_ARM_REG_CPSR) >> 5 & 1
         if self._refire != pc:
             self._refire = None
-        self._bad = None
+        self._bad = self._fired = None
         try:
             uc.emu_start(pc | thumb, RUN_END, count=n)  # quirk: timeout= slices corrupt execution; count= only
         except UcError as e:
@@ -238,6 +308,19 @@ class Cpu:
             if not (e.errno == UC_ERR_INSN_INVALID and self._last_insn(WFE)) and not self.machine.stopping:
                 self.machine.stop(self.report(f"fault: cpu{self.index} {e}", self._bad))
             return
+        if self._split is not None:
+            (start, addr), self._split = self._split, None
+            if start == self._get(UC_ARM_REG_PC) and not self.machine.stopping:  # not redirected by a stub
+                self._stepping = True
+                try:  # the rest of this slice is dropped, as after a stub
+                    self._slice((addr - start) // 4)
+                finally:
+                    self._stepping = False
+            return
+        # quirk: a block hook runs before the count check of its first instruction, so a slice can end
+        # right after a tap fired; the next slice starts there and must not fire it again
+        if self._fired is not None and self._fired == self._get(UC_ARM_REG_PC):
+            self._skip = self._fired
         # quirk: wfi ends emu_start without an error, pc past the instruction
         if self._last_insn(WFI) and not self.machine.stopping:
             self.idles += 1
@@ -246,11 +329,14 @@ class Cpu:
             self._woken = 0 if self.halted else WAKE_STEPS  # an interrupt is already pending: wfi falls through
 
     def _last_insn(self, encodings) -> bool:
-        size = 2 if self.uc.reg_read(UC_ARM_REG_CPSR) & CPSR_T else 4
+        size = 2 if self._get(UC_ARM_REG_CPSR) & CPSR_T else 4
         try:
-            return self.machine.read(self.pc - size, size) == encodings[size]
+            data = self.machine.read(self.pc - size, size)
         except ValueError:  # pc is outside RAM
             return False
+        if size == 4:  # any condition: the DC's IPCU lock loop uses wfene
+            return data[:3] == encodings[4][:3] and data[3] & 0xF == encodings[4][3] & 0xF
+        return data == encodings[2]
 
     # --- fault report -----------------------------------------------------------
 

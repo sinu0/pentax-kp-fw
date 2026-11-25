@@ -161,6 +161,11 @@ class Machine:
         if self._running:
             self._running.uc.emu_stop()
 
+    def yield_core(self):
+        """End the running core's slice: it waits for something that cannot change before the next quantum."""
+        if self._running:
+            self._running.uc.emu_stop()
+
     def run(self, ms=None, until=None) -> str:
         """Run until a stop condition and return the reason. Its first word is the kind:
 
