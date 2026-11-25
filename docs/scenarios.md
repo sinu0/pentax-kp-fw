@@ -110,6 +110,17 @@ Most of the navigation code was already used when the menu opened; the diff show
 | 1061.2 | `OperationWarningMode::UpdateProperty` | `OperationWarningMode/` |
 | 1063.0 | `OperationWarningMode::SetStartState`, `RefreshButtonGuide` | `OperationWarningMode/SetStartState_407883c4.c` |
 
+## Playback key (`disp`) with a captured JPEG: mode 190
+
+With an M6-captured `C:\DCIM\100_0101\IMGP0001.JPG` in `--sdcard DIR` and `--keys "wait 1000; disp"`, `CameraContentsControlService::SearchContents` finds the file and the GUI enters **mode 190** (single-image playback):
+
+| Stage | Key functions | Notes |
+|---|---|---|
+| Open & parse | `StillProcess::DecodeJpegImage` (`0x409b9700`) → `FUN_409b742c` → `JpegCodecService::AnalyzeMarker` (`0x40508e30`) | Reads the 4:2:2 APP7 preview (`720x480`) first; `GET_SAMPLING` (`0x403952a0`) returns `1` (4:2:2, MCU 16×8) vs `2` (4:2:0, MCU 16×16) |
+| Decode & clear | `JpegCodecService::DecodeProcess` (`0x405091c0`), `FrameOperationPipeService::FillRectIip` (`0x403b1b00`, stubbed in `dma.py`) | Clears the `736x480` 4:2:0 display buffer to `(Y=0, Cb=128, Cr=128)` via IIP |
+| Preview display | `SingleImageService::CreateRotatedImage` (`0x40997f60`), `ResolutionConvertService::ConvertYCbCrResolution` (`0x403bcd04`) | Converts `720x480` 4:2:2 → 4:2:0 into the display layer (`frame 3`) with OSD (`100-0001`, `JPEG 1/180 F2.8 ISO 100`) |
+| Full-res refine | `StillProcess::DecodeJpegImage` + `ConvertYCbCrResolution` | Decodes the `6016x4000` 4:2:2 main image and downscales in 5 passes (`6016x4000 → 4672x3104 → 2400x1600 → 1248x832 → 864x576 → 720x480` 4:2:0, `frame 4`) |
+
 ## Notes
 
 - Mode ids seen: 259 startup, 1 status screen, 74 still-capture menu, 28 control panel, 6 operation warning. `GuiModeManager::CreateMode` has about 260 cases.

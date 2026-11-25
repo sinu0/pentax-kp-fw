@@ -2,7 +2,7 @@
 
 Boots the camera firmware from its reset vector: MMU setup, scatterload, `main`, the REALOS kernel, the 1 ms tick, tasks and the idle loop all run as on the camera. Hardware is modelled by small device files; what is not worth modelling is faked at function level by stub files. Plan and platform facts: `docs/soc-plan.md`. Register notes: `docs/mmio.md`.
 
-Current state (2 cores, all stubs): the camera boots to the normal status screen at about 0.7 s guest time, the menu opens and can be navigated with injected keys, and `soc view` shows the screen live in a browser with keyboard control. `docs/img/` has the frames.
+Current state (2 cores, all stubs): the camera boots to the normal status screen at about 0.7 s guest time, the menu, keys, runtime mode/e-dials (`dial`, `sfd`, `fd`, `rd`, `sd`) and K-mount lens models (`--set lens=none|ka|kaf`) work, `soc view` shows the screen live in a browser with keyboard and dial controls, live view streams a host image (`--set liveview=PATH`), a full shutter press develops a host image (`--set photo=PATH`, default `logo:`) into an Exif JPEG on the emulated SD card with instant review, and pressing `disp` plays the captured JPEG back in mode 190. `docs/img/` has the frames.
 
 | Guest time | Event (`--cores 2`) |
 |---|---|
@@ -62,7 +62,15 @@ Stop reasons (the first word is the kind):
 | `fault` | CPU exception or invalid memory access; registers follow |
 | `halt` | every core waits in `wfi` and no event is scheduled, so nothing can happen any more |
 
-Other `--set` keys: `dial=still|movie|N` (mode dial at start), `wake=<bit>` (power monitor wake cause), `boot_pins=0` (SD Writer).
+Other `--set` keys: `dial=P|Sv|Tv|Av|TAv|M|B|AUTO|U1..U5|still|movie|N` (mode dial at start; can also be turned at run time via `--keys` or `soc view`), `lens=none|ka|kaf` (K-mount contacts on port-chip port 25; `kaf` mounts the firmware's built-in f/1.4 test ROM from CC `0x400bb85c`), `photo=PATH` (host image for fake photo capture, default `logo:`), `liveview=PATH` (host image for live view, falls back to `photo` then `logo:`), `wake=<bit>` (power monitor wake cause), `boot_pins=0` (SD Writer).
+
+### The red `E000` status-bar warning
+
+The red `E000` shown at the bottom-left of the status screen (in place of `JPEG 35`) is returned by `FUN_405f0994` (`0x405f0994`, string `"E000"` at `0x405f0a54`), enabled at boot by `DebugServiceFactory::vfunc_5` (`0x403ee2ac`, setting `*(debug + 0x5c) = 1`). It checks two factory-adjustment items:
+1. `AdjustMemoryService` record `0x57` (`E:\Adjust.bin`, `ADJUST_GENERAL`) starts with the factory-calibrated magic `0xa55a5aa5` (`FUN_4073a838` / `FUN_405ed140`).
+2. `WirelessLanAdjustInformation` (`0x41012d10`, from `E:\WLan.bin`, `WIRELESS_LAN`) has its calibration-valid word `*(+4) != 0` (`FUN_403681bc`).
+
+In the firmware update package (`unpacked/res/E/`), both `Adjust.bin` and `WLan.bin` are blank `0xffffffff` templates, so both checks fail and the camera warns that factory adjustment data has not been written. Stubbing `0x405F0994` to return `0` clears `E000` and reveals the normal `JPEG [SD] 35` counter.
 
 ## Layout
 

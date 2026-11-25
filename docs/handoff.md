@@ -15,18 +15,18 @@ Read next:
 
 **Owner's priority:** emulation and understanding the firmware first. No new mods until the owner says so (decision #23).
 
-**Work cut off by the limit (uncommitted in the tree; check `git status` before using it):**
-- **M6 fake photo** (`emu/soc/stubs/capture.py`, `mech.py`, edits in `stubs/jpeg.py`). Goal: shutter → JPEG on the emulated SD card from a host image. Sample KP RAWs are in `ext/samples/` (IMGP0237.PEF, IMGP0236.DNG). A PEF is not the raw sensor readout: OB margins, black level and packing differ. Scratch notes: `ext/wip/M6/`, if copied.
-- Before committing: run `soc selftest`, `tests/test_soc_storage.py`, `tests/test_soc_viewer.py`, `tests/test_kpmod.py`. Finish or revert each part.
+**Work completed after takeover (level-2 emulation roadmap 1–6):**
+1. **M6 fake photo capture** (`emu/soc/stubs/capture.py`, `mech.py`, `jpeg.py`, `dma.py`; `tests/test_soc_capture.py`): shutter press develops a host picture (`--set photo=PATH`, default `logo:`, PEF/DNG/PNG/JPEG) into a valid 6016×4000 Exif+APP7 JPEG on the emulated SD card and enters instant review (mode 4).
+2. **Live view with image source** (`emu/soc/stubs/liveview.py`; `tests/test_soc_liveview.py`): drives Sensor VSYNC (IRQ 65) + ColorProcess (IRQ 81) + AE-ready flag so `+live` streams 4:2:0 frames (`--set liveview=PATH`) into `LiveViewMode` (modes 2/3) and exits cleanly; real-LV zebra verified (`YWTH=0xfeff` stock vs `0xebff` with `mods/zebra.py`).
+3. **K-mount lens model** (`emu/soc/devices/cc_keys.py`; `tests/test_soc_lens_dials.py`): `--set lens=none|ka|kaf` (port-chip port 25 + pentax built-in f/1.4 KAF test ROM from CC `0x400bb85c`); `kaf` boots straight to mode 1 showing `P` (and `F8.0` / `F1.4` etc. in Av/M/TAv/B) with no focal-length prompt.
+4. **Runtime dial rotation** (`emu/soc/devices/cc_keys.py`, `emu/soc/keys.py`, `emu/soc/viewer.py`; `tests/test_soc_lens_dials.py`, `tests/test_soc_viewer.py`): all 13 KP mode-dial codes mapped (`P, Sv, Tv, Av, TAv, M, B, AUTO, U1..U5`), plus front/rear e-dials (`fd`/`rd`), 3rd setting dial (`sd`), and smart function dial (`sfd`) at run time in scripts and `soc view` (`POST /dial`).
+5. **Playback of captured JPEG** (`emu/soc/stubs/jpeg.py`, `emu/soc/stubs/dma.py`, `emu/soc/stubs/capture.py`; `tests/test_soc_playback.py`, `docs/scenarios.md`): fixed uniform codec/resizer sampling codes (`1`=4:2:2, `2`=4:2:0) and added `FrameOperationPipeService::FillRectIip` (`0x403b1b00`); `disp` enters mode 190 and renders the captured photo cleanly.
+6. **`E000` status-bar warning traced** (`docs/soc.md`): `FUN_405f0994` (`0x405f0994`) checks `E:\Adjust.bin` (`0xa55a5aa5` magic) and `E:\WLan.bin` (`WirelessLanAdjustInformation+4 != 0`); both files in `unpacked/res/E/` are blank `0xffffffff` factory templates.
 
-**Next, in order (emulation and understanding):**
+**Next priorities (emulation and understanding):**
 - Read `docs/scenarios.md` (traced boot / MENU / keys / INFO / playback) to orient in the code.
-1. Finish M6 capture.
-2. Live view with an image source (sensor/PPU input), which unblocks zebra checks in real LV.
-3. A lens model (contacts on port-chip port 25).
-4. Mode/e-dial rotation at run time.
-5. Playback of the captured file.
-6. The E000 warning.
+- Remaining emulator/RE tasks in the checklist below (e.g. CC inputs: AF sensor stub so KAF capture works in AF.S, USIO per-channel CSIO slave, mode-74 / `CreateMode` table, overheating stop, AF-C verification).
+- **Performance optimization** (deferred until after key feature implementations): interactive `soc view` currently runs ~2–2.5 s wall per guest s; optimize CC idle/spin loops, GUI redraw/PNG encoding overhead, and Unicorn quantum scheduling.
 
 **Agent budget:** at most 2 agents at once, only one on Fable. Small integration edits are done in the main session. Commit with explicit file lists, never `git commit -a`, because agents edit tracked files in parallel.
 
@@ -90,17 +90,18 @@ Read next:
 - [x] Level 2: SD card, JPEG decode and default settings so the normal status screen draws without patches
 - [x] Level 2: finish RX113/SRIC/PPU/I2C stubs (no error lines, no busy loop)
 - [x] Level 2: speed up 2-core runs (~2x; block hooks, timer spin yield, USIO FIFO)
+- [ ] Level 2: further performance optimization for interactive `soc view` (after key implementations: CC spin loops, LCD PNG encode/polling overhead, quantum tuning)
 - [ ] Level 2: find why the CC needs 947 ms to answer command 0x7100
 - [ ] Level 2: CC inputs (PPU comm, AfSensor assert, 0xD0004008 switch poll, accelerometer)
 - [x] Level 2 M4: key injection changes the frame (`--keys`, `emu/soc/keys.py`; menu in docs/img/l2-m4-menu.png)
-- [ ] Trace the E000 camera warning shown in the status bar
-- [ ] Model e-dial / smart-function-dial / mode-dial rotation at run time
-- [ ] Model a lens (contacts on port-chip port 25) so the status screen shows P and an aperture
+- [x] Trace the E000 camera warning shown in the status bar (`FUN_405f0994`: unadjusted `0xffffffff` `E:\Adjust.bin` / `E:\WLan.bin` templates vs `0xa55a5aa5` magic; see `docs/soc.md`)
+- [x] Model e-dial / smart-function-dial / mode-dial rotation at run time (`cc_keys.py`, `keys.py`, `viewer.py`; `tests/test_soc_lens_dials.py`)
+- [x] Model a lens (contacts on port-chip port 25) so the status screen shows P and an aperture (`--set lens=none|ka|kaf` in `cc_keys.py`)
 - [ ] Give USIO a per-channel CSIO slave hook and turn the CC port chip into a real slave
 - [x] Refresh docs/soc.md and docs/mmio.md after M4/M5
 - [x] Level 2 M5: live viewer (`soc view`, http://127.0.0.1:8765/) with keyboard → camera buttons
-- [ ] Mode-dial changes at run time in keys.py/cc_keys.py (viewer dial selector)
-- [ ] Level 2 M6: fake photo — shutter/mirror/AF report OK, sensor read-out serves a host image, host JPEG encode, file lands on the emulated SD card
+- [x] Mode-dial changes at run time in keys.py/cc_keys.py (viewer dial selector, `POST /dial`)
+- [x] Level 2 M6: fake photo — shutter/mirror/AF report OK, sensor read-out serves a host image, host JPEG encode, file lands on the emulated SD card (`emu/soc/stubs/capture.py`, `mech.py`, `jpeg.py`, `dma.py`; `tests/test_soc_capture.py`)
 - [x] Map the contrast/movie AF parameters (`docs/af.md`; 3 patch proposals verified in the emulator)
 - [ ] Find the overheating stop for movie recording
 - [ ] Confirm the movie menu's quality, size and fps lists (setting 0x21b)
@@ -112,7 +113,7 @@ Read next:
 - [ ] Spot-check `Class::vfunc_N` names in the emulator for a few classes
 - [x] Add function-entry tracing to the L2 emulator (`--trace`, `tools/trace_diff.py`; `docs/scenarios.md`)
 - [ ] Name mode-74 menu class (ctor FUN_407bd08c) and the CreateMode id→class table (~260 cases)
-- [ ] Put a JPEG in --sdcard and trace playback mode
+- [x] Put a JPEG in --sdcard and trace playback mode (mode 190 verified in `tests/test_soc_playback.py`, documented in `docs/scenarios.md`)
 - [x] Map phase AF-C (viewfinder): chain, thresholds, hold times, 3 patch proposals (`docs/af.md`, `kpemu.py afc`)
 - [ ] Write AF-C mods (motion threshold W+10, AF hold High 2000 ms) once a full AF-C loop can be checked
 - [ ] Name the `Wobbling` states and thresholds
@@ -120,6 +121,6 @@ Read next:
 - [ ] Find where temperature status 0..4 is computed (CC/RX113 side)
 - [x] Write mods: movie AF speed cap, movie AF wobble
 - [x] Write a zebra-threshold mod (`mods/zebra.py`, 254 → 235; alarm modelled in the L2 renderer)
-- [ ] Re-check zebra in real live view once the sensor/live-view input works
+- [x] Re-check zebra in real live view once the sensor/live-view input works (verified: `emu/soc/stubs/liveview.py` drives VSYNC + ColorProcess + AE-ready; stock sets `YWTH=0xfeff`, `mods/zebra.py` sets `YWTH=0xebff` in LiveViewMode mode 3)
 - [ ] Trace LiveViewMode display states 5/6 (do they switch the alarm off while recording?)
 - [ ] Owner: decide whether to flash a first, minimal mod (e.g. ×1.5 bitrate) after reviewing `docs/mods.md`
