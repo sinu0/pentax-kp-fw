@@ -76,15 +76,19 @@ bool kp_gpio_get_level(unsigned port, uint8_t mask)
     return obj && (KP_GPIO(obj)->levels[port / 4] & mask);
 }
 
-/* Levels of the three boot pins from `held` (a set bit holds the pin low). */
-static void apply_held(KpGpioState *s)
+/* Levels of the three boot pins from `held` (a set bit holds the pin low; a clear bit leaves the level to boot-pins). */
+static void apply_held(KpGpioState *s, uint32_t released)
 {
     static const struct { uint8_t port, mask; } pin[3] = { { P0, 0x20 }, { PD, 0x02 }, { P9, 0x02 } };
 
     for (int i = 0; i < 3; i++) {
         uint8_t *level = &s->levels[pin[i].port / 4];
 
-        *level = s->held >> i & 1 ? *level & ~pin[i].mask : *level | pin[i].mask;
+        if (s->held >> i & 1) {
+            *level &= ~pin[i].mask;
+        } else if (released >> i & 1) {
+            *level |= pin[i].mask;
+        }
     }
 }
 
@@ -92,8 +96,10 @@ static void gpio_held_set(Object *obj, Visitor *v, const char *name, void *opaqu
 {
     KpGpioState *s = KP_GPIO(obj);
 
+    uint32_t old = s->held;
+
     if (visit_type_uint32(v, name, &s->held, errp)) {
-        apply_held(s);
+        apply_held(s, old & ~s->held);   /* a pin let go goes high again */
     }
 }
 
@@ -117,7 +123,7 @@ static void kp_gpio_realize(DeviceState *dev, Error **errp)
     s->levels[P9 / 4] = 0xFD | boot << 1;
     s->levels[P3 / 4] = 0x7F;
     s->levels[P6 / 4] = 0xFB;
-    apply_held(s);
+    apply_held(s, 0);
     object_property_add_alias(qdev_get_machine(), "kp-gpio-held-pins", OBJECT(dev), "held-pins");
 }
 

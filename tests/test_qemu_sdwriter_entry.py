@@ -24,7 +24,7 @@ def boot(ver, held):
     """True when `main` jumped to the SD Writer, False when the camera booted normally."""
     mask = sum(1 << i for i, down in enumerate(held) if down)
     with Session(args=["-global", f"kp-gpio.board-ver={ver}", "-global", f"kp-gpio.held-pins={mask}"]) as q:
-        line = q.wait(r"SD Writer|New Mode Id 1$", 15_000)
+        line = q.wait(r"SD Writer|New Mode Id 1(?!\d)", 15_000)
         assert line, (ver, held, q.text()[-800:])
         return "SD Writer" in line
 
