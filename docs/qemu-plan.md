@@ -36,11 +36,11 @@ Acceptance: `qemu-system-arm -M kp -nographic` starts and quits; the build scrip
 - [x] A small C register-table helper (one table per device, like `emu/soc/device.py`): `qemu/hw/misc/kp-regs.[ch]`
 - [x] Boot-minimum devices: timer32, USIO (UART log to a chardev), IPCU, GPIO, RTC, pmon, EXIU, SDHCI without a card; plus what the boot polls: mxic, I2C (CC), NAND glue, plain-storage blocks
 - [x] Hook mechanism: prototype one stub (`dma.py` START) and one tap (`Log`) both as a `translate.c` hook table and as a TCG plugin; keep the better one
-- [x] Python launcher: `kpemu.py qemu run --ms N --until REGEX [--single] [--regs]`, log from the chardev
+- [x] Python launcher: `kpemu.py qemu run --ms N --until REGEX [--after MS] [--single] [--regs]`, log from the chardev, QEMU's stderr (stub log lines) as `qemu: ` lines
 - [x] Compare the UART log with the Python emulator as far as QEMU gets (2 lines, `tests/test_qemu_boot.py`)
-- [ ] Compare the UART log with the Python emulator up to `RootFactory is started` (needs the Q2 stubs)
+- [x] Compare the UART log with the Python emulator up to `RootFactory is started` (needs the Q2 stubs)
 - [x] Measure host s per guest s with thread=single and with MTTCG
-- [ ] Measure again when the boot runs past the NAND stub, with real work to do
+- [x] Measure again when the boot runs past the NAND stub, with real work to do
 - [x] Replace the temporary log-state poke in `kp.c` (`kp_logpoke`) by the `Log_Prepare` tap of the hook mechanism
 
 Board and devices (done): `qemu/hw/arm/kp.c`, `qemu/hw/misc/kp-*.c`. Run by hand:
@@ -52,16 +52,26 @@ Board and devices (done): `qemu/hw/arm/kp.c`, `qemu/hw/misc/kp-*.c`. Run by hand
 The Python emulator's `MMIO` ranges that no model covers are `unimp` devices: `-d unimp` shows every access to them.
 Decisions on the way:
 - MPIDR needs no trick: QEMU's A9 reads 0x80000000 | index, and the firmware parks CPU1 itself (its `wfe` loop at 0x403001d4).
-- CPU1 starts 100 ms of virtual time after CPU0 (`KP_CPU1_DELAY_NS`). The DC releases it (flag 0x413ffff0) a few ms before it sets up the log ring at 0x413b0010, and the CC's first log line writes into that ring. Free-running cores lose that race (data abort at 0x40029fe4, `[r4+0x10]` NULL; the Python emulator only avoids it by running CPU0 first). The start is not `arm_set_cpu_on` because its reset drops the event the DC's `sev` already left.
+- Both cores start at reset. The DC releases CPU1 (flag 0x413ffff0) about 6 ms before it gives the CC's log ring (0x413b0000) its buffer (+0x10 = 0x413b0014, written at 0x4074145c), and the CC's first log line writes into that ring about 3 ms later. That is a real race: with the DC's thread stalled 50 ms at 0x4074145c the CC takes a data abort at 0x40029fe4 (`[r4+0x10]` NULL); the Python emulator avoids it only by running CPU0 first in each quantum. A hook at the entry of the CC's ring writer (0x40029EAC, `kp.c`) waits until the ring has a buffer (`kp_wait`). It replaced a 100 ms start delay of CPU1, which put every CC line 100 ms late; a wait in the middle of the writer was wrong (it had read the ring's fields already: `log buffer overflowed`).
 - QEMU's `wfe` really sleeps until `sev`; the Python emulator treated it as a yield.
-- The firmware prints on the UART only after `Log_Prepare` (see `docs/mmio.md`). Until the hook mechanism has a tap on its return, `kp_logpoke` in `kp.c` sets the two log-state bytes when `Log_Prepare` has stored its mutex.
+- The firmware prints on the UART only after `Log_Prepare` (see `docs/mmio.md`): a tap on its return (`kp.c`) sets the two log-state bytes, as `usio.py`.
+- QEMU's GIC drops a pulse on a level-sensitive SPI (the firmware leaves them all level-sensitive; the Python GIC latched pulses). Pulses go through the EXIU instead, which is now a model (`kp-exiu.c`): an edge channel latches until REQCLR, a level channel follows its pin, inputs idle high, MASK starts all masked, outputs on GIC 172..191 and 208..219. The RX113's SSHS is EXIU pin 17 (`kp_ext_irq`).
 - Accesses: devices accept 1 to 8 bytes (the firmware uses `ldrd`).
 
 **Hook mechanism** (decided in Q1). Both candidates were built for the NAND stubs (`nand.py`: init, reset and the rest) and the `Log_Prepare` tap, and both boot to the same point:
-- (a) `qemu/patches/fw-hook.patch` (26 lines in 4 files of `target/arm`): the A32 and T32 translators ask `arm_fw_hook_at(pc)` for every instruction they translate and, for a hooked pc, emit a call to the helper `fw_hook` before it. The helper calls `arm_fw_hook_run(cpu, pc)`; when that changed the pc (a stub), it leaves the TB with `cpu_loop_exit_noexc`. The call is part of the cached TB, so caching and chaining need nothing else; hooks are added at machine init, before the first translation. The table is `qemu/hw/misc/kp-hook.c`: address -> list of `bool fn(ARMCPU *, void *)` with a core mask, run with the BQL held, so hooks on both cores under MTTCG are serialised and may raise IRQs and set timers. Helpers in `kp-hook.h`: `kp_arg`, `kp_return`, `kp_jump`, `kp_r32`, `kp_read`, `kp_write`, `kp_irq`.
+- (a) `qemu/patches/fw-hook.patch` (29 lines in 4 files of `target/arm`): the A32 and T32 translators ask `arm_fw_hook_at(pc)` for every instruction they translate and, for a hooked pc, emit a call to the helper `fw_hook` before it and end the TB after it (`translator_io_start`: under `-icount` only a TB's last instruction may read the clock, and the RX113 hooks do). The helper calls `arm_fw_hook_run(cpu, pc)`; when that changed the pc (a stub), it leaves the TB with `cpu_loop_exit` and the `exception_index` the hook left: -1, or `EXCP_YIELD` for `kp_wait` (run the instruction again after the other vCPU had a turn, also in thread=single). The call is part of the cached TB, so caching and chaining need nothing else; hooks are added at machine init, before the first translation. The table is `qemu/hw/misc/kp-hook.c`: address -> list of `bool fn(ARMCPU *, void *)` with a core mask, run with the BQL held, so hooks on both cores under MTTCG are serialised and may raise IRQs and set timers. Helpers in `kp-hook.h`: `kp_arg`, `kp_return`, `kp_jump`, `kp_wait`, `kp_r32`, `kp_read`, `kp_write`, `kp_irq`, `kp_ext_irq`, `kp_log`.
 - (b) a TCG plugin (`-plugin`, API version 7): exec callbacks on the hooked instructions, `qemu_plugin_read/write_register`, `qemu_plugin_write_memory_vaddr`, `qemu_plugin_set_pc`. No QEMU patch, but no way to a device: no IRQ, no timer, no GPIO level (needed by rx113, dma, afsensor).
 - Cost, measured: per hit the same, about 44 ns. A hot loop of the boot (0x40443eb4, thread=single, 8 s) ran 181 ns per iteration with a plugin inline counter, 225 ns with a C tap (including the BQL) and 224 ns with a plugin callback reading a register. Without hot hooks, an `-icount shift=0,sleep=off` boot to the same UART line (`QueueNo:11`, DC tick 1227) took 461 ms (C) and 493 ms (plugin) host time, best of 7, QEMU start included: the plugin build pays for its instrumentation everywhere.
-- Kept: (a). It reaches device state, is less code (no register-handle lookup, no byte arrays) and costs no more. The plugin prototype was deleted (it was never committed).
+- Kept: (a). It reaches device state, is less code (no register-handle lookup, no byte arrays) and costs no more. The plugin prototype was deleted (it was never committed). (Measured before the TB end was added; that adds one TB boundary per hook site.)
+
+**Result of the boot to `RootFactory is started`** (`tests/test_qemu_boot.py`):
+- Stubs in C, one file per Python module (`qemu/hw/misc/kp-stub-<name>.c`): nand, flash, files, rx113, sric, i2c, ppu, and of capture only the AE-sensor tap (without it `VALID AE SENSEOR FUNC CALL 1`). Not needed for these lines, so not ported: corecomm (its `cc_Log` tap only feeds the Python host log), afsensor, dma, the cc_keys taps. Shortcuts noted in the files: no `--set flash=FILE`, `sdcard=DIR`, `rx113_log`, `sric_log`; the RX113 blocks stay at their start values.
+- UART lines up to the DC's `RootFactory is started`, ANSI colours and ticks ignored: the same 72 lines as the Python run, each core's in the same order (DC `[D?]` 49, CC `[C?]` 18, untagged 3, CC `[CT]` 2), in MTTCG (10 runs), `--single` and `--single -icount`. Also 30 MTTCG runs with other QEMUs loading the host, and 4 with the DC stalled 50 ms at the ring set-up.
+- Not the same: how the two cores' lines interleave. Both append to one log ring at their own speed (the Python emulator runs them at the same instruction rate, QEMU at host speed), and the CC prints `[CT]` lines straight to the UART, sometimes inside a DC line (the test cuts them out). The test compares each core's lines on their own.
+- Speed: real time (MTTCG, no icount) reaches `RootFactory is started` 0.29 s after start, guest time = host time. With `-icount shift=0,sleep=off` (1 ns per instruction, deterministic) the same line comes at 48 guest ms, 0.33 s host after start (QEMU start included), and afterwards the guest runs at about 4.9 host s per guest s (CC tick 25 -> 1976 in 9.6 host s): one host thread at about 200 MIPS for a clock that wants 1000. The Python emulator needs about 2 host s for its 1.5 guest s run.
+- Once, in a loaded 30-run batch, a run did not reach `RootFactory is started` in 8 s (the CC went on printing); not seen again in 180 loaded runs. Watch for it.
+
+**Result of the first run**
 
 **Result of the first run** (`kpemu.py qemu run --ms 4000 --regs`, both modes, 10+ runs, no data abort):
 - Log: `[CT] .. [Main_CC ] Accelerometer Init Error.` at about 0.2 s, then `[CT] .. [CCMain  ] Accelerometer Init Error.` about every 127 ms, forever. These are the first two UART lines of the Python run, in the same order (`tests/test_qemu_boot.py`). The Python run goes on with `[CP] .. [Main_CC ] BoardVer : 04` at 342 ms, because there the DC gets on; here it does not.
@@ -71,7 +81,8 @@ Decisions on the way:
 
 ### Q2: status screen
 
-- [ ] Port the stubs the boot needs: files, flash, nand, corecomm, rx113, sric, ppu, i2c, afsensor
+- [x] Port the stubs the boot needs up to `RootFactory is started`: files, flash, nand, rx113, sric, ppu, i2c, capture (AE sensor tap only)
+- [ ] Port the stubs the status screen needs: afsensor, dma, the cc_keys taps (with `kp-keys.c`), corecomm if a host log of `cc_Log` is wanted
 - [x] Port the display device: frame out as a QEMU console and as PNG
 - [ ] Check the private-timer clock (QEMU 100 MHz vs our inferred 100.5 MHz)
 
