@@ -4,3 +4,5 @@ unpacked.log
 __pycache__/
 .venv/
 ext/
+# Ricoh product photo used by soc view; local only (copyright)
+emu/soc/kp_rear.jpg

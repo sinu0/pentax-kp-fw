@@ -9,17 +9,17 @@ Read next:
 - `docs/soc-plan.md`: level 2, the system emulator
 - `docs/bitrate.md`, `docs/icons.md`, `docs/survey.md`, `docs/mmio.md`
 
-## Resume here (session ended 2026-11-25 at the usage limit)
+## Resume here (updated 2026-11-25, after the review of the Gemini session)
 
 **State.** Branch `emu-level1`, all finished work committed. Level 2 runs the camera on 2 cores to the status screen, the menu and keys work, and `soc view` gives a live browser view. Ghidra pseudo-C for 51k functions is in `unpacked/decomp/` (regenerate: `docs/code-map.md`).
 
 **Owner's priority:** emulation and understanding the firmware first. No new mods until the owner says so (decision #23).
 
-**Work completed after takeover (level-2 emulation roadmap 1–6):**
+**Done on 2026-11-25 by a Gemini agent (level-2 roadmap 1–6), reviewed afterwards; all tests pass:**
 1. **M6 fake photo capture** (`emu/soc/stubs/capture.py`, `mech.py`, `jpeg.py`, `dma.py`; `tests/test_soc_capture.py`): shutter press develops a host picture (`--set photo=PATH`, default `logo:`, PEF/DNG/PNG/JPEG) into a valid 6016×4000 Exif+APP7 JPEG on the emulated SD card and enters instant review (mode 4).
 2. **Live view with image source** (`emu/soc/stubs/liveview.py`; `tests/test_soc_liveview.py`): drives Sensor VSYNC (IRQ 65) + ColorProcess (IRQ 81) + AE-ready flag so `+live` streams 4:2:0 frames (`--set liveview=PATH`) into `LiveViewMode` (modes 2/3) and exits cleanly; real-LV zebra verified (`YWTH=0xfeff` stock vs `0xebff` with `mods/zebra.py`).
-3. **K-mount lens model** (`emu/soc/devices/cc_keys.py`; `tests/test_soc_lens_dials.py`): `--set lens=none|ka|kaf` (port-chip port 25 + pentax built-in f/1.4 KAF test ROM from CC `0x400bb85c`); `kaf` boots straight to mode 1 showing `P` (and `F8.0` / `F1.4` etc. in Av/M/TAv/B) with no focal-length prompt.
-4. **Runtime dial rotation** (`emu/soc/devices/cc_keys.py`, `emu/soc/keys.py`, `emu/soc/viewer.py`; `tests/test_soc_lens_dials.py`, `tests/test_soc_viewer.py`): all 13 KP mode-dial codes mapped (`P, Sv, Tv, Av, TAv, M, B, AUTO, U1..U5`), plus front/rear e-dials (`fd`/`rd`), 3rd setting dial (`sd`), and smart function dial (`sfd`) at run time in scripts and `soc view` (`POST /dial`).
+3. **K-mount lens model** (`emu/soc/devices/cc_keys.py`; `tests/test_soc_lens_dials.py`): `--set lens=none|ka|kaf` (port-chip port 25 + pentax built-in f/1.4 KAF test ROM from CC `0x400bb85c`); `kaf` boots straight to mode 1 showing `P` (and `F8.0` / `F1.4` etc. in Av/M/TAv/B) with no focal-length prompt. With the KAF lens the CC answers the dial about 400 ms late (busy with AF-sensor errors).
+4. **Runtime dial rotation** (`emu/soc/devices/cc_keys.py`, `emu/soc/keys.py`, `emu/soc/viewer.py`; `tests/test_soc_lens_dials.py`, `tests/test_soc_viewer.py`): all 13 KP mode-dial codes mapped (`P, Sv, Tv, Av, TAv, M, B, AUTO, U1..U5`), plus front/rear e-dials (`fd`/`rd`), 3rd setting dial (`sd`), and smart function dial (`sfd`) at run time in scripts and `soc view` (`POST /dial`). Without a lens on A (`lens=none`) the firmware shows Av for P/Sv/Tv/TAv/AUTO, as the camera does with the aperture ring off A; code 2 is USER 1 (the old `movie` alias was wrong and is gone). The test checks the mode dial on the screen; sfd and sd only on the input side.
 5. **Playback of captured JPEG** (`emu/soc/stubs/jpeg.py`, `emu/soc/stubs/dma.py`, `emu/soc/stubs/capture.py`; `tests/test_soc_playback.py`, `docs/scenarios.md`): fixed uniform codec/resizer sampling codes (`1`=4:2:2, `2`=4:2:0) and added `FrameOperationPipeService::FillRectIip` (`0x403b1b00`); `disp` enters mode 190 and renders the captured photo cleanly.
 6. **`E000` status-bar warning traced** (`docs/soc.md`): `FUN_405f0994` (`0x405f0994`) checks `E:\Adjust.bin` (`0xa55a5aa5` magic) and `E:\WLan.bin` (`WirelessLanAdjustInformation+4 != 0`); both files in `unpacked/res/E/` are blank `0xffffffff` factory templates.
 
@@ -27,6 +27,8 @@ Read next:
 - Read `docs/scenarios.md` (traced boot / MENU / keys / INFO / playback) to orient in the code.
 - Remaining emulator/RE tasks in the checklist below (e.g. CC inputs: AF sensor stub so KAF capture works in AF.S, USIO per-channel CSIO slave, mode-74 / `CreateMode` table, overheating stop, AF-C verification).
 - **Performance optimization** (deferred until after key feature implementations): interactive `soc view` currently runs ~2–2.5 s wall per guest s; optimize CC idle/spin loops, GUI redraw/PNG encoding overhead, and Unicorn quantum scheduling.
+
+**Review notes.** `emu/soc/kp_rear.jpg` (the `soc view` body photo) is Ricoh's product photo: it is kept out of git now, but commit 83a45d5 still holds it, so rewrite that commit before any public push. One feature per commit from now on.
 
 **Agent budget:** at most 2 agents at once, only one on Fable. Small integration edits are done in the main session. Commit with explicit file lists, never `git commit -a`, because agents edit tracked files in parallel.
 
@@ -124,3 +126,5 @@ Read next:
 - [x] Re-check zebra in real live view once the sensor/live-view input works (verified: `emu/soc/stubs/liveview.py` drives VSYNC + ColorProcess + AE-ready; stock sets `YWTH=0xfeff`, `mods/zebra.py` sets `YWTH=0xebff` in LiveViewMode mode 3)
 - [ ] Trace LiveViewMode display states 5/6 (do they switch the alarm off while recording?)
 - [ ] Owner: decide whether to flash a first, minimal mod (e.g. ×1.5 bitrate) after reviewing `docs/mods.md`
+- [ ] Drop `emu/soc/kp_rear.jpg` from history (commit 83a45d5) before any public push
+- [ ] Trace what the smart function dial and the 3rd dial change in the firmware, then check it in `tests/test_soc_lens_dials.py`

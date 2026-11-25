@@ -30,7 +30,8 @@ try:
         return s
 
     assert b"<script>" in get("/") and b"MENU" in get("/")
-    assert get("/body.jpg")[:2] == b"\xff\xd8"
+    if (ROOT / "emu/soc/kp_rear.jpg").is_file():  # local only, not in git
+        assert get("/body.jpg")[:2] == b"\xff\xd8"
     s = wait_guest(1000)
     assert s["frames"] > 0, s
     status = get("/frame.png")

@@ -7,7 +7,8 @@ writes each new LCD frame to `board["png"]` (a temporary file unless --png is gi
 step the viewer picks it up. Key events from the page are queued and applied between steps.
 
     GET  /           the page (interactive Pentax KP rear body + inline JS/CSS)
-    GET  /body.jpg   rear studio photo of the black Pentax KP (emu/soc/kp_rear.jpg)
+    GET  /body.jpg   rear photo of the black Pentax KP, 905x695 (emu/soc/kp_rear.jpg; not in git: it is
+                     Ricoh's product photo. Without it the hotspots sit on a plain grey body)
     GET  /frame.png  the latest LCD frame (overlaid into the body's LCD window)
     GET  /state      JSON: guest_ms, speed (wall s per guest s), frames, dial, sfd, log (last line), stop
     POST /key        JSON {"name": "menu", "down": true}; name is a BUTTONS label or a key name
@@ -79,8 +80,8 @@ PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Pentax KP emul
 *{box-sizing:border-box}
 body{background:#181a1d;color:#ddd;font:14px/1.4 system-ui,sans-serif;margin:14px auto;max-width:960px;padding:0 12px}
 #camera{position:relative;width:100%;max-width:920px;margin:0 auto;user-select:none;-webkit-user-select:none;
-  border-radius:10px;overflow:hidden;box-shadow:0 12px 36px rgba(0,0,0,.6);background:#fff}
-#camera>img.body{display:block;width:100%;height:auto;pointer-events:none}
+  border-radius:10px;overflow:hidden;box-shadow:0 12px 36px rgba(0,0,0,.6);background:#2a2d33;aspect-ratio:905/695}
+#camera>img.body{display:block;width:100%;height:100%;pointer-events:none}
 #lcd{position:absolute;left:15.80%;top:48.92%;width:46.08%;height:39.86%;object-fit:fill;background:#000;
   border-radius:1px;image-rendering:auto;pointer-events:none}
 .hs{position:absolute;border:2px solid transparent;background:transparent;cursor:pointer;padding:0;margin:0;
@@ -103,7 +104,7 @@ body{background:#181a1d;color:#ddd;font:14px/1.4 system-ui,sans-serif;margin:14p
 small{color:#889}
 </style></head><body>
 <div id="camera">
-  <img class="body" src="/body.jpg?v=2" alt="Pentax KP rear">
+  <img class="body" src="/body.jpg?v=2" alt="" onerror="this.hidden=true">
   <img id="lcd" src="/frame.png" alt="camera LCD">
 </div>
 <div id="bar">
