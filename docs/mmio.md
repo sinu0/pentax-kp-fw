@@ -15,7 +15,7 @@ Everything here can be reproduced with the boot probe:
 .venv/bin/python -I tools/kpemu.py bootprobe --raw           # no register models: shows the first stall
 ```
 
-The register models live in `emu/targets/bootprobe.py`, one small class per peripheral with a register table (`DEVICES`). They are written to be ported.
+The register models live in `emu/targets/bootprobe.py`, one small class per peripheral with a register table (`DEVICES`). They are written to be ported. The level-2 emulator's models (`emu/soc/devices/`, `docs/soc.md`) supersede them: `soc run --set uart=-` prints the firmware's own UART log.
 
 ## Platform
 
@@ -174,12 +174,12 @@ A register is listed here when the firmware went on after the model answered as 
 | 0xf8101000 | GIC distributor | 256 lines hardcoded (8 enable words). Enable set +0x100, enable clear +0x180, pending clear +0x280, priority bytes +0x400, config +0xc00 |
 | 0xf8102000 | PL310 L2 cache controller | write a way mask and poll until the register reads 0: +0x77c invalidate, +0x7bc clean and invalidate, +0x7fc clean. Also +0x730 sync, +0x7b0 clean line, +0xc00 / +0xc04 address filter (0x40000000..0xd0000000) |
 | 0xfff50000 | inter-CPU unit | +0x200 is a lock: write 0x4000, read it back, held if it reads 0x4000, else `wfe` and retry; write 0 and `sev` to release. While +0x900 bit 2 is set the caller does not try and only waits |
-| 0xd0002000 | GPIO | per port n: data +4n, direction +0x100 (1 = output), pin function +0x200, pull enable +0x300, pull direction +0x400. Ports are 8 bits wide; port A is n = 10 |
-| 0x20010000 | MXIC bus arbiter (`im_mxic.c`) | after a configuration write, +0x24 bit 0 is polled until it is set |
-| 0x36000000 | SD host, SDHCI layout | +0x2c bit 1 (internal clock stable) must follow bit 0; +0x24 bit 17 (card state stable) must be set. With bit 16 clear the firmware sees no card and goes on |
+| 0xd0002000 | GPIO | per port n: data +4n, direction +0x100 (1 = output), pin function +0x200, pull enable +0x300, pull direction +0x400. Ports are 8 bits wide; port A is n = 10. With unconnected inputs high, P0 bit 6 must read 0: `SricCommunication` (0x40365d08) waits while it is 1 (inferred: SRIC busy). `main` takes the SD Writer path only when P0 bit 5, PD bit 1 and (board version > 1) P9 bit 1 are all 0 |
+| 0x20010000 | MXIC bus arbiter (`im_mxic.c`) | after a configuration write, +0x24 bit 0 is polled until it is set. The driver read-modify-writes most of the page, and reads the byte tables at 0x24130000 back once (0x4074551e) |
+| 0x36000000 | SD host, SDHCI layout | +0x2c bit 1 (internal clock stable) must follow bit 0; +0x24 bit 17 (card state stable) must be set. With bit 16 clear the firmware sees no card and goes on. The software reset bits 24..26 of +0x2c are polled until they clear (0x4036ee08) |
 | 0x3f000000 | NAND glue block | +0x00: bits 8 and 16 must follow enable bit 0, in both directions. `main` sets +0x40 bit 7 |
 | 0x32800000 | NAND flash controller | +0x410 interrupt status, write 1 to clear: bit 13 = reset complete, bit 3 = timeout, polled after power-up |
-| 0x2c090050 | UART | `printf` (0x407425a4) sends through `uart_write(buf, len)` at 0x4050f304; the emulator hooks that function |
+| 0x2c090000 +0x10·ch, ch = 0..5 | USIO serial channels (`dd_uart.c` asserts ch < 6); ch 5 = debug UART | bytes: +0 SMR (bits 7..5 mode, 2 = CSIO), +1 SCR (bit 4 RIE, bit 3 TIE, bit 1 RXE, bit 0 TXE), +3 SSR (bit 2 RDRF, bit 1 TDRE, bit 0 TBI; write bit 7 clears errors), +4 RDR/TDR (16 bit), +6 BGR (0x6cf), +0xc FCR0, +0xd FCR1 (bit 2 FDRQ, bit 1 FTIE). See "Debug UART" below |
 | 0x200c0000 / 0x200c2000 | display and OSD layer | 720x480, stride 0xb40 |
 
 Debug print state at 0x41026540 (filled by `Log_Prepare`, 0x407422fc, on the camera; by the emulator's baseline stubs otherwise):
@@ -190,6 +190,16 @@ Debug print state at 0x41026540 (filled by `Log_Prepare`, 0x407422fc, on the cam
 | +0x10 | format buffer pointer |
 | +0x25 | minimum level that `Log` (0x40741954) records |
 | +0x2a | byte: send `printf` output to the UART |
+
+### Debug UART (USIO channel 5)
+
+Verified in the level-2 emulator (`emu/soc/devices/usio.py`); the shell answers `SYS_tskt` through it.
+- Interrupts: GIC 206 = receive, 207 = transmit. The first-level stubs 0x40313194 / 0x4031319c call `Dd_Uart` RX (0x40301250) and TX (0x40301204) with ch = 5.
+- Transmit, interrupt mode (`uart_write` 0x4050f304 → 0x404901d0): bytes go into an 8 KB ring at 0x4107ff20 and SCR.TIE is set. The TX handler needs SSR.TBI, clears TIE and calls 0x4048fc54, which writes one byte (0x40300dac: wait TDRE, write TDR, wait until TDRE reads 0, set TIE again). One byte per interrupt.
+- Transmit, polled mode (when [0x41081f30+0x14] is set, 0x4048ff24): `Dd_Uart_PutChar` (0x40301532) waits for TDRE, read-modify-writes TDR as a halfword, waits for TDRE. The read of RDR/TDR also takes a received byte: received bytes must arrive one at a time, not as a burst.
+- Receive: the RX handler checks SSR bits 5..3 (parity, framing, overrun), reads RDR bytewise and calls 0x4048fbe0, which stores into a 1 KB ring at 0x4107fb10.
+- Firmware logging reaches the UART only after `Log::Log_Prepare` (0x407422fc, called by the Log task) when +0x2a of the state above is 1; the emulator sets +0x2a = 1 and +0x25 = 0 at its return (0x40742388). Lines start with ANSI colour codes and `[DP]`, `[DW]`, `[DD]` + system time + task name.
+- The shell reads serial input only when the debug setting checked by 0x405e6e78 is on: byte +0x64 == 1 of the config object, or its +0x1c object's +0x28 == 0x5aa5a55a (0x40416ee0). Otherwise it logs `Serial Input is disabled!` and ignores the UART.
 
 Unicorn behaviour the emulator depends on (2.1.4):
 - MMIO must be mapped with `mmio_map` and read 0. Lazily mapped RAM there would hang the PL310 poll.
@@ -203,16 +213,16 @@ Unicorn behaviour the emulator depends on (2.1.4):
 
 | Address | What | Evidence |
 |---|---|---|
-| 0x2c090050 | UART on a USIO channel: +0 mode, +1 control, +2 extended control, +3 status, +6 baud (0x6cf), +0xc FIFO control | the register offsets match the Milbeaut USIO layout; `dd_uart.c` |
-| 0xfff6f000 | external interrupt unit: +0x10 clear, +0x14 level, +0x18 edge | written by `ExternalInterruptDriver`; offsets match the Socionext EXIU |
-| 0x2c011000 +0x10·n, n = 0..9 | 32-bit reload timers | ten units cleared by 0x40534a2c; IRQs 128..135, 200, 201 go to `32bitReloadTimerDriver` |
-| 0x2c012000 +0x400·n, n = 0..3 | PWM | `PwmDriver::Create` |
+| 0x2c090050 | debug UART at 115200 baud | BGR 0x6cf + 1 = 1744 divides a 200 MHz bus clock to 114.7 kbaud |
+| 0xfff6f000 | external interrupt unit: +0 mask, +0x10 clear, +0x14 level, +0x18 edge | written by `ExternalInterruptDriver`; offsets match the Socionext EXIU. Level 2 boots with plain storage; nothing drives a line yet |
+| 0x2c011000 +0x10·n, n = 0..9 | 32-bit reload timers: +0 TMCSR (bit 0 TRG, 1 CNTE, 2 UF, 3 INTE, 4 RELD, 10..12 clock select), +4 count, +8 reload | IRQs 128..135, 200, 201 go to `32bitReloadTimerDriver`. The CC's elapsed-time driver reads timer 6's count (0x4003ea38) at 27 counts per µs and polls it (verified: it hangs on a count that does not move); timer 7 reloads 168750 at clock select 2, 100 ms if that divides 27 MHz by 16; the CC's µs wait (0x4003c908) polls UF |
+| 0x2c012000 +0x400·n, n = 0..3 | PWM | `PwmDriver::Create`; +0 is written 0x3210 and read back 0x210. Plain storage is enough so far |
 | 0x2c020000, 0x2c030000, 0x3b000000 | HDMAC DMA controllers; +0 bit 31 enables | `DmaControlDriverFactory`, `dd_hdmac1.c` |
 | 0x33000000 | NAND data and command port | 322 reads and 322 writes during the mount attempt |
-| 0x24130000 | MXIC tables, written bytewise (640 writes) | `mxic_configure` (0x407450dc) |
 | 0x31000000 | interconnect remap: `main` writes 0xdb | 0x4030f0ee sits next to `dd_gpv.c` |
 | 0xd0000000 | chip top; +0 bits 28..31 are read as a version | 0x408f6814 |
-| 0xd0001000 | clock generator; +0x34 bit 5 gates the MXIC clock, +0x28 bit 1 the NAND glue block | the bit is cleared before the block is touched (and for the MXIC set again after) |
+| 0xd0001000 | clock generator; +0x34 bit 5 gates the MXIC clock, +0x28 bit 1 the NAND glue block | the bit is cleared before the block is touched (and for the MXIC set again after). Read-modify-written; plain storage is enough |
+| 0xd0003000 | RTC: +0 control (bit 7 ready, bit 6 time valid, bits 4 and 3 busy; write 0xd0 = latch for reading, 0xc8 = set after 0x5555 / 0xaaaa at +0x24 / +0x28), +0x10 time (hour 16..20, minute 8..13, second 0..5), +0x14 date (year - 2000 24..30, month - 1 16..19, day - 1 8..12, weekday 0..2) | 0x4031c52c waits for bit 7, then logs an error when bit 6 is clear; 0x40315a1c waits for bits 4 and 3 |
 | 0x200e0000 | RAW codec that does the Icon.bin Huffman decoding | planner recon |
 | 0xfff50000 +0x100, +0x114, +0x140.. | inter-CPU mailbox: interrupt set bits and 9 data words per CPU | 0x40466a14, 0x409cfb84 |
 
@@ -230,12 +240,12 @@ Ranked by how much each blocks the way to the GUI.
 4. **CPU1 running the CC image**, or a model of what the DC expects from it: shared memory 0x41300000, mailbox and lock at 0xfff50000.
 5. **Display path** (phase 4): OSD and display at 0x200c0000 / 0x200c2000, `GraphicDriverFactory`, the PPU register drivers behind `PPUControlSpiDriver`, backlight PWM.
 6. **External interrupt unit and GPIO inputs**: buttons, card door, card detect. The current model reads every input high.
-7. **Reload timers and PWM** at 0x2c011000 / 0x2c012000 (IRQs 128..135, 200, 201), the private timer as an interrupt source (IRQ 29) and the global timer (IRQ 27).
+7. **PWM** at 0x2c012000, the private timer as an interrupt source (IRQ 29) and the global timer (IRQ 27). The reload timers count and interrupt in level 2.
 8. **DMA controllers** (IRQs 108..111, 196..199).
 9. **SD host** beyond "no card".
-10. Low priority: UART as a real device, USB device controller (IRQs 92..95, 204, 205), WLAN, the RAW codec (a Python model replaces it at function level), the uncached RAM alias at 0xc0000000, the file service that serves resources by path.
+10. Low priority: USB device controller (IRQs 92..95, 204, 205), WLAN, the RAW codec (a Python model replaces it at function level), the uncached RAM alias at 0xc0000000, the file service that serves resources by path.
 
-Already good enough as plain storage: clock generator, MXIC, interconnect remap, SCU, PL310.
+Already good enough as plain storage: clock generator, chip top, MXIC and its tables, interconnect remap, PWM, external interrupt unit, SCU, PL310.
 
 ## Boot trace
 
@@ -363,7 +373,7 @@ State at the first idle (the probe prints every line):
 | 103, 159..161, 194, 195 | yes | none attached yet | - |
 | 105 | yes | 0x4030ead6 (Thumb), direct | inside `dd_relc.c` |
 | 108..111, 196..199 | 196 only | 0x40a3f710 | DMA (inferred) |
-| 118..121, 143..158 | 118, 119, 144, 145, 147, 151, 152 | 0x4036e01c | unknown, 20 lines (inferred: serial channels) |
+| 118..121, 143..158 | 118, 119, 144, 145, 147, 151, 152 | 0x4036e01c | DMA channels (inferred: the handler tests HDMAC stop-status bits 16..18 and count bits 24..28 through the registers 0x4036a628 writes); not serial |
 | 123, 124, 202, 203 | 123, 203 | 0x403ec56c | unknown |
 | 125, 126 | no | 0x40a3d7a0 | unknown (near the DMA factory) |
 | 128..135, 200, 201 | 128, 131, 132, 201 | 0x405349b0 | `32bitReloadTimerDriver` |
