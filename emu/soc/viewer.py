@@ -13,20 +13,27 @@ step the viewer picks it up. Key events from the page are queued and applied bet
     GET  /state      JSON: guest_ms, speed (wall s per guest s), frames, dial, sfd, log (last line), stop
     POST /key        JSON {"name": "menu", "down": true}; name is a BUTTONS label or a key name
     POST /dial       JSON {"dial": "Av"} or {"sfd": 1} or {"turn": "fd"|"rd"|"sd", "steps": 1}
+    GET  /sources    JSON: current source spec, its error (or null) and the choices (framesource.list_sources:
+                     cameras, files of `--set media_dir=DIR`, the test picture)
+    POST /source     JSON {"spec": "/dev/video0" | file path | "logo:"}: live-view source from the next frame on
+    POST /upload?name=clip.mp4   raw body saved into media_dir (a temporary one if unset); then POST /source it
 """
 import json
 import queue
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
-from emu.soc import keys
+from emu.soc import framesource, keys
 from emu.soc.devices.cc_keys import DIAL_POSITIONS, parse_dial
 
 BODY_IMAGE = Path(__file__).with_name("kp_rear.jpg")
 
 STEP_MS = 20
+MAX_UPLOAD = 500 << 20
 MIN_HOLD_MS = 120          # > 2 CC 42 ms key-scan cycles so quick mouse clicks always register
 MIN_HOLD_SHUTTER_MS = 350  # shutter full press needs ~300 ms for ReleaseCheckService
 # label, key names pressed together, keyboard keys (KeyboardEvent.key; "Shift+Enter" for that chord)
@@ -120,6 +127,14 @@ small{color:#889}
   <span class="sep"></span>
   <label><input type="checkbox" id="show-hs"> Show hotspots</label>
 </div>
+<div id="bar">
+  <label>Live view source <select id="src"></select></label>
+  <button id="src-refresh" title="rescan cameras and the media directory">Refresh</button>
+  <input id="src-path" size="28" placeholder="path or /dev/videoN">
+  <button id="src-set">Use</button>
+  <label>Upload <input type="file" id="src-file" accept="image/*,video/*"></label>
+  <span id="src-err" style="color:#f88"></span>
+</div>
 <div id="status">starting...</div>
 <p><small>Click buttons directly on the Pentax KP body, scroll/click the dials, or use the keyboard (M=MENU, I=INFO, Arrows+Enter=D-pad/OK, P=Playback, L=Live view, G=Green, A=AF/AE-L, S=Shutter, Space=Half-press, Backspace=Erase).</small></p>
 <script>
@@ -196,7 +211,7 @@ for (const [l, t, w, h, shape, kind, target, title] of HOTSPOTS) {
 document.getElementById("show-hs").onchange = e => cam.classList.toggle("show-hs", e.target.checked);
 const pressedBy = {};
 function key(e, down) {
-  if (e.target && e.target.tagName === "SELECT") return;
+  if (e.target && ["SELECT", "INPUT"].includes(e.target.tagName)) return;
   const k = e.type === "keydown" ? (e.shiftKey && e.key === "Enter" ? "Shift+Enter" : e.key) : null;
   const label = down ? keymap[k] : pressedBy[e.code];
   if (!label) return;
@@ -211,6 +226,36 @@ function key(e, down) {
 addEventListener("keydown", e => key(e, true));
 addEventListener("keyup", e => key(e, false));
 addEventListener("blur", () => { for (const l of [...held]) if (l !== "Live view") send(l, false); });
+const srcSel = document.getElementById("src"), srcErr = document.getElementById("src-err");
+async function loadSources() {
+  const s = await (await fetch("/sources")).json();
+  srcSel.innerHTML = "";
+  let known = false;
+  for (const c of s.sources) {
+    const o = document.createElement("option");
+    o.value = c.spec; o.textContent = `${c.label} [${c.kind}]`; srcSel.appendChild(o);
+    known ||= c.spec === s.current;
+  }
+  if (!known) { const o = document.createElement("option"); o.value = o.textContent = s.current; srcSel.appendChild(o); }
+  srcSel.value = s.current;
+  srcErr.textContent = s.error || "";
+}
+async function setSource(spec) {
+  const r = await fetch("/source", {method: "POST", body: JSON.stringify({spec})});
+  if (!r.ok) srcErr.textContent = (await r.json()).error;
+  await loadSources();
+}
+srcSel.onchange = () => { srcSel.blur(); setSource(srcSel.value); };
+document.getElementById("src-refresh").onclick = loadSources;
+document.getElementById("src-set").onclick = () => { const p = document.getElementById("src-path").value.trim(); if (p) setSource(p); };
+document.getElementById("src-file").onchange = async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const r = await fetch("/upload?name=" + encodeURIComponent(f.name), {method: "POST", body: f});
+  e.target.value = "";
+  if (r.ok) await setSource((await r.json()).spec); else srcErr.textContent = (await r.json()).error;
+};
+loadSources();
 let frames = -1;
 async function poll() {
   try {
@@ -218,6 +263,7 @@ async function poll() {
     if (s.frames !== frames) { frames = s.frames; document.getElementById("lcd").src = "/frame.png?" + frames; }
     if (s.dial && document.activeElement !== modeSel) { modeSel.value = s.dial; if (modeBadge) modeBadge.textContent = s.dial; }
     if (s.sfd !== undefined && document.activeElement !== sfdSel) { sfdSel.value = String(s.sfd); if (sfdBadge) sfdBadge.textContent = "SFD " + s.sfd; }
+    if ((s.source_error || "") !== srcErr.textContent) srcErr.textContent = s.source_error || "";
     document.getElementById("status").textContent =
       `guest ${(s.guest_ms / 1000).toFixed(2)} s   speed ${s.speed ? s.speed.toFixed(2) + " s wall per guest s" : "-"}` +
       `   frames ${s.frames}   mode ${s.dial}${s.stop ? "\\nSTOPPED: " + s.stop : ""}\\nlog: ${s.log}`;
@@ -277,10 +323,16 @@ class Viewer:
                 return
 
     def state(self):
-        cc_keys = self.m.dev["cc_keys"]
+        cc_keys, src = self.m.dev["cc_keys"], framesource.current(self.m.board)
         return {"guest_ms": round(self.m.now_ms, 1), "speed": self.speed, "frames": self.frames,
                 "dial": cc_keys.dial_name, "sfd": cc_keys.sfd_pos,
-                "log": self.m.log[-1] if self.m.log else "", "stop": self.stop_reason}
+                "log": self.m.log[-1] if self.m.log else "", "stop": self.stop_reason,
+                "source": src.spec, "source_error": src.error}
+
+    def sources(self):
+        src = framesource.current(self.m.board)
+        return {"current": src.spec, "error": src.error,
+                "sources": framesource.list_sources(self.m.board.get("media_dir"))}
 
     def handler(self):
         viewer = self
@@ -307,12 +359,16 @@ class Viewer:
                     self._send(200, body_bytes, "image/jpeg", cache="public, max-age=3600")
                 elif path == "/frame.png" and viewer.png:
                     self._send(200, viewer.png, "image/png")
+                elif path == "/sources":
+                    self._send(200, json.dumps(viewer.sources()).encode())
                 elif path == "/state":
                     self._send(200, json.dumps(viewer.state()).encode())
                 else:
                     self._send(404, b'{"error": "not found"}')
 
             def do_POST(self):
+                if self.path.startswith("/upload"):
+                    return self._upload()
                 try:
                     body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1024)))
                 except ValueError:
@@ -345,7 +401,32 @@ class Viewer:
                     except (ValueError, TypeError, SystemExit):
                         return self._send(400, b'{"error": "want POST /dial {\\"dial\\": ...} or {\\"sfd\\": 0..7} or {\\"turn\\": \\"fd|rd|sd\\", \\"steps\\": N}"}')
                     return self._send(200, b'{"ok": true}')
+                if self.path == "/source":
+                    try:
+                        src = framesource.select(viewer.m.board, body["spec"])
+                    except (KeyError, TypeError, ValueError) as e:
+                        return self._send(400, json.dumps({"error": f"bad source: {e}"}).encode())
+                    return self._send(200, json.dumps({"ok": True, "spec": src.spec}).encode())
                 return self._send(400, b'{"error": "unknown endpoint"}')
+
+            def _upload(self):
+                name = Path(parse_qs(urlparse(self.path).query).get("name", [""])[0]).name
+                size = int(self.headers.get("Content-Length", 0))
+                if Path(name).suffix.lower() not in framesource.VIDEO_EXT | framesource.IMAGE_EXT or not 0 < size <= MAX_UPLOAD:
+                    return self._send(400, b'{"error": "want an image or video file up to 500 MB"}')
+                board = viewer.m.board
+                folder = Path(board.setdefault("media_dir", tempfile.mkdtemp(prefix="kpemu-media-")))
+                folder.mkdir(parents=True, exist_ok=True)
+                target = folder / name
+                with target.open("wb") as f:
+                    left = size
+                    while left:
+                        chunk = self.rfile.read(min(left, 1 << 20))
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        left -= len(chunk)
+                return self._send(200, json.dumps({"ok": True, "spec": str(target)}).encode())
 
             def log_message(self, *args):     # no line per request
                 pass

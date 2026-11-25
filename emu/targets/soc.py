@@ -71,6 +71,11 @@ def run(argv, view=False):
         board.update({k: v for k in ("uart", "sdcard", "flash", "nand", "png", "keys") if (v := getattr(opts, k)) is not None})
         if view:
             board.setdefault("png", str(Path(tmp) / "frame.png"))  # the display writes each new frame there
+        if board.get("liveview") == "list":
+            from emu.soc import framesource
+            for c in framesource.list_sources(board.get("media_dir")):
+                print(f"{c['spec']}\t{c['kind']}\t{c['label']}")
+            return 0
         stubs = None if opts.stubs is None else [s for s in opts.stubs.split(",") if s not in ("", "none")]
         m = Machine(root=root, cores=opts.cores, mips=opts.mips, board=board, stubs=stubs)
         for patch in opts.patch:
