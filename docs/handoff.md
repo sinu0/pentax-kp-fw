@@ -71,7 +71,9 @@ Read next:
 - [ ] Level 2: speed up 2-core runs (CC busy-waits on reload timers 1 and 4; ~3.5 s wall per guest s)
 - [ ] Level 2: find why the CC needs 947 ms to answer command 0x7100
 - [ ] Level 2: CC inputs (PPU comm, AfSensor assert, 0xD0004008 switch poll, accelerometer)
-- [ ] Level 2 M4: key injection changes the frame
+- [ ] Level 2 M4: key injection changes the frame (switch block at 0x41300020, published by the CC)
+- [ ] Level 2 M5: live viewer window/page with keyboard → camera buttons
+- [ ] Level 2 M6: fake photo — shutter/mirror/AF report OK, sensor read-out serves a host image, host JPEG encode, file lands on the emulated SD card
 - [x] Map the contrast/movie AF parameters (`docs/af.md`; 3 patch proposals verified in the emulator)
 - [ ] Find the overheating stop for movie recording
 - [ ] Confirm the movie menu's quality, size and fps lists (setting 0x21b)

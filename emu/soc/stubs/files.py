@@ -44,6 +44,11 @@ STAT_HANDLE = 0x4041F334  # (handle, record)
 FIND_FIRST = 0x4041F6E4  # (record, "dir\pattern", search); search is the caller's 0xfc bytes, used here as a key
 FIND_NEXT = 0x4041F644   # (record, search)
 FIND_CLOSE = 0x4041FAF4  # (search)
+MOUNT = 0x4041EB24       # (drive "C:"): the FAT library's mount, which would read the boot sector
+# SdMemoryDriver (two objects, one per slot): the card-init step table (CMD0, ACMD41, CSD...) behind
+# `FileSystemService::MountVolume`. Stubbed as "a card answered": byte +0x31 is the driver's
+# "initialized" flag, +0x36 the card kind (1 SD, 2 MMC). Without a card the table times out for 2.3 s.
+SD_INIT = 0x404DA040     # (driver) -> the new +0x31
 UNSUPPORTED = {0x4041F004: "remove directory", 0x4041F080: "rename", 0x4041F14C: "set attributes",
                0x4041FD68: "set file time"}
 
@@ -84,7 +89,8 @@ class Files:
                 self.roots[letter] = found if found.is_dir() else None
             elif letter == "C":
                 card = self.m.board.get("sdcard")
-                self.roots[letter] = Path(card) if card else None
+                self.roots[letter] = Path(card) if card else Path(self.tmp.name) / letter
+                self.roots[letter].mkdir(exist_ok=bool(card))
             else:
                 self.roots[letter] = Path(self.tmp.name) / letter
                 self.roots[letter].mkdir()
@@ -238,6 +244,15 @@ class Files:
         self.finds.pop(cpu.arg(1), None)
         return 1
 
+    def op_mount(self, cpu):
+        letter = self.m.cstr(cpu.arg(1))[:1].upper()
+        return self.done(cpu, letter, OK if self.root(letter) else NOT_FOUND)
+
+    def sd_init(self, cpu):
+        self.m.write(cpu.arg(0) + 0x31, b"\1")
+        self.m.write(cpu.arg(0) + 0x36, b"\1")
+        return 1
+
     def unsupported(self, what):
         def stub(cpu):
             self.m.add_log(f"files: {what} is not implemented ({self.m.cstr(cpu.arg(1))}): failed")
@@ -253,7 +268,7 @@ def install(machine):
                      (CAPACITY_2, lambda cpu: files.op_capacity(cpu, cpu.arg(0) - 4)),
                      (STAT_PATH, files.op_stat_path), (STAT_HANDLE, files.op_stat_handle),
                      (FIND_FIRST, files.op_find_first), (FIND_NEXT, lambda cpu: files.next_found(cpu, cpu.arg(2))),
-                     (FIND_CLOSE, files.op_find_close)):
+                     (FIND_CLOSE, files.op_find_close), (MOUNT, files.op_mount), (SD_INIT, files.sd_init)):
         dc.stub(addr, fn)
     for addr, what in UNSUPPORTED.items():
         dc.stub(addr, files.unsupported(what))
