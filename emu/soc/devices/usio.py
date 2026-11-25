@@ -5,10 +5,13 @@ to a file (`--set uart=FILE`), and `Usio.send(data)` queues bytes for it to rece
 Received bytes arrive one character time apart: RDR holds one byte, and the next one comes
 BYTE_MS after RDR was read (the firmware's polled output reads RDR too, so a burst would be lost).
 A channel in CSIO mode (SMR bits 7..5 = 2; channel 1 on the CC, to the DPU) is full duplex:
-every byte it sends clocks in a 0 byte.
+every byte it sends clocks in a 0 byte. Those bytes also count in the receive FIFO, read as
+FBYTE2 (+0xf, the high byte of the halfword at +0xe): the CC's AF sensor link (channel 3,
+AfSensorSio 0x4009bbd4) writes a whole command into the FIFO, then waits for FBYTE2 to
+reach the reply length.
 
 Byte registers per channel: +0 SMR mode, +1 SCR control, +2 ESCR, +3 SSR status, +4 RDR/TDR
-(16 bit), +6 BGR baud, +0xc FCR0, +0xd FCR1 FIFO control.
+(16 bit), +6 BGR baud, +0xc FCR0, +0xd FCR1 FIFO control, +0xe FBYTE1/FBYTE2 FIFO byte counts.
 - SCR: bit 4 RIE, bit 3 TIE (receive / transmit interrupt enable), bit 1 RXE, bit 0 TXE.
 - SSR: bit 2 RDRF (a byte to read), bit 1 TDRE (TDR empty), bit 0 TBI (transmitter idle).
 - FCR1: bit 1 FTIE (FIFO transmit interrupt enable), bit 2 FDRQ (FIFO wants data).
@@ -21,6 +24,7 @@ from emu.soc.device import Device, ignore, reg
 CHANNELS = 6         # dd_uart asserts ch < 6
 BYTE_MS = 10 / 115.2  # (inferred) BGR 0x6cf at a 200 MHz bus clock = 115200 baud, 10 bits per character
 UART = 5
+AF_SENSOR = 3  # CC: AfSensorSio
 IRQ = {UART: (206, 207)}  # channel -> (RX, TX) GIC ids, from the handlers at 0x40313194 / 0x4031319c
 CSIO = 2
 TIE, RIE, FTIE, FDRQ, RDRF, READY = 0x08, 0x10, 0x02, 0x04, 0x04, 0x03
@@ -38,6 +42,7 @@ class Usio(Device):
         self.rx = [bytearray() for _ in range(CHANNELS)]  # bytes still on the line
         self.rdr = [None] * CHANNELS    # received byte waiting in RDR (RDRF), or None
         self.arriving = [False] * CHANNELS
+        self.fifo_rx = [0] * CHANNELS   # CSIO: bytes clocked in and not yet read
         self.level = {}                 # GIC id -> level driven now
         self.tx = bytearray()           # everything the debug UART sent
         self.line = bytearray()
@@ -94,6 +99,7 @@ class Usio(Device):
 
     def receive(self, off):
         ch = off >> 4
+        self.fifo_rx[ch] = max(self.fifo_rx[ch] - 1, 0)
         value, self.rdr[ch] = self.rdr[ch], None
         if value is None:
             return 0
@@ -108,10 +114,14 @@ class Usio(Device):
         self.ready[ch] = False
         self._update(ch)
         self.at(BYTE_MS, lambda: self._sent(ch))
-        if self.v[ch * 0x10] >> 5 == CSIO:
+        if self.v[ch * 0x10] >> 5 == CSIO or ch == AF_SENSOR:  # (inferred) ch3 runs clocked too; its SMR mode reads otherwise
             self.rdr[ch] = 0  # shortcut: no slave behind it; model one here when a driver needs real answers
+            self.fifo_rx[ch] += 1
         if ch == UART:
             self._emit(value & 0xFF)
+
+    def fifo_bytes(self, off):
+        return self.fifo_rx[off >> 4] << 8
 
     def _sent(self, ch):
         self.ready[ch] = True
@@ -134,5 +144,6 @@ class Usio(Device):
         o = ch * 0x10
         REGS += [*reg(o + 0x0, f"SMR{ch}"), *reg(o + 0x1, f"SCR{ch}", write=control), *reg(o + 0x2, f"ESCR{ch}"),
                  *reg(o + 0x3, f"SSR{ch}", read=status, write=ignore), *reg(o + 0x4, f"DR{ch}", read=receive, write=transmit),
-                 *reg(o + 0x6, f"BGR{ch}"), *reg(o + 0xC, f"FCR0_{ch}"), *reg(o + 0xD, f"FCR1_{ch}", read=fifo, write=control)]
+                 *reg(o + 0x6, f"BGR{ch}"), *reg(o + 0xC, f"FCR0_{ch}"), *reg(o + 0xD, f"FCR1_{ch}", read=fifo, write=control),
+                 *reg(o + 0xE, f"FBYTE{ch}", read=fifo_bytes)]
     del ch, o
