@@ -66,7 +66,7 @@ Stop reasons (the first word is the kind):
 | `fault` | CPU exception or invalid memory access; registers follow |
 | `halt` | every core waits in `wfi` and no event is scheduled, so nothing can happen any more |
 
-Other `--set` keys: `dial=P|Sv|Tv|Av|TAv|M|B|AUTO|U1..U5|N` (mode dial at start; without a lens on A the firmware shows Av for P/Sv/Tv/TAv/AUTO; can also be turned at run time via `--keys` or `soc view`), `lens=none|ka|kaf` (K-mount contacts on port-chip port 25; `kaf` mounts the firmware's built-in f/1.4 test ROM from CC `0x400bb85c`), `photo=PATH` (host image for fake photo capture, default `logo:`), `liveview=PATH` (host image for live view, falls back to `photo` then `logo:`), `wake=<bit>` (power monitor wake cause), `boot_pins=0` (SD Writer).
+Other `--set` keys: `dial=P|Sv|Tv|Av|TAv|M|B|AUTO|U1..U5|N` (mode dial at start; without a lens on A the firmware shows Av for P/Sv/Tv/TAv/AUTO; can also be turned at run time via `--keys` or `soc view`), `lens=none|ka|kaf` (K-mount contacts on port-chip port 25; `kaf` mounts the firmware's built-in f/1.4 test ROM from CC `0x400bb85c`), `photo=PATH` (host image for fake photo capture, default `logo:`), `liveview=SPEC` (live-view source: an image, a video file (looped), a camera `/dev/videoN`, or `list` to print the sources and exit; falls back to `photo` then `logo:`; see "Live-view source"), `media_dir=DIR` (image and video files offered by the viewer's source list and receiving its uploads), `wake=<bit>` (power monitor wake cause), `boot_pins=0` (SD Writer).
 
 ### The red `E000` status-bar warning
 
@@ -337,3 +337,24 @@ Half press with `--set lens=kaf` (`--keys "wait 1200; +sws; wait 600; -sws"`): A
 Side effects of the strictly moving TMR (`timer32.py`): CC waits on elapsed time now last their real time. With no lens this moves the boot: the CC sends CC → DC command 0xA001 at 460 ms, while a DC task waits 200 ms on flag 0x4c (`twai_flg` at `CameraInstructionService::vfunc_4+0x6a0`); the DC answers at 661 ms, mode 1 comes at 822 ms instead of 486 ms and frame 1 at 1056 ms instead of 706 ms (all times in this paragraph measured before the real-wait change). Not traced further. With the KAF lens the boot was unchanged (frame 1 at 640 ms), and the CC answers a mode-dial turn in about 300 ms, as without a lens (it was about 350 ms with the AF errors). DC command 0x7100 is not sent in today's boots; 0x7304 is answered 390–430 ms after it is sent, with or without the AF model.
 
 Real waits on reload timers (`timer32.py`, `Machine.park`): a core that reads a reload timer's UF bit `SPIN_LIMIT` (16) times without it being set is parked until the real underflow, and an interrupt wakes it early. Waits keep their real length (before, the timer was skipped ahead after 1000 reads and the wait was cut short). Runs are about 26% faster in host time; the boot takes longer in guest time (mode 1 at 1271 ms instead of 822 ms with no lens).
+
+## Live-view source (`emu/soc/framesource.py`)
+
+`--set liveview=SPEC` or the viewer's "Live view source" row (dropdown, Refresh, path field, file upload) picks the picture
+live view shows; switching takes effect from the next frame. Sources: the test picture (`logo:`), cameras
+(`/sys/class/video4linux/video*/name`, only nodes ffmpeg can open as video, so a camera's metadata node is dropped),
+image and video files in `media_dir`, or any path typed in. `kpemu.py soc run --set liveview=list` prints them.
+
+- `FrameSource(spec).frame(w, h)` returns the latest frame as planar YUV (Y, Cb, Cr) or `None`; it never blocks. Cameras and
+  videos run one `ffmpeg` that scales to every size asked for (a new size restarts it: a camera opens only once); a thread
+  per pipe keeps the newest frame. Videos loop in real time. A missing file raises `ValueError`; a busy camera or a dead
+  ffmpeg shows in `.error` (log line, `/state`, red text in the page). Images go through `magick` once per size.
+- `liveview.py` writes the latest frame into the ring buffers on every VSYNC (30 Hz guest) while the source is a camera or
+  video, and once for an image. Which of the four ring buffers the firmware processes next is not known, so all four of
+  Ch0 and Ch1 get the frame (about 4x 2.4 MB per frame for 2000x800).
+- Shutter: with a camera or video source and no `--set photo=`, the photo is the source's latest live-view frame stretched
+  to 6016x4000; `photo=` still wins, and an image source leaves the photo at `photo` (default `logo:`).
+- Viewer: `GET /sources` (current spec, error, choices), `POST /source {"spec": ...}` (400 on a bad spec),
+  `POST /upload?name=clip.mp4` (raw body saved in `media_dir`, a temporary directory if unset).
+- With a 720p video, `soc view` ran live view at the full guest 30 Hz (the emulator is about 6x slower than real time there,
+  so about 5 frames per wall second). Tests: `tests/test_framesource.py`, `tests/test_soc_liveview_video.py`.
