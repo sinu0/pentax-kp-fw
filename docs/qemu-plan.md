@@ -32,15 +32,36 @@ Acceptance: `qemu-system-arm -M kp -nographic` starts and quits; the build scrip
 
 ### Q1: boot to RTOS idle on both cores
 
-- [ ] Board: 1 GB RAM at 0x40000000 with the aliases from `emu/soc/machine.py`, `a9mpcore_priv` with 2 CPUs, `l2x0`, `main.bin` loaded at 0x40000000, reset at 0x40300000
-- [ ] A small C register-table helper (one table per device, like `emu/soc/device.py`)
-- [ ] Boot-minimum devices: timer32, USIO (UART log to a chardev), IPCU, GPIO, RTC, pmon, EXIU, SDHCI without a card
+- [x] Board: 1 GB RAM at 0x40000000 with the aliases from `emu/soc/machine.py`, `a9mpcore_priv` with 2 CPUs, `l2x0`, `main.bin` loaded at 0x40000000, reset at 0x40300000
+- [x] A small C register-table helper (one table per device, like `emu/soc/device.py`): `qemu/hw/misc/kp-regs.[ch]`
+- [x] Boot-minimum devices: timer32, USIO (UART log to a chardev), IPCU, GPIO, RTC, pmon, EXIU, SDHCI without a card; plus what the boot polls: mxic, I2C (CC), NAND glue, plain-storage blocks
 - [ ] Hook mechanism: prototype one stub (`dma.py` START) and one tap (`Log`) both as a `translate.c` hook table and as a TCG plugin; keep the better one
-- [ ] Python launcher: `kpemu.py qemu run --ms N --until REGEX`, log from the chardev
-- [ ] Compare the UART log with the Python emulator up to `RootFactory is started`
-- [ ] Measure host s per guest s with thread=single and with MTTCG
+- [x] Python launcher: `kpemu.py qemu run --ms N --until REGEX [--single] [--regs]`, log from the chardev
+- [x] Compare the UART log with the Python emulator as far as QEMU gets (2 lines, `tests/test_qemu_boot.py`)
+- [ ] Compare the UART log with the Python emulator up to `RootFactory is started` (needs the Q2 stubs)
+- [x] Measure host s per guest s with thread=single and with MTTCG
+- [ ] Measure again when the boot runs past the NAND stub, with real work to do
+- [ ] Replace the temporary log-state poke in `kp.c` (`kp_logpoke`) by the `Log_Prepare` tap of the hook mechanism
 
-Acceptance: same log lines in the same order as the Python run; the speed is measured.
+Board and devices (done): `qemu/hw/arm/kp.c`, `qemu/hw/misc/kp-*.c`. Run by hand:
+
+    ext/qemu/build/qemu-system-arm -M kp -kernel unpacked/main.bin -display none -monitor none -serial stdio \
+        [-accel tcg,thread=single] [-global kp-gpio.board-ver=4] [-global kp-pmon.wake=9]
+
+`-kernel` is main.bin (loaded at 0x40000000); `-serial` is the debug UART. Board straps and the wake cause are device properties.
+The Python emulator's `MMIO` ranges that no model covers are `unimp` devices: `-d unimp` shows every access to them.
+Decisions on the way:
+- MPIDR needs no trick: QEMU's A9 reads 0x80000000 | index, and the firmware parks CPU1 itself (its `wfe` loop at 0x403001d4).
+- CPU1 starts 100 ms of virtual time after CPU0 (`KP_CPU1_DELAY_NS`). The DC releases it (flag 0x413ffff0) a few ms before it sets up the log ring at 0x413b0010, and the CC's first log line writes into that ring. Free-running cores lose that race (data abort at 0x40029fe4, `[r4+0x10]` NULL; the Python emulator only avoids it by running CPU0 first). The start is not `arm_set_cpu_on` because its reset drops the event the DC's `sev` already left.
+- QEMU's `wfe` really sleeps until `sev`; the Python emulator treated it as a yield.
+- The firmware prints on the UART only after `Log_Prepare` (see `docs/mmio.md`). Until the hook mechanism has a tap on its return, `kp_logpoke` in `kp.c` sets the two log-state bytes when `Log_Prepare` has stored its mutex.
+- Accesses: devices accept 1 to 8 bytes (the firmware uses `ldrd`).
+
+**Result of the first run** (`kpemu.py qemu run --ms 4000 --regs`, both modes, 10+ runs, no data abort):
+- Log: `[CT] .. [Main_CC ] Accelerometer Init Error.` at about 0.2 s, then `[CT] .. [CCMain  ] Accelerometer Init Error.` about every 127 ms, forever. These are the first two UART lines of the Python run, in the same order (`tests/test_qemu_boot.py`). The Python run goes on with `[CP] .. [Main_CC ] BoardVer : 04` at 342 ms, because there the DC gets on; here it does not.
+- Both cores run: CPU1 in the CC kernel, CPU0 (DC) in `Log`/NAND code.
+- **First stub-dependent stop:** CPU0 spins on the NAND controller interrupt status 0x32800410 (waits for bit 13, reset complete) at 0x4062aafc, inside the library function 0x4062aacc. Its caller chain on the stack is 0x4062c1b4, 0x4062d104: it is the body of `init(work memory 0x30000000)` at 0x4062D0C8, which `emu/soc/stubs/nand.py` replaces (`SUCCEED`, together with 0x4062D2D0 reset). The Python device `nandc.py` answers the reset-complete bit only with `--set nand` or `boot_pins=0`. So the next work is the NAND stubs of Q2 (or the Denali model of Q5), not a missing boot device.
+- Speed: in real-time mode the guest clock is the host clock, so 1.0 host s per guest s (MTTCG 995 and single-thread 995 guest ms per host s by the DC tick at 0x410120c8) and the cores wait on the poll. With `-icount shift=0,sleep=off` the same poll loop runs at 68 guest ms per host s (about 15 host s per guest s, 1 ns per instruction): MMIO-bound, so the number is only a floor until the boot has real work.
 
 ### Q2: status screen
 
