@@ -23,6 +23,7 @@
 #define RESIZER_BUSY 0x406C5D90
 #define DEVELOPED 0x403AFFFC              /* the development wait: r4 = develop config */
 #define RESIZE 0x403BCD04                 /* ConvertYCbCrResolution(this, {source, destination descriptor}, ...) */
+#define ZOOM_CONVERT 0x403B5428           /* the `bl ConvertResolution` in the rectangle op of ResizePipeService (0x708003) */
 #define SRIC_DATE_WANTED 0x405EE970       /* DebugService: format the SR IC's build date (this, &version, char *text) */
 #define SRIC_INFO 0x44                    /* this+0x44: SricInformationService, block buffers at [+0x40]+4, [+0x44]+4 */
 #define SEARCH 0x4000                     /* the descriptor of an output lies within this many bytes of the develop config */
@@ -34,6 +35,7 @@ static const uint32_t waits_skipped[] = {
     0x403AFFFC,   /* ColorProcessPipeService: bayer -> YCbCr development */
     0x403BD450,   /* ResolutionConvertService::ConvertYCbCrResolution: resizer, first pass */
     0x403BD7B0,   /* the same, second pass */
+    0x403BE020,   /* ResolutionConvertService::ConvertResolution: the rectangle scaler of the playback zoom */
 };
 static const uint32_t outputs[] = { 0x30, 0xA4, 0x118 };   /* develop config: +0 enabled, +4 luma, +8 chroma, +0x3c pitch */
 
@@ -386,6 +388,65 @@ static bool resize(ARMCPU *cpu, void *opaque)
     return false;
 }
 
+/*
+ * ResolutionConvertService::ConvertResolution as the rectangle op of ResizePipeService (message 0x708003, the playback
+ * zoom: the source window centred on the zoom point, stretched to the display layer) calls it. The call is skipped;
+ * config (r1) offsets: +1 source sampling (2 = 4:2:0), +4/+8 source luma/chroma, +0x10 pitch, +0x14/+0x16 size;
+ * +0x18 destination sampling, +0x1c/+0x20 luma/chroma, +0x28 pitch, +0x2c/+0x2e size, +0x34/+0x36 position;
+ * +0x30/+0x32 window origin in pixels, +0x44/+0x48 source pixels per destination pixel (16.16).
+ * shortcut: the window origin is rounded down to even pixels and its sub-pixel part dropped; 4:4:4 sources are not drawn.
+ */
+static bool zoom_convert(ARMCPU *cpu, void *opaque)
+{
+    uint32_t cfg = kp_arg(cpu, 1), luma = kp_r32(cpu, cfg + 4), chroma = kp_r32(cpu, cfg + 8);
+    uint32_t dluma = kp_r32(cpu, cfg + 0x1C), dchroma = kp_r32(cpu, cfg + 0x20);
+    uint32_t sx = kp_r32(cpu, cfg + 0x44), sy = kp_r32(cpu, cfg + 0x48);
+    uint16_t v[8], dpos[2];
+    uint8_t samp[2];
+    unsigned spitch, sw, sh, dpitch, dw, dh, ox, oy, ww, wh, rows, drows;
+
+    kp_read(cpu, cfg + 1, &samp[0], 1);
+    kp_read(cpu, cfg + 0x18, &samp[1], 1);
+    kp_read(cpu, cfg + 0x10, v, 8);
+    spitch = le16_to_cpu(v[0]);
+    sw = le16_to_cpu(v[2]);
+    sh = le16_to_cpu(v[3]);
+    kp_read(cpu, cfg + 0x28, v, 8);
+    dpitch = le16_to_cpu(v[0]);
+    dw = le16_to_cpu(v[2]);
+    dh = le16_to_cpu(v[3]);
+    kp_read(cpu, cfg + 0x30, v, 8);
+    ox = le16_to_cpu(v[0]) & ~1u;
+    oy = le16_to_cpu(v[1]) & ~1u;
+    dpos[0] = le16_to_cpu(v[2]);
+    dpos[1] = le16_to_cpu(v[3]);
+    rows = samp[0] == 2 ? 2 : 1;
+    drows = samp[1] == 2 ? 2 : 1;
+    ww = MIN(((uint64_t)dw * sx >> 16) + 3, sw - ox) & ~1u;
+    wh = MIN(((uint64_t)dh * sy >> 16) + 3, sh - oy) & ~1u;
+    if (samp[0] == 1 || !ww || !wh || !dw || !dh) {
+        kp_log("capture: zoom of a %ux%u source (sampling %u) not drawn\n", sw, sh, samp[0]);
+    } else {
+        g_autofree uint8_t *yb = g_malloc((size_t)spitch * wh), *cb = g_malloc((size_t)spitch * (wh / rows));
+        g_autofree uint8_t *dl = g_malloc((size_t)dpitch * dh), *dcr = g_malloc((size_t)dpitch * (dh / drows));
+        g_autofree uint8_t *yuv = NULL, *scaled = NULL;
+        int64_t t0 = g_get_monotonic_time();
+
+        kp_time_stop();
+        kp_read(cpu, luma + spitch * oy + ox, yb, (size_t)spitch * wh);
+        kp_read(cpu, chroma + spitch * (oy / rows) + ox, cb, (size_t)spitch * (wh / rows));
+        yuv = kp_unplanes(yb, cb, ww, wh, spitch, rows);
+        scaled = scale_yuv(yuv, ww, wh, rows, dw, dh, drows);
+        kp_planes(scaled, dw, dh, dpitch, drows, dl, dcr);
+        kp_write(cpu, dluma + dpitch * dpos[1] + dpos[0], dl, (size_t)dpitch * dh);
+        kp_write(cpu, dchroma + dpitch * (dpos[1] / drows) + dpos[0], dcr, (size_t)dpitch * (dh / drows));
+        kp_log("capture: zoom window %ux%u at (%u,%u) of %ux%u -> %ux%u, %ld ms\n", ww, wh, ox, oy, sw, sh, dw, dh,
+               (long)((g_get_monotonic_time() - t0) / 1000));
+        kp_time_start();
+    }
+    return kp_jump(cpu, kp_hook_pc() + 4);
+}
+
 void kp_stub_capture_init(const char *photo_spec)
 {
     photo = g_strdup(photo_spec);
@@ -403,6 +464,7 @@ void kp_stub_capture_init(const char *photo_spec)
     }
     kp_hook(DEVELOPED, KP_DC, develop, NULL);
     kp_hook(RESIZE, KP_DC, resize, NULL);
+    kp_hook(ZOOM_CONVERT, KP_DC, zoom_convert, NULL);
     kp_hook(RESIZER_STARTED, KP_DC, ret, (void *)1);
     kp_hook(RESIZER_BUSY, KP_DC, ret, (void *)0);
 }
