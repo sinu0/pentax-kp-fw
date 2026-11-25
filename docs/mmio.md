@@ -1,8 +1,29 @@
 # Pentax KP hardware notes (fw 1.31, DC image)
 
-What the firmware expects from memory and peripherals. The level-1 emulator (`emu/core.py`) keeps the same tables as plain data (`RAM`, `MMIO`, `BOOT_STEPS`); this file explains them and is the starting point for a level-2 full-system port.
+What the firmware expects from memory and peripherals, and how far its boot gets in the level-1 emulator. This is the starting point for a level-2 full-system port.
 
-Each fact is marked by how it was found: **verified** (seen in disassembly or in an emulator run) or **inferred**.
+Each fact is marked by how it was found:
+- **verified**: seen in disassembly, or the firmware ran on with a model that behaves that way;
+- **inferred**: a reading of names, strings or register layouts that nothing has tested yet.
+
+Everything here can be reproduced with the boot probe:
+
+```
+.venv/bin/python -I tools/kpemu.py bootprobe                 # stops at the first idle (no interrupts)
+.venv/bin/python -I tools/kpemu.py bootprobe --ticks 300 --out   # goes on with timer ticks, prints the firmware log
+.venv/bin/python -I tools/kpemu.py bootprobe --regs          # every register touched
+.venv/bin/python -I tools/kpemu.py bootprobe --raw           # no register models: shows the first stall
+```
+
+The register models live in `emu/targets/bootprobe.py`, one small class per peripheral with a register table (`DEVICES`). They are written to be ported.
+
+## Platform
+
+- SoC: Milbeaut **M7M** (verified: source paths such as `System/M7M/M7M_API/Project/DeviceDriver/ARM/src/dd_gic.c` in assert strings). Two Cortex-A9 cores with SCU, GIC, private timers and a PL310.
+- RTOS: **SOFTUNE REALOS/ARM**, Fujitsu Semiconductor, µITRON 4.0 (verified: banner string at 0x4073fd40). Tasks run in USR mode and reach the kernel through `svc`.
+- The DC image runs on CPU0. The CC image (0x40020000) runs on CPU1.
+- Vendor driver library `M7M_API` (Thumb, 0x40300000..0x40312fff, with libc): `dd_uart`, `dd_csio`, `dd_hdmac1`, `dd_gic`, `dd_top`, `dd_relc`, `dd_gpv`; `im_mxic` is at 0x40743de4..0x40748594.
+- A Marvell WLAN driver ("MARVELL iTRON AP DRIVER VER.0101") is linked into `.data`, so its code runs from RAM at 0x41200000.
 
 ## Memory map
 
@@ -11,63 +32,155 @@ Flat, virtual address = physical address.
 | Range | Use | Emulator |
 |---|---|---|
 | 0x00fff000 +4 KB | nothing on the camera | stop page: return address of `Emu.call` |
-| 0x01000000 +1 MB | low RAM: L1 page table (0x01000000), vectors (0x01004000), exception stacks | RAM |
+| 0x01000000 +1 MB | low RAM: L1 page table (0x01000000), vectors and trampolines (0x01004000..0x010045a4), exception stacks | RAM |
+| 0x0120fc00 +0x100 | zeroed by `shared_mem_init` (0x4031255c); use unknown | outside the mapped 1 MB: lazy zero page |
 | 0x40000000..0x80000000 | RAM, 1 GB | first 256 MB mapped |
 | 0x40000000 | "SD Writer" updater stub (`main.bin` +0) | loaded |
-| 0x40020000 | CC image, entry 0x40020000, runs on CPU1 | loaded, its data is not initialised |
+| 0x40020000 | CC image, entry 0x40020000, runs on CPU1 | loaded, never run |
 | 0x40300000..0x41000000 | DC image code (read-only), entry 0x40300000 | loaded |
-| 0x41000000..0x41300000 | DC data and bss | set up by boot init |
+| 0x41000000..0x41300000 | DC data and bss; 0x41200000 holds the RAM-resident WLAN driver code | set up by boot init |
 | 0x41300000..0x41400000 | memory shared between the two CPUs | RAM |
 | 0x41400000..0x42871b08 | more DC bss (zeroed by `__scatterload`) | RAM |
-| 0x44000000..0x4f000000 | not touched by boot init | `Emu.alloc` heap |
+| 0x42a00000.. | task stacks handed out by the kernel pools (seen: 0x42a06e00..0x42a19e00) | RAM |
+| 0x44000000..0x4f000000 | not touched by boot init | `Emu.alloc` heap; C++ objects made by the `operator new` stub land here |
 | ..0x4fff0000 | not touched by boot init | `Emu.call` stack, grows down |
+| 0x7fbf0000.., 0x7ff90000.. | top of RAM, written by 0x40316024 during kernel start (pool headers, inferred) | lazy zero pages |
 | 0xc0000000..0xd0000000 | uncached alias of RAM | not mapped: an access gets a lazy zero page, not the aliased data |
 
-MMIO ranges (all read 0 in the emulator unless a register is overridden):
+Shared memory cells written by the DC before the kernel starts (verified, `shared_mem_init`):
 
-| Range | Known contents |
+| Address | Value |
 |---|---|
-| 0x20000000..0x28000000 | display and OSD 0x200c0000 / 0x200c2000, RAW codec 0x200e0000 |
-| 0x2c000000..0x30000000 | UART 0x2c090050 |
-| 0x31000000 +1 MB | |
-| 0x32000000..0x34000000 | |
-| 0x36000000..0x39000000 | |
-| 0x3a000000..0x3c000000 | |
-| 0x3f000000..0x40000000 | 0x3f000040, written by `main` (see Inferred) |
-| 0xd0000000 +1 MB | pins 0xd0000000, boot mode 0xd0002000 |
-| 0xf8000000 +2 MB | Cortex-A9 private peripherals: SCU, GIC, PL310 |
-| 0xffe00000..0xffffffff | |
+| 0x41300000 +0x3000 | zeroed first |
+| 0x41300026 | board version byte |
+| 0x413a0000, 0x413a3000 | 0 |
+| 0x413a4000 | 0xa5 |
+| 0x413ffff0 | CPU1 release flag: 0 from the reset code, 1 from `main` |
+
+MMIO ranges (the core maps them all; a register without a model reads 0):
+
+| Range | Contents |
+|---|---|
+| 0x20000000..0x28000000 | MXIC 0x20010000 and 0x24130000, display and OSD 0x200c0000 / 0x200c2000, RAW codec 0x200e0000 |
+| 0x2c000000..0x30000000 | reload timers 0x2c011000, PWM 0x2c012000, DMA 0x2c020000 and 0x2c030000, UART 0x2c090050 |
+| 0x31000000 +1 MB | bus interconnect remap (GPV) |
+| 0x32000000..0x34000000 | NAND controller 0x32800000, NAND data port 0x33000000 |
+| 0x36000000..0x39000000 | SD host 0x36000000 |
+| 0x3a000000..0x3c000000 | DMA 0x3b000000 |
+| 0x3f000000..0x40000000 | NAND glue block 0x3f000000 |
+| 0xd0000000 +1 MB | chip top 0xd0000000, clock generator 0xd0001000, GPIO 0xd0002000 |
+| 0xf8000000 +2 MB | Cortex-A9 private peripherals: SCU, GIC, timers, PL310 |
+| 0xffe00000..0xffffffff | inter-CPU unit 0xfff50000, external interrupt unit 0xfff6f000 |
 
 ## Boot
 
-CPU: Cortex-A9 MPCore. The DC image is ARM code; its libc (0x40300000..0x40312fff) is Thumb.
+### Reset code (0x40300000, both CPUs, verified by disassembly)
 
-Real reset path at 0x40300000:
-1. Copy the 16 KB L1 page table from 0x40e84000 to 0x01000000.
-2. Set VBAR = 0x01004000 and the SYS stack = 0x010065b0.
-3. `__scatterload` (0x40312124, Thumb): walk the table at 0x40eca2a4 with the copy handler 0x40312158 and the zero handler 0x40312174.
-4. `__rt_entry` (0x4031228e, Thumb): libc init and C++ static constructors, then `main` (0x40313a3c), called from 0x40312298.
+1. Turn the MMU and caches off, invalidate TLB and I-cache.
+2. CPU0 only (MPIDR & 0xf == 0): clear the CPU1 release flag `[0x413ffff0]`, set up and enable the PL310 (aux control, invalidate all ways with a poll on +0x77c, enable), then write the SCU (invalidate all, control bits 5 and 6 set, bit 0 clear).
+3. Copy the 16 KB L1 page table from 0x40e84000 to 0x01000000, set TTBR0, DACR = 0x55555555, enable the MMU and caches.
+4. CPU0: VBAR = 0x01004000, then the stacks per mode: UND and ABT 0x41083168, SVC 0x010047b0, FIQ 0x01004bf0, IRQ 0x01004bb0, SYS 0x010065b0. Continue to `__scatterload` (0x40312124) and `__rt_entry` (0x4031228e), which calls `main` (0x40313a3c) from 0x40312298.
+5. CPU1: loop on `wfe` at 0x403001d4 until `[0x413ffff0] == 1`, flush the TLB, jump to the CC image at 0x40020000.
 
-The emulator skips steps 1 and 2 and runs without the MMU:
+The scatter table is at 0x40eca2a4 (copy handler 0x40312158, zero handler 0x40312174).
+
+### What the emulator does instead
+
+The core (`emu/core.py`) skips steps 1 to 4 and runs without the MMU:
 1. CPSR = 0x3f (SYS mode), then SP = 0x010065b0. The order matters because SP is banked per mode.
 2. Enable VFP: CPACR (`C1_C0_2`) = 0xf << 20, FPEXC = 0x40000000. Without it `%f` fails.
 3. Run 0x40312125 until 0x4031228e (`__scatterload`, about 1.5 million basic blocks).
 4. Run 0x4031228f until 0x40312298 (`__rt_entry` up to the call of `main`).
 
-MMIO touched by steps 3 and 4: only the PL310. The routine at 0x4031246c writes the way masks 0x80, 0x40, ... 0x01 to 0xf81027bc (clean and invalidate by way), polls the register until it reads 0 after each write, then writes 0.
+MMIO touched by steps 3 and 4: only the PL310 (0x4031246c cleans and invalidates by way).
+
+The boot probe adds what `main` needs beyond that:
+- the banked stacks of step 4 above (the kernel start switches to IRQ mode);
+- real SVC entry: on `svc` it enters the vector 0x01004008 in SVC mode with SPSR and LR set, so the firmware's own handler and dispatcher run;
+- with `--ticks`: real IRQ entry through 0x01004018 for the timer tick, with the GIC model answering the acknowledge;
+- it removes the core's `get_tid`, `Mutex::Lock` and `Mutex::Unlock` stubs, which would falsify a run of the real kernel, and makes `sns_ctx` report interrupt context from the nesting counter. The `operator new`, `Log` and `uart_write` stubs stay: with the firmware's own `Log` and `sns_ctx` nothing reaches the UART this early.
+
+### Vectors and low-RAM code (copied from 0x4108eb80 to 0x01004000, verified)
+
+| Vector | Target |
+|---|---|
+| reset | 0x40300000 |
+| undefined | 0x01004138 |
+| SVC | 0x01004210 |
+| prefetch abort | 0x01004144 |
+| data abort | 0x01004150 |
+| IRQ | 0x01004040 |
+| FIQ | 0x01004134 (`subs pc, lr, #4`) |
+
+Trampolines: 0x010041dc jumps to the SD Writer at 0x40000000; 0x010041e4 sets the PL310 address filter (+0xc04 = end, +0xc00 = start | 1).
+
+SVC numbers (handler 0x01004210; numbers below 6 go to the kernel table at 0x4073ff20):
+
+| SVC | Meaning | Status |
+|---|---|---|
+| 0 | dispatch (0x40740008) | verified: tasks switch |
+| 1, 2 | kernel entry points 0x4073ffd0 and 0x40740018 (context start and switch) | inferred |
+| 3 | unlock: clear I and F in the caller's CPSR | verified |
+| 4 | lock: set I and F in the caller's CPSR | verified |
+| 5 | idle hook: calls 0x40413348, which is `wfi` | verified |
+| 6 | restore the IRQ mask from r0 | verified |
+| 7 | mask IRQs, return the previous CPSR in r0 | verified |
+| 8..21 | table at 0x01004240: cache and ACTLR operations | not decoded |
+
+Kernel services check the CPU mode first: in USR mode they use `svc 3` / `svc 4`, in privileged modes they change CPSR directly.
+
+IRQ entry (0x01004040, verified by disassembly and by tick delivery):
+- reads the GIC acknowledge register 0xf810010c; an id above 0xdf gets an end-of-interrupt but no handler, and 1023 gets neither;
+- nesting counter byte at 0x410e3882, "dispatch needed" byte at 0x410e3881;
+- first-level handler table `u32[224]` at 0x41011b88;
+- the handler runs in SYS mode with IRQs enabled again, on the stack 0x010065b0 when not nested;
+- writes the id to end-of-interrupt 0xf8100110; when the outermost handler leaves and the dispatch flag is set, it goes to the dispatcher through 0x0100459c (0x4073ff88).
+
+### Board version and the updater
+
+`get_board_version` (0x408f66dc, verified): makes PA0, PA1, PB3 and PB4 inputs with pull enabled, waits 0x2741 timer counts, and returns `PB4<<3 | PB3<<2 | PA1<<1 | PA0`. The result is cached at 0x41011b61.
+
+- 0, 1, 2 and 3 select special pin setups (0x403141a8, 0x40314750, 0x40314cf8) and are tested for in about 30 other places. Every other value takes the common path (0x40313c00).
+- The emulator's GPIO model reads inputs high, so the firmware prints `BoardVer : 0F`. The value of a production KP is **not known**.
+
+`main` enters the updater when the buttons on P0 bit 5 and PD bit 1 both read low (and, for board versions other than 0 and 1, P9 bit 1 as well): it blinks the LED on P9 bit 2 twice and jumps to the SD Writer. With all GPIO inputs reading 0 the boot therefore ends in the SD Writer, polling its UART.
+
+### CPU1 and the CC image
+
+- `main` writes `[0x413ffff0] = 1` at 0x40313b38, rewrites the L1 entry of the 0x41300000 section to 0x41304c22, and executes `sev`. That releases CPU1 from the loop in the reset code (verified by disassembly).
+- On the path executed so far the DC does not wait for the CC: `main` runs straight into the kernel start, and the build and initialize phases 0 to 2 below contain no wait on shared memory.
+- The DC takes the inter-CPU lock (0xfff50200) 9 times, all in `pl310_clean_inv_all`.
+- Whether later phases wait for the CC is unknown: they were not reached.
+
+### Where the level-1 run ends
+
+Without interrupts (`bootprobe`, about 1.1 million instructions): every task waits and the idle loop (0x4036a4fc) reaches `wfi` at 0x40413348.
+- The init task (task 1) is in `dly_tsk`, called from the NAND driver's power-up (0x406d73ec) inside `RootFactory::FileDriverInitialize`.
+- Tasks Shell, Script and Log have started and wait in `dly_tsk` too.
+- Only the timer tick (IRQ 30) can make time pass, so nothing can continue. This is the level-2 boundary.
+
+With ticks (`bootprobe --ticks N`): the NAND reset completes and the firmware logs `NAND Flash Mount Success! : B Drive` and `E Drive`. Then every flash operation fails or times out (`CNandFlashDriver::Write ErrorCode = -12`, `CUserDataFlash::IsEnabled Flash Error`), because there is no NAND model behind the reset. The init task stays in `FileSystemService::MountVolume`: the NAND driver (0x4062ac80) polls the time with `get_tim` for a completion that never comes. After 150 million instructions and 7490 ticks it was still there.
 
 ## Verified
 
-| Address | What | How it is used |
-|---|---|---|
-| 0xf8100000 | SCU | |
-| 0xf8100100 | GIC CPU interface | |
-| 0xf8102000 | PL310 L2 cache controller | three sibling routines write a way mask and poll until the register reads 0: 0x4031243c uses +0x77c (invalidate by way), 0x4031246c uses +0x7bc (clean and invalidate by way), 0x403124a0 uses +0x7fc |
-| 0x2c090050 | UART | `printf` (0x407425a4) sends its buffer through `uart_write(buf, len)` at 0x4050f304 |
-| 0xd0000000 / 0xd0002000 | pins / boot mode | |
-| 0x200c0000 / 0x200c2000 | display and OSD layer | 720x480, stride 0xb40 |
+A register is listed here when the firmware went on after the model answered as described.
 
-Supervisor calls: iTRON services are plain function calls. `svc` is used for a few low-level operations. A scan of the DC image for ARM `svc` words finds 59 x `svc 6`, 58 x `svc 7`, and a handful of others (0..5, 8..13, 16, 18, 99, 193). It is a raw word scan, so a few of the rare ones may be data.
+| Address | What | Behaviour the firmware relies on |
+|---|---|---|
+| 0xf8100000 | SCU | +0x0c invalidate and +0x00 control, written by the reset code |
+| 0xf8100100 | GIC CPU interface | +0x00 control = 1, +0x04 priority mask = 0xf8, +0x08 binary point = 2. Init drains +0x0c (acknowledge) until it reads 1023 and writes each id to +0x10. A model that reads 0 here hangs the boot |
+| 0xf8100600 | Cortex-A9 private timer | busy-wait delays: `ptimer_start` (0x403152ac) writes the count to +0x04 and sets control bit 0; `ptimer_wait` (0x403152e0) polls +0x04 until 0, then clears control and writes 1 to +0x0c |
+| 0xf8100620 | Cortex-A9 watchdog in timer mode | the RTOS tick: see Tasks and IRQs |
+| 0xf8101000 | GIC distributor | 256 lines hardcoded (8 enable words). Enable set +0x100, enable clear +0x180, pending clear +0x280, priority bytes +0x400, config +0xc00 |
+| 0xf8102000 | PL310 L2 cache controller | write a way mask and poll until the register reads 0: +0x77c invalidate, +0x7bc clean and invalidate, +0x7fc clean. Also +0x730 sync, +0x7b0 clean line, +0xc00 / +0xc04 address filter (0x40000000..0xd0000000) |
+| 0xfff50000 | inter-CPU unit | +0x200 is a lock: write 0x4000, read it back, held if it reads 0x4000, else `wfe` and retry; write 0 and `sev` to release. While +0x900 bit 2 is set the caller does not try and only waits |
+| 0xd0002000 | GPIO | per port n: data +4n, direction +0x100 (1 = output), pin function +0x200, pull enable +0x300, pull direction +0x400. Ports are 8 bits wide; port A is n = 10 |
+| 0x20010000 | MXIC bus arbiter (`im_mxic.c`) | after a configuration write, +0x24 bit 0 is polled until it is set |
+| 0x36000000 | SD host, SDHCI layout | +0x2c bit 1 (internal clock stable) must follow bit 0; +0x24 bit 17 (card state stable) must be set. With bit 16 clear the firmware sees no card and goes on |
+| 0x3f000000 | NAND glue block | +0x00: bits 8 and 16 must follow enable bit 0, in both directions. `main` sets +0x40 bit 7 |
+| 0x32800000 | NAND flash controller | +0x410 interrupt status, write 1 to clear: bit 13 = reset complete, bit 3 = timeout, polled after power-up |
+| 0x2c090050 | UART | `printf` (0x407425a4) sends through `uart_write(buf, len)` at 0x4050f304; the emulator hooks that function |
+| 0x200c0000 / 0x200c2000 | display and OSD layer | 720x480, stride 0xb40 |
 
 Debug print state at 0x41026540 (filled by `Log_Prepare`, 0x407422fc, on the camera; by the emulator's baseline stubs otherwise):
 
@@ -83,21 +196,179 @@ Unicorn behaviour the emulator depends on (2.1.4):
 - Writing memory does not invalidate translated code. `Emu.patch` calls `ctl_remove_cache`; a plain `Emu.write` over code that already ran has no effect.
 - A block hook added after code was translated is not called for that code until `ctl_flush_tb`.
 - Inside an MMIO callback the PC is the start of the current basic block, not the accessing instruction.
+- `wfi` ends `emu_start` without an error, and `wfe` raises "invalid instruction". The probe stops at the idle `wfi` itself.
+- Writing CPSR, SPSR, LR and PC from an interrupt or block hook is enough to enter an exception; the firmware's `movs pc, lr` and `subs pc, lr, #4` returns work.
 
 ## Inferred
 
-- `svc 7` locks interrupts and returns the previous state in r0; `svc 6` restores it. `main` uses the pair around `[0x3f000040] |= 0x80` (0x40313b0c..0x40313b20).
-- The purpose of 0x3f000040 bit 7 is unknown.
-- 0x200e0000 is the RAW codec that does the Icon.bin Huffman decoding.
+| Address | What | Evidence |
+|---|---|---|
+| 0x2c090050 | UART on a USIO channel: +0 mode, +1 control, +2 extended control, +3 status, +6 baud (0x6cf), +0xc FIFO control | the register offsets match the Milbeaut USIO layout; `dd_uart.c` |
+| 0xfff6f000 | external interrupt unit: +0x10 clear, +0x14 level, +0x18 edge | written by `ExternalInterruptDriver`; offsets match the Socionext EXIU |
+| 0x2c011000 +0x10·n, n = 0..9 | 32-bit reload timers | ten units cleared by 0x40534a2c; IRQs 128..135, 200, 201 go to `32bitReloadTimerDriver` |
+| 0x2c012000 +0x400·n, n = 0..3 | PWM | `PwmDriver::Create` |
+| 0x2c020000, 0x2c030000, 0x3b000000 | HDMAC DMA controllers; +0 bit 31 enables | `DmaControlDriverFactory`, `dd_hdmac1.c` |
+| 0x33000000 | NAND data and command port | 322 reads and 322 writes during the mount attempt |
+| 0x24130000 | MXIC tables, written bytewise (640 writes) | `mxic_configure` (0x407450dc) |
+| 0x31000000 | interconnect remap: `main` writes 0xdb | 0x4030f0ee sits next to `dd_gpv.c` |
+| 0xd0000000 | chip top; +0 bits 28..31 are read as a version | 0x408f6814 |
+| 0xd0001000 | clock generator; +0x34 bit 5 gates the MXIC clock, +0x28 bit 1 the NAND glue block | the bit is cleared before the block is touched (and for the MXIC set again after) |
+| 0x200e0000 | RAW codec that does the Icon.bin Huffman decoding | planner recon |
+| 0xfff50000 +0x100, +0x114, +0x140.. | inter-CPU mailbox: interrupt set bits and 9 data words per CPU | 0x40466a14, 0x409cfb84 |
+
+- The tick is 1 ms (inferred): the watchdog reloads 100499 counts, and the cyclic handlers use periods of 10, 5000 and 60000 ticks.
+- "CpuCommunication" in class names means the link to the camera body's other microcontroller, not to CPU1 (inferred from `cpucomm_portstat`, `HandShakeBase`, `CpuSendPeriodicMessageService`).
+- The NAND holds the drives the resources belong to (`A:\`, `E:\`) and the user settings (inferred from the mount messages and `FlashMemoryService::SetUserData`, `SetAdjustData`).
 
 ## Needs a model
 
-Nothing below is modelled yet. The emulator returns 0 for reads and logs writes.
+Ranked by how much each blocks the way to the GUI.
 
-- GIC and SCU: needed as soon as interrupts or the second CPU matter.
-- A timer tick for the iTRON kernel.
-- UART at 0x2c090050 as a real device (the emulator hooks `uart_write` instead).
-- Boot mode and pins at 0xd0000000 / 0xd0002000: values `main` expects.
-- RAW codec at 0x200e0000 (a Python Huffman model replaces it at function level).
-- The uncached RAM alias at 0xc0000000.
-- The file service that serves resources by path (resources are not memory-mapped).
+1. **Interrupts and the tick**: GIC acknowledge and end-of-interrupt, the A9 watchdog timer, real IRQ entry. Nothing gets past the first `dly_tsk` without it. The probe does this for IRQ 30 only (`--ticks`), with time that advances per idle and per 20000 instructions.
+2. **NAND flash**: controller 0x32800000, data port 0x33000000, glue 0x3f000000, IRQ 102, and a flash image with the B and E drives. `FileServiceInitialize` cannot finish without it. This is where the run stops today.
+3. **Body microcontroller link** (build and initialize phase 3, "CpuComm"): serial channel, handshake pins, external interrupts. Keys, dials and power state come through it. Not reached yet.
+4. **CPU1 running the CC image**, or a model of what the DC expects from it: shared memory 0x41300000, mailbox and lock at 0xfff50000.
+5. **Display path** (phase 4): OSD and display at 0x200c0000 / 0x200c2000, `GraphicDriverFactory`, the PPU register drivers behind `PPUControlSpiDriver`, backlight PWM.
+6. **External interrupt unit and GPIO inputs**: buttons, card door, card detect. The current model reads every input high.
+7. **Reload timers and PWM** at 0x2c011000 / 0x2c012000 (IRQs 128..135, 200, 201), the private timer as an interrupt source (IRQ 29) and the global timer (IRQ 27).
+8. **DMA controllers** (IRQs 108..111, 196..199).
+9. **SD host** beyond "no card".
+10. Low priority: UART as a real device, USB device controller (IRQs 92..95, 204, 205), WLAN, the RAW codec (a Python model replaces it at function level), the uncached RAM alias at 0xc0000000, the file service that serves resources by path.
+
+Already good enough as plain storage: clock generator, MXIC, interconnect remap, SCU, PL310.
+
+## Boot trace
+
+Order of the calls, from `bootprobe`. Names without `::` are ours.
+
+`main` (0x40313a3c), on the boot stack:
+
+| # | Address | Name | What it does |
+|---|---|---|---|
+| 1 | 0x4031232c | `dcache_clean_all` | cleans the L1 data cache by set and way |
+| 2 | 0x40982a24 | `pl310_clean_inv_all` | PL310 clean and invalidate, 8 ways, under the inter-CPU lock |
+| 3 | 0x406b1b6c | `pl310_set_addr_filter` | filter 0x40000000..0xd0000000 |
+| 4 | 0x408f66dc | `get_board_version` | reads the 4 strap pins |
+| 5 | 0x4031255c | `shared_mem_init` | clears the shared-memory header, stores the board version |
+| 6 | 0x40313884 | `early_hw_init` | clock generator, then `gic_setup` (0x403132d0): `Dd_GIC_Init` and 72 lines enabled one by one |
+| 7 | 0x40313c00 | `port_init_production` | GPIO data, direction, function and pulls for 18 ports |
+| 8 | - | updater check | see Board version and the updater |
+| 9 | 0x4030f0ee | `gpv_remap` | writes 0xdb to 0x31000000 |
+| 10 | - | `[0x3f000040] |= 0x80` | between `svc 7` and `svc 6` |
+| 11 | 0x40313a14 | `mxic_init` | bus arbiter setup |
+| 12 | - | release CPU1 | `[0x413ffff0] = 1`, new L1 entry for 0x41300000, `sev` |
+| 13 | 0x403124d8 | `kernel_config_init` | kernel constants |
+| 14 | 0x40300204 | `kernel_start` | `cps #0x12`, then 0x403695cc; does not return |
+
+Kernel start (0x403695cc), static configuration from tables:
+
+| Created | Count |
+|---|---|
+| tasks (`cre_tsk`, 0x403158ac) | 13 |
+| semaphores | 15 |
+| event flags | 6 |
+| mailboxes | 3 |
+| mutexes | 3 |
+| message buffers | 5 |
+| fixed-size pools | 2 |
+| variable-size pools | 1 |
+| cyclic handlers | 11 |
+
+It then starts the tick timer (0x4041343c) and dispatches task 1.
+
+Init task (task 1, 0x40a4efc4): `RootFactory` builds and then initializes the system in phases (0x40a4f904 and 0x40a504a0, verified by disassembly). The log shows `System is started` and `BasicFactory is started` on the way.
+
+| Phase | Build | Initialize | Reached |
+|---|---|---|---|
+| 0 | `SystemBuildPackage` (Log, Shell, Script tasks) | `SystemInitialize` | yes |
+| 1 | `BasicDriverBuildPackage` (GPIO, interrupts, timers, DMA, PWM) | `BasicDriverInitialize` | yes |
+| 2 | `FileDriverBuildPackage` (SD, NAND, PPU register drivers), `FileServiceBuildPackage` (flash, file system, DCF, contents, Eye-Fi, movie library, tether) | `FileDriverInitialize`, `FileServiceInitialize` | build yes; initialize stops in the NAND driver |
+| 3 | `CpuCommBuildPackage` | `CpuCommInitialize` | no |
+| 4 | `DriverBuildPackage`, `ServiceBuildPackage`, `ApplicationBuildPackage` | `DriverInitialize`, `ServiceInitialize`, `ApplicationInitialize` | no |
+
+At the first idle the firmware has made about 1700 kernel service calls and created 28 tasks, 23 semaphores, 40 event flags, 13 mailboxes, 28 mutexes, 5 message buffers, 3 fixed pools, 12 variable pools, 13 cyclic handlers and 1 alarm handler. The full ordered list of named functions is in the probe output ("named functions in order of first entry").
+
+## Tasks and IRQs
+
+### Tasks
+
+A C++ task enters at `Task::Entry` (0x40740a1c) with the `Task` object in r0. It calls the object's `Run` (vtable +8) and then `ext_tsk`. The object holds its name pointer at +0x18. Priority 1 is the highest.
+
+| Id | Priority | Entry or `Run` | Name | Stack size | State at the first idle |
+|---|---|---|---|---|---|
+| 1 | 1 | 0x40a4efc4 | init task | 0x2000 | waits in `dly_tsk` (NAND power-up) |
+| 2..5 | 18 | 0x41204778, 0x412088a4, 0x41207fc0, 0x41208820 | WLAN driver (inferred) | 0x200..0x2000 | never started |
+| 6, 7 | 19 | 0x412035f4, 0x41203550 | WLAN driver (inferred) | 0x400, 0x800 | never started |
+| 8, 9 | 20 | 0x41203580, 0x412086f0 | WLAN driver (inferred) | 0x200, 0x800 | never started |
+| 10 | 21 | 0x404347b0 | HTTP server (inferred) | 0x400 | never started |
+| 11 | 23 | 0x40422b90 | HTTP server (inferred) | 0x1000 | never started |
+| 12 | 24 | 0x40a592f4 | HTTP handler (inferred) | 0x1000 | never started |
+| 13 | 25 | 0x40a59260 | HTTP handler (inferred) | 0x1000 | never started |
+| 14 | 31 | 0x4055dd00 | Log | 0x1000 | started 4th, waits in `dly_tsk` |
+| 15 | 14 | 0x4055e9f4 | Shell | 0x1000 | started 2nd, waits in `dly_tsk` |
+| 16 | 14 | 0x4055e7bc | Script | 0x1000 | started 3rd, waits in `dly_tsk` |
+| 17 | 20 | 0x404536d0 | EyeFiStatusMonitor | 0x1000 | never started |
+| 18 | 20 | 0x403efe24 | EyeFiService | 0x2000 | never started |
+| 19, 20 | 20 | 0x4072fdec | CameraContentsControlService | 0x1800 | never started |
+| 21 | 20 | 0x404505a0 | CameraContentsCopyService | 0x1000 | never started |
+| 22 | 20 | 0x4072fdec | VendorContentsControlService | 0x800 | never started |
+| 23 | 20 | 0x4072fdec | TemporaryContentsControlService | 0x800 | never started |
+| 24 | 9 | 0x408d9894 | CardControl | 0x800 | never started |
+| 25 | 20 | 0x404f37d4 | CardTemperatureMonitor | 0x800 | never started |
+| 26 | 19 | 0x4044ae68 | StoreImageQueue | 0x1000 | never started |
+| 27 | 20 | 0x4072fdec | RemoveImageQueue | 0x800 | never started |
+| 28 | 20 | 0x4072fdec | TetherFileSeq | 0x1000 | never started |
+
+Tasks 1 to 13 come from the static kernel configuration; only task 1 has `TA_ACT`. Tasks 14 and up are made by `Task::CreateTask` (0x407405e0) through `acre_tsk`. 0x4072fdec is a `Run` shared by several tasks (inferred: a message loop).
+
+Time-event handlers:
+
+| Object | Handler | Period | Made by |
+|---|---|---|---|
+| cyc 1..10 | 0x412041f4 (WLAN driver, exinf 1..10) | 10 ticks | static configuration |
+| cyc 11 | 0x412040d0 (WLAN driver) | 60000 ticks | static configuration |
+| cyc 12 | 0x405abac8 (`CyclicTimer`) | 5000 ticks | `EyeFiStatusMonitor::Create` |
+| cyc 13 | 0x405abac8 (`CyclicTimer`) | 5000 ticks | `CardTemperatureMonitor::Create` |
+| alm 1 | 0x404c6e10 (`AlarmTimer`) | - | `SdHostControllerM7M::Create` |
+
+### Timers
+
+| Timer | Use | Setup |
+|---|---|---|
+| A9 watchdog, 0xf8100620 | **RTOS tick**, IRQ 30 | `tick_timer_setup` (0x404133a0): load 0x18893, control = 7 (enable, auto-reload, interrupt; watchdog mode off, prescaler 0). Handler 0x404133ec writes 1 to +0x0c and tail-calls `isig_tim` (0x40316998) |
+| A9 private timer, 0xf8100600 | busy-wait delays before and during driver init; IRQ 29 has a handler too | `ptimer_start` / `ptimer_wait` |
+| A9 global timer | IRQ 27 is enabled with a handler; no register access seen yet | - |
+
+### Interrupts
+
+`gic_setup` (0x403132d0) in `main` enables 72 lines, all routed to CPU0 (target mask 1), all level-sensitive. Priorities: IRQ 30 = 0x08 (highest); 27, 128, 132 = 0x38; 189 = 0x40; 64, 65, 66, 131 = 0x50; all others 0xf0. The CPU interface mask is 0xf8.
+
+Each entry of the first-level table (0x41011b88) is a small stub. Most call `InterruptServer::IntHandler(irq)` (0x4073eeec), which looks the line up in `u32[224]` at 0x41026130 and calls the attached object's method at vtable +8. Drivers attach with `InterruptServer::AttachInterrupt` (0x4073ef48).
+
+State at the first idle (the probe prints every line):
+
+| IRQ | Enabled | Handler | Owner |
+|---|---|---|---|
+| 27 | yes | 0x40a456a0 | timer driver (inferred: global timer) |
+| 29 | yes | 0x40a45b68 | timer driver (inferred: private timer) |
+| 30 | yes | 0x404133ec, direct | RTOS tick |
+| 48 | yes | 0x409cf7cc | unknown (near `FrontEndAeDriver`) |
+| 60, 206, 207 | yes | own stubs 0x4031279c, 0x40313194, 0x4031319c | unknown |
+| 64..72, 74..81, 83, 84, 86, 88, 90 | yes | none attached yet | - |
+| 92..95, 204, 205 | no | 0x404a1eec | `UdcDriver` (USB device) |
+| 96 | yes | 0x40381a90 | SD host (inferred) |
+| 99, 100 | yes | 0x4033c2d4, direct | unknown |
+| 101 | yes | direct, empty | - |
+| 102 | no | 0x40357650 | `NandFlashDriver` |
+| 103, 159..161, 194, 195 | yes | none attached yet | - |
+| 105 | yes | 0x4030ead6 (Thumb), direct | inside `dd_relc.c` |
+| 108..111, 196..199 | 196 only | 0x40a3f710 | DMA (inferred) |
+| 118..121, 143..158 | 118, 119, 144, 145, 147, 151, 152 | 0x4036e01c | unknown, 20 lines (inferred: serial channels) |
+| 123, 124, 202, 203 | 123, 203 | 0x403ec56c | unknown |
+| 125, 126 | no | 0x40a3d7a0 | unknown (near the DMA factory) |
+| 128..135, 200, 201 | 128, 131, 132, 201 | 0x405349b0 | `32bitReloadTimerDriver` |
+| 136..138, 192 | 137, 138 | 0x40a432b8 | unknown |
+| 162..171 | 166 | 0x4034e0a8 | unknown, 5 objects with 2 lines each |
+| 172..191, 208..219 | 172, 173, 177, 179, 183..185, 189..191, 212, 217..219 | 0x40443aac | `ExternalInterruptDriver` (32 lines) |
+| 220 | yes | 0x40477e2c | unknown |
+| 221 | no | 0x4031c368 | unknown |
