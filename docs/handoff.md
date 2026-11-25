@@ -34,6 +34,8 @@ Read next:
 
 **Stage 1: done** (`docs/sdwriter.md`, `tests/test_soc_sdwriter.py`). `--sdcard` gives a real SDHC card, `--nand FILE` a raw NAND, `pfw.py sdwriter` builds the three files (PAR values and sram code are placeholders), `--set boot=nand` boots from NAND like our model of the ROM. The SD Writer writes a damaged `DATA.BIN` and says `complete!`; only a host-side check can catch it.
 
+**Card files (2026-11-25, small Sonnet tasks after Opus was stopped):** `SYSPARAM.TXT` sets about 60 debug/factory keys in RAM at capture setup; `Debug.txt`, `FTest*.txt` and `SDPTBL.bin` are debug-shell or self-test paths with no callers; `NANDFS.IMG` is written by `DebugService::SaveNandFsImage` (0x405ecd94) from the `SAVE_NANDFS` token of a mode-set text file `C:\%08ld.%03ld` read by `ModeSetOperation::AnalyzeModeSetFile`: a raw NAND sector dump to the card, no NAND write seen. If that path is reachable on a stock camera, it could replace the stage 4 dump mod for the NAND part.
+
 **Next (2026-11-25):** stage 4 (dump mod) needs the stage 1+2 go/no-go items and the owner's button check. Real PAR values: compare Samsung M7MU `sdram_param`/`nand_param` and stubby's "[M7M]" generator (`docs/milbeaut-related.md`). Opus safeguards stopped the card-file tracing agent in this phase, as Fable's did before; expect the same for the dump mod and plan around it with the owner.
 
 1. **SD Writer** (`main.bin` +0, entered by `main` when P0.5 shutter full press, PD.1 AF/AE-L and, on board versions > 1, P9.1 read low; `--set boot_pins=0` boots it). Strings: `NANDFlashWriterMain`, "writing code... remain", "write sdram code and make lut", files `SDRAM.PAR`, `NAND.PAR`, `DATA.BIN`. Decode the three file formats and what it writes where in NAND; run it in the emulator with an SD card; build those files from the official update.
@@ -178,7 +180,8 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Read stubby's `SD.DAT` format and what the M8M ROM loads from the card
 - [ ] Read qemu-expeed and the Z6 II Doom loader; reuse what fits stage 6 and the L2 emulator
 - [ ] Check our USIO/SDHCI/timer models against the mainline Linux Milbeaut M10V drivers
-- [ ] Trace who reads `C:\SYSPARAM.TXT`, `Debug.txt`, `FTest*.txt`, `NANDFS.IMG`, `SDPTBL.bin` and what each does
+- [x] Trace who reads `C:\SYSPARAM.TXT`, `Debug.txt`, `FTest*.txt`, `NANDFS.IMG`, `SDPTBL.bin` and what each does (`docs/sysparam.md`, `debug-txt.md`, `ftest-txt.md`, `sdptbl.md`, `nandfs-img.md`)
+- [ ] Find how the mode-set file `C:\%08ld.%03ld` is read and the Developers menu entered (`SAVE_NANDFS` dumps NAND sectors to `C:\NANDFS.IMG`: a possible stock read-only dump path)
 - [ ] Find how the "Development Menu1/2" is reached
 - [ ] Plan the QEMU + Rust level-2 emulator (decision #27) from a recon of qemu-expeed and QEMU's Rust device support
 - [x] Feed the laptop webcam (`/dev/video0` via ffmpeg) into live view and capture
