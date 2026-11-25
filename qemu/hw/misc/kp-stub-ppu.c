@@ -9,6 +9,7 @@
  */
 #include "qemu/osdep.h"
 #include "kp-hook.h"
+#include "kp-ui.h"
 
 #define TRANSMIT 0x40707A10        /* PPUControlSpiDriver::TransmitDataQueue(this) -> 1, entered with the queue mutex held */
 #define BODY (TRANSMIT + 8)        /* after `push {r3-r7, lr}; mov r4, r0` */
@@ -44,8 +45,30 @@ static bool cc_execute_comm(ARMCPU *cpu, void *opaque)
     return kp_return(cpu, 1);
 }
 
+/*
+ * Auto power off (DC, after TriggerShutDown(1) about 60 s after the last key): the shutdown sequence writes a
+ * PPU register, waits for the PPU handshake line PP_Hs (P0.7) to go low, resets the PPU, and at "PPU and DC-DC
+ * Shut Down" cuts the supply. The model answers the request at once and the cut waits for a key (kp-keys.c).
+ */
+#define SHUTDOWN_CIS 0x4054F888    /* "CIS Shut Down Power Mclk..." */
+#define SHUTDOWN_DCDC 0x4054F9AC   /* "PPU and DC-DC Shut Down..." */
+
+static bool pp_hs_low(ARMCPU *cpu, void *opaque)
+{
+    kp_gpio_set_level(0, KP_PP_HS, false);
+    return false;
+}
+
+static bool power_cut(ARMCPU *cpu, void *opaque)
+{
+    kp_keys_power_cut();
+    return false;
+}
+
 void kp_stub_ppu_init(void)
 {
+    kp_hook(SHUTDOWN_CIS, KP_DC, pp_hs_low, NULL);
+    kp_hook(SHUTDOWN_DCDC, KP_DC, power_cut, NULL);
     kp_hook(BODY, KP_DC, complete, NULL);
     kp_hook(CC_EXECUTE_COMM, KP_CC, cc_execute_comm, NULL);
 }

@@ -2,6 +2,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bitmap.h"
 #include "qemu/log.h"
+#include "system/reset.h"
 #include "kp-regs.h"
 
 void kp_write_ignore(void *opaque, hwaddr off, uint64_t val)
@@ -86,6 +87,11 @@ void kp_regs_reset(KpRegs *r)
     }
 }
 
+static void kp_regs_reset_cb(void *opaque)
+{
+    kp_regs_reset(opaque);
+}
+
 void kp_regs_init(KpRegs *r, Object *owner, const char *name, void *opaque,
                   const KpReg *table, size_t rows, hwaddr size)
 {
@@ -98,6 +104,7 @@ void kp_regs_init(KpRegs *r, Object *owner, const char *name, void *opaque,
     r->seen = bitmap_new(size);
     memory_region_init_io(&r->iomem, owner, &kp_regs_ops, r, name, size);
     kp_regs_reset(r);
+    qemu_register_reset(kp_regs_reset_cb, r);  /* a power cycle: the registers start over */
 }
 
 void kp_regs_realize(SysBusDevice *sbd, KpRegs *r, const char *name, void *opaque,

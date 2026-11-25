@@ -32,6 +32,7 @@
 #include "standard-headers/linux/input-event-codes.h"
 #include "qom/object.h"
 #include "kp-ui.h"
+#include "system/runstate.h"
 
 #define TYPE_KP_KEYS "kp-keys"
 OBJECT_DECLARE_SIMPLE_TYPE(KpKeysState, KP_KEYS)
@@ -142,11 +143,26 @@ void kp_keys_rx113_notify(void (*notify)(void *), void *opaque)
     the_keys->rx_opaque = opaque;
 }
 
+static bool power_cut;
+
+/* Auto power off: the DC has shut the camera down and the RX113 would cut the supply (kp-stub-ppu.c). */
+void kp_keys_power_cut(void)
+{
+    power_cut = true;
+    kp_disp_power_cut();
+}
+
 /* Take a new set of pressed keys; SoC pins and the RX113 follow the keys that changed. */
 static void set_down(KpKeysState *s, uint64_t down)
 {
     uint64_t changed = s->down ^ down;
     bool rx = false;
+
+    if (power_cut && (down & changed)) {  /* a key press wakes the RX113: the camera boots again */
+        power_cut = false;
+        kp_gpio_set_level(0, KP_PP_HS, true);
+        qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+    }
 
     s->down = down;
     for (unsigned i = 0; i < NKEYS; i++) {

@@ -410,16 +410,38 @@ static void kp_disp_realize(DeviceState *dev, Error **errp)
         s->vsync[i] = (KpVsync){ .s = s, .iface = i };
         s->vsync[i].timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, vsync, &s->vsync[i]);
     }
+    s->con = qemu_graphic_console_create(dev, 0, &disp_gfx_ops, s);
+    qemu_console_resize(s->con, DEFAULT_W, DEFAULT_H);
+}
+
+/* Power-on state, also when the supply is cut: the outputs stop and the LCD picture turns black. */
+static void kp_disp_reset(DeviceState *dev)
+{
+    KpDispState *s = KP_DISP(dev);
+
+    memset(s->mem, 0, sizeof(s->mem));
     for (hwaddr off = TRG; off < SIZE; off += 0x1000) {
         s->mem[off] = TRG_STOPPED;
     }
-    s->con = qemu_graphic_console_create(dev, 0, &disp_gfx_ops, s);
-    qemu_console_resize(s->con, DEFAULT_W, DEFAULT_H);
+    for (int i = 0; i < 2; i++) {
+        s->ticking[i] = false;
+        qemu_set_irq(s->irq[i], 0);
+    }
+}
+
+void kp_disp_power_cut(void)
+{
+    Object *obj = object_resolve_path_type("", TYPE_KP_DISP, NULL);
+
+    if (obj) {
+        kp_disp_reset(DEVICE(obj));
+    }
 }
 
 static void kp_disp_class_init(ObjectClass *oc, const void *data)
 {
     DEVICE_CLASS(oc)->realize = kp_disp_realize;
+    device_class_set_legacy_reset(DEVICE_CLASS(oc), kp_disp_reset);
 }
 
 static const TypeInfo kp_disp_info = {

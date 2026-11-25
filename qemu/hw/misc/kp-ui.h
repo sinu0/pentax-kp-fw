@@ -12,6 +12,9 @@
  * QOM path /machine/kp-disp; its graphic console is the 720x480 LCD picture (QMP screendump). */
 DeviceState *kp_disp_create(hwaddr base, qemu_irq hdmi_irq, qemu_irq lcd_irq);
 
+/* Auto power off: the display outputs stop, the LCD picture is black. */
+void kp_disp_power_cut(void);
+
 /* Key and dial state; `switch_reg` = 0xD0004008, the power monitor's switch levels (overlaid on kp-pmon).
  * QOM path /machine/kp-keys. */
 DeviceState *kp_keys_create(hwaddr switch_reg);
@@ -31,6 +34,10 @@ extern const uint8_t kp_keys_kaf_rom[19];
  * released buttons). `notify` runs when a button changes: the hook then sends CMD_SWITCH. */
 uint8_t kp_keys_rx113_switch(void);
 void kp_keys_rx113_notify(void (*notify)(void *opaque), void *opaque);
+
+/* The camera cut its own power (auto power off): the next key press switches it on again, a reset. */
+void kp_keys_power_cut(void);
+#define KP_PP_HS 0x80   /* P0 bit 7, PP_Hs: the PPU answers the DC's shutdown request by pulling it low */
 
 /* kp-gpio.c: set the level of input pins in port byte `port` (offset in PDR, 0x00 = P0) */
 void kp_gpio_set_level(unsigned port, uint8_t mask, bool high);
