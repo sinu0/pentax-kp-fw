@@ -190,14 +190,14 @@ Notes:
 
 - [ ] Map the DC menu settings to CoreCom ids 0x180 / 0x181 and find the AF.C priority settings.
 - [ ] Read the AF-C block-selection functions 0x400879f8..0x4008b4f8.
-- [ ] Move the AF-C check script (scratch ``tools/kpemu.py afc [--patch]` (emu/targets/afc.py)) into `emu/targets/` as `kpemu.py afc`.
+- [x] Move the AF-C check script into `emu/targets/afc.py` (`kpemu.py afc [--patch]`).
 - `Wobbling`: name the 15 states and the meaning of each contrast threshold.
 - Where the temperature status 0..4 is computed, and its thresholds.
 - The exact meaning of the mode flags +0xbf93, +0xbfc7, +0xc011, +0xc013 in the speed function.
 
 ## Phase AF-C (viewfinder)
 
-Source: Ghidra pseudo-C of the CC image, 2026-11-25. **Verified** here means the CC function ran in the level-1 emulator (`Emu().call`) on fake globals, with its callees that read other objects stubbed. The check script is ``tools/kpemu.py afc [--patch]` (emu/targets/afc.py)). Units: defocus and image-plane motion in 1/256 mm (the AF log's unit), time in ms.
+Source: Ghidra pseudo-C of the CC image, 2026-11-25. **Verified** here means the CC function ran in the level-1 emulator (`Emu().call`) on fake globals, with its callees that read other objects stubbed. The check is `tools/kpemu.py afc [--patch]` (`emu/targets/afc.py`). Units: defocus and image-plane motion in 1/256 mm (the AF log's unit), time in ms.
 
 ### The chain, per AF cycle
 
