@@ -18,17 +18,19 @@ keys start released.
        row 3   bits 4..7 mode dial code, not inverted; bits 0..3 a 4-bit dial code that the CC
                turns into the count of block byte 10
 
-   Mode dial: `--set dial=still|movie|N`. The DC takes codes 1, 2, 3, 5..12, 14, 15 (0x403751a8);
-   0, 4 and 13 are no position, and without one `CaptureProcessService` waits 100 x 10 ms
-   (0x4063d480) for the dial to equal mode information 0x36. Which code is which position is
-   not known. Observed: only code 2 sets mode information 1 to 1 (inferred: movie); `still`
-   is 1, the default and the position mode information 0x36 holds before the dial is read.
+   Mode dial: `--set dial=P|Sv|Tv|Av|TAv|M|B|AUTO|U1..U5|N` (aliases: `still` = `P`, `movie` = `U1`).
+   The DC takes codes 1, 2, 3, 5..12, 14, 15 (0x403751a8); 0, 4 and 13 are no position, and without
+   one `CaptureProcessService` waits 100 x 10 ms (0x4063d480) for the dial to equal mode information
+   0x36. All 13 valid positions have been verified on the status screen (see `DIAL_POSITIONS`).
 2. Port 1 of the same chip: bit 0 switch id 0x15, bit 1 id 0x19, bit 2 usb (debounced over 12
    scans), bit 3 xvavset, bit 5 green.
-   Port 25, bits 0..2 and 4 (0x400bae10): (inferred) the lens mount's information contacts. No
-   lens is mounted, so they are open and read 1. Bit 4 low is switch id 0x16; all four read 0
-   before this model, and the DC then asked for the focal length at start-up (mode 120, chosen
-   at 0x404e0d10 through 0x4070ad04), as for a lens without data contacts.
+   Port 25, bits 0..4 (0x400bad54, 0x4002dd50): the K-mount lens contacts (`--set lens=none|ka|kaf`).
+   - `none` (default): port 25 = 0x17 (bit 4 high = open / no lens, bit 3 low = non-digital).
+   - `ka`: port 25 = 0x05 (bit 4 low = A-ring engaged, bit 3 low = non-digital; DC asks focal length
+     at start-up in mode 120, then shows `P`).
+   - `kaf`: port 25 = 0x0d (bit 4 low = A-ring, bit 3 high = KAF digital) plus `KAF_ROM_READ`
+     (0x400bab20) stubbed with the firmware's own 16-byte KAF test ROM (0x400bb85c, f/1.4); boots
+     straight to mode 1 showing `P` (or an aperture such as `F8.0` in Av/M/TAv/B).
    Ports 2 and 6 are read once each; they answer 0 as before.
 3. The power monitor's switch levels, 0xD0004008 (the wake-up switches of pmon.py): bit 0 main
    switch (0 = on; off, the scheduler calls `TriggerShutDown(0)` right after the first GUI
@@ -37,17 +39,32 @@ keys start released.
    is not known.
 4. SoC pins, read from gpio.py's `levels`: P0 bit 5 swr (shutter full press), PD bit 1 afstart,
    PD bit 0 flpop. The first two are the boot buttons of `boot_pins`.
+5. Front and rear e-dials (`fd`, `rd`): SwitchService reads their signed click deltas via
+   `EDIAL_READ` (0x400d4104, ch 0 = fd, ch 1 = rd) into switch block bytes 8 and 9. The 3rd
+   (setting) dial (`sd`, byte 10) is a 14-step Gray-like code in matrix row 3 bits 0..3
+   (0x400d252c / 0x400d24f0), and the smart function dial (`sfd`, 0..7) is row 2 bits 0..2.
 
-`machine.dev["cc_keys"].set(name, pressed)` changes one key; emu/soc/keys.py is the front end.
+`machine.dev["cc_keys"].set(name, pressed)` changes one key; `set_dial`, `set_sfd` and `turn`
+operate the dials at run time; emu/soc/keys.py is the front end.
 The names are the DC shell's `SW_*` commands without the prefix.
 """
 from emu.soc.device import Device, reg
 
 PORT_WRITE = 0x4002D60C  # CC: PortChip::Modify(this, port, clear mask, set mask)
 PORT_BYTE = 0x4002C71C   # CC: in PortChip::Read, just after the byte arrived: r0 = byte, r5 = port
+EDIAL_READ = 0x400D4104  # CC: (obj, ch) -> signed click delta for ch 0 (fd) / ch 1 (rd)
+KAF_ROM_READ = 0x400BAB20  # CC: read 19 bytes of KAF lens ROM into this+0xe4..0xf6
 ROW_PORT, COLUMN_PORT, SWITCH_PORT, LENS_PORT = 7, 0, 1, 25
 ROW_SHIFT = 2            # port 7 bits 2..5 select rows 0..3
 P0, PD = 0x00, 0x34      # gpio PDR offsets
+
+# Built-in Pentax KAF test ROM from CC FUN_400bb85c (16 bytes + 3 trailing zeros; valid f/1.4 KAF lens)
+KAF_TEST_ROM = bytes([
+    0x18, 0xD4, 0x2D, 0xB5, 0x86, 0x03, 0x4F, 0x41,
+    0x51, 0x28, 0x89, 0x3C, 0x01, 0x11, 0xA6, 0xFB,
+    0x00, 0x00, 0x00,
+])
+LENS_MODES = {"none": 0x17, "ka": 0x05, "kaf": 0x0D}
 
 # name -> (source, index, mask); sources: "row" matrix row, "port" chip port, "wake" 0xD0004008, "gpio" PDR offset
 KEYS = {
@@ -59,8 +76,31 @@ KEYS = {
     "main": ("wake", 0, 0x01), "sws": ("wake", 0, 0x02),
     "swr": ("gpio", P0, 0x20), "afstart": ("gpio", PD, 0x02), "aelock": ("gpio", PD, 0x02), "flpop": ("gpio", PD, 0x01),
 }
-DIAL = {"still": 1, "movie": 2}
-DIAL_VALID = {1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15}
+DIAL_POSITIONS = [
+    ("P", 1), ("Sv", 5), ("Tv", 7), ("Av", 6), ("TAv", 14), ("M", 15), ("B", 12),
+    ("AUTO", 3), ("U1", 2), ("U2", 10), ("U3", 11), ("U4", 9), ("U5", 8),
+]
+DIAL = {name: code for name, code in DIAL_POSITIONS}
+_DIAL_BY_CODE = {code: name for name, code in DIAL_POSITIONS}
+_DIAL_LOOKUP = {**{k.lower(): v for k, v in DIAL.items()}, "still": 1, "movie": 2}
+DIAL_VALID = set(_DIAL_BY_CODE)
+# 14-step cyclic code of the 3rd (setting) dial in row 3 bits 0..3 (inverse of CC FUN_400d252c)
+SD_CODES = (0xF, 0xD, 0x9, 0xB, 0x3, 0x1, 0x5, 0x7, 0x6, 0x2, 0xA, 0x8, 0xC, 0xE)
+
+
+def parse_dial(pos) -> int:
+    """Resolve a mode-dial name (P, Av, M, U1..U5, still, movie) or code number to its 4-bit code."""
+    s = str(pos).strip()
+    code = _DIAL_LOOKUP.get(s.lower())
+    if code is None:
+        try:
+            code = int(s, 0)
+        except ValueError:
+            code = None
+    if code not in DIAL_VALID:
+        names = ", ".join(name for name, _ in DIAL_POSITIONS)
+        raise SystemExit(f"dial {pos!r}: not a dial position; use {names} or one of {sorted(DIAL_VALID)}")
+    return code
 
 
 class CcKeys(Device):
@@ -68,29 +108,75 @@ class CcKeys(Device):
 
     def __init__(self, machine):
         super().__init__(machine)
-        name = str(machine.board.get("dial", "still"))
-        dial = DIAL.get(name, int(name, 0) if name.isdigit() or name.startswith("0x") else None)
-        if dial not in DIAL_VALID:
-            raise SystemExit(f"--set dial={name}: not a dial position; use still, movie or one of {sorted(DIAL_VALID)}")
+        dial = parse_dial(machine.board.get("dial", "P"))
+        lens = str(machine.board.get("lens", "none")).lower()
+        if lens not in LENS_MODES:
+            raise SystemExit(f"--set lens={lens}: unknown lens model; use {', '.join(LENS_MODES)}")
+        self.lens = lens
         self.row = [0xFF, 0xFF, 0xFF, dial << 4]  # low nibble 0: the code the CC has always seen here
-        self.port = {SWITCH_PORT: 0xFF, LENS_PORT: 0x17}
+        self.port = {SWITCH_PORT: 0xFF, LENS_PORT: LENS_MODES[lens]}
         self.wake = [0x0E]                        # main switch on
         self.selected = 0                         # port 7 as the CC last wrote it
+        self._edial = [0, 0]                      # pending signed clicks for fd (0) and rd (1)
+        self._sd_idx = 0                          # current index into SD_CODES once turned
         if len(machine.cpus) > 1:
             cc = machine.cpus[1]
             cc.tap(PORT_WRITE, self._port_write)
             cc.tap(PORT_BYTE, self._port_byte)
+            cc.stub(EDIAL_READ, self._edial_read)
+            if lens == "kaf":
+                cc.stub(KAF_ROM_READ, lambda cpu: machine.write(cpu.arg(0) + 0xE4, KAF_TEST_ROM))
         if machine.board.get("keys"):
             if len(machine.cpus) < 2:
                 raise SystemExit("--set keys=...: nothing scans the keys with one core; add --cores 2")
             from emu.soc import keys
             keys.run(machine, str(machine.board["keys"]))
 
+    @property
+    def dial_name(self) -> str:
+        return _DIAL_BY_CODE.get(self.row[3] >> 4, str(self.row[3] >> 4))
+
+    @property
+    def sfd_pos(self) -> int:
+        return self.row[2] & 0x07
+
     def set(self, name, pressed=True):
         """Press or release a key of KEYS."""
         source, index, mask = KEYS[name]
         levels = {"row": self.row, "port": self.port, "wake": self.wake}.get(source) or self.machine.dev["gpio"].levels
         levels[index] = levels[index] & ~mask if pressed else levels[index] | mask
+
+    def set_dial(self, pos):
+        """Turn the mode dial to a named position (P, Av, Tv, M, ...) or valid 4-bit code."""
+        code = parse_dial(pos)
+        self.row[3] = (code << 4) | (self.row[3] & 0x0F)
+
+    def set_sfd(self, pos: int):
+        """Set the Smart Function Dial (row 2 bits 0..2, 0..7)."""
+        if not (0 <= pos <= 7):
+            raise SystemExit(f"sfd {pos}: expected 0..7")
+        self.row[2] = (self.row[2] & ~0x07) | (pos & 0x07)
+
+    def turn(self, dial: str, steps: int = 1):
+        """Turn a rotary dial by `steps` clicks (positive or negative): 'fd', 'rd' or 'sd'."""
+        if dial == "fd":
+            self._edial[0] += steps
+        elif dial == "rd":
+            self._edial[1] += steps
+        elif dial == "sd":
+            # FUN_400d24f0 negates the index delta, so decreasing the index produces positive clicks
+            self._sd_idx = (self._sd_idx - steps) % len(SD_CODES)
+            self.row[3] = (self.row[3] & 0xF0) | SD_CODES[self._sd_idx]
+        else:
+            raise SystemExit(f"turn {dial!r}: expected 'fd', 'rd' or 'sd'")
+
+    def _edial_read(self, cpu):
+        ch = cpu.arg(1)
+        if ch not in (0, 1):
+            return 0
+        delta = max(-127, min(127, self._edial[ch]))
+        self._edial[ch] -= delta
+        return delta & 0xFF
 
     def _port_write(self, cpu):
         if cpu.arg(1) == ROW_PORT:

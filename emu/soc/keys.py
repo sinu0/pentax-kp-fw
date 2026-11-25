@@ -10,6 +10,9 @@ Script commands, separated by `;`:
     wait MS      let MS of guest time pass
     NAME [MS]    press for MS (default 100), then leave a gap of 100 ms before the next command
     +NAME -NAME  press and keep down / release (levers, half press, the main switch)
+    dial POS     turn the mode dial (P, Sv, Tv, Av, TAv, M, B, AUTO, U1..U5, or code)
+    sfd N        set the smart function dial (0..7)
+    fd N / rd N / sd N   turn the front, rear or 3rd (setting) dial by signed clicks N (e.g. fd +3, rd -1)
 The CC scans its keys every 42 ms once it is up (from about 870 ms of guest time; three scans
 before that), so a press shorter than that can be lost, and afstart and sws are released one
 scan late (the CC debounces them). `main` is down from the start: the camera is on, and
@@ -42,8 +45,7 @@ with its id); `*` = can be pressed here; others: (source), or not traced.
     0d 1/80  movie *
     RX113 switch bytes 0..3 = block bytes 12..15: 31 12/04 disp * (playback), 32 12/20 light *,
     33 12/40 gps *, 34 12/80 door (1 = closed).
-Not modelled: turning the dials (fd, rd, sfd, the third dial of byte 10) and the mode dial
-while running (`--set dial=` fixes it at start).
+Dials (`dial`, `sfd`, `fd`, `rd`, `sd`) can be changed at run time via `cc_keys.py` and in scripts.
 """
 import sys
 from pathlib import Path
@@ -51,12 +53,13 @@ from pathlib import Path
 if __name__ == "__main__":  # the self-check: -I keeps the repo root off sys.path
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from emu.soc.devices.cc_keys import KEYS as CC_KEYS  # noqa: E402
+from emu.soc.devices.cc_keys import KEYS as CC_KEYS, parse_dial  # noqa: E402
 from emu.soc.stubs.rx113 import SWITCH_BUTTONS as RX113_KEYS  # noqa: E402
 
 PRESS_MS = 100
 GAP_MS = 100
 NAMES = sorted({*CC_KEYS, *RX113_KEYS})
+ROTARY = ("fd", "rd", "sd")
 
 
 def hold(machine, name, pressed=True):
@@ -76,18 +79,59 @@ def press(machine, name, ms=PRESS_MS):
     machine.at(ms, lambda: hold(machine, name, False))
 
 
+def dial(machine, pos):
+    """Turn the mode dial to a named position (P, Av, M, ...) or valid 4-bit code."""
+    machine.dev["cc_keys"].set_dial(pos)
+
+
+def sfd(machine, pos: int):
+    """Set the Smart Function Dial position (0..7)."""
+    machine.dev["cc_keys"].set_sfd(int(pos))
+
+
+def turn(machine, name: str, steps: int = 1):
+    """Turn a rotary dial ('fd', 'rd' or 'sd') by signed clicks."""
+    machine.dev["cc_keys"].turn(name, int(steps))
+
+
+def _signed_int(s: str, command: str) -> int:
+    try:
+        return int(s, 10)
+    except ValueError:
+        raise SystemExit(f"keys: expected integer in {command!r}")
+
+
 def run(machine, script):
     """Schedule a key script (see the module text); its times count from now. Returns its length in ms."""
     t = 0
     for command in filter(None, (c.strip() for c in script.split(";"))):
         word, *args = command.split()
-        if len(args) > 1 or args and not args[0].isdigit():
-            raise SystemExit(f"keys: cannot read {command!r}; commands are: wait MS, NAME [MS], +NAME, -NAME")
         if word == "wait":
+            if len(args) > 1 or args and not args[0].isdigit():
+                raise SystemExit(f"keys: cannot read {command!r}; use: wait MS")
             t += int(args[0]) if args else 0
+        elif word == "dial":
+            if len(args) != 1:
+                raise SystemExit(f"keys: cannot read {command!r}; use: dial POS")
+            code = parse_dial(args[0])
+            machine.at(t, lambda c=code: dial(machine, c))
+        elif word == "sfd":
+            if len(args) != 1 or not args[0].isdigit() or not (0 <= int(args[0]) <= 7):
+                raise SystemExit(f"keys: cannot read {command!r}; use: sfd 0..7")
+            pos = int(args[0])
+            machine.at(t, lambda p=pos: sfd(machine, p))
+        elif word in ROTARY:
+            if len(args) > 1:
+                raise SystemExit(f"keys: cannot read {command!r}; use: {word} [STEPS]")
+            steps = _signed_int(args[0], command) if args else 1
+            machine.at(t, lambda w=word, n=steps: turn(machine, w, n))
         elif word[0] in "+-":
+            if args:
+                raise SystemExit(f"keys: cannot read {command!r}; commands are: wait MS, NAME [MS], +NAME, -NAME")
             machine.at(t, lambda n=_name(word[1:]), down=word[0] == "+": hold(machine, n, down))
         else:
+            if len(args) > 1 or args and not args[0].isdigit():
+                raise SystemExit(f"keys: cannot read {command!r}; commands are: wait MS, NAME [MS], +NAME, -NAME")
             ms = int(args[0]) if args else PRESS_MS
             machine.at(t, lambda n=_name(word), ms=ms: press(machine, n, ms))
             t += ms + GAP_MS
@@ -102,7 +146,7 @@ def _name(name):
 
 
 def _selftest():
-    """The script reader on a fake machine: what is pressed and released when."""
+    """The script reader on a fake machine: what is pressed, released and turned when."""
     class Fake:
         now, events, dev = 0, [], {}
 
@@ -115,16 +159,26 @@ def _selftest():
         def set(self, name, pressed):
             self.log.append((m.now, name, pressed))
 
+        def set_dial(self, pos):
+            self.log.append((m.now, "dial", pos))
+
+        def set_sfd(self, pos):
+            self.log.append((m.now, "sfd", pos))
+
+        def turn(self, name, steps):
+            self.log.append((m.now, name, steps))
+
     m = Fake()
     m.dev["cc_keys"] = Keys()
-    assert run(m, "wait 500; menu; wait 300; SW_down 40; +sws ; -sws") == 500 + 200 + 300 + 140
+    assert run(m, "wait 500; menu; wait 300; SW_down 40; +sws ; -sws; dial Av; fd +3; rd -2; sd 1; sfd 2") == 500 + 200 + 300 + 140
     while m.events:  # the events in time order; a press schedules its release
         m.events.sort()
         m.now, _, fn = m.events.pop(0)
         fn()
     assert Keys.log == [(500, "menu", True), (600, "menu", False), (1000, "down", True), (1040, "down", False),
-                        (1140, "sws", True), (1140, "sws", False)], Keys.log
-    for bad in ("menu 1 2", "wait soon", "nokey"):
+                        (1140, "sws", True), (1140, "sws", False), (1140, "dial", 6), (1140, "fd", 3),
+                        (1140, "rd", -2), (1140, "sd", 1), (1140, "sfd", 2)], Keys.log
+    for bad in ("menu 1 2", "wait soon", "nokey", "dial bad", "sfd 9", "fd abc"):
         try:
             run(m, bad)
         except SystemExit:

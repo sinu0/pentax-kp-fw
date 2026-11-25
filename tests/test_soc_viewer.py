@@ -30,17 +30,25 @@ try:
         return s
 
     assert b"<script>" in get("/") and b"MENU" in get("/")
+    assert get("/body.jpg")[:2] == b"\xff\xd8"
     s = wait_guest(1000)
     assert s["frames"] > 0, s
     status = get("/frame.png")
+    # Quick click (down + up back-to-back with no delay, like a real mouse click) must still register
     for down in (True, False):
         req = urllib.request.Request(url + "/key", json.dumps({"name": "MENU", "down": down}).encode(), method="POST")
         assert json.loads(urllib.request.urlopen(req, timeout=10).read()) == {"ok": True}
-        wait_guest(state()["guest_ms"] + 150)
     wait_guest(state()["guest_ms"] + 1000)
     menu = get("/frame.png")
     assert menu[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", menu[16:24]) == (720, 480)
     assert menu != status, "MENU did not change the frame"
+    # Mode dial + e-dial rotation over HTTP
+    req = urllib.request.Request(url + "/dial", json.dumps({"dial": "M"}).encode(), method="POST")
+    assert json.loads(urllib.request.urlopen(req, timeout=10).read()) == {"ok": True}
+    req = urllib.request.Request(url + "/dial", json.dumps({"turn": "fd", "steps": 2}).encode(), method="POST")
+    assert json.loads(urllib.request.urlopen(req, timeout=10).read()) == {"ok": True}
+    wait_guest(state()["guest_ms"] + 200)
+    assert state()["dial"] == "M", state()
     bad = urllib.request.Request(url + "/key", b'{"name": "nokey", "down": true}', method="POST")
     try:
         urllib.request.urlopen(bad, timeout=10)
