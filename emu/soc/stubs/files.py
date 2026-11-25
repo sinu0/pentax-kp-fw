@@ -45,10 +45,11 @@ FIND_FIRST = 0x4041F6E4  # (record, "dir\pattern", search); search is the caller
 FIND_NEXT = 0x4041F644   # (record, search)
 FIND_CLOSE = 0x4041FAF4  # (search)
 MOUNT = 0x4041EB24       # (drive "C:"): the FAT library's mount, which would read the boot sector
-# SdMemoryDriver (two objects, one per slot): the card-init step table (CMD0, ACMD41, CSD...) behind
-# `FileSystemService::MountVolume`. Stubbed as "a card answered": byte +0x31 is the driver's
-# "initialized" flag, +0x36 the card kind (1 SD, 2 MMC). Without a card the table times out for 2.3 s.
-SD_INIT = 0x404DA040     # (driver) -> the new +0x31
+# SdMemoryDriver (two objects, one per slot): its open (driver vtable +0xc, from `FileSystemService::MountVolume`)
+# runs the card-init step table (CMD0, ACMD41, CSD...) unless byte +0x31, "initialized", is already set.
+# Setting it on entry (+0x36 is the card kind: 1 SD, 2 MMC) skips the SD protocol; without a card the
+# table times out for 2.3 s. A tap, not a stub: the function itself then returns 1.
+SD_OPEN = 0x404DA208     # (driver)
 UNSUPPORTED = {0x4041F004: "remove directory", 0x4041F080: "rename", 0x4041F14C: "set attributes",
                0x4041FD68: "set file time"}
 
@@ -248,10 +249,9 @@ class Files:
         letter = self.m.cstr(cpu.arg(1))[:1].upper()
         return self.done(cpu, letter, OK if self.root(letter) else NOT_FOUND)
 
-    def sd_init(self, cpu):
+    def sd_open(self, cpu):
         self.m.write(cpu.arg(0) + 0x31, b"\1")
         self.m.write(cpu.arg(0) + 0x36, b"\1")
-        return 1
 
     def unsupported(self, what):
         def stub(cpu):
@@ -268,7 +268,8 @@ def install(machine):
                      (CAPACITY_2, lambda cpu: files.op_capacity(cpu, cpu.arg(0) - 4)),
                      (STAT_PATH, files.op_stat_path), (STAT_HANDLE, files.op_stat_handle),
                      (FIND_FIRST, files.op_find_first), (FIND_NEXT, lambda cpu: files.next_found(cpu, cpu.arg(2))),
-                     (FIND_CLOSE, files.op_find_close), (MOUNT, files.op_mount), (SD_INIT, files.sd_init)):
+                     (FIND_CLOSE, files.op_find_close)):
         dc.stub(addr, fn)
+    dc.tap(SD_OPEN, files.sd_open)
     for addr, what in UNSUPPORTED.items():
         dc.stub(addr, files.unsupported(what))
