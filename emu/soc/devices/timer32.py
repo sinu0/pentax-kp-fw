@@ -35,6 +35,7 @@ class Timer32(Device):
         self.seq = [0] * TIMERS      # invalidates scheduled interrupts after a reprogram
         self.spins = [0] * TIMERS    # status reads without UF since the last control write
         self.polled, self.reads = None, 0  # (core, timer, guest time) of the last read, and its count
+        self.last = [-1] * TIMERS    # ticks at the last TMR read
 
     def _ticks(self, n):
         rate = TICKS_PER_MS >> 2 * (self.v[0x10 * n] >> 10 & 7)
@@ -58,6 +59,8 @@ class Timer32(Device):
         self.v[off] = value & ~(TRG | UF)
         self.spins[n] = 0
         self.polled = None
+        if value & TRG:
+            self.last[n] = -1
         self.irq(IRQS[n], 0)
         self.seq[n] += 1
         self._schedule(n)
@@ -102,7 +105,8 @@ class Timer32(Device):
         if self.t0[n] is None:
             return self.count[n]
         period = self.v[off + 4] + 1
-        ticks = self._ticks(n)[0]
+        # two reads never return the same count: the CC's elapsed time (0x40048e6c) takes equal counts as a full wrap
+        ticks = self.last[n] = max(self._ticks(n)[0], self.last[n] + 1)
         if not self.v[off - 4] & RELD and ticks >= period:
             return 0
         return period - 1 - ticks % period

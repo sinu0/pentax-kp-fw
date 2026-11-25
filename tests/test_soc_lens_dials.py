@@ -2,8 +2,7 @@
 
 The mode dial is checked on the screen, not on the emulator's own state: without a lens on A the firmware
 shows Av for P, Sv, Tv, TAv and AUTO (as the camera does with the aperture ring off A), so the dial is
-turned with the KAF lens mounted. With that lens the CC reacts about 400 ms late (it is busy with
-AF-sensor errors, no AF sensor is modelled).
+turned with the KAF lens mounted. The CC answers a dial turn about 300 ms later.
 """
 import sys
 from pathlib import Path
@@ -47,11 +46,11 @@ reason = m2.run(ms=1000)
 assert reason.startswith("time:"), reason
 assert icon(m2) == icon_m, "runtime turn P -> M did not reach the status screen"
 
-# 3. Smart function dial, then the 3rd dial, without a lens (with the KAF lens the CC is too busy with
-# AF-sensor errors to answer them in time): each must change the screen. Position 2 = HDR Capture;
+# 3. Smart function dial, then the 3rd dial, on a fresh machine without a lens (the KAF one above still
+# shows the mode guide, which ignores the smart function dial): each must change the screen. Position 2 = HDR Capture;
 # one click turns HDR OFF -> AUTO (the first click used to be lost, see cc_keys.py).
 m3 = Machine(cores=2, board={"dial": "Av"})
-assert m3.run(ms=1000).startswith("time:")
+assert m3.run(ms=1600).startswith("time:")  # no-lens boot: first frame ~1060 ms
 
 
 def left(m):
