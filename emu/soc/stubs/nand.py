@@ -1,4 +1,4 @@
-"""NAND flash: the controller library below `CNandFlashDriver`, minus sector I/O (flash.py).
+"""NAND flash: the controller library below `CNandFlashDriver`, minus sector I/O (flash.py). The raw read goes to the flash model of devices/nandc.py.
 
 Every `CNandFlashDriver` method takes the driver mutex and calls one function of a C library
 at 0x4062c000..0x4062f000 (controller 0x32800000, flash translation layer with its tables at
@@ -25,11 +25,11 @@ SUCCEED = {  # return 0 and do nothing
     0x4062EC18: "unknown", 0x4062ED7C: "unknown", 0x4062EE6C: "unknown", 0x4062DE10: "unknown",
 }
 READ_RAW = 0x4062D5F8   # (block, page, count, buf): pages outside the translation layer
-PAGE = 2048
 
 
 def read_raw(cpu):
-    cpu.machine.write(cpu.arg(3), b"\xff" * (PAGE * cpu.arg(2)))  # erased
+    """The raw flash model (devices/nandc.py); erased until something is written to it."""
+    cpu.machine.write(cpu.arg(3), cpu.machine.flash.read(cpu.arg(0), cpu.arg(1), cpu.arg(2)))
     return 0
 
 

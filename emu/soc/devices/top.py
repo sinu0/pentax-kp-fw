@@ -25,10 +25,14 @@ class Gpv(Device):
 
 class NandGlue(Device):
     """Block the NAND driver powers up first (0x40332184): bits 16 and 8 of +0 follow enable bit 0.
-    `main` sets +0x40 bit 7."""
+    `main` sets +0x40 bit 7. A write to +0x0c (reset) completes the controller's reset at once."""
     name, base = "nand_glue", 0x3F000000
 
     def ctrl(self, off):
         return self.v[off] | 0x10100 if self.v[off] & 1 else self.v[off] & ~0x10100
 
-    REGS = [*reg(0x00, "CTRL", read=ctrl), *reg(0x08, "CTRL8"), *reg(0x0C, "RESET"), *reg(0x40, "CTRL40")]
+    def reset(self, off, value):
+        self.v[off] = value
+        self.machine.dev["nand"].reset_done()  # the controller's "reset done" status (nandc.py)
+
+    REGS = [*reg(0x00, "CTRL", read=ctrl), *reg(0x08, "CTRL8"), *reg(0x0C, "RESET", write=reset), *reg(0x40, "CTRL40")]
