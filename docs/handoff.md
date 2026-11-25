@@ -187,7 +187,7 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [x] Write an SD-card code loader mod (load a binary into RAM, start it as a task); test in the emulator (`mods/assets/kphb/loader.c`, zero-flash)
 - [ ] Owner: take one JPEG/PEF per lens on the KP (lens ROM is in MakerNote tag 0x207, `LensInfo5` from byte 20; checked on QEMU)
 - [ ] Add `--lens file:PHOTO` (ROM from tag 0x207) to `cc_keys.py` and `kp-stub-keys.c`; KAF2/3 bytes 0x13..0x2d too
-- [ ] Never press OK on Development Menu5 `LENS CPU FWUP` (flashes the lens CPU, no product check); DAT SD/CAMERA lines are empty in fw 1.31
+- Warning: never press OK on Development Menu5 `LENS CPU FWUP` (flashes the lens CPU, no product check); DAT SD/CAMERA lines are empty in fw 1.31
 - [ ] Use the real `NAND_B0.BIN` (62/64 pages, rc=-7) for the recovery plan: PAR values and the first-stage loader
 - [x] Port doomgeneric (OSD layer output, CC switch block input, SD files, 1 ms tick) and play it in `soc view`
 - [ ] Owner: decide whether to flash the Doom build after the recovery path is verified
