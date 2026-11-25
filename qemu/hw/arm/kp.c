@@ -237,6 +237,7 @@ static void kp_init(MachineState *machine)
     kp_stub_dma_init();
     kp_stub_jpeg_init();
     kp_stub_rawcodec_init();
+    kp_stub_mech_init();
     kp_stub_liveview_init();
 
     if (kp_boot_nand) {
