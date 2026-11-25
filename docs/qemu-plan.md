@@ -83,17 +83,25 @@ Decisions on the way:
 ### Q2: status screen
 
 - [x] Port the stubs the boot needs up to `RootFactory is started`: files, flash, nand, rx113, sric, ppu, i2c, capture (AE sensor tap only)
-- [ ] Port the stubs the status screen needs: afsensor, dma, the cc_keys taps (with `kp-keys.c`), corecomm if a host log of `cc_Log` is wanted
+- [x] Port the stubs the status screen needs: `kp-stub-keys.c` (cc_keys taps over `kp-keys.c`), afsensor, dma, jpeg (decode and analyse only), rawcodec (the icon Huffman stage: without it the DC waits for the hardware and the screen stays black), mech; the RX113 stub follows the keys device (disp/light/gps). Not ported: corecomm (it only feeds the Python host log)
 - [x] Port the display device: frame out as a QEMU console and as PNG
-- [ ] Check the private-timer clock (QEMU 100 MHz vs our inferred 100.5 MHz)
+- [x] Check the private-timer clock (QEMU 100 MHz vs our inferred 100.5 MHz): not needed, left as is. The boot, the status frame (pixel-exact) and the keys do not depend on it; the cost is a 1.005 ms scheduler tick (0.5 %), guest time 1.01 host s per guest s in MTTCG
 
-Acceptance: the status screen PNG matches the Python one (no lens and `lens=kaf`).
+Acceptance: the status screen PNG matches the Python one (no lens and `lens=kaf`). Met: `tests/test_qemu_status.py`.
+
+**Result of Q2** (`tests/test_qemu_status.py`, `tests/test_qemu_viewer_kp.py`, `tests/test_qemu_bootnand.py`):
+- `kpemu.py qemu run` got `--lens`, `--dial`, `--sfd` (qom-set on /machine/kp-keys while the machine is stopped with `-S`) and `--screendump FILE.png`.
+- "New Mode Id 1" comes 410 ms after start in MTTCG (DC tick 364 to 424 depending on the run), 540 ms host time with `-icount`. The first status frame follows within about 1 s.
+- Frame: 720x480, **pixel-identical** to the Python emulator (`soc run --cores 2 --ms 3000 --png`) for no lens and `--lens kaf`, 3 MTTCG runs and 1 `--single -icount shift=0,sleep=off` run per lens; no tolerance needed (QEMU's PNGs are RGB, Python's are palette, so pixels are compared, not files). The JPEG stub spawns `magick` like the Python one (decision #22): same decoder, same planes, and the simplest thing that works (no library to link in QEMU's build; `g_spawn_sync` plus two temporary files, as it has no stdin).
+- Speed (UART tick of the CC against host time, 8 to 10 s runs): MTTCG 1.01 host s per guest s; `-icount shift=0,sleep=off` 4.0 host s per guest s (was 4.9 before the status-screen work, which has real work to do).
+- Viewer on `-M kp` (`qemu view --dial M --lens kaf`, driven through its page endpoints): the status screen appears, an e-dial turn (`/dial fd 3`), INFO and MENU each change the frame within the test's 6 s. The viewer's own `speed` field is `None` on QEMU (no guest clock there yet).
+- Live view on `-M kp`, `live` lever through kp-keys: mode 2 comes at once and the frame changes; mode 3 comes about 10 s later, and then the LiveView service logs `SLVS-EC Training NG`, `WaitForProcess() NG` and `Frame Drop by Process` every second: the sensor link of `emu/soc/stubs/capture.py` (SLVS-EC training, process wait) is not ported yet, so the testsrc picture does not reach the screen (the frame source fills the buffers: `liveview: filled 256x192`). That is the next Q4 item; mech (ported here) did not change it.
 
 ### Q3: keys, dials and the browser viewer, in real time
 
 - [x] Port cc_keys and the RX113 buttons; keys and dials set through QMP or a chardev
 - [x] Make `viewer.py` drive QEMU: frames, keys, dials, state; the same page
-- [ ] Run the menu, info and dial scenarios (`tests/test_soc_lens_dials.py`, `tests/test_soc_viewer.py`) on QEMU
+- [x] Run the menu, info and dial scenarios on QEMU: `tests/test_qemu_viewer_kp.py` (e-dial, INFO, MENU through the viewer on `-M kp`). The mode-dial, smart-function-dial and 3rd-dial checks of `tests/test_soc_lens_dials.py` are not repeated on QEMU yet
 
 Display and keys (done, tested without firmware: `tests/test_qemu_ui.py`, `tests/test_qemu_viewer.py` on `-M kp-devtest`): `qemu/hw/misc/kp-disp.c` (registers and frame composition as `frame.py`, console 720x480, QMP `screendump` png/ppm), `kp-keys.c` (state and keyboard; QOM on `/machine/kp-keys`: `keys` bit mask, `dial`, `sfd`, `turn-fd|rd|sd`, `lens`, read-only `matrix`, `ports`, `wake`), `kp-ui.h` (the C API for the board and the CC port-chip hooks). The board still has to call `kp_disp_create` and `kp_keys_create`, and the hooks `kp_keys_port_*`. `kpemu.py qemu view` is `emu/targets/qemu_view.py`. Guest time in the viewer is host time (real-time mode).
 
@@ -110,8 +118,9 @@ Acceptance: `tests/test_soc_capture.py`, `test_soc_playback.py` and `test_soc_li
 
 ### Q5: recovery path
 
-- [x] Port the Denali NAND model and `romboot.py` (`boot=nand`): `kp-nandc.c`, `kp-romboot.c`, `kp-relc.c`, `kp-nand.h`; tested by `tests/test_qemu_nand.py`; `kp.c` wiring (`boot=nand`) pending
-- [ ] Run the SD Writer scenarios (`tests/test_soc_sdwriter.py`, `test_soc_sdwriter_entry.py`, `test_soc_rx113_boot.py`)
+- [x] Port the Denali NAND model and `romboot.py` (`boot=nand`): `kp-nandc.c`, `kp-romboot.c`, `kp-relc.c`, `kp-nand.h`; tested by `tests/test_qemu_nand.py`; `kp.c` wiring done (`-machine kp,boot-nand=on`)
+- [x] Boot from the SD Writer's NAND image: `tests/test_qemu_bootnand.py` (the Python SD Writer run writes the NAND, `-machine kp,boot-nand=on -global kp-nandc.file=...` reaches "New Mode Id 1" and draws the status screen, 23 s)
+- [ ] Run the SD Writer scenarios on QEMU (`tests/test_soc_sdwriter.py`, `test_soc_sdwriter_entry.py`, `test_soc_rx113_boot.py`)
 
 Acceptance: the stage 1 to 3 recovery tests pass on QEMU.
 
