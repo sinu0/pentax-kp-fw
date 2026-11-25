@@ -136,13 +136,17 @@ A short sample of the Ghidra output (`unpacked/decomp/_unnamed/40000000/`, 190 f
 
 **Parallel.** Runs beside stages 1 and 2.
 
-- [ ] Import subcpu.bin into Ghidra as Renesas RX and name the boot handshake functions
-- [ ] Trace the path from "HS Timeout" to "HS error, SD BOOT mode." and the pins it drives
-- [ ] Check whether `[0xd0000000] & 7` is the SoC boot-source register
-- [ ] Map the DC side of the handshake (MSHS PB5, SSHS INT17)
-- [ ] Collect evidence on what the ROM's SD start reads, including header 0x38
-- [ ] Add an RX113 model test for the handshake timeout and the SD-start signal
-- [ ] Write `docs/rx113-boot.md` with the state machine and the open hypotheses
+- [x] Import subcpu.bin into Ghidra as Renesas RX and name the boot handshake functions
+- [x] Trace the path from "HS Timeout" to "HS error, SD BOOT mode." and the pins it drives
+- [x] Check whether `[0xd0000000] & 7` is the SoC boot-source register
+- [x] Map the DC side of the handshake (MSHS PB5, SSHS INT17)
+- [x] Collect evidence on what the ROM's SD start reads, including header 0x38
+- [x] Add an RX113 model test for the handshake timeout and the SD-start signal
+- [x] Write `docs/rx113-boot.md` with the state machine and the open hypotheses
+- [ ] Find what RX113 P1.0 is (it ends the SD BOOT hold)
+- [ ] Find which mode pins set `[0xd0000000]` bits 0..2 on the KP board and whether bit 2 selects the card
+
+Result (2026-11-25, `docs/rx113-boot.md`): the hypothesis is rejected. On a failed handshake the RX113 drives no strap and does not reset the M-7M; it keeps the DSP powered with no time limit until its P1.0 goes low and high, then resets itself. There is no SD-start line, so the test checks the log and the hold. `[0xd0000000] & 7` is very likely latched mode pins (the NAND driver reads bits 0..1); bit 2 as boot source stays a hypothesis.
 
 ## Stage 4: first install, a read-only dump mod
 
