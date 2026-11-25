@@ -33,7 +33,8 @@ def run(argv):
                     help="set machine.board[KEY]: options of devices and stubs that have no flag of their own; repeatable")
     for flag, what in (("uart", 'debug UART output: "-" for stdout or a file for raw bytes'),
                        ("sdcard", "host directory served as the SD card (drive C:)"),
-                       ("flash", "host file backing the flash-memory records; keeps them between runs")):
+                       ("flash", "host file backing the flash-memory records; keeps them between runs"),
+                       ("png", "write each new display frame to this PNG; with no frame, the final screen is saved")):
         ap.add_argument(f"--{flag}", help=f"{what}; same as --set {flag}=...")
     ap.add_argument("--patch", action="append", default=[], metavar="ADDR:HEX", help="poke bytes after loading; repeatable")
     ap.add_argument("--stubs", help='comma-separated stub files to install, or "none" (default: all in emu/soc/stubs/)')
@@ -57,7 +58,7 @@ def run(argv):
             with contextlib.suppress(ValueError):  # a number when it parses as one, else the text
                 value = int(value, 0)
             board[key] = value
-        board.update({k: v for k in ("uart", "sdcard", "flash") if (v := getattr(opts, k)) is not None})
+        board.update({k: v for k in ("uart", "sdcard", "flash", "png") if (v := getattr(opts, k)) is not None})
         stubs = None if opts.stubs is None else [s for s in opts.stubs.split(",") if s not in ("", "none")]
         m = Machine(root=root, cores=opts.cores, mips=opts.mips, board=board, stubs=stubs)
         for patch in opts.patch:
@@ -69,13 +70,17 @@ def run(argv):
         if opts.poll_limit is not None:
             m.bus.poll_limit = opts.poll_limit
         m.echo = not opts.quiet
-        until = opts.until
+        until = r"^frame \d+:" if opts.until == "frame" else opts.until  # disp.py logs "frame N: ..."
         if until and until != "idle":
             with contextlib.suppress(ValueError):
                 until = int(until, 0)
         start = time.monotonic()
         reason = m.run(ms=opts.ms, until=until)
         wall = time.monotonic() - start
+        if opts.png and not any(line.startswith("frame ") for line in m.log):
+            from emu.soc import frame
+            frame.save(m, opts.png)
+            print(f"no frame was logged (display stopped or blanked); saved the current screen to {opts.png}")
     print(f"stop: {reason}")
     print(f"guest time {m.now_ms:.1f} ms, system time {int.from_bytes(m.read(SYSTEM_TIME, 8), 'little')} ms, "
           f"wall {wall:.2f} s; stubs: {', '.join(m.stubs) or 'none'}")
