@@ -28,6 +28,10 @@ Read next:
 
 **Stage 1 formats: done** (`docs/sdwriter.md`). Both the SD Writer and the user updater write from physical block 1; NAND block 0 holds a `FUJITSU!` header with both PAR files (page 0) and two block tables (pages 1, 2). The boot ROM most likely reads block 0 itself; the PAR contents exist only on the camera (stage 4 dump). ShutDown = bit 3 of 0xd0004000 (power off).
 
+**No-card safety is in the code, not only in our model:** `FUN_40006adc` starts the tick timer once (`FUN_40001888(0x1a6)`, control 0x81b); `FUN_400018fc` in ShutDown reuses the same timer as a one-shot and then writes 0 to its control. After the first error with no card, the retry `FUN_40002d84(0)` waits on the frozen tick, so it can never reach the reads or `FUN_400012c8`.
+
+**Stage 2: done except the owner's check** (`docs/mmio.md` Board version, `docs/recovery-plan.md` Stage 2 results, `tests/test_soc_sdwriter_entry.py`). P0.5 = shutter full press, PD.1 = AF/AE-L, P9.1 = card door switch (board versions > 1), P9.2 = green card-access LED (two blinks before the SD Writer). Production board most likely version 0xF (straps with pull-ups, no resistors; inference only). Owner's check, when they choose to: no card, hold shutter + AF/AE-L while switching on, once with the card door open and once closed; report the LED. Exit by removing the battery.
+
 1. **SD Writer** (`main.bin` +0, entered by `main` when P0.5 shutter full press, PD.1 AF/AE-L and, on board versions > 1, P9.1 read low; `--set boot_pins=0` boots it). Strings: `NANDFlashWriterMain`, "writing code... remain", "write sdram code and make lut", files `SDRAM.PAR`, `NAND.PAR`, `DATA.BIN`. Decode the three file formats and what it writes where in NAND; run it in the emulator with an SD card; build those files from the official update.
 2. **P9.1:** what drives it on a production board (button, test pad?) and the production board version (open task: read the straps on the real KP).
 3. **RX113 boot handshake: done, hypothesis rejected** (`docs/rx113-boot.md`). The RX113 drives no boot strap and does not retry; after a failed handshake it keeps the DSP powered until RX P1.0 toggles, then resets itself. A ROM SD start would have to come from the SoC mode pins (`[0xd0000000]&7`, bit 2 a guess). Open: what RX P1.0 is, which of RX PB.6/PB.7 is the M-7M reset, the mode pins.
@@ -154,7 +158,7 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [x] Decode the SD Writer file formats (`SDRAM.PAR`, `NAND.PAR`, `DATA.BIN`) (`docs/sdwriter.md`)
 - [ ] Run the SD Writer in the emulator with a modelled SD card and raw NAND (stage 1 model)
 - [ ] Search other Milbeaut projects (FujiMod etc.) for the `FUJITSU!` NAND boot header
-- [ ] Find what drives P9.1 (third SD Writer condition) on a production board
+- [x] Find what drives P9.1 (third SD Writer condition) on a production board (card door switch)
 - [x] Trace the RX113 boot handshake and its "SD BOOT mode" path (`docs/rx113-boot.md`: no SD-start strap, only a powered hold)
 - [ ] Write a read-only dump mod (bootloader / NAND start to SD); flash only with the owner's OK
 - [ ] Find free RAM at run time (allocator pools, unused regions) and the RAM size
