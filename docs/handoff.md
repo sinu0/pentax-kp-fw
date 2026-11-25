@@ -55,6 +55,8 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - **Pentax community**: PHDK (K-30, loads user modules from the SD card; github.com/i-am-shodan/PentaxFirmwareTool), pfwtool (npm), the K-3 III / GR III threads on PentaxForums (SC2000, the same RELC compression), github.com/hhornbacher/gr3x-fw-hack. Older bodies had a debug menu enabled by a card file (`DEVELOP.MOD`).
 - **Card files in KP fw 1.31 not yet traced**: `C:\SYSPARAM.TXT` (a "DEBUG INFO OFFERER" reads it), `C:\Debug.txt`, `C:\FTest*.txt`, `C:\NANDFS.IMG`, `C:\SDPTBL.bin`, `C:\REC1.dat`, plus "Development Menu1/2". A NAND image or debug menu reached from the card would be a read-only way to learn things from the real KP without flashing.
 
+**Research result (`docs/milbeaut-related.md`):** a ROM SD start very probably exists on the M-7M family (sibling chips only, no KP proof). `hypoxic/stubby` is an open SD-boot kit for Milbeaut M8M/GP1/SC2000 using the same `SDRAM.PAR`/`NAND.PAR`/`DATA.BIN` text files; its generator is headed "[M7M] parameter file generator". On M8M the ROM enters SD flashing by a hardware switch and runs `SD.DAT` from a plain FAT card (no partition table). Samsung NX mini/NX3000 (Fujitsu M7MU) update files carry a 36-word `sdram_param` and a `nand_param`, a likely source of real values for our placeholder PAR files. The entry on the KP is most likely a mode pin or pad sampled at power-up (`[0xd0000000]&7`), so board photos of the KP's main board would help.
+
 ## Findings (fw 1.31, `fwdc232b.bin`, sha256 6c3cb030…734bb3)
 
 **File format**
@@ -165,7 +167,9 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Write an SD-card code loader mod (load a binary into RAM, start it as a task); test in the emulator
 - [ ] Port doomgeneric (OSD layer output, CC switch block input, SD files, 1 ms tick) and play it in `soc view`
 - [ ] Owner: decide whether to flash the Doom build after the recovery path is verified
-- [ ] Read FujiMod's SD-boot entry, card layout and recovery flow; compare with the M-7M (stage 3)
+- [x] Read FujiMod's SD-boot entry, card layout and recovery flow; compare with the M-7M (stage 3) (`docs/milbeaut-related.md`)
+- [ ] Compare Samsung NX mini (M7MU) `sdram_param`/`nand_param` with our PAR layouts
+- [ ] Read stubby's `SD.DAT` format and what the M8M ROM loads from the card
 - [ ] Read qemu-expeed and the Z6 II Doom loader; reuse what fits stage 6 and the L2 emulator
 - [ ] Check our USIO/SDHCI/timer models against the mainline Linux Milbeaut M10V drivers
 - [ ] Trace who reads `C:\SYSPARAM.TXT`, `Debug.txt`, `FTest*.txt`, `NANDFS.IMG`, `SDPTBL.bin` and what each does
