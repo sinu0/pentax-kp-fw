@@ -26,3 +26,4 @@ Unattended run 2026-11-24/25. Every decision here was made without the owner and
 | 20 | No more than 2 agents at once, and only one of them on Fable | The usage limit ran out twice with 5 Fable agents in parallel (owner's request) | — |
 | 21 | The CC's key matrix is modelled at its serial port-chip boundary (two CC taps), with a key-script API (`--keys`) | The real CC scan code runs and publishes the switch block, so every key travels the camera's own path | Writing the switch block directly: skips the CC logic we need for AF/keys later |
 | 22 | JPEG decode is done on the host with ImageMagick, raising the codec IRQ so the firmware's completion path runs | The menu backgrounds need it; the hardware codec is not worth modelling | Black fill: the menu would assert without completion anyway |
+| 23 | Priority is emulation and understanding the firmware; new mods and improvements wait (AF-C and zebra findings stay proposals) | The owner's request | — |
