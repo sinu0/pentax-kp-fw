@@ -34,7 +34,8 @@ def run(argv):
     for flag, what in (("uart", 'debug UART output: "-" for stdout or a file for raw bytes'),
                        ("sdcard", "host directory served as the SD card (drive C:)"),
                        ("flash", "host file backing the flash-memory records; keeps them between runs"),
-                       ("png", "write each new display frame to this PNG; with no frame, the final screen is saved")):
+                       ("png", "write each new display frame to this PNG; with no frame, the final screen is saved"),
+                       ("keys", 'key script for the camera buttons (2 cores), e.g. "wait 1000; menu; wait 300; down; ok"')):
         ap.add_argument(f"--{flag}", help=f"{what}; same as --set {flag}=...")
     ap.add_argument("--patch", action="append", default=[], metavar="ADDR:HEX", help="poke bytes after loading; repeatable")
     ap.add_argument("--stubs", help='comma-separated stub files to install, or "none" (default: all in emu/soc/stubs/)')
@@ -58,7 +59,7 @@ def run(argv):
             with contextlib.suppress(ValueError):  # a number when it parses as one, else the text
                 value = int(value, 0)
             board[key] = value
-        board.update({k: v for k in ("uart", "sdcard", "flash", "png") if (v := getattr(opts, k)) is not None})
+        board.update({k: v for k in ("uart", "sdcard", "flash", "png", "keys") if (v := getattr(opts, k)) is not None})
         stubs = None if opts.stubs is None else [s for s in opts.stubs.split(",") if s not in ("", "none")]
         m = Machine(root=root, cores=opts.cores, mips=opts.mips, board=board, stubs=stubs)
         for patch in opts.patch:

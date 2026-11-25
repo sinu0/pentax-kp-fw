@@ -23,28 +23,19 @@ Information blocks are `machine.rx113.info[command]` (bytearrays; all zero excep
 `machine.rx113.send(command)`. Bits the DC itself reads:
 - switch (0x41), byte 0 bit 7: card door closed. With the door open at start-up the firmware
   goes looking for an update file on the SD card.
+- switch, byte 0 bits 2, 5, 6: the buttons disp, light and gps (DC switch ids 0x31..0x33),
+  active low like the CC's keys. They idle released. disp is (inferred) the playback button:
+  held at start-up it makes playback the GUI's first mode (pseudo mode 0x10b, resolved at
+  0x4049cef4), which without pictures becomes the warning mode 6 with message 0x49.
 - switch, byte 1 bits 4..7: copied to two SD bus switch ports.
 - power-on (0x58): byte 0 bits 0..3 "dsp off factor", bit 4 "sd2 valid", bit 5 "sd1 valid",
   bit 6 "on interval"; byte 1 "power on factor". Only the bit layout is known, not the values.
 The DC passes the switch block on to the CC unread (core command 0x2a00).
 
-The main switch and the mode dial are not RX113 data: the CC scans them from its key matrix
-(rows on GPIO port 7, columns read back through port 0; 0x400d3888, 0x400d3a28) into a
-17-byte switch block and publishes it to the DC through shared memory 0x41300020.
-- Main switch: byte 5 bit 7 (DC switch id 0x23, the shell's `SW_main`). It already reads ON (0)
-  as the CC starts; set, the scheduler calls `TriggerShutDown(0)` right after the first GUI mode
-  (0x404a89cc). Nothing to fake.
-- Mode dial: byte 2 bits 0..3 (DC switch id 0xe, `SW_md`). The CC never reaches its matrix scan
-  here (0x400d3a28), so it publishes its initial 0, which is no position, and the DC keeps 0xf ("none yet"):
-  `PowerOnSwitch : 0` in the log, and `CaptureProcessService` waits its full 100 x 10 ms
-  (0x4063d480) for the dial to equal mode information 0x36, which the DC sets from a valid dial.
-  With `--cores 2` a tap on the CC just before it publishes (0x400d2ce0) sets the code from
-  `--set dial=N`. The DC takes codes 1, 2, 3, 5..12, 14, 15 (0x403751a8); 0, 4 and 13 are no
-  position. Which code is which position is not known. Observed: only code 2 sets mode
-  information 1 to 1 (inferred: movie), so `dial=movie` is 2; `dial=still` is 1, the default
-  and the position mode information 0x36 holds before the dial is read. Both start the same
-  first GUI modes (`New Mode Id 259`, then 148).
-With one core nothing scans the matrix and the DC never builds its switch information.
+The keys, the main switch and the mode dial are not RX113 data: the CC reads them itself
+(devices/cc_keys.py) into a 17-byte switch block and publishes it to the DC through shared
+memory 0x41300020. Bytes 12..15 of that block are bytes 0..3 of the RX113 switch block; the
+layout and the key names are in emu/soc/keys.py.
 
 `--set rx113_log=1` logs every exchange as `#D->C` / `#C->D` lines.
 """
@@ -69,17 +60,14 @@ ANSWER_LEN = {CMD_STATE: 3, CMD_SWITCH: 5, CMD_APERTURE: 4, CMD_VERSION: 10, CMD
               CMD_POWER_ON: 2, CMD_GPS: 39, CMD_GPS_LOG: 26, 0x72: 1, 0x73: 1, 0x74: 1, 0x7E: 5, 0x7F: 1, 0x88: 1}
 STARTUP = (CMD_POWER_ON, CMD_VERSION, CMD_SWITCH)
 SWITCH_DOOR_CLOSED = 0x80  # switch byte 0
-
-CC_PUBLISH = 0x400D2CE0    # CC SwitchService, all update paths join here; r4 = this, block at [this+0x84]
-DIAL = {"still": 1, "movie": 2}
-DIAL_VALID = {1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15}
+SWITCH_BUTTONS = {"disp": 0x04, "light": 0x20, "gps": 0x40}  # switch byte 0, 0 = pressed
 
 
 class Rx113:
     def __init__(self, machine):
         self.machine = machine
         self.info = {cmd: bytearray(n) for cmd, n in ANSWER_LEN.items()}
-        self.info[CMD_SWITCH][0] = SWITCH_DOOR_CLOSED
+        self.info[CMD_SWITCH][0] = SWITCH_DOOR_CLOSED | sum(SWITCH_BUTTONS.values())
         self.queue = []      # messages waiting for the DC to fetch them: (command, payload)
         self.parts = []      # rest of the message being sent: (command, index, data)
         self.timer = False   # an SSHS pulse is scheduled
@@ -94,6 +82,12 @@ class Rx113:
         """Queue a message from the RX113 (default payload: the information block of that command)."""
         self.queue.append((cmd, bytes(self.info[cmd] if payload is None else payload)))
         self._schedule(1)
+
+    def button(self, name, pressed=True):
+        """Press or release one of SWITCH_BUTTONS and tell the DC."""
+        info, mask = self.info[CMD_SWITCH], SWITCH_BUTTONS[name]
+        info[0] = info[0] & ~mask if pressed else info[0] | mask
+        self.send(CMD_SWITCH)
 
     def _schedule(self, ms):
         if not self.timer and (self.queue or self.parts):
@@ -147,14 +141,3 @@ class Rx113:
 def install(machine):
     machine.rx113 = Rx113(machine)
     machine.rx113.install(machine.cpus[0])
-    if len(machine.cpus) > 1:
-        name = str(machine.board.get("dial", "still"))
-        dial = DIAL.get(name, int(name, 0) if name.isdigit() or name.startswith("0x") else None)
-        if dial not in DIAL_VALID:
-            raise SystemExit(f"--set dial={name}: not a dial position; use still, movie or one of {sorted(DIAL_VALID)}")
-
-        def publish(cpu):
-            block = machine.r32(cpu.reg("r4") + 0x84)
-            machine.write(block + 2, bytes([machine.read(block + 2, 1)[0] & 0xF0 | dial]))
-
-        machine.cpus[1].tap(CC_PUBLISH, publish)

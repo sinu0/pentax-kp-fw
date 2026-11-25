@@ -66,12 +66,17 @@ Read next:
 - [x] Build the level-2 system emulator core (M1: reset to RTOS idle)
 - [x] Level 2 M2: all init stages, NAND/file stubs, UART log, real CC core via IPCU
 - [x] Level 2 M3: first GUI frame as PNG (`docs/img/l2-gui-first.png`, with 3 settings patches)
-- [ ] Level 2: SD card, JPEG decode and default settings so the normal status screen draws without patches
-- [ ] Level 2: finish RX113/SRIC/PPU/I2C stubs (no error lines, no busy loop)
-- [ ] Level 2: speed up 2-core runs (CC busy-waits on reload timers 1 and 4; ~3.5 s wall per guest s)
+- [x] Level 2: SD card, JPEG decode and default settings so the normal status screen draws without patches
+- [x] Level 2: finish RX113/SRIC/PPU/I2C stubs (no error lines, no busy loop)
+- [x] Level 2: speed up 2-core runs (~2x; block hooks, timer spin yield, USIO FIFO)
 - [ ] Level 2: find why the CC needs 947 ms to answer command 0x7100
 - [ ] Level 2: CC inputs (PPU comm, AfSensor assert, 0xD0004008 switch poll, accelerometer)
-- [ ] Level 2 M4: key injection changes the frame (switch block at 0x41300020, published by the CC)
+- [x] Level 2 M4: key injection changes the frame (`--keys`, `emu/soc/keys.py`; menu in docs/img/l2-m4-menu.png)
+- [ ] Trace the E000 camera warning shown in the status bar
+- [ ] Model e-dial / smart-function-dial / mode-dial rotation at run time
+- [ ] Model a lens (contacts on port-chip port 25) so the status screen shows P and an aperture
+- [ ] Give USIO a per-channel CSIO slave hook and turn the CC port chip into a real slave
+- [ ] Refresh docs/soc.md (CC section, --set notes) and docs/mmio.md (0xD0004008, JPEG 0x24138000, P3.7/P4.1/P6.2)
 - [ ] Level 2 M5: live viewer window/page with keyboard → camera buttons
 - [ ] Level 2 M6: fake photo — shutter/mirror/AF report OK, sensor read-out serves a host image, host JPEG encode, file lands on the emulated SD card
 - [x] Map the contrast/movie AF parameters (`docs/af.md`; 3 patch proposals verified in the emulator)

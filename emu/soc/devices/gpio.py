@@ -9,11 +9,14 @@ which follow `machine.board`:
 - boot_pins: P0 bit 5, PD bit 1 and P9 bit 1; all 0 makes `main` jump to the SD Writer
   (P9 is tested only for board versions above 1).
 Lines driven by the external chips idle in their "ready" state: P0 bit 6 (SRIC busy) reads 0.
+The mirror and shutter mechanics are at rest (`Mechanical Initialize`, 0x4035b528, then moves nothing):
+P3 bit 7 (SWMRDN, mirror down) and P6 bit 2 (SWE0CL) read 0, P4 bit 1 (SWMRUP, mirror up) reads 1.
+The CC puts the two mirror switches into its switch block (cc_keys.py; ids 0x25 and 0x24).
 """
 from emu.soc.device import Device, reg
 
 PORTS = 32
-P0, P9, PA, PB, PD = 0x00, 0x24, 0x28, 0x2C, 0x34  # PDR offsets
+P0, P3, P6, P9, PA, PB, PD = 0x00, 0x0C, 0x18, 0x24, 0x28, 0x2C, 0x34  # PDR offsets
 
 
 class Gpio(Device):
@@ -28,6 +31,7 @@ class Gpio(Device):
         self.levels[P0] = 0x9F | boot << 5  # bit 6: SRIC busy (inferred), low = ready (0x40365d08 waits for it)
         self.levels[PD] = 0xFD | boot << 1
         self.levels[P9] = 0xFD | boot << 1
+        self.levels[P3], self.levels[P6] = 0x7F, 0xFB  # SWMRDN and SWE0CL closed
 
     def data(self, off):
         ddr = self.v[off + 0x100]
