@@ -1,0 +1,72 @@
+"""Q4: live view on the QEMU `kp` machine (scenarios of test_soc_liveview.py and test_soc_liveview_video.py). Flipping the
+live lever raises the mirror (mode 2), live view runs steadily in mode 3 (no sensor-link, process-wait or frame-drop
+errors), the LCD shows a picture, and the lever back leaves live view for mode 1. With a lavfi `testsrc` video as the
+source the frames change from one to the next, and switching the source at run time (qom-set on /machine/kp-framesrc)
+changes the picture. MTTCG QEMU_LIVEVIEW_RUNS times (default 2), once with -icount. Skips without a QEMU build or ffmpeg."""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from emu.targets.qemu import QEMU, Session  # noqa: E402
+
+FRAMESRC = "/machine/kp-framesrc"
+ERRORS = r"SLVS-EC Training NG|WaitForProcess\(\) NG|Frame Drop by Process|VSYNC ERROR"
+
+
+def clip(path, source):
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", source, "-t", "2", str(path)], check=True)
+
+
+def liveview(mode, tmp):
+    tmp = Path(tmp)
+    clip(tmp / "a.mp4", "testsrc=size=320x240:rate=30")
+    clip(tmp / "b.mp4", "smptebars=size=320x240:rate=30")
+    with Session(mode=mode) as q:
+        assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
+        q.qom_set(FRAMESRC, "source", str(tmp / "a.mp4"))
+        q.run(1700)   # the CC scans keys from about 1.5 s of guest time
+        q.hold("live")
+        assert q.wait(r"New Mode Id 2$", 5000), q.text()[-1500:]
+        assert q.wait(r"New Mode Id 3$", 15_000), q.text()[-1500:]   # about 3 s after mode 2
+        q.run(1000)
+        shots = []
+        for i in range(4):
+            q.run(250)
+            shots.append(q.screendump(tmp / f"lv{i}.png"))
+        assert len({s[2] for s in shots}) > 1, "live view picture did not change"
+        assert shots[-1][3] > 1000, f"{shots[-1][3]} colours in live view"
+        q.qom_set(FRAMESRC, "source", str(tmp / "b.mp4"))
+        q.run(1000)
+        other = q.screendump(tmp / "lvb.png")
+        assert other[2] != shots[-1][2], "switching the source did not change the picture"
+        q.run(3000)   # steady: no errors for seconds after mode 3
+        text = q.text()
+        assert "liveview: filled" in text, "live-view buffers not filled"
+        q.hold("live", False)
+        assert q.wait(r"New Mode Id 1$", 8000, skip=len(q.log)), q.text()[-1500:]
+    import re
+    bad = re.findall(ERRORS, text)
+    assert not bad, bad[:5]
+    return len({s[2] for s in shots}), shots[-1][3]
+
+
+def main():
+    if not QEMU.exists() or not shutil.which("ffmpeg"):
+        print("skip")
+        return
+    runs = int(os.environ.get("QEMU_LIVEVIEW_RUNS", 2))
+    for mode in ["mttcg"] * runs + ["icount"]:
+        with tempfile.TemporaryDirectory() as tmp:
+            frames, colours = liveview(mode, tmp)
+        print(f"{mode}: {frames} different frames of 4, {colours} colours")
+    print(f"qemu liveview ok: {runs} MTTCG runs and 1 icount run")
+
+
+if __name__ == "__main__":
+    main()

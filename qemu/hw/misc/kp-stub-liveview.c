@@ -147,10 +147,14 @@ static void vsync_tick(void *opaque)
     if (!s->running) {
         return;
     }
-    /* a camera or video gives a new frame; a picture only after a source switch */
+    /* a camera or video gives a new frame; a picture only after a source switch. The copy into the ring buffers
+     * takes host time that the guest must not see (a frame drop otherwise). */
+    kp_time_stop();
     for (int i = 0; i < s->nrecipes; i++) {
         fill_recipe(s, ARM_CPU(first_cpu), i);
     }
+    kp_time_start();
+    now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     s->vsync_st |= 1;
     if (s->vsync_en & 1) {
         qemu_set_irq(s->vsync_irq, 1);
