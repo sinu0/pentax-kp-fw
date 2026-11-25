@@ -64,7 +64,7 @@ def main():
         assert len(low) == 32768 and low[:4096] == m.read(0x01000000, 4096)
         assert not (dd / "BOOTROM.BIN").exists()
         info = (dd / "INFO.TXT").read_text()
-        for want in ("nand_b0=1", "nand_stm=1 (4 blocks)", "lowram=1", "bootrom=0"):
+        for want in ("nand_b0=1 ", "nand_stm=1 (4 blocks)", "lowram=1", "bootrom=0"):
             assert want in info, info
         # Verify SYS_mm was restored to its exact 4 original instructions
         assert struct.unpack("<4I", m.read(0x4055D590, 16)) == (0xE92D4073, 0xE24DD018, 0xE1A04001, 0xE28D0018)
@@ -79,7 +79,8 @@ def main():
         assert "New Mode Id 1" in r2, r2
         m2.run(ms=600)
         plog = (sd_patch / "KPHB/PATCHER.LOG").read_text()
-        assert "TOTAL ok=16 err=0" in plog, plog
+        assert "TOTAL ok=19 err=0" in plog, plog
+        assert m2.read(0x40E31370, 12) == b".\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
         assert m2.read(0x409AAA2C, 4) == movw(4, 31500, AL)
         assert m2.read(0x409AAA18, 4) == movw(4, 21000, EQ)
         assert m2.read(0x408E7524, 4) == struct.pack("<I", 0xFFFFFFFF)

@@ -54,6 +54,7 @@ def main():
         shutil.copy2(PATCHER_KPHB, sd / "KPHB/AUTOEXEC.BIN")
         (sd / "KPHB/MODS.INI").write_text(
             "# Pentax KP runtime mods (no re-flashing!)\r\n"
+            "debug_banner=.\r\n"
             "bitrate_factor_pct=150\r\n"
             "no_25min_limit=1\r\n"
             "zebra_high=235\r\n"
@@ -66,11 +67,14 @@ def main():
         )
 
         with Session(sdcard=sd, root=unpacked, lens="kaf") as q:
-            assert q.wait(r"\[PATCHER\] done: ok=18 err=0", 10_000), q.text()[-1500:]
+            assert q.wait(r"\[PATCHER\] done: ok=21 err=0", 10_000), q.text()[-1500:]
             assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
             q.run(200)
 
             # Verify live patched words directly in QEMU DRAM at the cached VA 0x40xxxxxx!
+            assert qmp_read_u32(q, 0x40E31370) == 0x0000002E  # "."
+            assert qmp_read_u32(q, 0x40E31374) == 0x00000000
+            assert qmp_read_u32(q, 0x40E31378) == 0x00000000
             assert qmp_read_u32(q, 0x409AAA2C) == struct.unpack("<I", movw(4, 31500, AL))[0]
             assert qmp_read_u32(q, 0x409AAA18) == struct.unpack("<I", movw(4, 21000, EQ))[0]
             assert qmp_read_u32(q, 0x409AAA24) == struct.unpack("<I", movw(4, 12000, EQ))[0]
@@ -94,8 +98,8 @@ def main():
             assert q.wait(r"New Mode Id 74$", 5000), q.text()[-1500:]
 
         log_txt = (sd / "KPHB/PATCHER.LOG").read_text()
-        assert "TOTAL ok=18 err=0" in log_txt, log_txt
-        print("  ok  QEMU patcher.kphb applied all 18 runtime mods from MODS.INI (zero static patches!)")
+        assert "TOTAL ok=21 err=0" in log_txt, log_txt
+        print("  ok  QEMU patcher.kphb applied all 21 runtime mods from MODS.INI (zero static patches!)")
         print("  ok  Verified live RAM words via QMP xp + clean boot to Mode 1 and MENU Mode 74")
 
     print("qemu runtime patcher ok")

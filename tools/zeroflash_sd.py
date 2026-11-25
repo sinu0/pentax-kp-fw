@@ -22,16 +22,16 @@ DOOM_WAD = ROOT / "ext/dl/doom1.wad"
 DEVELOP_KEY_A = bytes.fromhex("07012c1f10031e16052d")
 
 # 48-byte fixed-width Shell command table for `SYS_rcf C:\KPHB\CMD.TXT` (matches A:\cmd_dc.txt format):
-#   kphb_l2 -> 0x4031246c (firmware PL310 L2 clean+invalidate all ways + DSB)
+#   kphb_l2 -> 0x403124a0 (firmware PL310 L2 clean+invalidate all ways [0x7FC] + DSB)
 #   kphb_go -> 0x48f00000 (kphb_ram_entry in loader_ram.bin)
 CMD_TXT = (
-    f"{'kphb_l2':32s},   0x4031246c\r\n"
+    f"{'kphb_l2':32s},   0x403124a0\r\n"
     f"{'kphb_go':32s},   0x48f00000\r\n"
 )
 
 # Cleanest possible zero-flash bootstrap (touches ZERO firmware .text bytes!):
 # 1. SYS_rcftb loads 8 KiB sector-aligned LOADER.BIN directly into RWX DRAM at 0x48F00000
-# 2. SYS_rcf registers `kphb_l2` (0x4031246c) and `kphb_go` (0x48f00000) in Shell's RAM command list
+# 2. SYS_rcf registers `kphb_l2` (0x403124a0) and `kphb_go` (0x48f00000) in Shell's RAM command list
 # 3. `kphb_l2` cleans+invalidates all PL310 L2 ways; `kphb_go` calls kphb_ram_entry(argc, argv)
 STARTUP_TTL = (
     'sendln "SYS_mm file"\r\n'
@@ -46,6 +46,7 @@ STARTUP_TTL = (
 
 DEFAULT_MODS_INI = (
     "# Pentax KP fw 1.31 runtime mods (applied in RAM at boot, zero NAND writes)\r\n"
+    "debug_banner=.\r\n"
     "bitrate_factor_pct=150\r\n"
     "no_25min_limit=1\r\n"
     "zebra_high=235\r\n"

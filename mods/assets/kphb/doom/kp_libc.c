@@ -352,7 +352,7 @@ long strtol(const char *nptr, char **endptr, int base) {
 }
 
 int atoi(const char *s) { return (int)strtol(s, NULL, 10); }
-double atof(const char *s) { return (double)atoi(s); }
+double atof(const char *s) { (void)s; return 0.0; }
 char *getenv(const char *name) { (void)name; return NULL; }
 int system(const char *cmd) { (void)cmd; return -1; }
 void exit(int code) { kp_doom_exit(code); for (;;) g_kphb_api->sleep_ms(1000); }
@@ -718,4 +718,17 @@ int close(int fd) { (void)fd; return -1; }
 int read(int fd, void *b, size_t n) { (void)fd; (void)b; (void)n; return -1; }
 int write(int fd, const void *b, size_t n) { (void)fd; (void)b; (void)n; return -1; }
 
-double fabs(double x) { return x < 0.0 ? -x : x; }
+double fabs(double x) {
+    union { double d; uint64_t u; } v = { x };
+    v.u &= 0x7FFFFFFFFFFFFFFFull;
+    return v.d;
+}
+
+/* Minimal soft-float stubs for unused demo-timing / mouse-speed paths (zero VFP in Doom) */
+int __aeabi_dcmplt(uint64_t a, uint64_t b) { (void)a; (void)b; return 0; }
+uint32_t __aeabi_i2f(int32_t x) { (void)x; return 0u; }
+int32_t  __aeabi_f2iz(uint32_t a) { (void)a; return 0; }
+uint64_t __aeabi_f2d(uint32_t a) { (void)a; return 0ull; }
+uint32_t __aeabi_fadd(uint32_t a, uint32_t b) { (void)a; (void)b; return 0u; }
+uint32_t __aeabi_fmul(uint32_t a, uint32_t b) { (void)a; (void)b; return 0u; }
+uint32_t __aeabi_fdiv(uint32_t a, uint32_t b) { (void)a; (void)b; return 0u; }
