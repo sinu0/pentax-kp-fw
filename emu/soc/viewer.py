@@ -358,16 +358,29 @@ class Viewer:
     def _last_log(self):
         return self.m.log[-1] if self.m.log else ""
 
-    def state(self):
+    def source_state(self):
+        """(spec, error) of the live-view source."""
         src = framesource.current(self.board)
+        return src.spec, src.error
+
+    def select_source(self, spec):
+        """Switch the live-view source; raises ValueError (bad spec) or TypeError; returns the spec."""
+        return framesource.select(self.board, spec).spec
+
+    def media_folder(self):
+        """Where uploads go; created on first use."""
+        return Path(self.board.setdefault("media_dir", tempfile.mkdtemp(prefix="kpemu-media-")))
+
+    def state(self):
+        spec, error = self.source_state()
         return {"guest_ms": round(self._now(), 1), "speed": self.speed, "frames": self.frames,
                 "dial": self._dial_name(), "sfd": self._sfd_pos(),
                 "log": self._last_log(), "stop": self.stop_reason,
-                "source": src.spec, "source_error": src.error}
+                "source": spec, "source_error": error}
 
     def sources(self):
-        src = framesource.current(self.board)
-        return {"current": src.spec, "error": src.error,
+        spec, error = self.source_state()
+        return {"current": spec, "error": error,
                 "sources": framesource.list_sources(self.board.get("media_dir"))}
 
     def handler(self):
@@ -439,10 +452,10 @@ class Viewer:
                     return self._send(200, b'{"ok": true}')
                 if self.path == "/source":
                     try:
-                        src = framesource.select(viewer.board, body["spec"])
+                        spec = viewer.select_source(body["spec"])
                     except (KeyError, TypeError, ValueError) as e:
                         return self._send(400, json.dumps({"error": f"bad source: {e}"}).encode())
-                    return self._send(200, json.dumps({"ok": True, "spec": src.spec}).encode())
+                    return self._send(200, json.dumps({"ok": True, "spec": spec}).encode())
                 return self._send(400, b'{"error": "unknown endpoint"}')
 
             def _upload(self):
@@ -450,8 +463,7 @@ class Viewer:
                 size = int(self.headers.get("Content-Length", 0))
                 if Path(name).suffix.lower() not in framesource.VIDEO_EXT | framesource.IMAGE_EXT or not 0 < size <= MAX_UPLOAD:
                     return self._send(400, b'{"error": "want an image or video file up to 500 MB"}')
-                board = viewer.board
-                folder = Path(board.setdefault("media_dir", tempfile.mkdtemp(prefix="kpemu-media-")))
+                folder = viewer.media_folder()
                 folder.mkdir(parents=True, exist_ok=True)
                 target = folder / name
                 with target.open("wb") as f:

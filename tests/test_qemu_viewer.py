@@ -44,6 +44,9 @@ def main():
             def prop(name):
                 return qmp.call("qom-get", path="/machine/kp-keys", property=name)
 
+            def prop_fs(name):
+                return qmp.call("qom-get", path="/machine/kp-framesrc", property=name)
+
             def until(check):
                 for _ in range(100):
                     if check():
@@ -82,7 +85,17 @@ def main():
                 raise AssertionError("unknown key accepted")
             except urllib.error.HTTPError as e:
                 assert e.code == 400
-            assert json.loads(get("/sources"))["current"] == "logo:"
+            assert json.loads(get("/sources"))["current"] == "test:"   # the frame source device (kp-framesrc)
+            req = urllib.request.Request(url + "/upload?name=pic.png", b"\x89PNG fake", method="POST")
+            spec = json.loads(urllib.request.urlopen(req, timeout=10).read())["spec"]
+            assert spec in [s["spec"] for s in json.loads(get("/sources"))["sources"]]   # upload landed in media-dir
+            assert post("/source", {"spec": spec})["spec"] == spec and prop_fs("source") == spec
+            try:
+                post("/source", {"spec": "/nonexistent/clip.mp4"})
+                raise AssertionError("missing file accepted")
+            except urllib.error.HTTPError as e:
+                assert e.code == 400
+            assert "no such file" in json.loads(get("/state"))["source_error"]
             print("ok")
         finally:
             proc.terminate()

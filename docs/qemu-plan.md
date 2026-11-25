@@ -103,14 +103,14 @@ Acceptance: `soc view` on QEMU runs at 1 s host per guest s or better and the di
 
 - [ ] SD card: QEMU `sd-card` with a FAT image from `fatimage.py`; the firmware's file stub only where the hardware path is not modelled
 - [ ] Port capture, mech, jpeg (host JPEG through a library or a helper process), dma, rawcodec
-- [ ] Live view: VSYNC and ColorProcess timers; frames from the same ffmpeg pipe as `emu/soc/framesource.py`, the source switched at run time through a QOM property from the viewer's dropdown
+- [ ] Live view: VSYNC and ColorProcess timers; frames from the same ffmpeg pipe as `emu/soc/framesource.py`, the source switched at run time through a QOM property from the viewer's dropdown: `kp-framesrc.c`, `kp-stub-liveview.c`, `tests/test_qemu_framesrc.py`; `kp.c` wiring (`kp_stub_liveview_init()`) and capture-from-live-frame pending; hooks not yet run against the firmware
 - [ ] Run the capture, playback and live-view scenarios
 
 Acceptance: `tests/test_soc_capture.py`, `test_soc_playback.py` and `test_soc_liveview.py` pass on QEMU; a webcam source shows in `soc view`.
 
 ### Q5: recovery path
 
-- [x] Port the Denali NAND model and `romboot.py` (`boot=nand`): `kp-nandc.c`, `kp-romboot.c`, `kp-relc.c`, `kp-nand.h`; tested by `tests/test_qemu_nand.py`; `kp.c` wiring (`boot=nand`) pending
+- [x] Port the Denali NAND model and `romboot.py` (`boot=nand`): `kp-nandc.c`, `kp-romboot.c`, `kp-relc.c`, `kp-nand.h`; tested by `tests/test_qemu_nand.py`; `kp.c` wiring (`boot=nand`) pending; hooks not yet run against the firmware
 - [ ] Run the SD Writer scenarios (`tests/test_soc_sdwriter.py`, `test_soc_sdwriter_entry.py`, `test_soc_rx113_boot.py`)
 
 Acceptance: the stage 1 to 3 recovery tests pass on QEMU.

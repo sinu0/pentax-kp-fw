@@ -6,11 +6,14 @@
 QEMU runs in real time (MTTCG) with the display off. The viewer talks to it through QMP only: frames are
 `screendump`s of the LCD console (kp-disp), keys and dials are `qom-set`s on /machine/kp-keys (kp-keys.c), the
 mode dial and smart function dial in `/state` are `qom-get`s, the log is the debug UART on a pipe. Guest time is
-host time (real-time mode). The live-view source is only remembered until Q4 gives the guest a camera.
+host time (real-time mode). The live-view source dropdown talks to /machine/kp-framesrc (kp-framesrc.c): `source`,
+`error` and `sources` are qom-get/qom-set, uploads go to the device's media-dir (`--media-dir`, a temporary folder
+by default). A machine without that device keeps the choice in the viewer only.
 `--machine kp-devtest` runs the two devices alone, without firmware.
 """
 import argparse
 import heapq
+import json
 import queue
 import subprocess
 import tempfile
@@ -23,13 +26,16 @@ from emu.soc.viewer import Viewer
 from emu.targets import qemu as q
 
 KEYS = "/machine/kp-keys"
+FRAMESRC = "/machine/kp-framesrc"
 POLL_S = 0.1   # frames and dial state per second: 10
 
 
 class QemuViewer(Viewer):
-    def __init__(self, qmp, proc, lines, png_path):
+    def __init__(self, qmp, proc, lines, png_path, media_dir):
         super().__init__(None, png_path, board={})
-        self.qmp, self.proc, self.lines = qmp, proc, lines
+        self.qmp, self.proc, self.lines, self.media = qmp, proc, lines, Path(media_dir)
+        self.qmp_lock = threading.Lock()   # the HTTP threads read the live-view source too
+        self.has_source = "kp-framesrc" in [e["name"] for e in self._call("qom-list", path="/machine")]
         names = self._get("key-names").split(",")
         self.bits = {name: 1 << i for i, name in enumerate(names)}
         self.down = self._get("keys")
@@ -37,12 +43,40 @@ class QemuViewer(Viewer):
         self.dial, self.sfd = self._get("dial"), self._get("sfd")
         self.dial_names = {code: name for name, code in DIAL_POSITIONS}
 
-    # only the run thread talks to QMP
-    def _get(self, prop):
-        return self.qmp.call("qom-get", path=KEYS, property=prop)
+    def _call(self, command, **args):
+        with self.qmp_lock:
+            return self.qmp.call(command, **args)
+
+    def _get(self, prop, path=KEYS):
+        return self._call("qom-get", path=path, property=prop)
+
+    def source_state(self):
+        if not self.has_source:
+            return super().source_state()
+        return self._get("source", FRAMESRC), self._get("error", FRAMESRC) or None
+
+    def select_source(self, spec):
+        if not self.has_source:
+            return super().select_source(spec)
+        if not isinstance(spec, str):
+            raise TypeError("spec must be a string")
+        reply = self._call("qom-set", path=FRAMESRC, property="source", value=spec)
+        if reply != {}:
+            raise ValueError(reply.get("desc", reply))
+        return spec
+
+    def sources(self):
+        if not self.has_source:
+            return super().sources()
+        spec, error = self.source_state()
+        return {"current": spec, "error": error, "sources": json.loads(self._get("sources", FRAMESRC))}
+
+    def media_folder(self):
+        self.media.mkdir(parents=True, exist_ok=True)
+        return self.media
 
     def _set(self, prop, value):
-        reply = self.qmp.call("qom-set", path=KEYS, property=prop, value=value)
+        reply = self._call("qom-set", path=KEYS, property=prop, value=value)
         if reply != {}:
             print(f"qom-set {prop}={value}: {reply}", flush=True)
 
@@ -86,7 +120,7 @@ class QemuViewer(Viewer):
                     self.stop_reason = f"exit: QEMU ended with code {self.proc.returncode}"
                     print(f"stop: {self.stop_reason}", flush=True)
                     return
-                shot = self.qmp.call("screendump", filename=str(self.png_path), format="png")
+                shot = self._call("screendump", filename=str(self.png_path), format="png")
                 png = self.png_path.read_bytes() if shot == {} else self.png
                 if png != self.png:
                     self.png, self.frames = png, self.frames + 1
@@ -107,6 +141,7 @@ def main(argv):
     ap.add_argument("--single", action="store_true", help="single-thread TCG instead of MTTCG")
     ap.add_argument("--root", default=str(q.ROOT / "unpacked"), help="unpacked firmware: main.bin (default: unpacked)")
     ap.add_argument("--machine", default="kp", help="QEMU machine (default kp; kp-devtest has only the UI devices)")
+    ap.add_argument("--media-dir", help="folder of live-view videos and pictures, also where uploads go (default: a temporary one)")
     ap.add_argument("--qemu-arg", action="append", default=[], metavar="ARG", help="extra QEMU argument; repeatable")
     opts = ap.parse_args(argv)
     if not q.QEMU.exists():
@@ -114,8 +149,10 @@ def main(argv):
     kernel = ["-kernel", str(Path(opts.root) / "main.bin")] if opts.machine == "kp" else []
     with tempfile.TemporaryDirectory(prefix="kpemu-view-") as tmp:
         sock = Path(tmp) / "qmp"
+        media = opts.media_dir or str(Path(tmp) / "media")
         # -S: the dial, sfd and lens are set before the first instruction
         cmd = [str(q.QEMU), "-M", opts.machine, *kernel, "-display", "none", "-monitor", "none", "-serial", "stdio", "-S",
+               "-global", f"kp-framesrc.media-dir={media}",
                "-qmp", f"unix:{sock},server=on,wait=off",
                "-accel", "tcg,thread=single" if opts.single else "tcg,thread=multi", *opts.qemu_arg]
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -131,7 +168,7 @@ def main(argv):
                 if reply != {}:
                     raise SystemExit(f"--{prop} {value}: {reply.get('desc', reply)}")
             qmp.call("cont")
-            return QemuViewer(qmp, proc, lines, Path(tmp) / "frame.png").serve(opts.port)
+            return QemuViewer(qmp, proc, lines, Path(tmp) / "frame.png", media).serve(opts.port)
         finally:
             if proc.poll() is None:
                 proc.kill()
