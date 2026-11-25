@@ -118,6 +118,16 @@ Acceptance: `soc view` on QEMU runs at 1 s host per guest s or better and the di
 
 Acceptance: `tests/test_soc_capture.py`, `test_soc_playback.py` and `test_soc_liveview.py` pass on QEMU; a webcam source shows in `soc view`.
 
+### Q7: AF loop and timing profile
+
+Goal: find where AF time goes and which parameters speed it up, measured in the emulator before anything is tried on the camera. The firmware itself is not modified; parameters change at run time.
+
+- [ ] Design the AF.S model from the code (`docs/af-loop-model.md`): AF motor encoder pulses (`AfMotor::OnInterrupt`), AF-sensor pixel data with a phase difference that depends on the lens position, the timing points from half press to focus confirmation
+- [ ] Model the AF motor and lens position, and the AF sensor's line data, in QEMU
+- [ ] Profile AF.S: integrate, compute, drive, waits; host-independent numbers from `-icount`
+- [ ] Contrast AF in live view: ColorProcess contrast statistics from the frame source, so movie AF and `Wobbling` run on a webcam picture
+- [ ] Report: where the time goes, which parameters (speed tables, wobble step, AF-C thresholds and hold times, fixed delays) help most, and their mechanical risk
+
 ### Q5: recovery path
 
 - [x] Port the Denali NAND model and `romboot.py` (`boot=nand`): `kp-nandc.c`, `kp-romboot.c`, `kp-relc.c`, `kp-nand.h`; tested by `tests/test_qemu_nand.py`; `kp.c` wiring done (`-machine kp,boot-nand=on`)
