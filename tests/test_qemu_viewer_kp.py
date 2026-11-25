@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from emu.targets.qemu import QEMU, Qmp  # noqa: E402
+from emu.targets.qemu import QEMU, Qmp, spawn  # noqa: E402
 
 
 def main():
@@ -26,7 +26,7 @@ def main():
         return
     with tempfile.TemporaryDirectory() as tmp:
         spy = Path(tmp) / "spy"
-        proc = subprocess.Popen([sys.executable, "-I", str(ROOT / "tools/kpemu.py"), "qemu", "view", "--port", "0",
+        proc = spawn([sys.executable, "-I", str(ROOT / "tools/kpemu.py"), "qemu", "view", "--port", "0",
                                  "--dial", "M", "--lens", "kaf", "--qemu-arg=-qmp", f"--qemu-arg=unix:{spy},server=on,wait=off"],
                                 cwd=ROOT, stdout=subprocess.PIPE, text=True, env={**os.environ, "KP_QEMU": str(QEMU)})
         try:

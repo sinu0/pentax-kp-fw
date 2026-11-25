@@ -155,7 +155,7 @@ def main(argv):
                "-global", f"kp-framesrc.media-dir={media}",
                "-qmp", f"unix:{sock},server=on,wait=off",
                "-accel", "tcg,thread=single" if opts.single else "tcg,thread=multi", *opts.qemu_arg]
-        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        proc = q.spawn(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         lines = queue.Queue()
         threading.Thread(target=lambda: [lines.put(raw) for raw in proc.stdout] and lines.put(None), daemon=True).start()
         try:

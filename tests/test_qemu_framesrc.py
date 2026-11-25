@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from emu.targets.qemu import Qmp  # noqa: E402
+from emu.targets.qemu import Qmp, spawn  # noqa: E402
 
 QEMU = Path(os.environ.get("KP_QEMU", ROOT / "ext/qemu/build/qemu-system-arm"))
 FS, GRAB_ADDR, W, H = "/machine/kp-framesrc", 0x40100000, 64, 48
@@ -44,7 +44,7 @@ def run(tmp):
     srv = socket.socket(socket.AF_UNIX)
     srv.bind(str(tmp / "qtest"))
     srv.listen(1)
-    proc = subprocess.Popen([str(QEMU), "-M", "kp-devtest", "-accel", "qtest", "-qtest", f"unix:{tmp / 'qtest'}",
+    proc = spawn([str(QEMU), "-M", "kp-devtest", "-accel", "qtest", "-qtest", f"unix:{tmp / 'qtest'}",
                              "-qtest-log", "/dev/null", "-display", "none", "-monitor", "none", "-serial", "none",
                              "-global", f"kp-framesrc.media-dir={media}", "-qmp", f"unix:{tmp / 'qmp'},server=on,wait=off"])
     qtest = srv.accept()[0].makefile("rw")

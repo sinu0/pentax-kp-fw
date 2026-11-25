@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))   # the test is run with -I
 from emu.soc import frame                                # noqa: E402
 from emu.soc.devices import cc_keys                      # noqa: E402
 from emu.soc.stubs.rx113 import SWITCH_BUTTONS           # noqa: E402
-from emu.targets.qemu import Qmp                         # noqa: E402
+from emu.targets.qemu import Qmp, spawn                         # noqa: E402
 
 QEMU = Path(os.environ.get("KP_QEMU", ROOT / "ext/qemu/build/qemu-system-arm"))
 DISP, LCD, RAM = 0x200C0000, 1 << 14, 0x40000000
@@ -60,7 +60,7 @@ class Machine:
         srv = socket.socket(socket.AF_UNIX)
         srv.bind(str(tmp / "qtest"))
         srv.listen(1)
-        self.proc = subprocess.Popen(
+        self.proc = spawn(
             [str(QEMU), "-M", "kp-devtest", "-accel", "qtest", "-qtest", f"unix:{tmp / 'qtest'}", "-display", "none",
              "-monitor", "none", "-serial", "none", "-qmp", f"unix:{tmp / 'qmp'},server=on,wait=off"])
         self.qtest = Qtest(srv.accept()[0])

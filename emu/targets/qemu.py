@@ -27,6 +27,16 @@ from emu.core import ROOT, load_symbols
 QEMU = Path(os.environ.get("KP_QEMU", ROOT / "ext/qemu/build/qemu-system-arm"))  # KP_QEMU: another build
 
 
+def _die_with_parent():
+    import ctypes
+    ctypes.CDLL(None).prctl(1, 9)  # PR_SET_PDEATHSIG, SIGKILL: QEMU never outlives its launcher, even after kill -9
+
+
+def spawn(cmd, **kw):
+    """Popen for QEMU: the kernel kills it when the launching thread's process dies (a leaked QEMU spins at 100% CPU)."""
+    return subprocess.Popen(cmd, preexec_fn=_die_with_parent, **kw)
+
+
 class Qmp:
     def __init__(self, path):
         self.sock = socket.socket(socket.AF_UNIX)
@@ -102,7 +112,7 @@ class Session:
         machine = "kp" + (f",photo={self.photo}" if self.photo else "")
         cmd = [str(QEMU), "-M", machine, "-kernel", str(self.root / "main.bin"), "-display", "none", "-monitor", "none",
                "-serial", "stdio", "-S", "-qmp", f"unix:{sock},server=on,wait=off", *accel, *card_args(self.sdcard, self.tmp.name)]
-        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.proc = spawn(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.lines, self.seen = queue.Queue(), 0
         threading.Thread(target=lambda: [self.lines.put(raw) for raw in self.proc.stdout], daemon=True).start()
         threading.Thread(target=lambda: [self.lines.put(b"qemu: " + raw) for raw in self.proc.stderr], daemon=True).start()
@@ -213,7 +223,7 @@ def run(argv):
         cmd = [str(QEMU), "-M", machine, "-kernel", str(Path(opts.root) / "main.bin"), "-display", "none", "-monitor", "none",
                "-serial", "stdio", "-S", "-qmp", f"unix:{sock},server=on,wait=off",
                "-accel", "tcg,thread=single" if opts.single else "tcg,thread=multi", *card_args(opts.sdcard, tmp), *opts.qemu_arg]
-        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc = spawn(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         lines = queue.Queue()
         threading.Thread(target=lambda: [lines.put(raw) for raw in proc.stdout] and lines.put(None), daemon=True).start()
         # QEMU's own messages and the stubs' log lines (kp_log) on stderr, apart so they never split a UART line

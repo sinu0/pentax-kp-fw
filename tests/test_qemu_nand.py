@@ -10,6 +10,10 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from emu.targets.qemu import spawn  # noqa: E402
+
 QEMU = ROOT / "ext/qemu/build/qemu-system-arm"
 PORT, CTRL, GLUE, RAM = 0x32000000, 0x32800000, 0x3F000000, 0x40000000
 PAGE, SPARE, PAGES = 2048, 64, 64
@@ -19,7 +23,7 @@ DMA, DMA_WRITE = 0x01802000, 0x100
 
 class Q:
     def __init__(self, *args):
-        self.p = subprocess.Popen([str(QEMU), "-M", "kp", "-accel", "qtest", "-qtest", "stdio", "-display", "none",
+        self.p = spawn([str(QEMU), "-M", "kp", "-accel", "qtest", "-qtest", "stdio", "-display", "none",
                                    "-serial", "none", "-monitor", "none", *args],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
