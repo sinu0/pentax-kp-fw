@@ -27,6 +27,8 @@
 #include "system/system.h"
 #include "target/arm/cpu.h"
 #include "hw/misc/kp-hook.h"
+#include "hw/misc/kp-nand.h"
+#include "hw/misc/kp-ui.h"
 
 #define KP_LOW_RAM_BASE 0x01000000   /* page table, vectors, exception stacks */
 #define KP_LOW_RAM_SIZE 0x00100000
@@ -114,12 +116,24 @@ static void kp_wire(DeviceState *dev, int out, DeviceState *gic, int id)
                        qdev_get_gpio_in(gic, id - KP_GIC_INTERNAL));
 }
 
+static bool kp_boot_nand;  /* -machine kp,boot-nand=on: load main from the NAND model, as the boot ROM would */
+
+static bool kp_get_boot_nand(Object *obj, Error **errp)
+{
+    return kp_boot_nand;
+}
+
+static void kp_set_boot_nand(Object *obj, bool value, Error **errp)
+{
+    kp_boot_nand = value;
+}
+
 static void kp_init(MachineState *machine)
 {
     MemoryRegion *sysmem = get_system_memory();
     MemoryRegion *low = g_new(MemoryRegion, 1);
     MemoryRegion *alias = g_new(MemoryRegion, 1);
-    DeviceState *gic, *exiu, *dev;
+    DeviceState *gic, *exiu, *dev, *gpio, *nandc;
 
     memory_region_init_ram(low, NULL, "kp.lowram", KP_LOW_RAM_SIZE, &error_fatal);
     memory_region_add_subregion(sysmem, KP_LOW_RAM_BASE, low);
@@ -175,9 +189,12 @@ static void kp_init(MachineState *machine)
         kp_wire(dev, u, gic, 48 + u);
     }
 
-    kp_map("kp-gpio", 0xD0002000);
+    gpio = kp_map("kp-gpio", 0xD0002000);
     kp_map("kp-rtc", 0xD0003000);
     kp_map("kp-pmon", 0xD0004000);
+    kp_keys_create(0xD0004008);  /* the SWITCH register, over kp-pmon's page */
+    kp_disp_create(0x200C0000, qdev_get_gpio_in(gic, 77 - KP_GIC_INTERNAL),   /* HDMI vsync */
+                   qdev_get_gpio_in(gic, 76 - KP_GIC_INTERNAL));              /* LCD vsync */
     exiu = kp_map("kp-exiu", 0xFFF6F000);
     for (int n = 0; n < 32; n++) {
         kp_wire(exiu, n, gic, n < 20 ? 172 + n : 208 + n - 20);
@@ -185,6 +202,7 @@ static void kp_init(MachineState *machine)
     kp_map("kp-mxic", 0x20010000);
     kp_map("kp-i2c", 0x2C013000);
     kp_map("kp-nandglue", 0x3F000000);
+    nandc = kp_nandc_create(0x32000000, object_property_get_uint(OBJECT(gpio), "boot-pins", &error_fatal));
     kp_plain(0xD0000000, 0x100);
     kp_plain(0xD0001000, 0x100);
     kp_plain(0x31000000, 0x10);
@@ -214,7 +232,9 @@ static void kp_init(MachineState *machine)
     kp_stub_ppu_init();
     kp_stub_capture_init();
 
-    if (machine->kernel_filename) {
+    if (kp_boot_nand) {
+        kp_romboot_load(nandc, KP_RAM_BASE, &error_fatal);
+    } else if (machine->kernel_filename) {
         if (load_image_targphys(machine->kernel_filename, KP_RAM_BASE,
                                 machine->ram_size, &error_fatal) < 0) {
             exit(1);
@@ -236,6 +256,7 @@ static void kp_machine_class_init(ObjectClass *oc, const void *data)
     mc->default_cpus = 2;
     mc->default_ram_size = 1 * GiB;
     mc->default_ram_id = "kp.ram";
+    object_class_property_add_bool(oc, "boot-nand", kp_get_boot_nand, kp_set_boot_nand);
 }
 
 static const TypeInfo kp_machine_type = {
