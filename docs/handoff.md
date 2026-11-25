@@ -64,8 +64,13 @@ Read next:
 - [x] Decode, re-encode and rebuild Icon.bin, with the palette
 - [x] Build the mod pipeline `tools/kpmod.py` with the first mods (block-reusing packer)
 - [x] Build the level-2 system emulator core (M1: reset to RTOS idle)
-- [ ] Level 2 M2: all init stages, NAND/file stubs, RX113 fake, UART log
-- [ ] Level 2 M3: first GUI frame as PNG
+- [x] Level 2 M2: all init stages, NAND/file stubs, UART log, real CC core via IPCU
+- [x] Level 2 M3: first GUI frame as PNG (`docs/img/l2-gui-first.png`, with 3 settings patches)
+- [ ] Level 2: SD card, JPEG decode and default settings so the normal status screen draws without patches
+- [ ] Level 2: finish RX113/SRIC/PPU/I2C stubs (no error lines, no busy loop)
+- [ ] Level 2: speed up 2-core runs (CC busy-waits on reload timers 1 and 4; ~3.5 s wall per guest s)
+- [ ] Level 2: find why the CC needs 947 ms to answer command 0x7100
+- [ ] Level 2: CC inputs (PPU comm, AfSensor assert, 0xD0004008 switch poll, accelerometer)
 - [ ] Level 2 M4: key injection changes the frame
 - [x] Map the contrast/movie AF parameters (`docs/af.md`; 3 patch proposals verified in the emulator)
 - [ ] Find the overheating stop for movie recording
