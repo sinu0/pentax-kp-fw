@@ -1,0 +1,459 @@
+/*
+ * Unified Pentax KP fw 1.31 Stage 4 dump + Stage 6 homebrew (KPHB) loader.
+ *
+ * Linked at 0x40ff0000 (inside the 636 KB unused executable zero cave
+ * 0x40f64964..0x41000000 at the end of DC .text/.rodata).
+ * Hooked via a single 4-byte `bl 0x40ff0000` replacing `bl 0x404e1770` at
+ * 0x404aa268 (in FUN_404aa170, right after SchedulerCardControl::WaitRequest).
+ *
+ * No writable static data (.data/.bss) is used in this stub: everything lives
+ * on the stack or in Pool 0 allocations, because 0x40300000..0x41000000 is
+ * mapped read-only + executable in the MMU L1 table.
+ */
+#include <stdint.h>
+#include "kphb_api.h"
+
+/* --- Firmware 1.31 addresses (verified) --- */
+#define FW_ORIG_HOOK       0x404E1770u  /* SchedulerDispatchControl developers check */
+#define FW_GET_FILESVC     0x4073F0C0u  /* GetFileService() -> *(ret + 0x10) = FileSystemService* */
+#define FW_FS_OPEN         0x40702BF4u
+#define FW_FS_CLOSE        0x40702CE8u
+#define FW_FS_READ         0x40702D74u
+#define FW_FS_WRITE        0x40702E3Cu
+#define FW_FS_SEEK         0x40702ED0u
+#define FW_FS_SIZE         0x40702FE8u
+#define FW_FS_DELETE       0x407030E0u
+#define FW_FS_MKDIR        0x40703160u
+
+#define FW_GET_MEMPOOL     0x4073D4E0u  /* FUN_4073d4e0() -> MemoryPool* */
+#define FW_MEMPOOL_ALLOC   0x4073D680u  /* MemoryPool::Alloc_2(pool, size, pool_idx, lr) */
+#define FW_MEMPOOL_FREE    0x4073D7D0u  /* FUN_4073d7d0(pool, ptr, pool_idx, lr) */
+
+#define FW_ACRE_TSK        0x40326ECCu  /* acre_tsk(const T_CTSK *) -> tid */
+#define FW_DLY_TSK         0x4046C478u  /* dly_tsk(ms) */
+#define FW_EXT_TSK         0x40316B74u  /* ext_tsk() */
+
+#define FW_PRINTF          0x407425A4u  /* printf(fmt, ...) */
+#define FW_SPRINTF         0x40740B4Du  /* sprintf(buf, fmt, ...) [Thumb] */
+#define FW_NAND_READ_RAW   0x4062D5F8u  /* (block, page, count, buf) -> 0 ok */
+#define FW_PL310_CLEAN_ALL 0x403124A0u  /* clean all PL310 L2 cache ways */
+
+#define FW_SYSTEM_TIME     0x410120C8u  /* u64 ms tick counter */
+#define FW_BOARD_VER       0x41011B61u  /* u8 cached board version */
+#define FW_CHIP_MODE_REG   0xD0000000u  /* chip top: [2:0] mode pins, [31:28] chip ver */
+#define FW_SWITCH_BLOCK    0x41300020u  /* 17-byte CC->DC switch block */
+#define FW_SWITCH_TABLE    0x40AA74E0u  /* switch id -> (byte, mask) table */
+#define FW_MMU_L1_TABLE    0x01000000u  /* 4096 x u32 section descriptors */
+
+/* LCD OSD1 registers (disp base 0x200C0000, LCD=0x4000, OSD1=0x3000) */
+#define LCD_OSD1_BASE      0x200C7000u
+#define LCD_OSD1_TRG       (LCD_OSD1_BASE + 0x100u)
+#define LCD_OSD1_RPGCTL    (LCD_OSD1_BASE + 0x110u)
+#define LCD_OSD1_IDT       (LCD_OSD1_BASE + 0x200u)
+#define LCD_OSD1_TISIZE    (LCD_OSD1_BASE + 0x204u)
+#define LCD_OSD1_ISIZE0    (LCD_OSD1_BASE + 0x400u)
+#define LCD_OSD1_SA0       (LCD_OSD1_BASE + 0x440u)
+#define LCD_OSD1_HGA0      (LCD_OSD1_BASE + 0x4C0u)
+#define LCD_OSD1_AREN      (LCD_OSD1_BASE + 0x540u)
+
+#define NAND_PAGES_PER_BLK 64u
+#define NAND_PAGE_BYTES    2048u
+#define NAND_BLK_BYTES     (NAND_PAGES_PER_BLK * NAND_PAGE_BYTES)
+
+typedef struct {
+    uint32_t tskatr;
+    uint32_t exinf;
+    uint32_t task;
+    int32_t  itskpri;
+    uint32_t stksz;
+    uint32_t stk;
+} t_ctsk_t;
+
+/* --- Firmware wrappers --- */
+
+static void *fw_fs(void) {
+    uint32_t pkg = ((uint32_t (*)(void))FW_GET_FILESVC)();
+    return pkg ? *(void **)(pkg + 0x10u) : (void *)0;
+}
+
+static uint32_t api_ticks_ms(void) {
+    return *(volatile uint32_t *)FW_SYSTEM_TIME;
+}
+
+static void api_sleep_ms(uint32_t ms) {
+    ((void (*)(uint32_t))FW_DLY_TSK)(ms);
+}
+
+static void api_exit_task(void) {
+    ((void (*)(void))FW_EXT_TSK)();
+}
+
+static void *api_alloc(uint32_t size) {
+    uint32_t pool = ((uint32_t (*)(void))FW_GET_MEMPOOL)();
+    if (!pool || size == 0) return (void *)0;
+    return ((void *(*)(uint32_t, uint32_t, uint32_t, uint32_t))FW_MEMPOOL_ALLOC)(pool, size, 0u, 0u);
+}
+
+static void api_free(void *ptr) {
+    uint32_t pool = ((uint32_t (*)(void))FW_GET_MEMPOOL)();
+    if (!pool || !ptr) return;
+    ((void (*)(uint32_t, void *, uint32_t, uint32_t))FW_MEMPOOL_FREE)(pool, ptr, 0u, 0u);
+}
+
+static int api_file_open(const char *path, int mode, uint32_t *handle_out) {
+    void *fs = fw_fs();
+    if (!fs) return 0;
+    return ((int (*)(void *, const char *, int, uint32_t *))FW_FS_OPEN)(fs, path, mode, handle_out);
+}
+
+static int api_file_close(uint32_t handle) {
+    void *fs = fw_fs();
+    if (!fs) return 0;
+    return ((int (*)(void *, uint32_t))FW_FS_CLOSE)(fs, handle);
+}
+
+static int api_file_read(uint32_t handle, void *buf, uint32_t len) {
+    void *fs = fw_fs();
+    if (!fs) return 0;
+    return ((int (*)(void *, uint32_t, void *, uint32_t))FW_FS_READ)(fs, handle, buf, len);
+}
+
+static int api_file_write(uint32_t handle, const void *buf, uint32_t len) {
+    void *fs = fw_fs();
+    if (!fs) return 0;
+    return ((int (*)(void *, uint32_t, const void *, uint32_t))FW_FS_WRITE)(fs, handle, buf, len);
+}
+
+static int api_file_seek(uint32_t handle, int32_t offset, int whence) {
+    void *fs = fw_fs();
+    if (!fs) return 0;
+    return ((int (*)(void *, uint32_t, int32_t, int))FW_FS_SEEK)(fs, handle, offset, whence);
+}
+
+static int api_file_size(uint32_t handle, uint32_t *size_out) {
+    void *fs = fw_fs();
+    if (!fs) return 0;
+    return ((int (*)(void *, uint32_t, uint32_t *))FW_FS_SIZE)(fs, handle, size_out);
+}
+
+static int api_file_mkdir(const char *path) {
+    void *fs = fw_fs();
+    if (!fs) return 0;
+    return ((int (*)(void *, const char *))FW_FS_MKDIR)(fs, path);
+}
+
+static int api_file_delete(const char *path) {
+    void *fs = fw_fs();
+    if (!fs) return 0;
+    return ((int (*)(void *, const char *))FW_FS_DELETE)(fs, path);
+}
+
+static int api_nand_read_raw(uint32_t block, uint32_t page, uint32_t count, void *buf) {
+    return ((int (*)(uint32_t, uint32_t, uint32_t, void *))FW_NAND_READ_RAW)(block, page, count, buf);
+}
+
+static void api_dcache_clean(const void *addr, uint32_t len) {
+    if (!len) return;
+    /* SVC 12: Clean L1 D-cache range (r0=addr, r1=len) + DSB (USR-mode safe) */
+    register uint32_t r0 __asm__("r0") = (uint32_t)addr & ~31u;
+    register uint32_t r1 __asm__("r1") = len + ((uint32_t)addr & 31u);
+    __asm__ volatile("svc #12" : "+r"(r0), "+r"(r1) :: "memory");
+    /* Clean PL310 L2 cache all ways */
+    ((void (*)(void))FW_PL310_CLEAN_ALL)();
+    __asm__ volatile("dsb\n\tisb" ::: "memory");
+}
+
+static uint32_t api_osd_get_fb(uint32_t *w_out, uint32_t *h_out, uint32_t *pitch_out) {
+    uint32_t isize = *(volatile uint32_t *)LCD_OSD1_ISIZE0;
+    if (w_out) *w_out = isize & 0xFFFFu;
+    if (h_out) *h_out = isize >> 16;
+    if (pitch_out) *pitch_out = *(volatile uint32_t *)LCD_OSD1_HGA0;
+    return *(volatile uint32_t *)LCD_OSD1_SA0;
+}
+
+static void api_osd_set_fb(uint32_t fb_addr, uint32_t w, uint32_t h, uint32_t pitch) {
+    uint32_t isize = (h << 16) | (w & 0xFFFFu);
+    *(volatile uint32_t *)LCD_OSD1_IDT = 0u;
+    *(volatile uint32_t *)LCD_OSD1_TISIZE = isize;
+    *(volatile uint32_t *)LCD_OSD1_ISIZE0 = isize;
+    *(volatile uint32_t *)LCD_OSD1_HGA0 = pitch;
+    *(volatile uint32_t *)LCD_OSD1_SA0 = fb_addr;
+    *(volatile uint32_t *)LCD_OSD1_AREN = 1u;
+    *(volatile uint32_t *)LCD_OSD1_TRG = 1u;
+    *(volatile uint32_t *)LCD_OSD1_RPGCTL = 1u;
+}
+
+static uint32_t api_key_is_down(uint32_t sw_id) {
+    if (sw_id > 0x34u) return 0u;
+    /* Table at 0x40AA74E0: two u32s per switch id: [byte_idx, mask] (active low) */
+    const uint32_t *entry = (const uint32_t *)(FW_SWITCH_TABLE + sw_id * 8u);
+    uint32_t byte_idx = entry[0];
+    uint32_t mask = entry[1];
+    if (byte_idx >= 17u || mask == 0u) return 0u;
+    uint8_t val = ((const volatile uint8_t *)FW_SWITCH_BLOCK)[byte_idx];
+    return ((val & (uint8_t)mask) == 0u) ? 1u : 0u;
+}
+
+/* Constant API table in .rodata (all pointers are fixed VAs in 0x40ffxxxx) */
+static const kphb_api_t g_kphb_api = {
+    .version        = KPHB_API_VER,
+    .size           = sizeof(kphb_api_t),
+    .printf         = (int (*)(const char *, ...))FW_PRINTF,
+    .ticks_ms       = api_ticks_ms,
+    .sleep_ms       = api_sleep_ms,
+    .exit_task      = api_exit_task,
+    .alloc          = api_alloc,
+    .free           = api_free,
+    .file_open      = api_file_open,
+    .file_close     = api_file_close,
+    .file_read      = api_file_read,
+    .file_write     = api_file_write,
+    .file_seek      = api_file_seek,
+    .file_size      = api_file_size,
+    .file_mkdir     = api_file_mkdir,
+    .file_delete    = api_file_delete,
+    .nand_read_raw  = api_nand_read_raw,
+    .dcache_clean   = api_dcache_clean,
+    .osd_get_fb     = api_osd_get_fb,
+    .osd_set_fb     = api_osd_set_fb,
+    .switch_block   = (const volatile uint8_t *)FW_SWITCH_BLOCK,
+    .key_is_down    = api_key_is_down,
+    .board_ver_addr = FW_BOARD_VER,
+    .mmu_l1_table   = FW_MMU_L1_TABLE,
+};
+
+/* --- Helpers --- */
+
+static void zero_mem(uint8_t *dst, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) dst[i] = 0;
+}
+
+static uint32_t str_len(const char *s) {
+    uint32_t n = 0;
+    while (s[n]) n++;
+    return n;
+}
+
+static int write_new_file(const char *path, const void *buf, uint32_t len) {
+    uint32_t h = 0;
+    api_file_delete(path);
+    if (!api_file_open(path, KPHB_O_CREATE, &h)) return 0;
+    int ok = api_file_write(h, buf, len);
+    api_file_close(h);
+    return ok;
+}
+
+static int is_va_readable(uint32_t va) {
+    uint32_t desc = ((const volatile uint32_t *)FW_MMU_L1_TABLE)[va >> 20];
+    if ((desc & 3u) != 2u) return 0;      /* require 1 MB section */
+    if ((desc & 0xC00u) == 0u) return 0;  /* AP[1:0] == 00 -> no access */
+    return 1;
+}
+
+static uint32_t parse_u32(const char *s, uint32_t n, uint32_t defval) {
+    uint32_t v = 0;
+    int any = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (c >= '0' && c <= '9') {
+            v = v * 10u + (uint32_t)(c - '0');
+            any = 1;
+        } else if (any) {
+            break;
+        }
+    }
+    return any ? v : defval;
+}
+
+/* --- Stage 4: Read-only NAND + memory + boot ROM dump (triggered by C:\DUMP.REQ) --- */
+
+static void run_stage4_dump(void) {
+    uint32_t h = 0;
+    if (!api_file_open("C:\\DUMP.REQ", KPHB_O_RDONLY, &h)) {
+        return;  /* No request file -> 100% stock behaviour */
+    }
+    char req_buf[32];
+    zero_mem((uint8_t *)req_buf, sizeof(req_buf));
+    uint32_t req_sz = 0;
+    if (api_file_size(h, &req_sz) && req_sz > 0) {
+        if (req_sz > sizeof(req_buf) - 1u) req_sz = sizeof(req_buf) - 1u;
+        api_file_read(h, req_buf, req_sz);
+    }
+    api_file_close(h);
+
+    /* Default: 130 stream blocks (blocks 1..130 = 16.25 MB); C:\DUMP.REQ may specify a smaller count for tests */
+    uint32_t strm_blocks = parse_u32(req_buf, sizeof(req_buf), 130u);
+    if (strm_blocks > 192u) strm_blocks = 192u;
+
+    g_kphb_api.printf("[KPHB] Stage 4 dump start (blocks=0..%u)\n", strm_blocks);
+    api_file_mkdir("C:\\DUMP");
+
+    uint8_t *blk_buf = (uint8_t *)api_alloc(NAND_BLK_BYTES);
+    if (!blk_buf) {
+        g_kphb_api.printf("[KPHB] dump alloc failed\n");
+        return;
+    }
+
+    /* 1. Raw NAND block 0 (FUJITSU! header, SDRAM.PAR, NAND.PAR, LUTs) */
+    int rc_b0 = api_nand_read_raw(0u, 0u, NAND_PAGES_PER_BLK, blk_buf);
+    int ok_b0 = (rc_b0 == 0) ? write_new_file("C:\\DUMP\\NAND_B0.BIN", blk_buf, NAND_BLK_BYTES) : 0;
+
+    /* 2. Raw NAND blocks 1..strm_blocks (sram code + 16 MB compressed stream slot) */
+    int ok_stm = 0;
+    if (strm_blocks > 0u) {
+        uint32_t sh = 0;
+        api_file_delete("C:\\DUMP\\NAND_STM.BIN");
+        if (api_file_open("C:\\DUMP\\NAND_STM.BIN", KPHB_O_CREATE, &sh)) {
+            ok_stm = 1;
+            for (uint32_t b = 1u; b <= strm_blocks; b++) {
+                if (api_nand_read_raw(b, 0u, NAND_PAGES_PER_BLK, blk_buf) != 0 ||
+                    !api_file_write(sh, blk_buf, NAND_BLK_BYTES)) {
+                    ok_stm = 0;
+                    break;
+                }
+            }
+            api_file_close(sh);
+        }
+    }
+
+    /* 3. Low RAM (0x01000000, 32 KB: L1 MMU table + vectors/trampolines) */
+    int ok_low = 0;
+    if (is_va_readable(FW_MMU_L1_TABLE)) {
+        ok_low = write_new_file("C:\\DUMP\\LOWRAM.BIN", (const void *)FW_MMU_L1_TABLE, 32768u);
+    }
+
+    /* 4. Safe Boot ROM probe: high vectors 0xFFFF0000 (64 KB) if mapped RW in L1 table */
+    int ok_rom = 0;
+    uint32_t rom_va = 0xFFFF0000u;
+    if (is_va_readable(rom_va)) {
+        const volatile uint32_t *src = (const volatile uint32_t *)rom_va;
+        uint32_t *dst = (uint32_t *)blk_buf;
+        for (uint32_t i = 0; i < (65536u / 4u); i++) dst[i] = src[i];
+        ok_rom = write_new_file("C:\\DUMP\\BOOTROM.BIN", blk_buf, 65536u);
+    }
+
+    /* 5. INFO.TXT: hardware IDs, mode pins, L1 entries of ROM candidates */
+    char info[512];
+    uint32_t bver = *(const volatile uint8_t *)FW_BOARD_VER;
+    uint32_t mode = *(const volatile uint32_t *)FW_CHIP_MODE_REG;
+    uint32_t d_00 = ((const volatile uint32_t *)FW_MMU_L1_TABLE)[0x000u];
+    uint32_t d_12 = ((const volatile uint32_t *)FW_MMU_L1_TABLE)[0x120u];
+    uint32_t d_ff = ((const volatile uint32_t *)FW_MMU_L1_TABLE)[0xFFFu];
+    ((int (*)(char *, const char *, ...))FW_SPRINTF)(
+        info,
+        "board_ver=0x%02x\r\n"
+        "chip_top=0x%08x\r\n"
+        "l1_0x000=0x%08x\r\n"
+        "l1_0x120=0x%08x\r\n"
+        "l1_0xfff=0x%08x\r\n"
+        "nand_b0=%d\r\n"
+        "nand_stm=%d (%u blocks)\r\n"
+        "lowram=%d\r\n"
+        "bootrom=%d\r\n",
+        bver, mode, d_00, d_12, d_ff, ok_b0, ok_stm, strm_blocks, ok_low, ok_rom
+    );
+    write_new_file("C:\\DUMP\\INFO.TXT", info, str_len(info));
+
+    api_free(blk_buf);
+    g_kphb_api.printf("[KPHB] Stage 4 dump done: b0=%d stm=%d low=%d rom=%d\n",
+                      ok_b0, ok_stm, ok_low, ok_rom);
+}
+
+/* --- Stage 6: General KPHB loader (C:\KPHB\AUTOEXEC.BIN) --- */
+
+static void run_kphb_loader(void) {
+    uint32_t h = 0;
+    if (!api_file_open("C:\\KPHB\\AUTOEXEC.BIN", KPHB_O_RDONLY, &h)) {
+        return;
+    }
+
+    kphb_header_t hdr;
+    zero_mem((uint8_t *)&hdr, sizeof(hdr));
+    uint32_t fsize = 0;
+    if (!api_file_size(h, &fsize) || fsize < sizeof(hdr) ||
+        !api_file_read(h, &hdr, sizeof(hdr))) {
+        api_file_close(h);
+        return;
+    }
+
+    if (hdr.magic != KPHB_MAGIC || hdr.api_ver != KPHB_API_VER ||
+        hdr.image_size == 0u || hdr.image_size > fsize - sizeof(hdr) ||
+        hdr.image_size > 0x04000000u || hdr.bss_size > 0x04000000u) {
+        g_kphb_api.printf("[KPHB] bad header magic=0x%08x ver=%u sz=%u\n",
+                          hdr.magic, hdr.api_ver, hdr.image_size);
+        api_file_close(h);
+        return;
+    }
+
+    uint32_t total = hdr.image_size + hdr.bss_size;
+    uint32_t base_va = hdr.load_addr;
+    int dyn_alloc = 0;
+    if (base_va == 0u) {
+        base_va = (uint32_t)api_alloc(total);
+        if (!base_va) {
+            api_file_close(h);
+            return;
+        }
+        dyn_alloc = 1;
+    } else if (base_va < 0x44000000u || base_va + total > 0x7FF00000u) {
+        g_kphb_api.printf("[KPHB] unsafe load_addr=0x%08x\n", base_va);
+        api_file_close(h);
+        return;
+    }
+
+    int rd_ok = api_file_read(h, (void *)base_va, hdr.image_size);
+    api_file_close(h);
+    if (!rd_ok) {
+        if (dyn_alloc) api_free((void *)base_va);
+        return;
+    }
+
+    if (hdr.bss_size) {
+        zero_mem((uint8_t *)(base_va + hdr.image_size), hdr.bss_size);
+    }
+
+    /* Flush D-cache + PL310 L2 so instruction fetch sees the loaded code */
+    api_dcache_clean((const void *)base_va, total);
+
+    uint32_t entry_va = dyn_alloc ? (base_va + hdr.entry) : hdr.entry;
+    g_kphb_api.printf("[KPHB] loaded %u+%u B at 0x%08x entry=0x%08x flags=%u\n",
+                      hdr.image_size, hdr.bss_size, base_va, entry_va, hdr.flags);
+
+    if (hdr.flags & KPHB_FLAG_SYNC) {
+        ((kphb_entry_fn)entry_va)(&g_kphb_api);
+        if (dyn_alloc) api_free((void *)base_va);
+    } else {
+        uint32_t stksz = hdr.stack_size ? hdr.stack_size : 65536u;
+        stksz = (stksz + 7u) & ~7u;
+        void *stk = api_alloc(stksz);
+        if (!stk) {
+            if (dyn_alloc) api_free((void *)base_va);
+            return;
+        }
+        t_ctsk_t ctsk;
+        ctsk.tskatr  = 2u; /* TA_ACT: activate immediately */
+        ctsk.exinf   = (uint32_t)&g_kphb_api;
+        ctsk.task    = entry_va;
+        ctsk.itskpri = 20;
+        ctsk.stksz   = stksz;
+        ctsk.stk     = (uint32_t)stk;
+        int tid = ((int (*)(const t_ctsk_t *))FW_ACRE_TSK)(&ctsk);
+        g_kphb_api.printf("[KPHB] started task tid=%d stk=0x%08x\n", tid, (uint32_t)stk);
+    }
+}
+
+/* --- Entry point hooked from 0x404aa268 (replaces `bl 0x404e1770`) --- */
+
+__attribute__((section(".text.entry")))
+void kphb_boot_hook(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
+    /* Always execute the original Developers/Script check first */
+    ((void (*)(uint32_t, uint32_t, uint32_t, uint32_t))FW_ORIG_HOOK)(r0, r1, r2, r3);
+
+    /* Skip our payloads if DevelopersApplication was already selected */
+    if (r1 && *(const uint8_t *)(r1 + 4u) == 1u) {
+        return;
+    }
+
+    run_stage4_dump();
+    run_kphb_loader();
+}

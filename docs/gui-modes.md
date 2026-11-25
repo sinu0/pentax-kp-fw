@@ -49,7 +49,7 @@ Count: 253 classes; 123 named with confidence, 26 named or described as (inferre
 | 12 | 0xc | `FUN_40785ce4` | FramingAdjustMode | vt: own methods assert FramingAdjustMode.cpp; base S |
 | 13 | 0xd | `FUN_4052df24` | unnamed (G) | code next to IntervalShootingMode; code after IntervalShootingMode; base G |
 | 14 | 0xe | `FUN_4052a718` | WLanLiveViewMode | vt: own methods assert WLanLiveViewMode.cpp; base S |
-| 15 | 0xf | `FUN_40791800` | AeSensorAfePhaseAdjustMode | vt: own methods assert AeSensorAfePhaseAdjustMode.cpp; base S |
+| 15 | 0xf | `FUN_40791800` | AeSensorAfePhaseAdjustMode | vt: own methods assert AeSensorAfePhaseAdjustMode.cpp; adjusts 10 AFE phase registers (`FUN_409cf38c`/`FUN_409cf300`) and exits to `0x106` on OK/MENU; **no caller in fw 1.31** passes mode id `0xf` to `FUN_406e34bc`, `FUN_405524a0`, `FUN_404d06c0`, or any menu/control-panel table (orphaned factory screen); base S |
 | 16 | 0x10 | `FUN_4075c1cc` | DriveSetMode | vt: own methods assert DriveSetMode.cpp; base S |
 | 17 | 0x11 | `FUN_40764af4` | unnamed (S) | calls GuiModeTool::SetDriveTempSettingParam; code after DriveSetMode; base S |
 | 18 | 0x12 | `FUN_4077f85c` | StrobeSetMode | vt: own methods assert StrobeSetMode.cpp; base S |
@@ -125,7 +125,7 @@ Count: 253 classes; 123 named with confidence, 26 named or described as (inferre
 | 88 | 0x58 | `FUN_407c2478` | unnamed MenuModeBase subclass: custom menu page 2 (inferred) | own line table (FUN_407c231c), no SetMenuLineInfo*; base M |
 | 89 | 0x59 | `FUN_407c2a80` | unnamed MenuModeBase subclass: custom menu page 3 (inferred) | own line table (FUN_407c231c), no SetMenuLineInfo*; base M |
 | 90 | 0x5a | `FUN_407c3090` | unnamed MenuModeBase subclass: custom menu page 4 (inferred) | own line table (FUN_407c231c), no SetMenuLineInfo*; base M |
-| 91 | 0x5b | `FUN_407c36a0` | unnamed MenuModeBase subclass: menu page with 4 lines (inferred) | 4 lines 0x33..0x36, no SetMenuLineInfo*; base M |
+| 91 | 0x5b | `FUN_407c36a0` | TestMenuMode (hidden 6th MENU tab, Tab 4) | 4 `TestMenuLineParts` lines (`0x33..0x36`, table `0x41000474`) opening modes 183, 182, 185, 184; skipped in `FUN_406ed554` unless `IsDebugMode()` (`FUN_4071c3d8`, `CAMERA_MODE` `DEBUG_MODE`) is enabled; emu: verified via `MENU` + front e-dial; base M |
 | 92 | 0x5c | `FUN_407c3a74` | unnamed (G) | no strings; base G |
 | 93 | 0x5d | `FUN_407c61ec` | PhaseDetectionAfSettingMode | vt: own methods assert PhaseDetectionAfSettingMode.cpp; base G |
 | 94 | 0x5e | `FUN_407c7e98` | unnamed (G) | no strings; base G |
@@ -216,10 +216,10 @@ Count: 253 classes; 123 named with confidence, 26 named or described as (inferre
 | 179 | 0xb3 | `FUN_40832414` | unnamed (G) | calls CaptureAssociatedDataHelper::ResetWlanSetting; code after WirelessAccessInfoP2Mode; base G |
 | 180 | 0xb4 | `FUN_40832bdc` | WirelessAccessCardErrorMode | vt: own methods assert WirelessAccessCardErrorMode.cpp; base G |
 | 181 | 0xb5 | `FUN_408372d0` | unnamed (G) | code after GpsCalibrationMode; base G |
-| 182 | 0xb6 | `FUN_408458a8` | AfTestMode | vt: own methods assert AfTestMode.cpp; base G |
-| 183 | 0xb7 | `FUN_40844518` | CapSysTestMode | vt: own methods assert CapSysTestMode.cpp; base G |
-| 184 | 0xb8 | `FUN_408453d0` | test screen, unnamed (inferred) | code next to CapSysTestMode; debug/service; base G |
-| 185 | 0xb9 | `FUN_408467ac` | AF test screen, unnamed (inferred) | "BVAD F4/H4.." strings (AF sensor lines); code next to AfTestMode; debug/service; base G |
+| 182 | 0xb6 | `FUN_408458a8` | AfTestMode | vt: own methods assert AfTestMode.cpp; opened from Mode 91 (`0x5b`) line 1 (`AF TEST`); MENU returns to Mode 91; emu: verified; base G |
+| 183 | 0xb7 | `FUN_40844518` | CapSysTestMode | vt: own methods assert CapSysTestMode.cpp; opened from Mode 91 (`0x5b`) line 0 (`CAPTURE SYSTEM TEST`, writes `DebugInfoOfferer` items 0..4 via `FUN_407293f4`); MENU returns to Mode 91; emu: verified; base G |
+| 184 | 0xb8 | `FUN_408453d0` | DebugModeDisableMode (inferred) | opened from Mode 91 (`0x5b`) line 3 (`DEBUG MODE DISABLE`); OK calls `CaptureAssociatedDataHelper::EnableDebugMode(0)` clearing all 6 `CAMERA_MODE` flags; MENU returns to Mode 91; emu: verified; base G |
+| 185 | 0xb9 | `FUN_408467ac` | BvLightSourceAdjustMode (inferred) | opened from Mode 91 (`0x5b`) line 2 (`BV LIGHT SOURCE ADJUST`); shows `BVAD F4/F3/F5/D4/H4` AF-sensor lines; MENU returns to Mode 91; emu: verified; base G |
 | 186 | 0xba | `FUN_408385a8` | CustomSubMenuMode | vt: own methods assert CustomSubMenuMode.cpp; base G |
 | 187 | 0xbb | `FUN_40839d34` | AfFineTuningMode | vt: own methods assert AfFineTuningMode.cpp; base G |
 | 188 | 0xbc | `FUN_4083ccb4` | AfFineTuningResetMode | vt: own methods assert AfFineTuningResetMode.cpp; base G |
@@ -300,10 +300,10 @@ Count: 253 classes; 123 named with confidence, 26 named or described as (inferre
 - **Shooting screens** (base S/D): 1 `StatusDisplayMode`, 2 `ShootingGuideMode`, 3 `LiveViewMode`, 4 `ImageViewMode` (instant review), 7 `WaitProcessMode`, 9 `ElectronicLevelDisplayMode`, 10 `IntervalShootingMode`, 14 `WLanLiveViewMode`, 259 startup.
 - **Shooting setting popups** (S): 16 `DriveSetMode`, 18 `StrobeSetMode`, 19..21 white balance, 22 `IsoSetMode`, 23/24 custom image, 25/26 digital filter, 27 `ScenePalletMode`.
 - **Control panels** (S, G, CP): 28 `StillControlPanelMode`, 29 `MovieControlPanelMode`, 30 `ResetControlPanelMode`; item popups 32..73 (named: 33 `ShootingHdrPanelMode`, 38 `TextureEmphasisPanelMode`, 41 `ResolutionPanelMode`, 63 `RealResolutionPanelMode`, 67 `GridLvPanelMode`, 73 `IsoAutoPanelMode`).
-- **MENU pages** (M): 74..78 still capture, 79/80 movie, 81 playback, 82..86 setup (by the `SetMenuLineInfo*` call each page uses), 87..90 custom (inferred, own line table), 91 unknown 4-line page.
+- **MENU pages** (M): 74..78 still capture, 79/80 movie, 81 playback, 82..86 setup (by the `SetMenuLineInfo*` call each page uses), 87..90 custom (inferred, own line table), **91 hidden Debug/Test tab (Tab 4 in `0x40a5f940`, visible only when `DEBUG_MODE` is enabled)**.
 - **Menu-line dialogs** (G): 92..131: AF settings (93 `PhaseDetectionAfSettingMode`, 95 `ContrastAfSettingMode`), 99 `LensCorrectionMode`, 105 `AstroTracerSettingMode`, 110..117 button and e-dial customisation, 120 `FocalLengthMode`, 121..125 USER mode save, 126 `IsoAutoSettingMode`, 129 `DisplaySetMode`, 130 `MovieContrastAfSettingMode`; 132..140 movie button/e-dial customisation.
 - **Setup** (G): 148..151 language, date/time, world time; 157 `FolderCreateMode`, 158/159 copyright, 160 `ResetMode`, 162 `GpsCalibrationMode`, 163 `PixelMappingMode`, 165 `SensorCleaningMode`, 166 `FormatMode`, 170..175 folder/file names and file-number reset, 177..180 wireless (`WirelessAccessInfoMode`, `WirelessAccessInfoP2Mode`, `WirelessAccessCardErrorMode`), 186..189 custom sub-menu, AF fine tuning, custom reset.
-- **Service / test** (G): 15 `AeSensorAfePhaseAdjustMode`, 182 `AfTestMode`, 183 `CapSysTestMode`, 184 and 185 (next to them; 185 shows `BVAD` AF-sensor lines). How these are reached was not traced.
+- **Service / test** (G/S): **182 `AfTestMode`, 183 `CapSysTestMode`, 184 `DebugModeDisableMode`, 185 `BvLightSourceAdjustMode`** are the 4 items of hidden MENU Tab 4 (Mode 91 `0x5b`, unlocked when `CAMERA_MODE` `DEBUG_MODE` is enabled; verified in the level-2 emulator). **15 `AeSensorAfePhaseAdjustMode`** is an orphaned factory screen with no UI/command caller in fw 1.31.
 - **Playback** (P, PS): 141 `ProtectAllMode`, 142 `DeleteAllMode`, 143 `SlideShowSettingMode`, 190 `PlaybackSingleMode`, 191 `PlaybackZoomMode`, 192 `PlaybackDetailMode`, 202 `PlaybackShootingDateMode`, 203 `MultipleSelectMode`, 204 `PlaybackMovieMode`, 210 `FolderSelectMode`.
 - **Editing** (P): 205..207 movie frame save and movie editing, 217..219 digital filter, 221 `ResizeSaveDialogMode`, 222/223 trimming, 252 `MoireReductionSaveDialogMode`, 254 `DigitalFilterHistoryMode`.
 - **RAW development** (PR): 224 `RawDevelopmentParameterSetMode`, 225..251 one `RawDevelopment*SetMode` per parameter, 229 `RawDevelopmentExecuteMode`.
@@ -328,5 +328,5 @@ Count: 253 classes; 123 named with confidence, 26 named or described as (inferre
 - Mode-74 class name: no string names it. The 18 menu pages are small `MenuModeBase` subclasses with 5 own methods each and no asserts; a page number per id is inferred from the `SetMenuLineInfo*` variant and the order. Check which ids MENU + left/right tab moves enter.
 - About 100 classes are unnamed. Next sources: decode the control-panel item enum (`UserData::GetStillControlPanelItem`) to name popups 32..73, and the menu line tables to name dialogs 92..189.
 - Bases S, D, PS, PR, CP have no name string.
-- How the service modes (15, 182..185) are reached, and if a key combination or debug command opens them.
+- Service modes 182..185 are solved (hidden MENU Tab 4 = Mode 91 `0x5b`, unlocked by `DEBUG_MODE` `0x5aa5a55a` in `CAMERA_MODE`, verified in L2 emulator); mode 15 (`AeSensorAfePhaseAdjustMode`) has no caller in fw 1.31.
 - Missing ids 59, 60, 113, 119, 128, 144: removed or other-model modes (NoCreateMode).
