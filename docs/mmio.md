@@ -138,12 +138,53 @@ IRQ entry (0x01004040, verified by disassembly and by tick delivery):
 
 ### Board version and the updater
 
-`get_board_version` (0x408f66dc, verified): makes PA0, PA1, PB3 and PB4 inputs with pull enabled, waits 0x2741 timer counts, and returns `PB4<<3 | PB3<<2 | PA1<<1 | PA0`. The result is cached at 0x41011b61.
+`get_board_version` (0x408f66dc, verified): makes PA0, PA1, PB3 and PB4 inputs with pull-up enabled, waits 0x2741 timer counts, and returns `PB4<<3 | PB3<<2 | PA1<<1 | PA0`. The result is cached at 0x41011b61. With pull-ups on, an unstrapped (open) pin reads 1.
 
-- 0, 1, 2 and 3 select special pin setups (0x403141a8, 0x40314750, 0x40314cf8) and are tested for in about 30 other places. Every other value takes the common path (0x40313c00).
-- The emulator's GPIO model reads inputs high, so the firmware prints `BoardVer : 0F`. The value of a production KP is **not known**.
+`main` enters the updater when the buttons on P0 bit 5 and PD bit 1 both read low (and, for board versions other than 0 and 1, P9 bit 1 as well): it blinks the LED on P9 bit 2 twice (`FUN_40313998(2)`, P9 bit 2 set and cleared with a private-timer wait of 0x2741 counts each way) and jumps to the SD Writer. With all GPIO inputs reading 0 the boot therefore ends in the SD Writer, polling its UART. `tests/test_soc_sdwriter_entry.py` boots all 16 versions with all 8 pin combinations: the SD Writer starts only for P0.5 + PD.1 low and, on versions 2..15, P9.1 low too; P9.2 rises exactly twice before it.
 
-`main` enters the updater when the buttons on P0 bit 5 and PD bit 1 both read low (and, for board versions other than 0 and 1, P9 bit 1 as well): it blinks the LED on P9 bit 2 twice and jumps to the SD Writer. With all GPIO inputs reading 0 the boot therefore ends in the SD Writer, polling its UART.
+#### The pins (facts: Ghidra, runtime taps in the emulator, the assert strings of the drivers)
+
+| Pin | Name in the firmware | Meaning | Read by |
+|---|---|---|---|
+| P0.5 | `m_pcPortSwR` | shutter release, full press | `main`; CC `SwitchService` (switch block byte 5 bit 1, id 0x1f swr); DC `SwitchService` and `ReleaseCheckService` |
+| PD.1 | `m_pcPortSwAf` (CC), `m_pcPortSwAfAel` (DC) | AF / AE-L button | `main`; CC (byte 5 bit 0, id 0x1e afstart); DC `SwitchService` |
+| P9.1 | `m_pcPortCardDoor` | card door switch | `main`; CC `SwitchService` only, and only on versions above 1 (switch block byte 7 bit 2) |
+| P9.2 | `CardLedDriver` (GPIO driver 0x69) | card access LED | the card LED driver; the only user of driver 0x69. P9 bit 2 is output on every version |
+| P9.0 | `EnableCis1_2V_High` (logical id 0x88) | 1.2 V sensor supply enable | only on versions above 2 |
+| PD.0 | `m_pcPortSwFlPop` | flash pop-up switch | CC only, versions above 1 (byte 2 bit 7, id 0x10 flpop) |
+
+- The CC runs on core 1 of the same SoC and reads the DC pins itself. So P0.5 and PD.1 are the real buttons, not separate test lines: the CC scan builds the switch block from them, and the DC reads them too. `emu/soc/devices/cc_keys.py` already drives `swr` and `afstart` through these pins.
+- Switch block byte 7 bit 2 (P9.1) has no switch id in the DC table at 0x40AA74E0 (byte 7 ids: 0x26 mask 1, 0x27 mask 2, 0x28 8, 0x29 0x10, 0x2a 0x20, 0x2b 0x80). Who on the DC uses that bit is not known.
+- The pin does not appear in any other reader: the only references to logical id 0x84 (card door) are the CC `SwitchService::Create` and its table entry; DC drivers never ask for it. The RX113 reports the card door too (its own P1.7, switch id 0x34), separately.
+
+Pin setup of P9.1 and its neighbours (`port_init_production` and the three special routines, values written to the port registers; **PUDCR bit = 1 meaning pull-up is inferred** from the buttons, which are active low with the same setup):
+
+| Board version | Routine | P9 direction (1 = output) | P9 pull enable / direction | P9.1 |
+|---|---|---|---|---|
+| 0 | 0x403141a8 | 0xfc | 0xf3 / 0xf3 | input, pull-up (but ignored: the tests skip it) |
+| 1 | 0x40314750 | 0xff | 0xf0 / 0xf0 | output, driven low (not read) |
+| 2, 3 | 0x40314cf8 | 0xfd | 0xf2 / 0xf2 | input, pull-up |
+| 4..15 | 0x40313c00 | 0xfd | 0xf2 / 0xf2 | input, pull-up |
+
+- With the pull-up, an open P9.1 reads 1, so something must pull it low. **Hypothesis:** the card door switch does, and it does so when the door is open. The other switches are active low, and the RX113's door bit reads 1 for closed. The polarity is not proven: the CC clears block byte 7 bit 2 when the pin is low, and the DC never shows what that bit means.
+- P0.5 is an input with a pull-up on every version (versions 1 and up: direction 0x04, pull 0x20; version 0: 0x42, pull 0xb0). PD.1: version 0 has no pull-up on PD (direction 0xf1, pull 0x00); version 1 has a pull-up on PD.1 only (direction 0xfd, pull 0x02, PD.0 is an output); versions 2 and up have pull-ups on PD.0 and PD.1 (direction 0xfc, pull 0x03).
+- The routines for versions 2, 3 and 4..15 differ in one value only: P11 pin function 0x70 against 0xf0.
+
+#### Which board version has a production KP (hypothesis; the value was never read from a camera)
+
+Ranked by how well the code fits a finished camera:
+
+1. **0x0F (all four straps open).** Open straps read 1 through the pull-ups, so a board with no strap resistors reads 0xF. The RX113 reads its own straps the same way (P0.7, P0.2 with pull-ups, open = mode 3 = "PP Final"). The only version-specific branch for a single value above 3 is `SetupLvds` (0x406f645c), which has a separate sensor lane mapping for 0xF. The emulator's GPIO model reads open pins high, so the firmware prints `BoardVer : 0F` there.
+2. **4..0xE.** The common path 0x40313c00 with no special code. A strapped pilot or development run is possible. Nothing in the firmware tells these apart from each other.
+3. **2 and 3.** Their own pin routine and GPIO map (0x405ac42c, 142 entries). Version 3 powers the sensor supplies through GPIO (above 2), version 2 does not. `DspCoreInstructionService::Create` sets one flag for versions below 4 and clears it from 4 up, which makes 4 and up look newer.
+4. **1.** Its own GPIO map with 134 entries: it has no logical ids 0x81..0x89 (no card door, no flash pop-up switch, no 1.2 V sensor supply enable) and P9.1 is an output. An early board.
+5. **0.** A bring-up board: the audio test shell commands and `FUN_405f64bc` (a 3 s "please wait until the fw update" countdown) run only here, `AeSensorControl::Initialize` clears a flag, `SetupLvdsInput` uses its own lane order, and PD has no pull-ups. Its GPIO map is the common one only because the selector (0x405ad590) falls through to it.
+
+The version checks (31 callers of `get_board_version`) by what they change:
+- Pin setup and GPIO map: `main`, `FUN_405ad590` (map 0x405abb30 for 0 and 4+, 0x405acd24 for 1, 0x405ac42c for 2 and 3).
+- A buyer could notice only on version 0: the 3 s update countdown (`FUN_405f64bc`), the audio test (`FUN_40a513a4`, `FUN_40a517e0`), and a shutdown step skipped (`FUN_405f50f4`, `FUN_40738dc8`: extra work for versions above 0).
+- Hardware wiring, invisible to a buyer: sensor supply enables (`EnableCis1_2V_High`, `EnableCis4_5V_High`, versions above 2), LVDS lane order (`SetupLvds`: 0xF; `SetupLvdsInput`: 0), the Slimport driver id (`Create`: 0xbd for version 1, else 0xc4), the DPU regulator bits (`FUN_408d6280`: versions 0 and 1 against the rest), `DspCoreInstructionService::Create` (below 4), `AeSensorExposureService::Initialize` and the DSP version report (`DspVersionInformationToCpuService::Create`, `FUN_403edfc4`) carry the value on.
+- Debug output only: `BoardVer : %02X` in the log (`FUN_40a5091c`) and `BOARD_VER` on a debug OSD page (`FUN_405eeca0`).
 
 ### CPU1 and the CC image
 

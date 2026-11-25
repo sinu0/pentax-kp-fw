@@ -95,11 +95,26 @@ A short sample of the Ghidra output (`unpacked/decomp/_unnamed/40000000/`, 190 f
 
 **Parallel.** Independent of stages 1 and 3.
 
-- [ ] Rank board versions 0..15 by how plausible each is for a production KP
-- [ ] List every reader of P9.1 and its pin setup per board version
-- [ ] Confirm that P0.5 and PD.1 are the shutter and AF/AE-L buttons
-- [ ] Identify the LED on P9.2
-- [ ] Add an emulator test for the SD Writer entry per board version and pin combination
+**Stage 2 results (2026-11-25; details in `docs/mmio.md`, Board version section).**
+
+Facts (code and emulator):
+- The trigger is shutter full press (P0.5, `m_pcPortSwR`) + AF/AE-L (PD.1, `m_pcPortSwAf`) + on board versions 2..15 P9.1 (`m_pcPortCardDoor`, the card door switch). Versions 0 and 1 ignore P9.1.
+- The CC (core 1 of the same SoC) reads P0.5, PD.1 and P9.1 itself for its switch block (byte 5 bits 1 and 0, byte 7 bit 2), and the DC reads P0.5 and PD.1 too. So these are the real buttons, not separate test lines.
+- P9.1 has a pull-up on versions 0, 2 and up (output on version 1). Its only readers are `main` and the CC `SwitchService`; the DC never asks for it. The switch block bit has no DC switch id.
+- P9.2 is the card access LED (`CardLedDriver`, GPIO driver 0x69, its only user). It blinks twice (about 2 x 0x2741 private-timer counts per phase), then the SD Writer starts.
+- `tests/test_soc_sdwriter_entry.py` passes: 16 versions x 8 pin combinations (entry only for P0.5 + PD.1 low and, on versions 2..15, P9.1 low; P9.2 rises twice), normal boots never enter, and the CC switch block carries the three pins.
+
+Hypotheses (not proven):
+- Production board version is most likely 0x0F (open straps with pull-ups), then 4..0xE. Version 0 and 1 look like bring-up boards.
+- P9.1 is low when the card door is open. The polarity is not proven.
+
+What the owner's check must change: the combination needs the card door state. Hold shutter + AF/AE-L while switching on, **with the card door open, and again with it closed**, no card. Two blinks of the green card LED in one of the two cases means the combination works (door state tells the P9.1 polarity). No blink in either case means P9.1 is wired differently, or the board version is 0 or 1 and P9.1 does not matter. The check stays gated on the no-card checks below.
+
+- [x] Rank board versions 0..15 by how plausible each is for a production KP
+- [x] List every reader of P9.1 and its pin setup per board version
+- [x] Confirm that P0.5 and PD.1 are the shutter and AF/AE-L buttons
+- [x] Identify the LED on P9.2
+- [x] Add an emulator test for the SD Writer entry per board version and pin combination
 - [x] Confirm in the emulator that a no-card SD Writer run never reaches `FUN_400012c8`, and identify the register bit `FUN_40000b24` sets
 - [ ] Ask the owner for the no-card button test on the camera (only after the check above) and record the LED result
 
