@@ -9,6 +9,28 @@ Read next:
 - `docs/soc-plan.md`: level 2, the system emulator
 - `docs/bitrate.md`, `docs/icons.md`, `docs/survey.md`, `docs/mmio.md`
 
+## Resume here (session ended 2026-11-25 at the usage limit)
+
+**State.** Branch `emu-level1`, all finished work committed. Level 2 runs the camera on 2 cores to the status screen, the menu and keys work, and `soc view` gives a live browser view. Ghidra pseudo-C for 51k functions is in `unpacked/decomp/` (regenerate: `docs/code-map.md`).
+
+**Owner's priority:** emulation and understanding the firmware first. No new mods until the owner says so (decision #23).
+
+**Work cut off by the limit (uncommitted in the tree; check `git status` before using it):**
+- **M6 fake photo** (`emu/soc/stubs/capture.py`, `mech.py`, edits in `stubs/jpeg.py`). Goal: shutter → JPEG on the emulated SD card from a host image. Sample KP RAWs are in `ext/samples/` (IMGP0237.PEF, IMGP0236.DNG). A PEF is not the raw sensor readout: OB margins, black level and packing differ. Scratch notes: `ext/wip/M6/`, if copied.
+- **Function tracing** (`emu/soc/trace.py`, `tools/trace_diff.py`, `--trace` in `emu/targets/soc.py`). Goal: per-scenario lists of executed functions → `docs/scenarios.md`. Scratch: `ext/wip/TRC/`.
+- Before committing: run `soc selftest`, `tests/test_soc_storage.py`, `tests/test_soc_viewer.py`, `tests/test_kpmod.py`. Finish or revert each part.
+
+**Next, in order (emulation and understanding):**
+1. Finish tracing and `docs/scenarios.md` (boot, MENU, navigation, INFO/playback).
+2. Finish M6 capture.
+3. Live view with an image source (sensor/PPU input), which unblocks zebra checks in real LV.
+4. A lens model (contacts on port-chip port 25).
+5. Mode/e-dial rotation at run time.
+6. Playback of the captured file.
+7. The E000 warning.
+
+**Agent budget:** at most 2 agents at once, only one on Fable. Small integration edits are done in the main session. Commit with explicit file lists, never `git commit -a`, because agents edit tracked files in parallel.
+
 ## Findings (fw 1.31, `fwdc232b.bin`, sha256 6c3cb030…734bb3)
 
 **File format**
