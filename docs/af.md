@@ -18,7 +18,8 @@ A line marked **verified** was produced by the firmware's own code running in th
 - **In movie mode the search speed is capped at 800 pulses/s for most lenses** (verified). The cap is a period of 1250 µs per pulse in a 5-row table at 0x40aaa73c, with the same default in code for lenses outside the table. Still live view allows up to 6944 pulses/s for the same lenses. This is the main lever for faster video AF.
 - The wobble step is **0.01275 × F × K pulses** (verified), about a fifth of the 0.06 × F depth used by the search. One float literal sets it.
 - A debug override exists: `CAF_SetSearchParam <pulses/s>` stores a value at service +0x15d68 that replaces the computed speed (verified). It is the way to try speeds on a camera with a debug shell before patching.
-- Not found: the AF-C thresholds of the phase AF (hold time, prediction limits), and what the contrast thresholds inside `Wobbling` mean. The constants are listed below with their addresses.
+- Phase AF-C (viewfinder) is a closed-loop servo with per-block motion classification, not a velocity predictor: see [Phase AF-C](#phase-af-c-viewfinder). The AF hold times are 400 / 800 / 1200 ms (verified).
+- Not found: what the contrast thresholds inside `Wobbling` mean. The constants are listed below with their addresses.
 
 ## The two systems
 
@@ -42,8 +43,8 @@ All of this is **read** from strings and from names recovered out of `__func__` 
 | `AfControl` | top-level sequence, release timing ("AFC_Release_TIMEOUT" at 0x40056cde) | `Initialize` 0x4005629c, `WaitLensStopBeforeExposure` 0x40056a94, `OutFocusProcessInPredictorNg` 0x4005838c |
 | `AfSensor*` (14 files) | sensor read-out, AGC, integration time, wave data | 0x40099258.. |
 | `AfCorrelation`, `AfContrast`, `AfFilter`, `AfDefocus` | phase correlation, wave contrast check, defocus in 1/256 mm | — |
-| `AfPredictor` | AF-C predictive drive | `Create` 0x40097b20 |
-| `AfMovableObject` | moving-subject handling | `MovableObjectProcess` 0x40073eb8 |
+| `AfPredictor` | one defocus measurement: correlation, defocus, lens corrections, "PredictorOk" (read; the name does not mean motion prediction) | `Create` 0x40097b20 |
+| `AfMovableObject` | lens-drive state machine ("movable object" = focus lens; `MOVABLE_SDM_DRIVE_ERROR`, 5 s drive timeouts) (read) | `MovableObjectProcess` 0x40073eb8 |
 | `AfOperationAlgorithm` | point choice and tracking | `CalcMoveObjectDriveDefocus` 0x40083348, `GetObjectTrackingBlock` 0x4008c960, `CheckReliabilityInAuto` 0x4008dd8c |
 | `AfOperationAutoAlgorithm`, `...SelectAlgorithm`, `...ExpandSelectAlgorithm` | auto area, single point, expanded area | `AutoProcessInRepetition` 0x4008e5b4, `Algorithm` 0x400930cc |
 | `AfAuto` | subject-movement detection for auto area | `RenewAfAutoObjectMoveDetectData` 0x400559b4 |
@@ -56,7 +57,7 @@ The AF debug log (`AfDebug.cpp`, strings at 0x4005c4b3 and 0x4011deb0) names the
 
 The point table has **33 entries** (verified, `af.py` runs both converters over it). The KP's sensor has 27 points, so the code is shared with the 33-point bodies (inferred).
 
-No phase-AF threshold was located. Finding them needs symbol recovery for the CC image and a CC data model in the emulator.
+The AF-C thresholds are in the next section.
 
 ## Contrast AF
 
@@ -187,7 +188,97 @@ Notes:
 
 ## Open questions
 
-- Phase AF: recover CC symbols, then find the AF-C hold and predictor limits.
+- [ ] Map the DC menu settings to CoreCom ids 0x180 / 0x181 and find the AF.C priority settings.
+- [ ] Read the AF-C block-selection functions 0x400879f8..0x4008b4f8.
+- [ ] Move the AF-C check script (scratch ``tools/kpemu.py afc [--patch]` (emu/targets/afc.py)) into `emu/targets/` as `kpemu.py afc`.
 - `Wobbling`: name the 15 states and the meaning of each contrast threshold.
 - Where the temperature status 0..4 is computed, and its thresholds.
 - The exact meaning of the mode flags +0xbf93, +0xbfc7, +0xc011, +0xc013 in the speed function.
+
+## Phase AF-C (viewfinder)
+
+Source: Ghidra pseudo-C of the CC image, 2026-11-25. **Verified** here means the CC function ran in the level-1 emulator (`Emu().call`) on fake globals, with its callees that read other objects stubbed. The check script is ``tools/kpemu.py afc [--patch]` (emu/targets/afc.py)). Units: defocus and image-plane motion in 1/256 mm (the AF log's unit), time in ms.
+
+### The chain, per AF cycle
+
+| Step | Function | What it does | Status |
+|---|---|---|---|
+| 1. measure | `AfPredictor::MeasureDefocus` 0x40098898 | correlation (`OperateCorrelationAll`, retry with `OperateCorrelation3D` when the shift is under 3, or 6 for operation type 3), defocus = raw + `SumDefocusCorrections` 0x40098568 (10 lens and adjust-data terms), result flag "PredictorOk" (+0x2e) | read |
+| 2. accept | `AfPredictor::CheckDefocusResult` 0x40097e18 | rejects a result with a small correlation shift (< 12, < 28 for type 3) when the sequence value +0x48 ≥ 250 and either the correlation flag +0x65 is clear or the contrast (+0x5c) is below `AfContrast`+0x2a | read |
+| 3. lens travel | `CalcLensTravelDefocus` 0x40083680 → `CalcMoveObjectDriveDefocus` 0x40083348 (lens moving during integration, "overlap") or 0x40082ea0 / 0x4008321c | for each of 30 blocks: travel since that block's integration = (pulse now − pulse then) × 256 / K, in G_MOV+0x48 (G_MOV = 0x40205f54, previous cycle at +0x19c) | read |
+| 4. windows | `SetObjectWindows` 0x4008537c | range +0x22 from the focal length, hold limits, state windows (table below) | verified |
+| 5. classify | `AnalyzeObjectState` 0x4008bb20 → `CalcBlockStaticState` 0x4008b9e8, `CalcBlockDynamicState` 0x4008b6cc, `PromoteJumpToMove` 0x4008b4f8 | static state = how far the block is from focus; dynamic state = image-plane motion since the last cycle | verified |
+| 6. select | 0x400879f8, 0x40087f64, 0x400885c8, 0x40088df4, 0x40089e4c (5.8 KB) | chooses the tracked block from the states and the neighbours on a 5-column grid | not traced |
+| 7. hold | `AfOperationAlgorithm::GetObjectTrackingBlock` 0x4008c960, `CheckHoldTimeout` 0x4008cc70 | AF hold: keep the old block when the new one jumps too far, until the hold time runs out | verified (times), read (logic) |
+| 8. drive | `AfMovableObject::MovableObjectProcess` 0x40073eb8 → 0x400731b0 | lens-drive state machine; in overlap mode it extrapolates the lens position over the integration and transfer times (+0x9c, +0xcc, +0x130) and updates the selected block's predictor | read |
+| 9. no result | `AfControl::OutFocusProcessInPredictorNg` 0x4005838c | next state when the measurement fails: AF.C (mode 2) checks contrast NG, keeps driving or stops; returns state 0xc / 3 / 0 | read, not decoded |
+
+There is no time-based velocity model in steps 1–8: the "prediction" is the lens-travel compensation (step 3, 8) plus the per-block motion state (step 5). `AfAccessor+0x48 → +0x70` is the AF mode; MovableObjectProcess treats 2 as AF.C (inferred: 0 = AF.S, 1 = AF.A, 2 = AF.C).
+
+### Settings from the DC side
+
+`AfCoreComAccessor::ReadSettings` 0x4004e838 copies CoreCom items into the accessor (`FUN_400b42a0(ccd, id)`).
+
+| Accessor field | CoreCom id | Use | Status |
+|---|---|---|---|
+| +0x45 | 0x181 | AF hold level 0..3 → `SetHoldTime` 0x400850ec | verified; Off/Low/Medium/High of the menu inferred |
+| +0x44 | 0x180 | read by AfPredictor and sequence code (value 2 changes the correlation path) | read, meaning unknown |
+| +0x18, +0x27, +0x28 | 0x2c0, 0x75, 0x76 | flags read by the block-selection code | read, meaning unknown |
+
+AF.C first-frame and continuous priority (focus / release / fps) were **not found** in the CC code. The CC releases after `WaitLensStopBeforeExposure` 0x400569b8 (1000 ms timeout, `AFC_Release_TIMEOUT`); the priority decision is probably on the DC side (inferred).
+
+### Windows (verified, focal length f from `AfLens` 0x40066a04 / 8, lens byte +0x48 = 0, in-focus width W = 12)
+
+| Field (G_ALG = 0x402005b8) | Formula | f = 20 / 50 / 100 / 200 / 300 mm |
+|---|---|---|
+| +0x22 range | piecewise in f and lens byte +0x48 (`CalcObjectRange` 0x40085170), max 0xa00 | 80 / 302 / 400 / 600 / 700 |
+| +0x24 hold jump limit, sign ≥ 0 | min(range, 346) | 80 / 302 / 346 / 346 / 346 |
+| +0x26 hold jump limit, sign < 0 | min(range, 204) | 80 / 204 / 204 / 204 / 204 |
+| +0x28 "in focus" window | max(range/4, W), range/2 in overlap | 20 / 75 / 100 / 150 / 175 |
+| +0x2a motion threshold | W + 15 | 27 |
+| +0x2c jump window | max(range/2, W), range in overlap | 40 / 151 / 200 / 300 / 350 |
+
+W = `AfFocus::SetInFocusWidth` 0x4006236c: table 0x40103313 = 12, 13, 15, 18, 22, 26 by aperture index (clamped 0..5) × scale +0xd3 / 32 (32 when 0). The in-focus check width of the AF log is max(W, deviation × 256 / 1000) + 25 (`AfFocus::SetCheckFocusWidth` 0x40062eb8; the deviation is a piecewise-linear function of contrast in `CalcProspectDefocusDeviation` 0x4004fbec) (read).
+
+### Block states (verified at f = 200 mm, W = 12)
+
+- **Static** (|defocus| = d): d ≤ +0x28 → 0 / 1 (in focus, sign + / −); ≤ +0x22 → 2 / 3; above → 4 / 5.
+- **Dynamic**: motion m = defocus now − defocus before + lens travel of the block. m ≥ +0x2c → 3 / 4 (jump; `PromoteJumpToMove` turns them into 1 / 2 when no block moves normally). Else the threshold t = +0x2a, doubled unless the block has high contrast in 2D, tripled when it is also unreliable. m > t → moving (1 / 2). t/2 < m ≤ t → moving only if the block was moving the same way in the last cycle. Otherwise 0.
+- Smallest m seen as moving: high contrast 28 (14 when already moving); normal contrast 55 (28). At 0.11 and 0.21 mm per cycle this is what decides how fast AF-C notices a subject starting to move.
+
+### AF hold (verified)
+
+`SetHoldTime` 0x400850ec: level 1 / 2 / 3 → 400 / 800 / 1200 ms, ×0.75 (300 / 600 / 900) while the lens drives during integration (G_MOV+4). `GetObjectTrackingBlock` starts a hold (+0x2e3 of the operation accessor) when the defocus of the newly chosen block exceeds +0x24 / +0x26, or 1.7 × +0x26 (after subtracting the block's lens travel) when G_TRK+0x43 is set (G_TRK = 0x40205f15). `CheckHoldTimeout` ends it after the hold time; level 0 never starts one.
+
+### AF.A move detection (verified)
+
+`AfAuto::ObjectMoveDetect` 0x40055a1c averages pairs of defocus samples taken ≥ 50 ms apart (`0x31 <`) and `ClassifyObjectMove` 0x4005581c compares the change of the average: < 13 → still (26 after the first move), ≤ 256 → move or reverse, > 256 → jump if reversed or accessor+0xdad ≥ 27, else move. Five move counts (`cmp r0, #5` at 0x4005580c) switch AF.A to continuous; a reversal, a 4th still or a 3rd jump result resets the count.
+
+### Tunable constants
+
+| Address | Instruction | Value | Controls | Direction |
+|---|---|---|---|---|
+| 0x40085404 | `add r5, r3, #0xf` | 15 | motion threshold above W | lower: earlier reaction to a subject that starts moving, more false "moving" on noise; higher: calmer, later |
+| 0x400850fc, 0x40085108, 0x40085114 | `movweq r1, #400 / #800 / #1200` | ms | hold time per level | higher: stronger hold through obstacles, slower re-acquire |
+| 0x40085134..0x4008513c | `×3 >> 2` | 0.75 | hold factor in overlap | |
+| 0x40085148, 0x4008514c | `movw r1, #0x15a`, `mov r0, #0xcc` | 346, 204 | hold jump limits | lower: hold starts on smaller jumps |
+| 0x400853e0, 0x400853ec | `lsr #2`, `lsr #1` | range/4, /2 | in-focus window | |
+| 0x40085438 | `lsr #1` | range/2 | jump window outside overlap | |
+| 0x40055824, 0x40055834 | `mov r3, #0xd`, `moveq r3, #0x1a` | 13, 26 | AF.A move threshold | lower: AF.A switches to continuous sooner |
+| 0x4005580c | `cmp r0, #5` | 5 | AF.A move count | lower: sooner |
+| 0x40103313 | byte table | 12..26 | in-focus width W per aperture index | feeds every window; leave alone |
+
+### Patch proposals
+
+Nothing is applied. File offset = address − 0x40000000. All three were run with `emu.patch()` on the functions above (verified for the function; the effect on the camera is inferred).
+
+| # | What | Address | Old → new | Effect in the emulator |
+|---|---|---|---|---|
+| 1 | Motion threshold W + 15 → W + 10 | 0x40085404 | `0f 50 83 e2` → `0a 50 83 e2` | smallest motion seen as moving: 28 → 23 (high contrast), 55 → 45 (normal) |
+| 2 | AF hold High 1200 → 2000 ms | 0x40085114 | `b0 14 00 03` → `d0 17 00 03` | level 3: 1200 → 2000 ms, 900 → 1500 ms in overlap; levels 1 and 2 unchanged |
+| 3 | AF.A move threshold 13 → 10 | 0x40055824 | `0d 30 a0 e3` → `0a 30 a0 e3` | a change of 12 (0.047 mm) now counts as a move |
+
+- **1** is the one for faster AF-C reaction. Risk: blocks of a static scene with noisy defocus are marked moving more often, which may make the tracking switch points or hunt. Try it in steps (#12, #10).
+- **2** only changes the High setting, so Off/Low/Medium stay stock for comparison on the same body.
+- **3** only affects AF.A.
+- On the camera: a subject walking towards the camera at a fixed distance range, AF.C burst, count sharp frames per burst with and without the patch; for 2, pass a pole through the frame and see whether focus jumps to it.

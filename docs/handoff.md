@@ -90,7 +90,8 @@ Read next:
 - [x] Grow symbol coverage via vtables and log strings (5829 names)
 - [ ] Spot-check `Class::vfunc_N` names in the emulator for a few classes
 - [ ] Add function-entry tracing to the L2 emulator per scenario (boot, main screen, key press, capture)
-- [ ] Find the phase AF-C thresholds in AfPredictor / AfOperationAutoAlgorithm
+- [x] Map phase AF-C (viewfinder): chain, thresholds, hold times, 3 patch proposals (`docs/af.md`, `kpemu.py afc`)
+- [ ] Write AF-C mods (motion threshold W+10, AF hold High 2000 ms) once a full AF-C loop can be checked
 - [ ] Name the `Wobbling` states and thresholds
 - [ ] Check whether the highlight alarm (zebra), histogram and tracking run in movie mode
 - [ ] Find where temperature status 0..4 is computed (CC/RX113 side)

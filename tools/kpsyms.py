@@ -44,6 +44,18 @@ KNOWN = {
     0x403ee184: "GetDebugService", 0x4073f0c0: "GetFileService",
     0x403f1800: "GetBackendPipeline",
     0x4002a278: "cc_Log", 0x4002a650: "cc_assert", 0x4002a740: "cc_assert_msg",  # CC copies of Log/assert
+    # phase AF-C, CC image (docs/af.md "Phase AF-C"); class = the .cpp range the function sits in
+    0x4004e838: "AfCoreComAccessor::ReadSettings", 0x4006236c: "AfFocus::SetInFocusWidth",
+    0x40062eb8: "AfFocus::SetCheckFocusWidth", 0x40055914: "AfAuto::AverageMoveSamples",
+    0x4005581c: "AfAuto::ClassifyObjectMove", 0x40055a1c: "AfAuto::ObjectMoveDetect",
+    0x40083680: "AfOperationAlgorithm::CalcLensTravelDefocus",
+    0x400850ec: "AfOperationAlgorithm::SetHoldTime", 0x40085144: "AfOperationAlgorithm::SetHoldJumpLimits",
+    0x40085170: "AfOperationAlgorithm::CalcObjectRange", 0x4008537c: "AfOperationAlgorithm::SetObjectWindows",
+    0x4008b4f8: "AfOperationAlgorithm::PromoteJumpToMove", 0x4008b6cc: "AfOperationAlgorithm::CalcBlockDynamicState",
+    0x4008b9e8: "AfOperationAlgorithm::CalcBlockStaticState", 0x4008bb20: "AfOperationAlgorithm::AnalyzeObjectState",
+    0x4008cc70: "AfOperationAlgorithm::CheckHoldTimeout",
+    0x40097e18: "AfPredictor::CheckDefocusResult", 0x40098568: "AfPredictor::SumDefocusCorrections",
+    0x40098898: "AfPredictor::MeasureDefocus",
 }
 
 
