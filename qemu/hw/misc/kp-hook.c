@@ -1,0 +1,64 @@
+/*
+ * Hook table of the KP board (see kp-hook.h and qemu/patches/fw-hook.patch).
+ */
+#include "qemu/osdep.h"
+#include "qemu/main-loop.h"
+#include "kp-hook.h"
+
+typedef struct KpHook KpHook;
+struct KpHook {
+    unsigned cpus;
+    KpHookFn *fn;
+    void *opaque;
+    KpHook *next;    /* the next hook at the same address, in the order added */
+};
+
+static GHashTable *kp_hooks;  /* addr -> first KpHook; read-only once the guest runs */
+static DeviceState *kp_gic;
+
+static bool kp_hook_at(uint32_t pc)
+{
+    return g_hash_table_contains(kp_hooks, GUINT_TO_POINTER(pc));
+}
+
+static bool kp_hook_run(ARMCPU *cpu, uint32_t pc)
+{
+    BQL_LOCK_GUARD();
+    for (KpHook *h = g_hash_table_lookup(kp_hooks, GUINT_TO_POINTER(pc)); h; h = h->next) {
+        if ((h->cpus >> CPU(cpu)->cpu_index & 1) && h->fn(cpu, h->opaque)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void kp_hook(uint32_t addr, unsigned cpus, KpHookFn *fn, void *opaque)
+{
+    KpHook *h = g_new0(KpHook, 1), **last = NULL;
+
+    if (!kp_hooks) {
+        kp_hooks = g_hash_table_new(NULL, NULL);
+        arm_fw_hook_at = kp_hook_at;
+        arm_fw_hook_run = kp_hook_run;
+    }
+    *h = (KpHook){ cpus, fn, opaque, NULL };
+    addr &= ~1;
+    for (KpHook *p = g_hash_table_lookup(kp_hooks, GUINT_TO_POINTER(addr)); p; p = p->next) {
+        last = &p->next;
+    }
+    if (last) {
+        *last = h;
+    } else {
+        g_hash_table_insert(kp_hooks, GUINT_TO_POINTER(addr), h);
+    }
+}
+
+void kp_hooks_init(DeviceState *gic)
+{
+    kp_gic = gic;
+}
+
+qemu_irq kp_irq(int id)
+{
+    return qdev_get_gpio_in(kp_gic, id - 32);
+}

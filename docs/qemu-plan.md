@@ -12,7 +12,7 @@ Goal: run the KP firmware in real time on both cores, with the same scenarios th
   - `tools/qemu/build.sh` copies these into the checkout, applies the patches and builds `qemu-system-arm` only.
 - **Taken from QEMU as is**: `a9mpcore_priv` (SCU, GIC, private timer and watchdog, global timer), `l2x0` (PL310), generic SDHCI + `sd-card`, RAM aliases.
 - **Ported to C**: timer32, USIO, IPCU, GPIO, RTC, EXIU (qemu-expeed's EXIU is a base), pmon, cc_keys, cc_periph, display, the Denali NAND controller, and the stub logic (about 1700 lines of Python).
-- **Firmware function hooks** (about 38 stubs and 35 taps): a hook table in a KP device, called from a small `translate.c` patch, so a hook can use device state. A TCG plugin is the fallback for hooks that only read and write registers and memory.
+- **Firmware function hooks** (about 38 stubs and 35 taps): a hook table (`qemu/hw/misc/kp-hook.[ch]`), called from a small `translate.c` patch (`qemu/patches/fw-hook.patch`), so a hook can use device state. Chosen in Q1 over a TCG plugin (see there).
 - **Kept in Python, as host tools**: the test driver, `keys.py` scripts, `viewer.py` (the browser page), `fatimage.py`, `pfw.py`. They talk to QEMU through QMP, a serial chardev for the log, and QOM properties (for example the image source).
 - **Two run modes**:
   - MTTCG, one host thread per core, for real-time use (`soc view`);
@@ -35,13 +35,13 @@ Acceptance: `qemu-system-arm -M kp -nographic` starts and quits; the build scrip
 - [x] Board: 1 GB RAM at 0x40000000 with the aliases from `emu/soc/machine.py`, `a9mpcore_priv` with 2 CPUs, `l2x0`, `main.bin` loaded at 0x40000000, reset at 0x40300000
 - [x] A small C register-table helper (one table per device, like `emu/soc/device.py`): `qemu/hw/misc/kp-regs.[ch]`
 - [x] Boot-minimum devices: timer32, USIO (UART log to a chardev), IPCU, GPIO, RTC, pmon, EXIU, SDHCI without a card; plus what the boot polls: mxic, I2C (CC), NAND glue, plain-storage blocks
-- [ ] Hook mechanism: prototype one stub (`dma.py` START) and one tap (`Log`) both as a `translate.c` hook table and as a TCG plugin; keep the better one
+- [x] Hook mechanism: prototype one stub (`dma.py` START) and one tap (`Log`) both as a `translate.c` hook table and as a TCG plugin; keep the better one
 - [x] Python launcher: `kpemu.py qemu run --ms N --until REGEX [--single] [--regs]`, log from the chardev
 - [x] Compare the UART log with the Python emulator as far as QEMU gets (2 lines, `tests/test_qemu_boot.py`)
 - [ ] Compare the UART log with the Python emulator up to `RootFactory is started` (needs the Q2 stubs)
 - [x] Measure host s per guest s with thread=single and with MTTCG
 - [ ] Measure again when the boot runs past the NAND stub, with real work to do
-- [ ] Replace the temporary log-state poke in `kp.c` (`kp_logpoke`) by the `Log_Prepare` tap of the hook mechanism
+- [x] Replace the temporary log-state poke in `kp.c` (`kp_logpoke`) by the `Log_Prepare` tap of the hook mechanism
 
 Board and devices (done): `qemu/hw/arm/kp.c`, `qemu/hw/misc/kp-*.c`. Run by hand:
 
@@ -57,6 +57,12 @@ Decisions on the way:
 - The firmware prints on the UART only after `Log_Prepare` (see `docs/mmio.md`). Until the hook mechanism has a tap on its return, `kp_logpoke` in `kp.c` sets the two log-state bytes when `Log_Prepare` has stored its mutex.
 - Accesses: devices accept 1 to 8 bytes (the firmware uses `ldrd`).
 
+**Hook mechanism** (decided in Q1). Both candidates were built for the NAND stubs (`nand.py`: init, reset and the rest) and the `Log_Prepare` tap, and both boot to the same point:
+- (a) `qemu/patches/fw-hook.patch` (26 lines in 4 files of `target/arm`): the A32 and T32 translators ask `arm_fw_hook_at(pc)` for every instruction they translate and, for a hooked pc, emit a call to the helper `fw_hook` before it. The helper calls `arm_fw_hook_run(cpu, pc)`; when that changed the pc (a stub), it leaves the TB with `cpu_loop_exit_noexc`. The call is part of the cached TB, so caching and chaining need nothing else; hooks are added at machine init, before the first translation. The table is `qemu/hw/misc/kp-hook.c`: address -> list of `bool fn(ARMCPU *, void *)` with a core mask, run with the BQL held, so hooks on both cores under MTTCG are serialised and may raise IRQs and set timers. Helpers in `kp-hook.h`: `kp_arg`, `kp_return`, `kp_jump`, `kp_r32`, `kp_read`, `kp_write`, `kp_irq`.
+- (b) a TCG plugin (`-plugin`, API version 7): exec callbacks on the hooked instructions, `qemu_plugin_read/write_register`, `qemu_plugin_write_memory_vaddr`, `qemu_plugin_set_pc`. No QEMU patch, but no way to a device: no IRQ, no timer, no GPIO level (needed by rx113, dma, afsensor).
+- Cost, measured: per hit the same, about 44 ns. A hot loop of the boot (0x40443eb4, thread=single, 8 s) ran 181 ns per iteration with a plugin inline counter, 225 ns with a C tap (including the BQL) and 224 ns with a plugin callback reading a register. Without hot hooks, an `-icount shift=0,sleep=off` boot to the same UART line (`QueueNo:11`, DC tick 1227) took 461 ms (C) and 493 ms (plugin) host time, best of 7, QEMU start included: the plugin build pays for its instrumentation everywhere.
+- Kept: (a). It reaches device state, is less code (no register-handle lookup, no byte arrays) and costs no more. The plugin prototype was deleted (it was never committed).
+
 **Result of the first run** (`kpemu.py qemu run --ms 4000 --regs`, both modes, 10+ runs, no data abort):
 - Log: `[CT] .. [Main_CC ] Accelerometer Init Error.` at about 0.2 s, then `[CT] .. [CCMain  ] Accelerometer Init Error.` about every 127 ms, forever. These are the first two UART lines of the Python run, in the same order (`tests/test_qemu_boot.py`). The Python run goes on with `[CP] .. [Main_CC ] BoardVer : 04` at 342 ms, because there the DC gets on; here it does not.
 - Both cores run: CPU1 in the CC kernel, CPU0 (DC) in `Log`/NAND code.
@@ -66,16 +72,18 @@ Decisions on the way:
 ### Q2: status screen
 
 - [ ] Port the stubs the boot needs: files, flash, nand, corecomm, rx113, sric, ppu, i2c, afsensor
-- [ ] Port the display device: frame out as a QEMU console and as PNG
+- [x] Port the display device: frame out as a QEMU console and as PNG
 - [ ] Check the private-timer clock (QEMU 100 MHz vs our inferred 100.5 MHz)
 
 Acceptance: the status screen PNG matches the Python one (no lens and `lens=kaf`).
 
 ### Q3: keys, dials and the browser viewer, in real time
 
-- [ ] Port cc_keys and the RX113 buttons; keys and dials set through QMP or a chardev
-- [ ] Make `viewer.py` drive QEMU: frames, keys, dials, state; the same page
+- [x] Port cc_keys and the RX113 buttons; keys and dials set through QMP or a chardev
+- [x] Make `viewer.py` drive QEMU: frames, keys, dials, state; the same page
 - [ ] Run the menu, info and dial scenarios (`tests/test_soc_lens_dials.py`, `tests/test_soc_viewer.py`) on QEMU
+
+Display and keys (done, tested without firmware: `tests/test_qemu_ui.py`, `tests/test_qemu_viewer.py` on `-M kp-devtest`): `qemu/hw/misc/kp-disp.c` (registers and frame composition as `frame.py`, console 720x480, QMP `screendump` png/ppm), `kp-keys.c` (state and keyboard; QOM on `/machine/kp-keys`: `keys` bit mask, `dial`, `sfd`, `turn-fd|rd|sd`, `lens`, read-only `matrix`, `ports`, `wake`), `kp-ui.h` (the C API for the board and the CC port-chip hooks). The board still has to call `kp_disp_create` and `kp_keys_create`, and the hooks `kp_keys_port_*`. `kpemu.py qemu view` is `emu/targets/qemu_view.py`. Guest time in the viewer is host time (real-time mode).
 
 Acceptance: `soc view` on QEMU runs at 1 s host per guest s or better and the dial tests pass.
 

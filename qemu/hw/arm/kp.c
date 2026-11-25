@@ -27,6 +27,7 @@
 #include "system/reset.h"
 #include "system/system.h"
 #include "target/arm/cpu.h"
+#include "hw/misc/kp-hook.h"
 
 #define KP_LOW_RAM_BASE 0x01000000   /* page table, vectors, exception stacks */
 #define KP_LOW_RAM_SIZE 0x00100000
@@ -49,30 +50,17 @@ static const struct { hwaddr base, size; } kp_mmio[] = {
 static ARMCPU *kp_cpus[2];
 
 /*
- * TEMPORARY, until the firmware hook mechanism has a tap on Log::Log_Prepare's
- * return (0x40742388, as emu/soc/devices/usio.py): the firmware's log state
- * (0x41026540) must be told to send printf and every log level to the UART.
- * Log_Prepare stores its mutex handles at +0x3c.. : poll until one is there.
+ * Tap on Log::Log_Prepare's return (as emu/soc/devices/usio.py): from here on
+ * the firmware's log state sends printf and every log level to the UART.
  */
+#define KP_LOG_PREPARE_RET 0x40742388
 #define KP_LOG_STATE 0x41026540
-static QEMUTimer *kp_logpoke_timer;
 
-static void kp_logpoke(void *opaque)
+static bool kp_log_to_uart(ARMCPU *cpu, void *opaque)
 {
-    uint32_t mutex;
-    uint8_t on = 1, off = 0;
-
-    address_space_read(&address_space_memory, KP_LOG_STATE + 0x3c,
-                       MEMTXATTRS_UNSPECIFIED, &mutex, 4);
-    if (!mutex) {
-        timer_mod(kp_logpoke_timer,
-                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 200 * SCALE_US);
-        return;
-    }
-    address_space_write(&address_space_memory, KP_LOG_STATE + 0x2A,
-                        MEMTXATTRS_UNSPECIFIED, &on, 1);
-    address_space_write(&address_space_memory, KP_LOG_STATE + 0x25,
-                        MEMTXATTRS_UNSPECIFIED, &off, 1);
+    kp_w8(cpu, KP_LOG_STATE + 0x2A, 1);
+    kp_w8(cpu, KP_LOG_STATE + 0x25, 0);
+    return false;
 }
 
 /*
@@ -217,7 +205,9 @@ static void kp_init(MachineState *machine)
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x36000000);
 
-    /* Firmware function hooks (milestone Q1, separate device file and patch): create the hook device here. */
+    kp_hooks_init(gic);
+    kp_hook(KP_LOG_PREPARE_RET, KP_DC, kp_log_to_uart, NULL);
+    kp_stub_nand_init();
 
     if (machine->kernel_filename) {
         if (load_image_targphys(machine->kernel_filename, KP_RAM_BASE,
@@ -226,8 +216,6 @@ static void kp_init(MachineState *machine)
         }
     }
     kp_cpu1_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, kp_cpu1_start, NULL);
-    kp_logpoke_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, kp_logpoke, NULL);
-    timer_mod(kp_logpoke_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + SCALE_MS);
     for (int i = 0; i < machine->smp.cpus; i++) {
         qemu_register_reset(kp_cpu_reset, kp_cpus[i]);
     }

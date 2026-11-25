@@ -3,9 +3,9 @@
 # Re-runnable: updates our files, re-applies patches, rebuilds incrementally.
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-Q=$ROOT/ext/qemu
+Q=${KP_QEMU_SRC:-$ROOT/ext/qemu}  # another checkout (for example a git worktree of ext/qemu) builds apart
 
-if [ ! -d "$Q/.git" ]; then
+if [ ! -e "$Q/.git" ]; then
     TAG=$(git ls-remote --tags https://gitlab.com/qemu-project/qemu.git 'v*' |
         sed 's|.*refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
     echo "cloning QEMU $TAG"
@@ -17,8 +17,10 @@ git -C "$Q" checkout -q -- .
 cp -r "$ROOT"/qemu/hw "$Q"/
 printf '\nconfig KP\n    bool\n    default y\n    depends on TCG && ARM\n    select A9MPCORE\n    select PL310\n    select SDHCI\n    select UNIMP\n' >> "$Q/hw/arm/Kconfig"
 printf "arm_common_ss.add(when: 'CONFIG_KP', if_true: files('kp.c'))\n" >> "$Q/hw/arm/meson.build"
-printf "system_ss.add(when: 'CONFIG_KP', if_true: files(%s))\n" \
-    "$(cd "$ROOT/qemu/hw/misc" && printf "'%s'," kp-*.c)" >> "$Q/hw/misc/meson.build"
+# The hook table and the stubs use ARM CPU state: arm_common_ss, not system_ss.
+ours() { (cd "$ROOT/qemu/hw/misc" && ls kp-*.c | grep $1 -E '^kp-(hook|stub-)' | sed "s/.*/'&',/" | tr -d '\n'); }
+printf "system_ss.add(when: 'CONFIG_KP', if_true: files(%s))\n" "$(ours -v)" >> "$Q/hw/misc/meson.build"
+printf "arm_common_ss.add(when: 'CONFIG_KP', if_true: files(%s))\n" "$(ours '')" >> "$Q/hw/misc/meson.build"
 for p in "$ROOT"/qemu/patches/*.patch; do
     [ -e "$p" ] || continue
     echo "patch $p"

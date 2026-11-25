@@ -1,6 +1,7 @@
 """Level-2 emulator on QEMU: boot the firmware on the `kp` machine in C (docs/qemu-plan.md).
 
     kpemu.py qemu run [--ms N] [--until REGEX] [--single] [--root DIR] [--regs] [--qemu-arg ARG ...]
+    kpemu.py qemu view [--port N] [--dial POS] [--sfd N] [--lens L] ...     browser viewer (emu/targets/qemu_view.py)
 
 Starts ext/qemu/build/qemu-system-arm (tools/qemu/build.sh) with main.bin as -kernel, the debug UART
 on a pipe and QMP on a socket. Stops at the first UART line that matches REGEX or after N ms of host
@@ -10,6 +11,7 @@ MTTCG (one host thread per core) is the default; --single runs `-accel tcg,threa
 import argparse
 import bisect
 import json
+import os
 import queue
 import re
 import socket
@@ -21,7 +23,7 @@ from pathlib import Path
 
 from emu.core import ROOT, load_symbols
 
-QEMU = ROOT / "ext/qemu/build/qemu-system-arm"
+QEMU = Path(os.environ.get("KP_QEMU", ROOT / "ext/qemu/build/qemu-system-arm"))  # KP_QEMU: another build
 
 
 class Qmp:
@@ -122,5 +124,8 @@ def run(argv):
 def main(argv):
     if argv[:1] == ["run"]:
         return run(argv[1:])
+    if argv[:1] == ["view"]:
+        from emu.targets import qemu_view
+        return qemu_view.main(argv[1:])
     print(__doc__.strip())
     return 0 if argv[:1] in (["-h"], ["--help"]) else 2
