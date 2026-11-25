@@ -235,8 +235,9 @@ def build(mods: list, out: Path):
         for line in fw.log:
             if line.split()[0] in ("patch", "resource", "note"):
                 print("  " + line)
-        print("packing (about 40 s) ...")
-        data = pfw.pack(fw.root)  # compresses, then pfw.check() on its own output
+        print("packing ...")
+        data, reused, encoded = pfw.pack(fw.root, BASE_FW)  # reuses unchanged LZ blocks, then pfw.check()
+        fw.log.append(f"blocks {reused} reused {encoded} encoded")
         verify(data, fw.log, src, tmp)
     out.write_bytes(data)  # only a file that passed every check is written
     manifest_path(out).write_text("\n".join([

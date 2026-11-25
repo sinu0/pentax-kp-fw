@@ -73,7 +73,7 @@ The `A:\Jpeg` images must stay 720x480, baseline, 4:2:0: the path table at 0x40d
 1. Checks that `download/fwdc232b.bin` is firmware 1.31 (sha256) and unpacks it to a temporary directory.
 2. Calls `apply(fw)` of each mod, in the order given.
 3. Rebuilds `Icon.bin` if a mod replaced an icon.
-4. `pfw.pack`: compresses and fixes sizes and sums.
+4. `pfw.pack`: copies the original compressed blocks wherever the data and its 8 KB back-reference window are unchanged, re-encodes only the rest (the manifest records `blocks N reused M encoded`), and fixes sizes and sums.
 5. Runs the checks below on the packed bytes.
 6. Writes the file and the manifest.
 
@@ -97,7 +97,7 @@ The manifest lists the mods, every patched range (`patch <address> <length> <mod
 Read this before flashing.
 
 - **No rebuilt file has ever been flashed.** Everything above is the emulator and our own tools.
-- **The boot loader's decoder.** The camera's updater copies the main LZ stream to NAND without decoding it. The loader that decodes it at boot is not in the update file. Our compressor reproduces 772 of the original's 811 blocks byte for byte; the other 39 are valid for our decoder but have never been through the real one.
+- **The boot loader's decoder.** The camera's updater copies the main LZ stream to NAND without decoding it. The loader that decodes it at boot is not in the update file. The packer copies Pentax's own blocks wherever it can, so only the few blocks around a patch come from our encoder (5 of 811 with all four sample mods). Those blocks are valid for our decoder but have never been through the real one.
 - **Header word 0x38** is unknown and kept as it was. The updater never reads it (`docs/fw-format.md`).
 - **Hardware stages.** The emulator runs single functions. It does not run the JPEG decoder, the Huffman stage of the icon decoder, the H.264 encoder, or anything on the screen. So:
   - the start-up JPEG is only known to load into its buffer and to have the same headers as the original;

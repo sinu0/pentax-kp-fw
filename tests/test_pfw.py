@@ -73,7 +73,7 @@ def test_original_roundtrip():
         main, subcpu = (out / "main.bin").read_bytes(), (out / "subcpu.bin").read_bytes()
 
         t = time.time()
-        new = pfw.pack(out)  # runs pfw.check(): every understood header field vs the data
+        new, used, encoded = pfw.pack(out)  # runs pfw.check(): every understood header field vs the data
         print(f"pack (compress 0x{len(main):x} + 0x{len(subcpu):x} bytes): {time.time() - t:.1f} s")
 
     # (a)+(b) every region decompresses to identical bytes
@@ -99,7 +99,46 @@ def test_original_roundtrip():
     a, b = blocks(orig[pfw.CODE_START:]), blocks(new[pfw.CODE_START:])
     same = sum(x == y for x, y in zip(a, b))
     print(f"main blocks identical to original: {same}/{len(a)}")
-    assert len(a) == len(b) and same >= 0.95 * len(a)
+    assert len(a) == len(b) and same >= 0.95 * len(a) and (used, encoded) == (0, len(a))
+
+
+def test_pack_reuse():
+    """pack(base=original) copies the original's main blocks wherever they still decode the same."""
+    orig = FW.read_bytes()
+    marks = []
+    main, _ = pfw.decompress(orig, pfw.CODE_START, marks=marks)
+    starts = [s for _, s in marks]  # output offset of each block, then of the end marker
+    assert list(zip(starts, starts[1:])) == list(pfw._chunks(len(main))), "blocks are not 0x8000, then 0x6000"
+    stored = [k for k, (p, _) in enumerate(marks[:-1]) if orig[p:p + 2] == b"\xe0\x00"]
+    k, j = len(starts) // 2, stored[0]
+    cases = {  # name: (patch offset, blocks that must be encoded again)
+        "middle of a block": (starts[k] + 0x100, {k}),
+        "inside the next block's reach": (starts[k + 1] - 8, {k, k + 1}),
+        "across a block boundary": (starts[k] - 2, {k - 1, k}),
+        "across the start of a stored block": (starts[j] - 2, {j - 1, j}),
+        "first byte": (0, {0}),
+    }
+    subcpu = pfw.decompress(orig, pfw.SUBCPU_START)[0]
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp)
+        pfw.unpack(FW, out)
+        t = time.time()
+        new, used, encoded = pfw.pack(out, FW)
+        print(f"pack with base, nothing changed: {time.time() - t:.1f} s")
+        assert new == orig and (used, encoded) == (len(starts) - 1, 0), "unchanged main must give the original file"
+
+        for name, (off, redo) in cases.items():
+            patched = bytearray(main)
+            patched[off:off + 4] = bytes(b ^ 0xA5 for b in main[off:off + 4])
+            (out / "main.bin").write_bytes(patched)
+            t = time.time()
+            new, used, encoded = pfw.pack(out, FW)
+            print(f"pack with base, 4-byte patch {name}: {time.time() - t:.1f} s, {encoded} blocks encoded")
+            assert pfw.check(new)[0] == patched, name
+            a, b = blocks(orig[pfw.CODE_START:]), blocks(new[pfw.CODE_START:])
+            assert len(a) == len(b) and {i for i, (x, y) in enumerate(zip(a, b)) if x != y} <= redo, name
+            assert encoded == len(redo) and used == len(a) - len(redo), f"{name}: {used} reused, {encoded} encoded"
+            assert camera_validate(main, new, subcpu), f"{name}: camera's updater rejects the file"
 
 
 def camera_validate(main: bytes, fw: bytes, subcpu: bytes) -> bool:

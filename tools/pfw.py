@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Pentax KP firmware (fwdcXXXb.bin) unpacker and packer.
 
-Usage: pfw.py unpack FW OUTDIR | pfw.py pack OUTDIR NEWFW   (pfw.py FW OUTDIR = unpack)
+Usage: pfw.py unpack FW OUTDIR | pfw.py pack OUTDIR NEWFW [BASEFW]   (pfw.py FW OUTDIR = unpack)
+  BASEFW: the original file; its main LZ blocks are reused where the output did not change
 
 Format (same family as K-S1/K-S2, decoder ported from pfwtool by Tao Wang, GPL-2.0).
 The camera's updater rules are in docs/fw-format.md; check() asserts all of them (U below).
@@ -75,10 +76,14 @@ def u32(d: bytes, off: int) -> int:
     return struct.unpack_from("<I", d, off)[0]
 
 
-def decompress(d: bytes, pos: int, stored_len: int = STORED_LEN) -> tuple[bytes, int]:
-    """Return (decompressed data, offset just past the end-of-stream marker)."""
+def decompress(d: bytes, pos: int, stored_len: int = STORED_LEN, marks: list | None = None) -> tuple[bytes, int]:
+    """Return (decompressed data, offset just past the end-of-stream marker).
+
+    marks, if given, gets (stream offset, output length) at the start of every block and the end marker."""
     out = bytearray()
     while True:
+        if marks is not None:
+            marks.append((pos, len(out)))
         blen = struct.unpack_from(">H", d, pos)[0]
         pos += 2
         if blen == 0:
@@ -228,10 +233,17 @@ def _blocks(d: bytes, toks: list) -> bytes:
     return _blocks(d, toks[:half]) + _blocks(d, toks[half:])
 
 
-def compress(d: bytes) -> bytes:
-    """LZ stream that decompress() (and the camera) reads, ending with the u16 0 marker."""
-    head, prev, out = {}, array("i", bytes(4 * len(d))), bytearray()
+def compress(d: bytes, reuse: dict | None = None) -> bytes:
+    """LZ stream that decompress() (and the camera) reads, ending with the u16 0 marker.
+
+    reuse: {(start, end) of output: block bytes} emitted verbatim instead of encoding that chunk."""
+    head, prev, out, hashed = {}, array("i", bytes(4 * len(d))), bytearray(), 0
     for s, e in _chunks(len(d)):
+        if reuse and (s, e) in reuse:
+            out += reuse[(s, e)]
+            continue
+        _parse(d, max(hashed, s - MAX_OFF), s, head, prev)  # hash the window a reused block skipped
+        hashed = e
         blk = _blocks(d, _parse(d, s, e, head, prev))
         if e - s == STORED_LEN and len(blk) - 2 >= STORED_LEN:
             out += struct.pack(">H", STORED_BLOCK) + d[s:e]
@@ -330,8 +342,22 @@ def _put(fw: bytearray, start: int, blob: bytes, limit: int, what: str):
     fw[start:start + len(blob)] = blob
 
 
-def pack(outdir: Path) -> bytes:
-    """Rebuild a firmware file from unpack() output (header/footer.bin, main/subcpu.bin, res/)."""
+def reusable_blocks(main: bytes, base: bytes) -> dict:
+    """Blocks of base's main stream that decode to the same bytes inside main: their output is
+    unchanged and so are the MAX_OFF bytes before it, which their back-references can reach."""
+    marks = []
+    old, _ = decompress(base, CODE_START, marks=marks)
+    return {(s, e): base[p:q] for (p, s), (q, e) in zip(marks, marks[1:])
+            if main[max(0, s - MAX_OFF):e] == old[max(0, s - MAX_OFF):e]}
+
+
+def pack(outdir: Path, base: Path | None = None) -> tuple[bytes, int, int]:
+    """Rebuild a firmware file from unpack() output (header/footer.bin, main/subcpu.bin, res/).
+
+    With base (the original firmware file) its main LZ blocks are copied wherever they still
+    decode to the same bytes (only those are known to work with the camera's decoder) and only
+    the rest is encoded; without it the whole main image is encoded.
+    Returns (file, main blocks reused, main blocks encoded)."""
     hdr = bytearray((outdir / "header.bin").read_bytes())
     main = (outdir / "main.bin").read_bytes()
     subcpu = bytearray((outdir / "subcpu.bin").read_bytes())
@@ -340,7 +366,8 @@ def pack(outdir: Path) -> bytes:
     subcpu = bytes(subcpu)
     names = (outdir / "res.txt").read_text().split()
     fw = bytearray(u32(hdr, H_SIZE))  # fixed size, zero-filled like the original
-    zmain, zsubcpu = compress(main), compress(subcpu)
+    reuse = reusable_blocks(main, base.read_bytes()) if base else {}
+    zmain, zsubcpu = compress(main, reuse), compress(subcpu)
     _put(fw, CODE_START, zmain, SUBCPU_START, "main")
     _put(fw, SUBCPU_START, zsubcpu, RES_START, "subcpu")
     footer = len(fw) - FOOTER_LEN
@@ -356,13 +383,17 @@ def pack(outdir: Path) -> bytes:
     fw[:CODE_START] = hdr
     struct.pack_into("<I", fw, len(fw) - 4, 0)
     struct.pack_into("<I", fw, len(fw) - 4, -checksum(fw) & 0xFFFFFFFF)
-    check(bytes(fw))
-    return bytes(fw)
+    assert check(bytes(fw)) == (main, subcpu), "packed streams do not decode to main/subcpu.bin"
+    blocks = sum(1 for _ in _chunks(len(main)))
+    used = sum(1 for c in _chunks(len(main)) if c in reuse)
+    return bytes(fw), used, blocks - used
 
 
 if __name__ == "__main__":
     args = sys.argv[1:]
     if args[:1] == ["pack"]:
-        Path(args[2]).write_bytes(pack(Path(args[1])))
+        fw, used, encoded = pack(Path(args[1]), Path(args[3]) if len(args) > 3 else None)
+        Path(args[2]).write_bytes(fw)
+        print(f"main blocks: {used} reused from the original, {encoded} encoded")
     else:
         unpack(Path(args[-2]), Path(args[-1]))  # "unpack FW OUTDIR" or legacy "FW OUTDIR"
