@@ -8,6 +8,8 @@ Nothing in this plan is installed on the camera without the owner's explicit app
 
 A short sample of the Ghidra output (`unpacked/decomp/_unnamed/40000000/`, 190 functions) changes the picture in four ways. Each needs confirming in stage 1.
 
+**Stage 1 steps 1–4 are done; `docs/sdwriter.md` has the result and corrects this list.** `SDRAM.PAR` is not applied, only stored in NAND block 0 page 0. `DATA.BIN` is sdram code first, sram code last. Both the SD Writer and the updater start at physical block 1; the LUTs in block 0 say where the code is. A no-card run never reaches `FUN_400012c8`, but with a card one error does not stop the write.
+
 - **The SD Writer is a full factory NAND writer, including the first-stage loader.** Its main flow is `FUN_40006adc`:
   1. It reads a mode value `[0xd0000000] & 7` into `0x40016af8` and only continues when it is 0 or 4 (else error 9).
   2. It starts the SD card (`FUN_40002d84`, error `0xfff20003` makes it retry on the other bus), then reads `SDRAM.PAR` into `0x40016b60` and applies it (`FUN_4000088c`). The name suggests DRAM controller settings.
@@ -56,16 +58,16 @@ A short sample of the Ghidra output (`unpacked/decomp/_unnamed/40000000/`, 190 f
 
 **Parallel.** Steps 1–4 (reading code) can run beside stages 2 and 3. Step 5 can run beside step 2.
 
-- [ ] Run the SD Writer with an empty card and record its UART log and error index
-- [ ] Decode the SDRAM.PAR, NAND.PAR and DATA.BIN formats from their readers
-- [ ] Decode the block writer, the LUT format and where the LUT is stored
-- [ ] Settle whether "block 1" in the updater and in the SD Writer is physical or through the LUT
-- [ ] Find whether the PAR contents exist as tables in main.bin or the factory update paths
+- [x] Run the SD Writer with an empty card and record its UART log and error index
+- [x] Decode the SDRAM.PAR, NAND.PAR and DATA.BIN formats from their readers
+- [x] Decode the block writer, the LUT format and where the LUT is stored
+- [x] Settle whether "block 1" in the updater and in the SD Writer is physical or through the LUT
+- [x] Find whether the PAR contents exist as tables in main.bin or the factory update paths
 - [ ] Add a raw-NAND model with spare area, shared by the SD Writer and the raw read stub
 - [ ] Add `pfw.py sdwriter` to build the three files from the official update
 - [ ] Add an emulator boot-from-NAND step that stands in for the first-stage loader
 - [ ] Write `tests/test_soc_sdwriter.py` covering no card, success, boot from NAND and a bad file
-- [ ] Write `docs/sdwriter.md` with the formats and the NAND layout
+- [x] Write `docs/sdwriter.md` with the formats and the NAND layout
 
 ## Stage 2: the physical trigger
 
@@ -98,7 +100,7 @@ A short sample of the Ghidra output (`unpacked/decomp/_unnamed/40000000/`, 190 f
 - [ ] Confirm that P0.5 and PD.1 are the shutter and AF/AE-L buttons
 - [ ] Identify the LED on P9.2
 - [ ] Add an emulator test for the SD Writer entry per board version and pin combination
-- [ ] Confirm in the emulator that a no-card SD Writer run never reaches `FUN_400012c8`, and identify the register bit `FUN_40000b24` sets
+- [x] Confirm in the emulator that a no-card SD Writer run never reaches `FUN_400012c8`, and identify the register bit `FUN_40000b24` sets
 - [ ] Ask the owner for the no-card button test on the camera (only after the check above) and record the LED result
 
 ## Stage 3: RX113 handshake and the SD-start hypothesis
