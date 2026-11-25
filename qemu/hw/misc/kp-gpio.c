@@ -15,6 +15,7 @@
 #include "hw/core/sysbus.h"
 #include "qom/object.h"
 #include "kp-regs.h"
+#include "kp-ui.h"
 
 #define TYPE_KP_GPIO "kp-gpio"
 OBJECT_DECLARE_SIMPLE_TYPE(KpGpioState, KP_GPIO)
@@ -51,6 +52,18 @@ static const KpReg gpio_table[] = {
     { 0x300, "PUDER", .count = PORTS },
     { 0x400, "PUDCR", .count = PORTS },
 };
+
+/* For kp-keys: the key presses that are SoC pins (swr, afstart, flpop). */
+void kp_gpio_set_level(unsigned port, uint8_t mask, bool high)
+{
+    Object *obj = object_resolve_path_type("", TYPE_KP_GPIO, NULL);
+
+    if (obj) {
+        uint8_t *level = &KP_GPIO(obj)->levels[port / 4];
+
+        *level = high ? *level | mask : *level & ~mask;
+    }
+}
 
 static void kp_gpio_realize(DeviceState *dev, Error **errp)
 {

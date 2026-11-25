@@ -275,41 +275,68 @@ poll();
 
 
 class Viewer:
-    def __init__(self, machine, png_path):
+    """The web front end; this class runs a Python-emulator machine. emu/targets/qemu_view.py subclasses it for QEMU:
+    it replaces `_run` and the `_hold`/`_later`/`_dial`/`_sfd`/`_turn`/`_now` and state hooks."""
+
+    def __init__(self, machine, png_path, board=None):
         self.m, self.png_path = machine, Path(png_path)
+        self.board = machine.board if board is None else board   # live-view source and media folder live here
         self.events = queue.Queue()          # (key name, pressed), applied by the run thread
         self.frames, self.png = 0, b""
         self.speed, self.stop_reason = None, None
+        self.pressed_at, self.gen = {}, {}   # keep every quick click down for at least MIN_HOLD_MS
         self.quit = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
+
+    # what the run thread does to the machine (guest time in ms)
+    def _now(self):
+        return self.m.now_ms
+
+    def _later(self, ms, fn):
+        self.m.at(ms, fn)
+
+    def _hold(self, name, down):
+        keys.hold(self.m, name, down)
+
+    def _dial(self, code):
+        keys.dial(self.m, code)
+
+    def _sfd(self, pos):
+        keys.sfd(self.m, pos)
+
+    def _turn(self, name, steps):
+        keys.turn(self.m, name, steps)
+
+    def _apply_events(self):
+        pressed_at, gen = self.pressed_at, self.gen
+        while not self.events.empty():
+            kind, *args = self.events.get()
+            if kind == "key":
+                name, down = args
+                if down:
+                    gen[name] = gen.get(name, 0) + 1
+                    pressed_at[name] = self._now()
+                    self._hold(name, True)
+                else:
+                    min_ms = MIN_HOLD_SHUTTER_MS if name == "swr" or (name == "sws" and self._now() - pressed_at.get("swr", -1e9) < MIN_HOLD_SHUTTER_MS) else MIN_HOLD_MS
+                    remain = min_ms - (self._now() - pressed_at.get(name, -1e9))
+                    if remain > 0:
+                        g = gen.get(name, 0)
+                        self._later(remain, lambda n=name, g=g: gen.get(n) == g and self._hold(n, False))
+                    else:
+                        self._hold(name, False)
+            elif kind == "dial":
+                self._dial(*args)
+            elif kind == "sfd":
+                self._sfd(*args)
+            elif kind == "turn":
+                self._turn(*args)
 
     def _run(self):
         m, disp = self.m, self.m.dev["disp"]
         mark = (time.monotonic(), m.now_ms)
-        pressed_at, gen = {}, {}  # keep every quick click down for at least MIN_HOLD_MS guest time
         while not self.quit.is_set():
-            while not self.events.empty():
-                kind, *args = self.events.get()
-                if kind == "key":
-                    name, down = args
-                    if down:
-                        gen[name] = gen.get(name, 0) + 1
-                        pressed_at[name] = m.now_ms
-                        keys.hold(m, name, True)
-                    else:
-                        min_ms = MIN_HOLD_SHUTTER_MS if name == "swr" or (name == "sws" and m.now_ms - pressed_at.get("swr", -1e9) < MIN_HOLD_SHUTTER_MS) else MIN_HOLD_MS
-                        remain = min_ms - (m.now_ms - pressed_at.get(name, -1e9))
-                        if remain > 0:
-                            g = gen.get(name, 0)
-                            m.at(remain, lambda n=name, g=g: gen.get(n) == g and keys.hold(m, n, False))
-                        else:
-                            keys.hold(m, name, False)
-                elif kind == "dial":
-                    keys.dial(m, *args)
-                elif kind == "sfd":
-                    keys.sfd(m, *args)
-                elif kind == "turn":
-                    keys.turn(m, *args)
+            self._apply_events()
             reason = m.run(ms=STEP_MS)
             if disp.frames != self.frames:
                 self.png, self.frames = self.png_path.read_bytes(), disp.frames
@@ -322,17 +349,26 @@ class Viewer:
                 print(f"stop: {reason}", flush=True)
                 return
 
+    def _dial_name(self):
+        return self.m.dev["cc_keys"].dial_name
+
+    def _sfd_pos(self):
+        return self.m.dev["cc_keys"].sfd_pos
+
+    def _last_log(self):
+        return self.m.log[-1] if self.m.log else ""
+
     def state(self):
-        cc_keys, src = self.m.dev["cc_keys"], framesource.current(self.m.board)
-        return {"guest_ms": round(self.m.now_ms, 1), "speed": self.speed, "frames": self.frames,
-                "dial": cc_keys.dial_name, "sfd": cc_keys.sfd_pos,
-                "log": self.m.log[-1] if self.m.log else "", "stop": self.stop_reason,
+        src = framesource.current(self.board)
+        return {"guest_ms": round(self._now(), 1), "speed": self.speed, "frames": self.frames,
+                "dial": self._dial_name(), "sfd": self._sfd_pos(),
+                "log": self._last_log(), "stop": self.stop_reason,
                 "source": src.spec, "source_error": src.error}
 
     def sources(self):
-        src = framesource.current(self.m.board)
+        src = framesource.current(self.board)
         return {"current": src.spec, "error": src.error,
-                "sources": framesource.list_sources(self.m.board.get("media_dir"))}
+                "sources": framesource.list_sources(self.board.get("media_dir"))}
 
     def handler(self):
         viewer = self
@@ -403,7 +439,7 @@ class Viewer:
                     return self._send(200, b'{"ok": true}')
                 if self.path == "/source":
                     try:
-                        src = framesource.select(viewer.m.board, body["spec"])
+                        src = framesource.select(viewer.board, body["spec"])
                     except (KeyError, TypeError, ValueError) as e:
                         return self._send(400, json.dumps({"error": f"bad source: {e}"}).encode())
                     return self._send(200, json.dumps({"ok": True, "spec": src.spec}).encode())
@@ -414,7 +450,7 @@ class Viewer:
                 size = int(self.headers.get("Content-Length", 0))
                 if Path(name).suffix.lower() not in framesource.VIDEO_EXT | framesource.IMAGE_EXT or not 0 < size <= MAX_UPLOAD:
                     return self._send(400, b'{"error": "want an image or video file up to 500 MB"}')
-                board = viewer.m.board
+                board = viewer.board
                 folder = Path(board.setdefault("media_dir", tempfile.mkdtemp(prefix="kpemu-media-")))
                 folder.mkdir(parents=True, exist_ok=True)
                 target = folder / name
