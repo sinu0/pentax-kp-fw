@@ -42,6 +42,7 @@ Acceptance: `qemu-system-arm -M kp -nographic` starts and quits; the build scrip
 - [x] Measure host s per guest s with thread=single and with MTTCG
 - [x] Measure again when the boot runs past the NAND stub, with real work to do
 - [x] Replace the temporary log-state poke in `kp.c` (`kp_logpoke`) by the `Log_Prepare` tap of the hook mechanism
+- [ ] Find why one loaded MTTCG run did not reach `RootFactory is started` in 8 s (see the boot result below)
 
 Board and devices (done): `qemu/hw/arm/kp.c`, `qemu/hw/misc/kp-*.c`. Run by hand:
 
