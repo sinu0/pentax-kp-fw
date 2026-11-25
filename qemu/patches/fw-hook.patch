@@ -51,24 +51,26 @@ index 56d7983..f5f29ca 100644
  {
      CPUState *cs = env_cpu(env);
 diff --git a/target/arm/tcg/translate.c b/target/arm/tcg/translate.c
-index 86c3c30..1b56255 100644
+index 86c3c30..7f81770 100644
 --- a/target/arm/tcg/translate.c
 +++ b/target/arm/tcg/translate.c
-@@ -6631,6 +6631,9 @@ static void arm_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
+@@ -6631,6 +6631,10 @@ static void arm_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
      }
  
      dc->pc_curr = pc;
 +    if (arm_fw_hook_at && arm_fw_hook_at(pc)) {
++        translator_io_start(&dc->base);  /* last in its TB: with icount, hooks may read the clock */
 +        gen_helper_fw_hook(tcg_env, tcg_constant_i32(pc));
 +    }
      insn = arm_ldl_code(env, &dc->base, pc, dc->sctlr_b);
      dc->insn = insn;
      dc->base.pc_next = pc + 4;
-@@ -6708,6 +6711,9 @@ static void thumb_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
+@@ -6708,6 +6712,10 @@ static void thumb_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
      }
  
      dc->pc_curr = pc;
 +    if (arm_fw_hook_at && arm_fw_hook_at(pc)) {
++        translator_io_start(&dc->base);  /* last in its TB: with icount, hooks may read the clock */
 +        gen_helper_fw_hook(tcg_env, tcg_constant_i32(pc));
 +    }
      insn = arm_lduw_code(env, &dc->base, pc, dc->sctlr_b);
