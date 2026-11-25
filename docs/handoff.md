@@ -26,7 +26,7 @@ Read next:
 **Next priorities: a recovery path first (decision #24).** Nothing is flashed until one is verified. The full staged plan with acceptance tests and risks is `docs/recovery-plan.md`; start there (stage 1 formats and stage 3 can run in parallel).
 1. **SD Writer** (`main.bin` +0, entered by `main` when P0.5 shutter full press, PD.1 AF/AE-L and, on board versions > 1, P9.1 read low; `--set boot_pins=0` boots it). Strings: `NANDFlashWriterMain`, "writing code... remain", "write sdram code and make lut", files `SDRAM.PAR`, `NAND.PAR`, `DATA.BIN`. Decode the three file formats and what it writes where in NAND; run it in the emulator with an SD card; build those files from the official update.
 2. **P9.1:** what drives it on a production board (button, test pad?) and the production board version (open task: read the straps on the real KP).
-3. **RX113 boot handshake:** `subcpu.bin` has "Boot trigger Error.", "HS error, SD BOOT mode.", "HS Timeout, waiting for DSP_TO_CPU_n". Check whether a failed M-7M boot makes the RX113 switch it to the SoC ROM's SD boot (a ROM-level unbrick path), and what that ROM expects on the card (header field 0x38?).
+3. **RX113 boot handshake: done, hypothesis rejected** (`docs/rx113-boot.md`). The RX113 drives no boot strap and does not retry; after a failed handshake it keeps the DSP powered until RX P1.0 toggles, then resets itself. A ROM SD start would have to come from the SoC mode pins (`[0xd0000000]&7`, bit 2 a guess). Open: what RX P1.0 is, which of RX PB.6/PB.7 is the M-7M reset, the mode pins.
 4. Then, with the owner's OK: a read-only dump mod as the first flash (bootloader / NAND start / boot ROM to the SD card).
 5. **Own code, homebrew style, with Doom as the first app** (owner's request, after the recovery path; decision #26): a small loader patched into the firmware once loads apps from the SD card into RAM and starts them as tasks, with a small API for apps (OSD drawing, keys, files, time, memory); the binary is doomgeneric (draw into an OSD layer, keys from the CC switch block, WAD and files on the SD card, the 1 ms tick). Built and played in the emulator (`soc view`) first; it proves code injection, display, keys, files and timing for later features.
 6. After that: emulator work resumes (AF motor pulses for AF.S, the 0x4c/0xA001 boot race, performance).
@@ -141,7 +141,7 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Owner: decide whether to flash a first, minimal mod (e.g. ×1.5 bitrate) after reviewing `docs/mods.md` (after a recovery path, decision #24)
 - [ ] Decode the SD Writer file formats (`SDRAM.PAR`, `NAND.PAR`, `DATA.BIN`) and run it in the emulator with an SD card
 - [ ] Find what drives P9.1 (third SD Writer condition) on a production board
-- [ ] Trace the RX113 boot handshake and its "SD BOOT mode" path
+- [x] Trace the RX113 boot handshake and its "SD BOOT mode" path (`docs/rx113-boot.md`: no SD-start strap, only a powered hold)
 - [ ] Write a read-only dump mod (bootloader / NAND start to SD); flash only with the owner's OK
 - [ ] Find free RAM at run time (allocator pools, unused regions) and the RAM size
 - [ ] Write an SD-card code loader mod (load a binary into RAM, start it as a task); test in the emulator

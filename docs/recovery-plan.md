@@ -203,7 +203,7 @@ Result (2026-11-25, `docs/rx113-boot.md`): the hypothesis is rejected. On a fail
 |---|---|---|---|
 | 1 | Nothing: emulator only | — | Whether the real controller timing, ECC and spare layout match our model |
 | 2 | The button test itself: the error routine returns, so if its power-off bit does not stop the SoC, the SD Writer could go on and write NAND with garbage | Test with no card, only after the emulator shows a no-card run never reaches `FUN_400012c8` | Board version, P9.1 wiring, LED |
-| 3 | Nothing: reading code only | — | Whether the ROM SD start exists and what it reads |
+| 3 | Nothing: reading code only. Result: the RX113 cannot select an SD start; after a failed handshake it only keeps the DSP powered (`docs/rx113-boot.md`) | — | Whether the SoC mode pins (`[0xd0000000]&7`, bit 2?) can select a card start, and what the ROM reads |
 | 4 | The flash of the dump mod. The update writes the whole stream slot, so a power loss or a bad stream breaks the boot | Battery check by the updater; packer self-decode (#13); early blocks byte-identical, so `main` and the SD Writer survive if the loader stops at the first bad block; reuse Pentax blocks (#18); write-then-read-back by the updater | Whether the first-stage loader rejects or half-loads a changed stream; the hardware RELC decoder versus ours on the changed blocks |
 | 4 | The hook crashes at every boot | Runs only with `DUMP.REQ`; remove the card to get the stock path; then re-install stock fw through the normal menu | Real file-system timing |
 | 6 | A homebrew app crashes | Apps are files; remove the card or the file. The loader itself only changes once | Free RAM at run time on the real camera |
