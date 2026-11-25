@@ -25,8 +25,8 @@ Each milestone ends with a test that runs from Python. Q1 to Q3 come first; the 
 
 ### Q0: build
 
-- [ ] Write `tools/qemu/build.sh`: check out the latest QEMU stable tag into `ext/qemu`, add `qemu/`, apply `qemu/patches/`, build `qemu-system-arm`
-- [ ] Add an empty `kp` machine that starts and stops cleanly
+- [x] Write `tools/qemu/build.sh`: check out the latest QEMU stable tag into `ext/qemu`, add `qemu/`, apply `qemu/patches/`, build `qemu-system-arm`
+- [x] Add an empty `kp` machine that starts and stops cleanly
 
 Acceptance: `qemu-system-arm -M kp -nographic` starts and quits; the build script runs from a clean `ext/`.
 

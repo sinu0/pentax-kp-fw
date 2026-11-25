@@ -76,6 +76,10 @@ The red `E000` shown at the bottom-left of the status screen (in place of `JPEG 
 
 In the firmware update package (`unpacked/res/E/`), both `Adjust.bin` and `WLan.bin` are blank `0xffffffff` templates, so both checks fail and the camera warns that factory adjustment data has not been written. Stubbing `0x405F0994` to return `0` clears `E000` and reveals the normal `JPEG [SD] 35` counter.
 
+## QEMU
+
+The level-2 emulator is moving to QEMU (see `docs/qemu-plan.md`). Build it with `tools/qemu/build.sh`: it clones the latest stable tag into `ext/qemu`, copies `qemu/` into it, applies `qemu/patches/*.patch` and builds `ext/qemu/build/qemu-system-arm` (about 1 minute from clean, seconds when re-run). Check with `python3 tests/test_qemu_build.py`; `qemu-system-arm -M kp` is the board.
+
 ## Layout
 
 | File | Content |
