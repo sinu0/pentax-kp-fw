@@ -2,6 +2,7 @@
 """Pentax KP firmware (fwdcXXXb.bin) unpacker and packer.
 
 Usage: pfw.py unpack FW OUTDIR | pfw.py pack OUTDIR NEWFW [BASEFW]   (pfw.py FW OUTDIR = unpack)
+       pfw.py sdwriter OUTDIR [FW]    SD Writer card files SDRAM.PAR, NAND.PAR, DATA.BIN (PAR values are PLACEHOLDERS)
   BASEFW: the original file; its main LZ blocks are reused where the output did not change
 
 Format (same family as K-S1/K-S2, decoder ported from pfwtool by Tao Wang, GPL-2.0).
@@ -389,11 +390,52 @@ def pack(outdir: Path, base: Path | None = None) -> tuple[bytes, int, int]:
     return bytes(fw), used, blocks - used
 
 
+# --- SD Writer card files (docs/sdwriter.md) ---
+STREAM_SLOT = 0x1000000  # the boot stream slot of the update file, file+0x200: what the updater writes to NAND
+SRAM_CODE_LEN = 0x20000  # placeholder: one block
+PLACEHOLDER = "PLACEHOLDER - not the camera's values, do not use on a camera"
+
+
+def par(values: list, minimum: int) -> bytes:
+    """A PAR file: one value per line, CRLF. Numbers as hex, strings as they are; the reader ignores lines
+    after the minimum, so the note goes there (SDRAM.PAR must stay under 512 bytes)."""
+    assert len(values) == minimum
+    lines = [v if isinstance(v, str) else f"0x{v:x}" for v in values]
+    assert all(len(line) <= 15 for line in lines), "the reader's line buffer is 16 bytes"
+    return "".join(f"{line}\r\n" for line in lines + [PLACEHOLDER]).encode("ascii")
+
+
+def sdwriter_files(fw: bytes) -> dict:
+    """SDRAM.PAR, NAND.PAR and DATA.BIN for the SD Writer. DATA.BIN is the real boot stream of `fw`
+    plus a placeholder sram code. Both PAR files are made up: the camera's own exist only in its NAND block 0."""
+    check(fw)
+    sdram = [0xDEAD0000 + i for i in range(36)]  # meaning unknown
+    nand = [0xDEAD0000 + i for i in range(33)]
+    nand[2] = nand[5] = 0x400                    # entries per block table: one page each (ceil(2 * v / 2048))
+    nand[12] = 0x004410E0                        # clock generator value; main writes the same (hypothesis)
+    nand[13:22] = [4] * 9                        # NAND timings: small numbers
+    nand[24], nand[25], nand[26] = 1, 8, 0       # ECC enable, ECC correction, unknown
+    nand[28], nand[29] = "PZ0", "PZ1"            # pin names the SD Writer maps to a dummy word
+    nand[30], nand[31], nand[32] = 0, 1, STREAM_SLOT  # glue mode, read bad-block marks, size of the sdram code
+    sram = PLACEHOLDER.encode().ljust(SRAM_CODE_LEN, b"\0")
+    return {"SDRAM.PAR": par(sdram, 36), "NAND.PAR": par(nand, 33), "DATA.BIN": fw[CODE_START:CODE_START + STREAM_SLOT] + sram}
+
+
+def sdwriter(fw: Path, outdir: Path):
+    outdir.mkdir(parents=True, exist_ok=True)
+    for name, blob in sdwriter_files(fw.read_bytes()).items():
+        (outdir / name).write_bytes(blob)
+        print(f"{name}: {len(blob)} bytes")
+    print("SDRAM.PAR and NAND.PAR hold placeholder values and DATA.BIN a placeholder sram code: for the emulator only")
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
     if args[:1] == ["pack"]:
         fw, used, encoded = pack(Path(args[1]), Path(args[3]) if len(args) > 3 else None)
         Path(args[2]).write_bytes(fw)
         print(f"main blocks: {used} reused from the original, {encoded} encoded")
+    elif args[:1] == ["sdwriter"]:
+        sdwriter(Path(args[2] if len(args) > 2 else Path(__file__).resolve().parent.parent / "download/fwdc232b.bin"), Path(args[1]))
     else:
         unpack(Path(args[-2]), Path(args[-1]))  # "unpack FW OUTDIR" or legacy "FW OUTDIR"
