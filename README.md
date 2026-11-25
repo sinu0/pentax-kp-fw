@@ -1,0 +1,45 @@
+# Pentax KP firmware 1.31: emulator and tools
+
+Reverse engineering of the Pentax KP firmware 1.31: the camera running in an emulator (QEMU, with our board and devices), apps
+loaded from the SD card on a stock camera (zero-flash), and firmware mods. Nothing is flashed to a camera by these tools.
+
+## Quick start (Linux)
+
+```sh
+./kp setup      # host tools check, .venv, firmware unpack, QEMU build (first time ~1 min, then seconds)
+./kp view       # then open http://127.0.0.1:8765/
+```
+
+`./kp setup` needs the Ricoh firmware file: download PENTAX KP firmware **1.31** from Ricoh Imaging's support site and save
+`kp_v131.zip` (or the `fwdc232b.bin` in it) in `download/`. Setup checks its SHA-256 and says what else is missing (with the
+`pacman`/`apt` line to install it). It is safe to run again at any time.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `./kp view [--lens kaf] [--dial M] [--sdcard DIR] [--window]` | The camera in the browser: click the body or use the keyboard (M=MENU, I=INFO, arrows+Enter, P=Playback, L=Live view, S=Shutter, Space=half press). `--window` also opens QEMU's own window. |
+| `./kp app doom` | Doom on the stock firmware, loaded from the SD card the way the real camera does it (zero-flash). Needs the shareware `DOOM1.WAD` in `ext/dl/doom1.wad`. Also `hello`, `patcher`. The card stays in `ext/kp-app/<app>/sd`. |
+| `./kp run --until 'New Mode Id 1$'` | Boot without a viewer, for scripts (`--ms N`, `--screendump FILE.png`, `--lens`, `--dial`). |
+| `./kp card SD_DIR --mode doom` | Make an SD card for the **real camera** (`dump`, `hello`, `patcher`, `doom`); see below. |
+| `./kp test [NAME]` | Run `tests/test_*NAME*.py`; logs go to `ext/<test>.log`. |
+| `./kp build` | Rebuild QEMU (`./kp view` and friends also do it when `qemu/` changed). |
+
+The lower-level tools (`tools/kpemu.py`, `tools/pfw.py`, `tools/kpmod.py`, the Python emulator `kpemu.py soc ...`) are
+described in their own `--help` and in `docs/`.
+
+## On the real camera (zero-flash)
+
+The stock firmware's debug mode runs `C:\script\startup.ttl` from the card, which loads our loader into RAM: no flashing,
+no NAND writes. Once per camera: unlock script mode with `./kp card SD_DIR --enable-script-mode` and a cold boot with the
+card door open (`docs/developers-mode.md`). After that, `./kp card SD_DIR --mode doom` (or `dump`, `patcher`) makes the app
+card. Details and what was verified: `docs/stage4-stage6.md` section 5.
+
+Do not press OK on Development Menu5 `LENS CPU FWUP`: it flashes the lens CPU.
+
+## Where to read next
+
+- `docs/handoff.md`: current state and open tasks
+- `docs/qemu-plan.md`: the QEMU emulator; `docs/soc.md`, `docs/scenarios.md`: the Python reference emulator
+- `docs/decisions.md`: decisions log; `docs/recovery-plan.md`: before anything is flashed
+- `docs/code-map.md`: firmware map and the Ghidra pseudo-C in `unpacked/decomp/` (optional, not needed to run)

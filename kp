@@ -1,0 +1,55 @@
+#!/bin/sh
+# Pentax KP emulator and tools: one entry point. `./kp help` lists the commands; README.md explains them.
+set -eu
+ROOT=$(cd "$(dirname "$0")" && pwd)
+PY="$ROOT/.venv/bin/python"
+QEMU_BIN="$ROOT/ext/qemu/build/qemu-system-arm"
+cmd=${1:-help}
+[ $# -gt 0 ] && shift
+
+ready() {
+    if [ ! -x "$PY" ] || [ ! -f "$ROOT/unpacked/main.bin" ] || [ ! -x "$QEMU_BIN" ]; then
+        echo "not set up yet: run ./kp setup" >&2
+        exit 1
+    fi
+    # our QEMU devices changed since the last build: rebuild (seconds)
+    if [ -n "$(find "$ROOT/qemu" -newer "$QEMU_BIN" -print -quit)" ]; then
+        "$ROOT/tools/qemu/build.sh" >/dev/null
+    fi
+}
+
+case $cmd in
+setup) exec "$ROOT/tools/setup.sh" ;;
+build) exec "$ROOT/tools/qemu/build.sh" ;;
+view)  ready; exec "$PY" -I "$ROOT/tools/kpemu.py" qemu view "$@" ;;
+run)   ready; exec "$PY" -I "$ROOT/tools/kpemu.py" qemu run "$@" ;;
+app)   ready; exec "$PY" -I "$ROOT/tools/kp_app.py" "$@" ;;
+card)  [ -x "$PY" ] || { echo "run ./kp setup" >&2; exit 1; }; exec "$PY" -I "$ROOT/tools/zeroflash_sd.py" "$@" ;;
+test)
+    ready
+    pass=0 fail=""
+    for t in "$ROOT"/tests/test_*.py; do
+        name=$(basename "$t" .py)
+        case $name in *${1:-}*) ;; *) continue ;; esac
+        if "$PY" -I "$t" > "$ROOT/ext/$name.log" 2>&1; then
+            pass=$((pass + 1)); echo "ok    $name"
+        else
+            fail="$fail $name"; echo "FAIL  $name  (log: ext/$name.log)"
+        fi
+    done
+    echo "$pass passed${fail:+, failed:$fail}"
+    [ -z "$fail" ] ;;
+*)
+    cat <<'EOF'
+./kp setup                 install everything the emulator needs (re-runnable)
+./kp view [options]        camera in the browser: http://127.0.0.1:8765/  (--lens kaf, --dial M, --sdcard DIR, --window)
+./kp app doom|hello|patcher [options]
+                           an SD app on stock firmware, zero-flash, as on the camera (card in ext/kp-app/<app>/sd)
+./kp run [options]         boot headless for scripts (--until REGEX, --ms N, --screendump FILE.png)
+./kp card SD_DIR --mode doom|dump|hello|patcher
+                           make a zero-flash SD card for the REAL camera (--enable-script-mode: the one-time unlock card)
+./kp test [NAME]           run tests/test_*NAME*.py (logs in ext/)
+./kp build                 rebuild QEMU after changes in qemu/
+EOF
+    ;;
+esac
