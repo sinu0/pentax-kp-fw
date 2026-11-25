@@ -10,7 +10,7 @@
  */
 void kp_stub_liveview_init(void);
 
-/* For the capture port: the newest full-size live frame (kp_framesrc_latest), or NULL when live view never ran. */
+/* For the capture port: the newest full-size frame of a camera or video source (kp_framesrc_latest), or NULL (none yet, or a picture). */
 GBytes *kp_liveview_latest(int *w, int *h, KpYuv *fmt);
 
 #endif

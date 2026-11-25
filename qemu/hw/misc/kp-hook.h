@@ -29,18 +29,34 @@ void kp_hooks_init(DeviceState *gic, DeviceState *exiu);
 /* The stub files, kp-stub-<name>.c: each adds its hooks. */
 void kp_stub_nand_init(void);
 void kp_stub_flash_init(void);
-void kp_stub_files_init(const char *firmware_dir);  /* the unpacked firmware: res/A, B, E */
+void kp_stub_files_init(const char *firmware_dir, const char *sdcard);  /* the unpacked firmware: res/A, B, E; sdcard: host directory for C: or NULL */
 void kp_stub_rx113_init(void);
 void kp_stub_sric_init(void);
 void kp_stub_i2c_init(void);
 void kp_stub_ppu_init(void);
-void kp_stub_capture_init(void);
+void kp_stub_capture_init(const char *photo);   /* photo: magick input for a shot (NULL: the live-view frame, else logo:) */
 void kp_stub_keys_init(void);       /* the CC taps of cc_keys.py, over kp-keys.c */
 void kp_stub_afsensor_init(void);
 void kp_stub_dma_init(void);
 void kp_stub_jpeg_init(void);
 void kp_stub_rawcodec_init(void);
 void kp_stub_mech_init(void);
+/*
+ * Run ImageMagick: args up to NULL, where "@IN" and "@OUT" inside an argument become the paths of a temporary input
+ * file (holding in[0..n), none when in is NULL) and output file; the output comes back in *out (g_free), *len bytes.
+ * false when magick is missing or fails. The temporary files stand in for pipes (g_spawn_sync has no stdin).
+ */
+bool kp_magick(const char *const *args, const void *in, size_t n, uint8_t **out, size_t *len);
+void kp_planes(const uint8_t *yuv, unsigned w, unsigned h, unsigned pitch, unsigned rows, uint8_t *luma, uint8_t *chroma);
+uint8_t *kp_unplanes(const uint8_t *luma, const uint8_t *chroma, unsigned w, unsigned h, unsigned pitch, unsigned rows);
+/*
+ * Stop and restart the guest's virtual clock around slow host work (magick, big copies) in a hook. A hook holds the
+ * BQL, so the guest cannot look at a clock meanwhile, but in real-time mode (no icount) the clock goes on and a
+ * one-second job would time out the firmware's waits and its CC. Hooks take no guest time in the Python emulator and
+ * under -icount; this makes MTTCG alike. Nests.
+ */
+void kp_time_stop(void);
+void kp_time_start(void);
 /* The KP board's GIC input for interrupt id (as in emu/soc: 32 + SPI number). */
 qemu_irq kp_irq(int id);
 /* External interrupt pin n of the EXIU (GIC 172 + n, 208 + n - 20 from n = 20); a pulse latches in an edge channel. */

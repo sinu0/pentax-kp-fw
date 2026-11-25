@@ -28,6 +28,9 @@ static void fire(void *opaque)
     Pending *p = opaque;
     unsigned s = p->move->sw;
 
+    static const char *const names[] = { "mirror_up", "mirror_down", "charge_a", "charge_b" };
+
+    kp_log("mech: %s %s\n", names[s], p->move->on ? "on" : "off");
     kp_gpio_set_level(sw[s].off, sw[s].mask, !p->move->on);   /* low = on */
     qemu_irq_pulse(kp_ext_irq(sw[s].line - 172 < 20 ? sw[s].line - 172 : sw[s].line - 208 + 20));
     timer_free(p->timer);

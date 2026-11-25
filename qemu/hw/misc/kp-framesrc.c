@@ -445,6 +445,13 @@ GBytes *kp_framesrc_latest(DeviceState *dev, int *w, int *h, KpYuv *fmt)
     return f;
 }
 
+bool kp_framesrc_live(DeviceState *dev)
+{
+    KpFrameSrc *s = KP_FRAMESRC(dev);
+
+    return s->kind == K_CAMERA || s->kind == K_VIDEO;
+}
+
 const char *kp_framesrc_spec(DeviceState *dev)
 {
     return KP_FRAMESRC(dev)->spec;

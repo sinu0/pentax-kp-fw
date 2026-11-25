@@ -82,23 +82,6 @@ static const KpReg cp_table[] = {
     { 0x4, "CP_IST", .read = r_cp_st, .write = w_cp_st },
 };
 
-/* Luma with `pitch`, chroma Cb Cr interleaved with `pitch`: the ring-buffer layout (framesource.to_planes). */
-static void to_planes(const uint8_t *d, int w, int h, int pitch, int rows, uint8_t *luma, uint8_t *chroma)
-{
-    int cw = w / 2, ch = h / rows;
-    const uint8_t *cb = d + w * h, *cr = cb + cw * ch;
-
-    for (int y = 0; y < h; y++) {
-        memcpy(luma + y * pitch, d + y * w, w);
-    }
-    for (int y = 0; y < ch; y++) {
-        for (int x = 0; x < cw; x++) {
-            chroma[y * pitch + 2 * x] = cb[y * cw + x];
-            chroma[y * pitch + 2 * x + 1] = cr[y * cw + x];
-        }
-    }
-}
-
 static void fill_recipe(KpLiveView *s, ARMCPU *cpu, int idx)
 {
     static const struct { uint32_t enable, base; } chan[2] = { { 0x114, 0x118 }, { 0x188, 0x18C } };
@@ -134,7 +117,7 @@ static void fill_recipe(KpLiveView *s, ARMCPU *cpu, int idx)
             g_autofree uint8_t *luma = g_malloc0((size_t)p * h);
             g_autofree uint8_t *chroma = g_malloc0((size_t)p * (h / rows));
 
-            to_planes(g_bytes_get_data(frame, NULL), w, h, p, rows, luma, chroma);
+            kp_planes(g_bytes_get_data(frame, NULL), w, h, p, rows, luma, chroma);
             /* shortcut: which of the four ring buffers the firmware processes next is unknown; all get the frame */
             for (int i = 0; i < 4; i++) {
                 uint32_t addr[2];
@@ -241,7 +224,7 @@ GBytes *kp_liveview_latest(int *w, int *h, KpYuv *fmt)
 {
     DeviceState *fs = kp_framesrc_get();
 
-    return fs ? kp_framesrc_latest(fs, w, h, fmt) : NULL;
+    return fs && kp_framesrc_live(fs) ? kp_framesrc_latest(fs, w, h, fmt) : NULL;
 }
 
 static void liveview_realize(DeviceState *dev, Error **errp)

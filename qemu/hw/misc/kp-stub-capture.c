@@ -1,21 +1,306 @@
 /*
- * Photo capture (part of emu/soc/stubs/capture.py): for now only what the boot needs.
- * No AE sensor: AeSensorControl::Initialize clears "valid" (+0xc) for board version 0 only;
- * here it is cleared for every board, so the control skips the RGB metering sensor.
- * The rest of capture.py (release permission, sensor link, read-out, development) is milestone Q4.
+ * Fake photo (port of emu/soc/stubs/capture.py; the long notes are there): a full press of the shutter ends in a
+ * developed frame taken from a host picture (the machine property `photo`, default ImageMagick's `logo:`), or from the
+ * newest frame of a camera or video live-view source when `photo` is not set. Release permission, no AE sensor, the
+ * sensor link, the read-out (VD wait, "Cis Not Found" path), development of the full frame and the 720x480 one, the
+ * resizer (thumbnail, playback) done by magick, the SR IC build date for the makernote.
+ * The JPEG encode itself is kp-stub-jpeg.c.
  */
 #include "qemu/osdep.h"
 #include "kp-hook.h"
+#include "kp-liveview.h"
 
-#define AE_SENSOR_VALID_LOG 0x40936778  /* in AeSensorControl::Initialize, r4 = this */
+#define RELEASE_CHECK_UPDATE 0x4045F5A4   /* ReleaseCheckService: refresh of its state bytes (this) */
+#define USER_INFO_SERVICE 0x6C            /* this+0x6c: UserDataInformationService, two 0xb7-byte buffers at [+4]+4, [+8]+4 */
+#define RING_ITEM 0x61
+#define AE_SENSOR_VALID_LOG 0x40936778    /* in AeSensorControl::Initialize, r4 = this */
+#define TRAINING_COMPLETE 0x403D6260      /* SLVS-EC input driver: PPU status bits 1 and 0 */
+#define STANDBY_IN_COMPLETE 0x403D6230
+#define WAIT_VD 0x4092F118                /* CaptureBayerService: wait for the sensor's VD (this, timeout ms) */
+#define FIRST_VD_TIMED 0x40934CDC         /* r0 = ms the first VD took, r4 = this; +0x72: m_PpuObReadComp */
+#define RESIZER_STARTED 0x406C72E4        /* MultipleImageProcessService polls these for up to 5 s */
+#define RESIZER_BUSY 0x406C5D90
+#define DEVELOPED 0x403AFFFC              /* the development wait: r4 = develop config */
+#define RESIZE 0x403BCD04                 /* ConvertYCbCrResolution(this, {source, destination descriptor}, ...) */
+#define SRIC_DATE_WANTED 0x405EE970       /* DebugService: format the SR IC's build date (this, &version, char *text) */
+#define SRIC_INFO 0x44                    /* this+0x44: SricInformationService, block buffers at [+0x40]+4, [+0x44]+4 */
+#define SEARCH 0x4000                     /* the descriptor of an output lies within this many bytes of the develop config */
 
-static bool no_ae_sensor(ARMCPU *cpu, void *opaque)
+/* waits for the completion interrupt of an image macro that is not modelled: `bl EventFlag::Wait...` sites,
+ * replaced by `mov r0, #1` */
+static const uint32_t waits_skipped[] = {
+    0x403B4198,   /* ProPipeService: PRO (pre-process) pass over the bayer frame */
+    0x403AFFFC,   /* ColorProcessPipeService: bayer -> YCbCr development */
+    0x403BD450,   /* ResolutionConvertService::ConvertYCbCrResolution: resizer, first pass */
+    0x403BD7B0,   /* the same, second pass */
+};
+static const uint32_t outputs[] = { 0x30, 0xA4, 0x118 };   /* develop config: +0 enabled, +4 luma, +8 chroma, +0x3c pitch */
+
+static char *photo;
+static GHashTable *resize_cache;   /* checksum -> GBytes of luma then chroma */
+
+static bool ae_sensor_off(ARMCPU *cpu, void *opaque)
 {
     kp_w8(cpu, cpu->env.regs[4] + 0xC, 0);
     return false;
 }
 
-void kp_stub_capture_init(void)
+static bool allow_ring(ARMCPU *cpu, void *opaque)
 {
-    kp_hook(AE_SENSOR_VALID_LOG, KP_DC, no_ae_sensor, NULL);
+    uint32_t service = kp_r32(cpu, kp_arg(cpu, 0) + USER_INFO_SERVICE);
+
+    for (int i = 1; i <= 2; i++) {
+        kp_w8(cpu, kp_r32(cpu, service + 4 * i) + 4 + RING_ITEM, 1);
+    }
+    return false;
+}
+
+static bool sric_date(ARMCPU *cpu, void *opaque)
+{
+    static const char date[] = "20170101000000";
+    uint32_t service = kp_r32(cpu, kp_arg(cpu, 0) + SRIC_INFO);
+
+    for (int i = 0; i < 2; i++) {
+        uint32_t at = kp_r32(cpu, service + 0x40 + 4 * i) + 4 + 8;
+        uint8_t cur[sizeof(date) - 1];
+
+        kp_read(cpu, at, cur, sizeof(cur));
+        for (int k = 0; k < sizeof(cur); k++) {
+            if (cur[k]) {
+                goto have;
+            }
+        }
+        kp_write(cpu, at, date, sizeof(cur));
+have:   ;
+    }
+    return false;
+}
+
+static bool cis_not_found(ARMCPU *cpu, void *opaque)
+{
+    cpu->env.regs[0] = 1001;
+    kp_w8(cpu, cpu->env.regs[4] + 0x72, 1);
+    return false;
+}
+
+static bool ret(ARMCPU *cpu, void *opaque)
+{
+    return kp_return(cpu, (uintptr_t)opaque);
+}
+
+static bool just_return(ARMCPU *cpu, void *opaque)
+{
+    return kp_jump(cpu, cpu->env.regs[14]);   /* r0 unchanged */
+}
+
+/* an image macro's completion wait: `mov r0, #1` in place of the call */
+static bool wait_skipped(ARMCPU *cpu, void *opaque)
+{
+    cpu->env.regs[0] = 1;
+    return kp_jump(cpu, cpu->env.regs[15] + 4);
+}
+
+/*
+ * Luma and chroma planes of a picture stretched to w x h (yuv from magick): `src` are magick's input arguments, `in` its
+ * data when it reads stdin-like input (@IN). rows = luma rows per chroma row. false on failure.
+ */
+static bool planes_from(const char *const *src, const void *in, size_t n, unsigned w, unsigned h, unsigned pitch,
+                        unsigned rows, uint8_t *luma, uint8_t *chroma)
+{
+    g_autofree char *size = g_strdup_printf("%ux%u!", w, h);
+    g_autofree uint8_t *yuv = NULL;
+    g_autoptr(GPtrArray) a = g_ptr_array_new();
+    size_t len = 0;
+
+    for (; *src; src++) {
+        g_ptr_array_add(a, (char *)*src);
+    }
+    for (const char *t[] = { "-auto-orient", "-resize", size, "-colorspace", "sRGB", "-sampling-factor",
+                             rows == 2 ? "4:2:0" : "4:2:2", "-interlace", "plane", "-depth", "8", "yuv:@OUT" }, **p = t;
+         p < t + ARRAY_SIZE(t); p++) {
+        g_ptr_array_add(a, (char *)*p);
+    }
+    g_ptr_array_add(a, NULL);
+    if (!kp_magick((const char *const *)a->pdata, in, n, &yuv, &len) || len != (size_t)w * h + 2 * (w / 2) * (h / rows)) {
+        return false;
+    }
+    kp_planes(yuv, w, h, pitch, rows, luma, chroma);
+    return true;
+}
+
+/* Size of the output whose planes are luma/chroma with `pitch`: the recipe near the config holds a descriptor
+ * (luma, chroma, then halfwords width, height, pitch at +0xc). */
+static bool size_of(ARMCPU *cpu, uint32_t config, uint32_t luma, uint32_t chroma, unsigned pitch, unsigned *w, unsigned *h)
+{
+    g_autofree uint8_t *near = g_malloc(2 * SEARCH);
+
+    kp_read(cpu, config - SEARCH, near, 2 * SEARCH);
+    for (unsigned at = 0; at + 0x12 <= 2 * SEARCH; at += 4) {
+        uint32_t l, c;
+        uint16_t d[3];
+
+        memcpy(&l, near + at, 4);
+        memcpy(&c, near + at + 4, 4);
+        if (le32_to_cpu(l) != luma || le32_to_cpu(c) != chroma) {
+            continue;
+        }
+        memcpy(d, near + at + 0xC, 6);
+        if (le16_to_cpu(d[2]) == pitch && le16_to_cpu(d[0]) && le16_to_cpu(d[0]) <= pitch && le16_to_cpu(d[1])) {
+            *w = le16_to_cpu(d[0]);
+            *h = le16_to_cpu(d[1]);
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool develop(ARMCPU *cpu, void *opaque)
+{
+    uint32_t config = cpu->env.regs[4];
+
+    kp_time_stop();
+    for (int i = 0; i < ARRAY_SIZE(outputs); i++) {
+        uint8_t enabled;
+        uint16_t p16;
+        uint32_t luma = kp_r32(cpu, config + outputs[i] + 4), chroma = kp_r32(cpu, config + outputs[i] + 8);
+        unsigned pitch, w = 0, h = 0;
+        g_autofree uint8_t *lp = NULL, *cp = NULL;
+        bool done = false;
+
+        kp_read(cpu, config + outputs[i], &enabled, 1);
+        if (!enabled) {
+            continue;
+        }
+        kp_read(cpu, config + outputs[i] + 0x3C, &p16, 2);
+        pitch = le16_to_cpu(p16);
+        if (size_of(cpu, config, luma, chroma, pitch, &w, &h)) {
+            int fw, fh;
+            KpYuv fmt;
+            GBytes *grab = photo ? NULL : kp_liveview_latest(&fw, &fh, &fmt);
+
+            lp = g_malloc((size_t)pitch * h);
+            cp = g_malloc((size_t)pitch * h);
+            if (grab) {   /* the newest frame of a camera or video, stretched */
+                g_autofree char *size = g_strdup_printf("%dx%d", fw, fh);
+                const char *src[] = { "-size", size, "-depth", "8", "-sampling-factor", fmt == KP_YUV420 ? "4:2:0" : "4:2:2",
+                                      "-interlace", "plane", "yuv:@IN", NULL };
+
+                done = planes_from(src, g_bytes_get_data(grab, NULL), g_bytes_get_size(grab), w, h, pitch, 1, lp, cp);
+                g_bytes_unref(grab);
+            } else {
+                const char *src[] = { photo ? photo : "logo:", NULL };
+
+                done = planes_from(src, NULL, 0, w, h, pitch, 1, lp, cp);
+            }
+        }
+        if (!done) {
+            kp_log("capture: output at 0x%08x not filled (size %ux%u; magick missing or failed)\n", luma, w, h);
+            continue;
+        }
+        kp_write(cpu, luma, lp, (size_t)pitch * h);
+        kp_write(cpu, chroma, cp, (size_t)pitch * h);
+        kp_log("capture: developed %ux%u at 0x%08x, chroma 0x%08x, pitch %u\n", w, h, luma, chroma, pitch);
+    }
+    kp_time_start();
+    return wait_skipped(cpu, NULL);
+}
+
+typedef struct {
+    uint8_t sampling;
+    uint32_t luma, chroma;
+    uint16_t w, h, pitch, x, y;
+} Desc;
+
+static Desc read_desc(ARMCPU *cpu, uint32_t at)
+{
+    uint16_t v[9];
+    Desc d = { .luma = kp_r32(cpu, at + 4), .chroma = kp_r32(cpu, at + 8) };
+
+    kp_read(cpu, at, &d.sampling, 1);
+    kp_read(cpu, at + 0x10, v, 12);
+    d.w = le16_to_cpu(v[0]);
+    d.h = le16_to_cpu(v[1]);
+    d.pitch = le16_to_cpu(v[2]);
+    d.x = le16_to_cpu(v[4]);
+    d.y = le16_to_cpu(v[5]);
+    return d;
+}
+
+/* ConvertYCbCrResolution: the first descriptor's rectangle stretched into the second's (the thumbnail, playback) */
+static bool resize(ARMCPU *cpu, void *opaque)
+{
+    uint32_t list = kp_arg(cpu, 1);
+    Desc s = read_desc(cpu, kp_r32(cpu, list)), d = read_desc(cpu, kp_r32(cpu, list + 4));
+    unsigned srows = s.sampling == 2 ? 2 : 1, drows = d.sampling == 2 ? 2 : 1;
+    size_t ysize = (size_t)s.pitch * s.h, csize = (size_t)s.pitch * (s.h / srows), dy = (size_t)d.pitch * d.h,
+           dc = (size_t)d.pitch * (d.h / drows);
+    g_autofree uint8_t *yb = g_malloc(ysize), *cb = g_malloc(csize);
+    g_autofree char *key = NULL;
+    g_autofree uint8_t *dl = g_malloc(dy), *dcr = g_malloc(dc);
+    g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_MD5);
+    GBytes *hit;
+    bool ok;
+
+    kp_time_stop();
+    kp_read(cpu, s.luma + s.pitch * s.y + s.x, yb, ysize);
+    kp_read(cpu, s.chroma + s.pitch * (s.y / srows) + s.x, cb, csize);
+    g_checksum_update(sum, yb, ysize);
+    g_checksum_update(sum, cb, csize);
+    key = g_strdup_printf("%ux%u/%u/%u>%ux%u/%u/%u/%s", s.w, s.h, s.pitch, srows, d.w, d.h, d.pitch, drows,
+                          g_checksum_get_string(sum));
+    hit = resize_cache ? g_hash_table_lookup(resize_cache, key) : NULL;
+    if (hit) {
+        memcpy(dl, g_bytes_get_data(hit, NULL), dy);
+        memcpy(dcr, (const uint8_t *)g_bytes_get_data(hit, NULL) + dy, dc);
+        ok = true;
+    } else {
+        g_autofree uint8_t *yuv = kp_unplanes(yb, cb, s.w, s.h, s.pitch, srows);
+        g_autofree char *size = g_strdup_printf("%ux%u", s.w, s.h);
+        const char *src[] = { "-size", size, "-depth", "8", "-sampling-factor", srows == 2 ? "4:2:0" : "4:2:2",
+                              "-interlace", "plane", "yuv:@IN", NULL };
+
+        ok = planes_from(src, yuv, (size_t)s.w * s.h + 2 * (s.w / 2) * (s.h / srows), d.w, d.h, d.pitch, drows, dl, dcr);
+        if (ok) {
+            g_autofree uint8_t *both = g_malloc(dy + dc);
+
+            memcpy(both, dl, dy);
+            memcpy(both + dy, dcr, dc);
+            if (!resize_cache || g_hash_table_size(resize_cache) >= 8) {
+                if (resize_cache) {
+                    g_hash_table_destroy(resize_cache);
+                }
+                resize_cache = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_bytes_unref);
+            }
+            g_hash_table_insert(resize_cache, g_strdup(key), g_bytes_new(both, dy + dc));
+        }
+        kp_log("capture: resized %ux%u (%s) -> %ux%u (%s) at 0x%08x%s\n", s.w, s.h, srows == 2 ? "4:2:0" : "4:2:2", d.w, d.h,
+               drows == 2 ? "4:2:0" : "4:2:2", d.luma, ok ? "" : ": failed, left empty");
+    }
+    if (ok) {
+        kp_write(cpu, d.luma + d.pitch * d.y + d.x, dl, dy);
+        kp_write(cpu, d.chroma + d.pitch * (d.y / drows) + d.x, dcr, dc);
+    }
+    kp_time_start();
+    return false;
+}
+
+void kp_stub_capture_init(const char *photo_spec)
+{
+    photo = g_strdup(photo_spec);
+    kp_hook(SRIC_DATE_WANTED, KP_DC, sric_date, NULL);
+    kp_hook(RELEASE_CHECK_UPDATE, KP_DC, allow_ring, NULL);
+    kp_hook(AE_SENSOR_VALID_LOG, KP_DC, ae_sensor_off, NULL);
+    kp_hook(TRAINING_COMPLETE, KP_DC, ret, (void *)1);
+    kp_hook(STANDBY_IN_COMPLETE, KP_DC, ret, (void *)1);
+    kp_hook(WAIT_VD, KP_DC, just_return, NULL);
+    kp_hook(FIRST_VD_TIMED, KP_DC, cis_not_found, NULL);
+    for (int i = 0; i < ARRAY_SIZE(waits_skipped); i++) {
+        if (waits_skipped[i] != DEVELOPED) {
+            kp_hook(waits_skipped[i], KP_DC, wait_skipped, NULL);
+        }
+    }
+    kp_hook(DEVELOPED, KP_DC, develop, NULL);
+    kp_hook(RESIZE, KP_DC, resize, NULL);
+    kp_hook(RESIZER_STARTED, KP_DC, ret, (void *)1);
+    kp_hook(RESIZER_BUSY, KP_DC, ret, (void *)0);
 }

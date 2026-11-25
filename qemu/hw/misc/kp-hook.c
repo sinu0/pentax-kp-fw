@@ -3,6 +3,8 @@
  */
 #include "qemu/osdep.h"
 #include "qemu/main-loop.h"
+#include "exec/icount.h"
+#include "system/cpu-timers.h"
 #include "kp-hook.h"
 
 typedef struct KpHook KpHook;
@@ -25,6 +27,7 @@ static bool kp_hook_run(ARMCPU *cpu, uint32_t pc)
 {
     BQL_LOCK_GUARD();
     CPU(cpu)->exception_index = -1;
+    cpu->env.regs[15] = pc;   /* the translator does not sync the pc before a helper; a hook may continue at pc + n */
     for (KpHook *h = g_hash_table_lookup(kp_hooks, GUINT_TO_POINTER(pc)); h; h = h->next) {
         if ((h->cpus >> CPU(cpu)->cpu_index & 1) && h->fn(cpu, h->opaque)) {
             return true;
@@ -68,4 +71,21 @@ qemu_irq kp_irq(int id)
 qemu_irq kp_ext_irq(int n)
 {
     return qdev_get_gpio_in(kp_exiu, n);
+}
+
+/* Nested; the BQL (held by every hook) protects the depth. */
+static int kp_time_stopped;
+
+void kp_time_stop(void)
+{
+    if (!kp_time_stopped++ && !icount_enabled()) {
+        cpu_disable_ticks();
+    }
+}
+
+void kp_time_start(void)
+{
+    if (!--kp_time_stopped && !icount_enabled()) {
+        cpu_enable_ticks();
+    }
 }

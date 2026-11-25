@@ -14,6 +14,7 @@
  *   turn-fd, turn-rd, turn-sd   write: turn the front, rear or 3rd dial by N signed clicks.
  *             read: the clicks the CC has not fetched (fd, rd) or the 3rd dial's code index (sd)
  *   lens      none | ka | kaf
+ *   guest-ms  the guest clock in ms (read only; it stands still while a stub works on the host, see kp_time_stop)
  *   key-names comma-separated key names, in bit order (read only)
  *   matrix    rows 0..3 as the CC scans them, row 0 in the low byte; ports = port 1 | port 25 << 8;
  *             wake = the SWITCH register (read only: what the guest reads)
@@ -211,7 +212,7 @@ bool kp_keys_lens_kaf(void)
 
 /* ---- QOM properties ---- */
 
-enum { P_KEYS, P_NAMES, P_DIAL, P_SFD, P_TFD, P_TRD, P_TSD, P_LENS, P_MATRIX, P_PORTS, P_WAKE };
+enum { P_KEYS, P_NAMES, P_DIAL, P_SFD, P_TFD, P_TRD, P_TSD, P_LENS, P_MATRIX, P_PORTS, P_WAKE, P_NOW };
 
 static void prop_get(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
 {
@@ -229,6 +230,7 @@ static void prop_get(Object *obj, Visitor *v, const char *name, void *opaque, Er
     case P_MATRIX: n = row_value(s, 0) | row_value(s, 1) << 8 | row_value(s, 2) << 16 | (int64_t)row_value(s, 3) << 24; break;
     case P_PORTS: n = level(s, PORT, SWITCH_PORT) | lens_port[s->lens] << 8; break;
     case P_WAKE: n = wake_value(s); break;
+    case P_NOW: n = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL); break;
     case P_LENS:
         str = g_strdup(lens_names[s->lens]);
         visit_type_str(v, name, &str, errp);
@@ -453,6 +455,7 @@ static void kp_keys_realize(DeviceState *dev, Error **errp)
     s->release_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, release_cb, s);
     add_prop(obj, "keys", "int", P_KEYS, true);
     add_prop(obj, "key-names", "str", P_NAMES, false);
+    add_prop(obj, "guest-ms", "int", P_NOW, false);
     add_prop(obj, "dial", "int", P_DIAL, true);
     add_prop(obj, "sfd", "int", P_SFD, true);
     add_prop(obj, "turn-fd", "int", P_TFD, true);

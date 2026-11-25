@@ -8,7 +8,7 @@
  *   others      an empty temporary directory (C: as an inserted card without files).
  * Names are matched without regard to case; file times are fixed (2017-01-01).
  * Log lines on stderr: `files: open B:\LogData.bin (read) -> 0, 256 bytes`, failed opens, changes.
- * shortcut: no `--set sdcard=DIR` (C: from a host directory); add a machine property when a test needs one.
+ * C: is the machine property `sdcard=DIR`, served in place (as `--set sdcard=DIR` in the Python emulator).
  */
 #include "qemu/osdep.h"
 #include "kp-hook.h"
@@ -58,6 +58,7 @@ typedef struct Find {
 static struct {
     char *res;          /* <root>/res */
     char *tmp;
+    char *sdcard;       /* host directory served as C: (in place); NULL: an empty temporary one */
     char *roots[26];    /* drive -> host directory; NULL: not looked up yet */
     bool none[26];      /* the drive has no directory */
     bool copied[26];
@@ -82,6 +83,8 @@ static const char *root(char letter, bool write)
         if (is_resource(letter)) {
             fs.roots[i] = g_strdup_printf("%s/%c", fs.res, letter);
             fs.none[i] = !g_file_test(fs.roots[i], G_FILE_TEST_IS_DIR);
+        } else if (letter == 'C' && fs.sdcard) {
+            fs.roots[i] = g_strdup(fs.sdcard);
         } else {
             fs.roots[i] = g_strdup_printf("%s/%c", fs.tmp, letter);
             g_mkdir(fs.roots[i], 0755);
@@ -503,7 +506,7 @@ static void remove_tmp(void)
     g_spawn_sync(NULL, (char **)argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, NULL, NULL);
 }
 
-void kp_stub_files_init(const char *firmware_dir)
+void kp_stub_files_init(const char *firmware_dir, const char *sdcard)
 {
     static const struct { uint32_t addr; KpHookFn *fn; void *opaque; } hooks[] = {
         { OPEN, op_open }, { CLOSE, op_close }, { READ, op_rw }, { WRITE, op_rw, (void *)1 },
@@ -515,6 +518,7 @@ void kp_stub_files_init(const char *firmware_dir)
         { 0x4041F14C, unsupported, (void *)"set attributes" }, { 0x4041FD68, unsupported, (void *)"set file time" },
     };
 
+    fs.sdcard = g_strdup(sdcard);
     fs.res = g_build_filename(firmware_dir, "res", NULL);
     fs.tmp = g_dir_make_tmp("kpemu-files-XXXXXX", NULL);
     if (!fs.tmp) {

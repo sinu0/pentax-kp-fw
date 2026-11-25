@@ -129,6 +129,31 @@ static void kp_set_boot_nand(Object *obj, bool value, Error **errp)
     kp_boot_nand = value;
 }
 
+static char *kp_sdcard;    /* -machine kp,sdcard=DIR: host directory served as drive C: (as `--set sdcard=DIR`) */
+static char *kp_photo;     /* -machine kp,photo=PICTURE: what a shot develops (default: the live-view frame, else logo:) */
+
+static char *kp_get_sdcard(Object *obj, Error **errp)
+{
+    return g_strdup(kp_sdcard);
+}
+
+static void kp_set_sdcard(Object *obj, const char *value, Error **errp)
+{
+    g_free(kp_sdcard);
+    kp_sdcard = g_strdup(value);
+}
+
+static char *kp_get_photo(Object *obj, Error **errp)
+{
+    return g_strdup(kp_photo);
+}
+
+static void kp_set_photo(Object *obj, const char *value, Error **errp)
+{
+    g_free(kp_photo);
+    kp_photo = g_strdup(value);
+}
+
 static void kp_init(MachineState *machine)
 {
     MemoryRegion *sysmem = get_system_memory();
@@ -210,7 +235,7 @@ static void kp_init(MachineState *machine)
     kp_plain(0x2C012000, 0x1000);
     kp_plain(0x24130000, 0x1000);
 
-    /* SD host, no card: PRESENT_STATE bit 16 stays clear. SDMA, high speed, ADMA2, 50 MHz, 3.3/3.0/1.8 V. */
+    /* SD host (a card comes from -device sd-card: PRESENT_STATE bit 16 stays clear without one). SDMA, high speed, ADMA2, 50 MHz, 3.3/3.0/1.8 V. */
     dev = qdev_new(TYPE_SYSBUS_SDHCI);
     qdev_prop_set_uint64(dev, "capareg",
                          0x07ull << 24 | 1 << 22 | 1 << 21 | 1 << 19 | 50 << 8 | 0x20);
@@ -225,13 +250,13 @@ static void kp_init(MachineState *machine)
     if (machine->kernel_filename) {
         g_autofree char *dir = g_path_get_dirname(machine->kernel_filename);
 
-        kp_stub_files_init(dir);
+        kp_stub_files_init(dir, kp_sdcard);
     }
     kp_stub_rx113_init();
     kp_stub_sric_init();
     kp_stub_i2c_init();
     kp_stub_ppu_init();
-    kp_stub_capture_init();
+    kp_stub_capture_init(kp_photo);
     kp_stub_keys_init();
     kp_stub_afsensor_init();
     kp_stub_dma_init();
@@ -265,6 +290,8 @@ static void kp_machine_class_init(ObjectClass *oc, const void *data)
     mc->default_ram_size = 1 * GiB;
     mc->default_ram_id = "kp.ram";
     object_class_property_add_bool(oc, "boot-nand", kp_get_boot_nand, kp_set_boot_nand);
+    object_class_property_add_str(oc, "sdcard", kp_get_sdcard, kp_set_sdcard);
+    object_class_property_add_str(oc, "photo", kp_get_photo, kp_set_photo);
 }
 
 static const TypeInfo kp_machine_type = {

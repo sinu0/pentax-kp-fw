@@ -4,7 +4,7 @@
  * emulator does (decision #22): it gives the same planes, which a library (libjpeg-turbo) would not bit for
  * bit, and the frame comparison with the Python emulator is exact. The stream goes to `magick` through a
  * temporary file (g_spawn_sync has no stdin), the planes come back on stdout.
- * shortcut: no encoder (capture, Q4); the interrupt follows 1 ms after the codec is started.
+ * shortcut: the interrupt follows 1 ms after the codec is started.
  */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
@@ -18,6 +18,7 @@
 #define INT_CLEAR 0x405F0CD8
 #define GET_SIZE 0x40395508      /* (driver, int *width, int *height) */
 #define GET_SAMPLING 0x403952A0
+#define ENCODE 0x40508AC4        /* JpegCodecService::EncodeProcess(this, listener, param) */
 #define GET_CODE_SIZE 0x40395528
 #define IRQ 68
 #define ANALYZED 0x8
@@ -26,13 +27,28 @@
 /* sampling codes: 0 = 4:4:4, 1 = 4:2:2, 2 = 4:2:0, 3 = other */
 #define SAMPLING_OTHER 3
 
+static uint32_t code_len;
 static uint32_t flags, found_w, found_h, found_sampling = SAMPLING_OTHER, pending;
 static QEMUTimer *timer;
 
+/*
+ * The codec's interrupt follows 1 ms after the firmware has finished starting it. A hook at the function's entry only notes
+ * the flag; the interrupt is timed from the hooks at the function's return sites (`bl` sites found in main.bin), as a
+ * timer from the entry could fire before the function body has set up what its interrupt handler looks for (the body
+ * runs in real time, and its first run is translated first).
+ */
 static void finish(uint32_t flag)
 {
     pending |= flag;
-    timer_mod(timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 1000000);
+    timer_mod(timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 50000000);   /* only if a call site is unknown */
+}
+
+static bool started(ARMCPU *cpu, void *opaque)
+{
+    if (pending) {
+        timer_mod(timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 1000000);
+    }
+    return false;
 }
 
 static void interrupt(void *opaque)
@@ -64,19 +80,62 @@ static bool header(const uint8_t *s, size_t n, uint32_t *w, uint32_t *h, uint32_
     return false;
 }
 
-/* Decode to luma and interleaved Cb Cr planes of `pitch` bytes per row (framesource.to_planes); false on failure. */
-static bool decode_planes(const uint8_t *stream, size_t n, unsigned w, unsigned h, unsigned pitch, unsigned sampling,
-                          bool resize, uint8_t *luma, uint8_t *chroma)
+/* "@IN" / "@OUT" inside arg -> path (g_free) */
+static char *subst(const char *arg, const char *in, const char *out)
 {
-    g_autofree char *in = NULL, *out = NULL, *src = NULL, *dst = NULL, *size = g_strdup_printf("%ux%u!", w, h);
-    g_autofree gchar *yuv = NULL;
-    gsize len = 0;
-    unsigned rows = sampling == 2 ? 2 : 1, cw = w / 2, ch = (h + rows - 1) / rows;
-    gint fd = g_file_open_tmp("kp-jpeg-XXXXXX", &in, NULL), fd2 = g_file_open_tmp("kp-yuv-XXXXXX", &out, NULL);
+    g_auto(GStrv) p1 = g_strsplit(arg, "@IN", -1);
+    g_autofree char *a = g_strjoinv(in, p1);
+    g_auto(GStrv) p2 = g_strsplit(a, "@OUT", -1);
+
+    return g_strjoinv(out, p2);
+}
+
+/* Planar Y, Cb, Cr (w*h + 2 * (w/2) * (h/rows)) -> luma and interleaved chroma planes, `pitch` bytes per row. */
+void kp_planes(const uint8_t *yuv, unsigned w, unsigned h, unsigned pitch, unsigned rows, uint8_t *luma, uint8_t *chroma)
+{
+    unsigned cw = w / 2, ch = (h + rows - 1) / rows;
+    const uint8_t *cb = yuv + w * h, *cr = cb + cw * ch;
+
+    memset(luma, 0, (size_t)pitch * h);
+    memset(chroma, 0, (size_t)pitch * ch);
+    for (unsigned y = 0; y < h; y++) {
+        memcpy(luma + (size_t)y * pitch, yuv + (size_t)y * w, w);
+    }
+    for (unsigned y = 0; y < ch; y++) {
+        for (unsigned x = 0; x < cw; x++) {
+            chroma[(size_t)y * pitch + 2 * x] = cb[y * cw + x];
+            chroma[(size_t)y * pitch + 2 * x + 1] = cr[y * cw + x];
+        }
+    }
+}
+
+/* The reverse: the planar layout magick reads (g_free). */
+uint8_t *kp_unplanes(const uint8_t *luma, const uint8_t *chroma, unsigned w, unsigned h, unsigned pitch, unsigned rows)
+{
+    unsigned cw = w / 2, ch = h / rows;
+    uint8_t *yuv = g_malloc((size_t)w * h + 2 * cw * ch), *cb = yuv + w * h, *cr = cb + cw * ch;
+
+    for (unsigned y = 0; y < h; y++) {
+        memcpy(yuv + (size_t)y * w, luma + (size_t)y * pitch, w);
+    }
+    for (unsigned y = 0; y < ch; y++) {
+        for (unsigned x = 0; x < cw; x++) {
+            cb[y * cw + x] = chroma[(size_t)y * pitch + 2 * x];
+            cr[y * cw + x] = chroma[(size_t)y * pitch + 2 * x + 1];
+        }
+    }
+    return yuv;
+}
+
+bool kp_magick(const char *const *args, const void *in, size_t n, uint8_t **out, size_t *len)
+{
+    g_autofree char *inp = NULL, *outp = NULL;
+    g_autoptr(GPtrArray) argv = g_ptr_array_new_with_free_func(g_free);
+    gint fd = in ? g_file_open_tmp("kp-in-XXXXXX", &inp, NULL) : -1, fd2 = g_file_open_tmp("kp-out-XXXXXX", &outp, NULL);
     gint status = -1;
-    bool ok = fd >= 0 && fd2 >= 0 && write(fd, stream, n) == n;
-    const char *argv[16] = { "magick" };
-    int k = 1;
+    gsize got = 0;
+    gchar *data = NULL;
+    bool ok = fd2 >= 0 && (!in || (fd >= 0 && write(fd, in, n) == n));
 
     if (fd >= 0) {
         close(fd);
@@ -84,43 +143,42 @@ static bool decode_planes(const uint8_t *stream, size_t n, unsigned w, unsigned 
     if (fd2 >= 0) {
         close(fd2);
     }
-    src = g_strdup_printf("jpeg:%s", in);
-    dst = g_strdup_printf("yuv:%s", out);
-    argv[k++] = src;
-    if (resize) {
-        argv[k++] = "-resize";
-        argv[k++] = size;
+    g_ptr_array_add(argv, g_strdup("magick"));
+    for (; *args; args++) {
+        g_ptr_array_add(argv, subst(*args, inp ? inp : "", outp ? outp : ""));
     }
-    for (const char *a[] = { "-sampling-factor", sampling == 2 ? "4:2:0" : "4:2:2", "-interlace", "plane", "-depth", "8" },
-         **p = a; p < a + 6; p++) {
-        argv[k++] = *p;
-    }
-    argv[k++] = dst;
-    argv[k] = NULL;
-    ok = ok && g_spawn_sync(NULL, (char **)argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL |
+    g_ptr_array_add(argv, NULL);
+    kp_time_stop();
+    ok = ok && g_spawn_sync(NULL, (char **)argv->pdata, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL |
                             G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, NULL, &status, NULL) &&
-         status == 0 && g_file_get_contents(out, &yuv, &len, NULL) &&
-         len == (gsize)w * h + 2 * cw * ch;
-    if (in) {
-        unlink(in);
+         status == 0 && g_file_get_contents(outp, &data, &got, NULL);
+    kp_time_start();
+    if (inp) {
+        unlink(inp);
     }
-    if (out) {
-        unlink(out);
+    if (outp) {
+        unlink(outp);
     }
-    if (!ok) {
+    *out = (uint8_t *)data;
+    *len = got;
+    return ok;
+}
+
+/* Decode to luma and interleaved Cb Cr planes of `pitch` bytes per row (framesource.to_planes); false on failure. */
+static bool decode_planes(const uint8_t *stream, size_t n, unsigned w, unsigned h, unsigned pitch, unsigned sampling,
+                          bool resize, uint8_t *luma, uint8_t *chroma)
+{
+    g_autofree char *size = g_strdup_printf("%ux%u!", w, h);
+    g_autofree uint8_t *yuv = NULL;
+    size_t len = 0;
+    unsigned rows = sampling == 2 ? 2 : 1, cw = w / 2, ch = (h + rows - 1) / rows;
+    const char *args[] = { "jpeg:@IN", resize ? "-resize" : "-strip", resize ? size : "-strip", "-sampling-factor",
+                           sampling == 2 ? "4:2:0" : "4:2:2", "-interlace", "plane", "-depth", "8", "yuv:@OUT", NULL };
+
+    if (!kp_magick(args, stream, n, &yuv, &len) || len != (size_t)w * h + 2 * cw * ch) {
         return false;
     }
-    memset(luma, 0, pitch * h);
-    memset(chroma, 0, pitch * ch);
-    for (unsigned r = 0; r < h; r++) {
-        memcpy(luma + r * pitch, yuv + r * w, w);
-    }
-    for (unsigned r = 0; r < ch; r++) {
-        for (unsigned c = 0; c < cw; c++) {
-            chroma[r * pitch + 2 * c] = yuv[w * h + r * cw + c];
-            chroma[r * pitch + 2 * c + 1] = yuv[w * h + cw * ch + r * cw + c];
-        }
-    }
+    kp_planes(yuv, w, h, pitch, rows, luma, chroma);
     return true;
 }
 
@@ -131,6 +189,7 @@ static bool analyze(ARMCPU *cpu, void *opaque)
     uint32_t param = kp_arg(cpu, 2), stream = kp_r32(cpu, param), size = kp_r32(cpu, param + 0x10);
     g_autofree uint8_t *data = g_malloc(size);
 
+    code_len = 0;
     kp_read(cpu, stream, data, size);
     if (header(data, size, &found_w, &found_h, &found_sampling)) {
         finish(ANALYZED);
@@ -151,6 +210,8 @@ static bool decode(ARMCPU *cpu, void *opaque)
     unsigned rows;
     g_autofree uint8_t *lp = NULL, *cp = NULL;
 
+    code_len = 0;
+    kp_time_stop();
     kp_read(cpu, stream, data, size);
     kp_read(cpu, param + 0x14, &pitch, 2);
     kp_read(cpu, param + 0x16, &dst_w, 2);
@@ -175,7 +236,89 @@ static bool decode(ARMCPU *cpu, void *opaque)
     }
     kp_write(cpu, luma, lp, pitch * height);
     kp_write(cpu, chroma, cp, pitch * ((height + rows - 1) / rows));
+    kp_time_start();
     finish(DECODED);
+    return false;
+}
+
+/* param: +0 luma, +4 chroma (Cb Cr interleaved), +0xc stream buffer, halfwords +0x10 pitch, +0x12 width, +0x14 height,
+ * +0x18 stream space, bytes +0x24 scaled down, +0x25 divisor (2, 4, 8), +0x26 sampling (1 = 4:2:2, 2 = 4:2:0).
+ * magick encodes the planes (baseline, no JFIF segment: the firmware puts its own Exif header after the SOI). */
+static bool encode(ARMCPU *cpu, void *opaque)
+{
+    static const struct { uint8_t divisor, step_w, step_h; } steps[] = { { 2, 0x40, 0x10 }, { 4, 0x40, 0x20 }, { 8, 0x80, 0x40 } };
+    static const int qualities[] = { 92, 80, 60, 40 };
+    uint32_t param = kp_arg(cpu, 2), luma = kp_r32(cpu, param), chroma = kp_r32(cpu, param + 4),
+             stream = kp_r32(cpu, param + 0xC), space = kp_r32(cpu, param + 0x18);
+    uint16_t v[3];
+    uint8_t opt[3];
+    unsigned pitch, w, h, ow, oh, rows;
+    g_autofree uint8_t *data = NULL;
+    size_t len = 0;
+
+    kp_time_stop();
+    kp_read(cpu, param + 0x10, v, 6);
+    kp_read(cpu, param + 0x24, opt, 3);
+    pitch = le16_to_cpu(v[0]);
+    w = ow = le16_to_cpu(v[1]);
+    h = oh = le16_to_cpu(v[2]);
+    rows = opt[2] == 2 ? 2 : 1;
+    if (opt[0]) {
+        for (int i = 0; i < ARRAY_SIZE(steps); i++) {
+            if (steps[i].divisor == opt[1]) {   /* a scaled encode rounds down to whole blocks first */
+                w = w / steps[i].step_w * steps[i].step_w;
+                h = h / (steps[i].step_h * rows) * steps[i].step_h * rows;
+                ow = w / opt[1];
+                oh = h / opt[1];
+            }
+        }
+    }
+    if ((opt[2] == 1 || opt[2] == 2) && w && h) {
+        g_autofree uint8_t *l = g_malloc((size_t)pitch * h), *c = g_malloc((size_t)pitch * (h / rows));
+        g_autofree uint8_t *yuv = NULL;
+        g_autofree char *in_size = g_strdup_printf("%ux%u", w, h), *out_size = g_strdup_printf("%ux%u!", ow, oh),
+                        *q = NULL;
+
+        kp_read(cpu, luma, l, (size_t)pitch * h);
+        kp_read(cpu, chroma, c, (size_t)pitch * (h / rows));
+        yuv = kp_unplanes(l, c, w, h, pitch, rows);
+        for (int i = 0; i < ARRAY_SIZE(qualities); i++) {
+            const char *args[] = { "-size", in_size, "-depth", "8", "-sampling-factor", opt[2] == 2 ? "4:2:0" : "4:2:2",
+                                   "-interlace", "plane", "yuv:@IN", "-resize", out_size, "-sampling-factor",
+                                   opt[2] == 2 ? "4:2:0" : "4:2:2", "-interlace", "none", "-quality", NULL, "jpeg:@OUT", NULL };
+
+            g_free(q);
+            q = g_strdup_printf("%d", qualities[i]);
+            args[16] = q;
+            g_free(data);
+            data = NULL;
+            if (!kp_magick(args, yuv, (size_t)w * h + 2 * (w / 2) * (h / rows), &data, &len) || len < 4 ||
+                data[0] != 0xFF || data[1] != 0xD8) {
+                len = 0;
+                break;
+            }
+            if (data[2] == 0xFF && data[3] == 0xE0) {   /* drop the JFIF segment */
+                size_t drop = 2 + (data[4] << 8 | data[5]);
+
+                memmove(data + 2, data + 2 + drop, len - 2 - drop);
+                len -= drop;
+            }
+            if (len <= space) {
+                break;
+            }
+        }
+    }
+    if (!data || !len || len > space) {
+        kp_log("jpeg: %ux%u picture not encoded (magick missing or failed, sampling code %u, or over %u bytes); "
+               "the firmware gets an empty stream\n", w, h, opt[2], space);
+        len = 0;
+    } else {
+        kp_write(cpu, stream, data, len);
+        kp_log("jpeg: encoded %ux%u at 0x%08x -> %ux%u, %zu bytes\n", w, h, luma, ow, oh, len);
+    }
+    code_len = len;
+    kp_time_start();
+    finish(DECODED);   /* the same flag ends an encode */
     return false;
 }
 
@@ -212,14 +355,18 @@ static bool get_sampling(ARMCPU *cpu, void *opaque)
 
 static bool code_size(ARMCPU *cpu, void *opaque)
 {
-    return kp_return(cpu, 0);   /* no encoder yet */
+    return kp_return(cpu, code_len);
 }
 
 void kp_stub_jpeg_init(void)
 {
     timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, interrupt, NULL);
     kp_hook(ANALYZE, KP_DC, analyze, NULL);
+    kp_hook(0x403B32D4, KP_DC, started, NULL);   /* after the call of ANALYZE */
+    kp_hook(0x403B29FC, KP_DC, started, NULL);   /* ENCODE */
+    kp_hook(0x405092D0, KP_DC, started, NULL);   /* DECODE */
     kp_hook(DECODE, KP_DC, decode, NULL);
+    kp_hook(ENCODE, KP_DC, encode, NULL);
     kp_hook(GET_CODE_SIZE, KP_DC, code_size, NULL);
     kp_hook(INT_ENABLE, KP_DC, enable, NULL);
     kp_hook(INT_FLAGS, KP_DC, get_flags, NULL);

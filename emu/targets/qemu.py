@@ -54,6 +54,26 @@ class Qmp:
         return self.call("human-monitor-command", **{"command-line": line})
 
 
+def card_args(sdcard, tmp):
+    """QEMU arguments for `--sdcard DIR|IMG`: the SD card on the SDHCI (a FAT32 image of the files in DIR, built by
+    emu/soc/fatimage.py, or IMG itself, writable) and, for a DIR, the machine property that makes the firmware's file
+    stub serve DIR as drive C: in place (as `--set sdcard=DIR` in the Python emulator), so files the firmware writes
+    land in DIR. shortcut: with an IMG the stub's C: is an empty temporary directory; read the image back with mtools."""
+    if not sdcard:
+        return []
+    path = Path(sdcard).resolve()
+    if path.is_dir():
+        from emu.soc import fatimage
+        image = Path(tmp) / "card.img"
+        data = fatimage.build(path)
+        image.write_bytes(data)
+        os.truncate(image, 1 << (len(data) - 1).bit_length())  # QEMU wants a power of two (the filesystem keeps its size)
+        machine = ["-machine", f"kp,sdcard={path}"]
+    else:
+        image, machine = path, []
+    return [*machine, "-drive", f"if=none,id=sd0,format=raw,file={image}", "-device", "sd-card,drive=sd0"]
+
+
 def symbolize(text, names, addrs):
     """Add the nearest symbol after every R15= (pc) in a register dump."""
     def one(m):
@@ -61,6 +81,110 @@ def symbolize(text, names, addrs):
         i = bisect.bisect_right(addrs, addr) - 1
         return m.group(0) if i < 0 or addr - addrs[i] >= 0x1000 else f"{m.group(0)} <{names[addrs[i]]}+0x{addr - addrs[i]:x}>"
     return re.sub(r"\bR15=([0-9a-f]{8})", one, text)
+
+
+class Session:
+    """A running QEMU for the tests: `with Session(sdcard=..., photo=..., mode=...) as q`, then q.wait(regex, ms),
+    q.press("swr"), q.hold("live"), q.run(ms), q.screendump(path), q.qom_set(path, prop, value). The UART and the
+    stubs' stderr lines collect in q.log (host ms, text; stub lines start with `qemu: `). Time is host time
+    (MTTCG: guest time too; mode "icount" runs `-icount shift=0,sleep=off` with one thread, slower than real time)."""
+
+    def __init__(self, sdcard=None, photo=None, mode="mttcg", root=ROOT / "unpacked", lens="none"):
+        self.sdcard, self.photo, self.mode, self.root, self.lens = sdcard, photo, mode, Path(root), lens
+        self.log, self.proc = [], None
+        self.scale = 1 if mode == "mttcg" else 6  # host ms per guest ms, about (icount: 4 to 5, and magick runs on top)
+
+    def __enter__(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        sock = Path(self.tmp.name) / "qmp"
+        accel = {"mttcg": ["-accel", "tcg,thread=multi"], "single": ["-accel", "tcg,thread=single"],
+                 "icount": ["-accel", "tcg,thread=single", "-icount", "shift=0,sleep=off"]}[self.mode]
+        machine = "kp" + (f",photo={self.photo}" if self.photo else "")
+        cmd = [str(QEMU), "-M", machine, "-kernel", str(self.root / "main.bin"), "-display", "none", "-monitor", "none",
+               "-serial", "stdio", "-S", "-qmp", f"unix:{sock},server=on,wait=off", *accel, *card_args(self.sdcard, self.tmp.name)]
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.lines, self.seen = queue.Queue(), 0
+        threading.Thread(target=lambda: [self.lines.put(raw) for raw in self.proc.stdout], daemon=True).start()
+        threading.Thread(target=lambda: [self.lines.put(b"qemu: " + raw) for raw in self.proc.stderr], daemon=True).start()
+        self.qmp = Qmp(sock)
+        self.t0 = time.monotonic()
+        self.names = self.qom_get("/machine/kp-keys", "key-names").split(",")
+        self.keys = self.qom_get("/machine/kp-keys", "keys")
+        self.qom_set("/machine/kp-keys", "lens", self.lens)
+        self.qmp.call("cont")
+        return self
+
+    def __exit__(self, *exc):
+        if self.proc.poll() is None:
+            self.qmp.call("quit")
+        self.proc.wait(timeout=10)
+        self.tmp.cleanup()
+
+    def _drain(self, timeout):
+        """Move one line from the pipe into the log; False when none came within `timeout` s."""
+        try:
+            raw = self.lines.get(timeout=max(timeout, 0))
+        except queue.Empty:
+            return False
+        if raw is not None:
+            self.log.append(((time.monotonic() - self.t0) * 1000, raw.decode("latin-1").rstrip()))
+        return True
+
+    def guest_ms(self):
+        return self.qom_get("/machine/kp-keys", "guest-ms")
+
+    def run(self, ms):
+        """Let `ms` of guest time pass, collecting the log. The guest clock stands still while a stub works on the host
+        (magick), so scripts that must keep the guest's order of events (a key release 300 ms after the press) use this,
+        not host time."""
+        end = self.guest_ms() + ms
+        deadline = time.monotonic() + ms * self.scale / 1000 + 60   # the host limit counts only what the stubs add
+        while self.guest_ms() < end and time.monotonic() < deadline:
+            self._drain(0.01)
+
+    def wait(self, pattern, ms=10_000, skip=0):
+        """Collect the log until a line (not a `qemu: ` one) after the first `skip` lines matches the regex; the match,
+        or None after `ms` of guest time (see run)."""
+        regex, end, at = re.compile(pattern), time.monotonic() + ms * self.scale / 1000, skip
+        while True:
+            while at < len(self.log):
+                if not self.log[at][1].startswith("qemu: ") and regex.search(self.log[at][1]):
+                    return self.log[at][1]
+                at += 1
+            if time.monotonic() >= end:
+                return None
+            self._drain(end - time.monotonic())
+
+    def text(self):
+        """The log without the CC's idle chatter (Accelerometer, Temperature) and the files stub's reads."""
+        return "\n".join(line for _, line in self.log if not re.search(r"Accelerometer|Temperature|files: open [A-E]:", line))
+
+    def hold(self, name, down=True):
+        bit = 1 << self.names.index(name)
+        self.keys = self.keys | bit if down else self.keys & ~bit
+        self.qom_set("/machine/kp-keys", "keys", self.keys)
+
+    def press(self, name, ms=100):  # ms of guest time
+        self.hold(name)
+        self.run(ms)
+        self.hold(name, False)
+
+    def qom_get(self, path, prop):
+        return self.qmp.call("qom-get", path=path, property=prop)
+
+    def qom_set(self, path, prop, value):
+        reply = self.qmp.call("qom-set", path=path, property=prop, value=value)
+        assert reply == {}, f"qom-set {prop}={value}: {reply}"
+
+    def screendump(self, path):
+        """Save the LCD as a PNG; returns (width, height, RGB bytes, number of different colours)."""
+        self.qmp.call("screendump", filename=str(Path(path).resolve()), format="png")
+        from emu import png
+        w, h, pixels, palette = png.read(path)
+        if palette:
+            pixels = b"".join(bytes(palette[i]) for i in pixels)
+        step = len(pixels) // (w * h)
+        return w, h, pixels, len({pixels[i:i + step] for i in range(0, len(pixels), step)})
 
 
 def run(argv):
@@ -74,6 +198,8 @@ def run(argv):
     ap.add_argument("--lens", choices=["none", "ka", "kaf"], help="lens contacts (kp-keys property; default none)")
     ap.add_argument("--dial", help="mode dial: P, Av, M, ... (default P)")
     ap.add_argument("--sfd", type=int, help="smart function dial, 0..7 (default 7)")
+    ap.add_argument("--sdcard", metavar="DIR|IMG", help="SD card: a host directory (served as drive C: in place, and a FAT32 image of its root files on the SDHCI) or an image file")
+    ap.add_argument("--photo", metavar="PICTURE", help="the picture a shot develops (any picture magick reads; default: logo:)")
     ap.add_argument("--screendump", metavar="FILE", help="when the run ends, save the LCD as a PNG")
     ap.add_argument("--qemu-arg", action="append", default=[], metavar="ARG", help="extra QEMU argument; repeatable")
     opts = ap.parse_args(argv)
@@ -83,9 +209,10 @@ def run(argv):
 
     with tempfile.TemporaryDirectory() as tmp:
         sock = Path(tmp) / "qmp"
-        cmd = [str(QEMU), "-M", "kp", "-kernel", str(Path(opts.root) / "main.bin"), "-display", "none", "-monitor", "none",
+        machine = "kp" + (f",photo={opts.photo}" if opts.photo else "")
+        cmd = [str(QEMU), "-M", machine, "-kernel", str(Path(opts.root) / "main.bin"), "-display", "none", "-monitor", "none",
                "-serial", "stdio", "-S", "-qmp", f"unix:{sock},server=on,wait=off",
-               "-accel", "tcg,thread=single" if opts.single else "tcg,thread=multi", *opts.qemu_arg]
+               "-accel", "tcg,thread=single" if opts.single else "tcg,thread=multi", *card_args(opts.sdcard, tmp), *opts.qemu_arg]
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         lines = queue.Queue()
         threading.Thread(target=lambda: [lines.put(raw) for raw in proc.stdout] and lines.put(None), daemon=True).start()
