@@ -23,11 +23,20 @@ static bool kp_hook_at(uint32_t pc)
     return g_hash_table_contains(kp_hooks, GUINT_TO_POINTER(pc));
 }
 
+/* The translator does not sync env.regs[15] before a helper, and writing it there breaks the TB (seen: a tap's log line
+ * garbled); so the hooked pc is kept here for kp_hook_pc(). */
+static uint32_t kp_pc;
+
+uint32_t kp_hook_pc(void)
+{
+    return kp_pc;
+}
+
 static bool kp_hook_run(ARMCPU *cpu, uint32_t pc)
 {
     BQL_LOCK_GUARD();
     CPU(cpu)->exception_index = -1;
-    cpu->env.regs[15] = pc;   /* the translator does not sync the pc before a helper; a hook may continue at pc + n */
+    kp_pc = pc;
     for (KpHook *h = g_hash_table_lookup(kp_hooks, GUINT_TO_POINTER(pc)); h; h = h->next) {
         if ((h->cpus >> CPU(cpu)->cpu_index & 1) && h->fn(cpu, h->opaque)) {
             return true;

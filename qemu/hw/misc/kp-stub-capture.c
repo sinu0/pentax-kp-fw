@@ -97,7 +97,7 @@ static bool just_return(ARMCPU *cpu, void *opaque)
 static bool wait_skipped(ARMCPU *cpu, void *opaque)
 {
     cpu->env.regs[0] = 1;
-    return kp_jump(cpu, cpu->env.regs[15] + 4);
+    return kp_jump(cpu, kp_hook_pc() + 4);
 }
 
 /*

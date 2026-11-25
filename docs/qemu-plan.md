@@ -95,7 +95,7 @@ Acceptance: the status screen PNG matches the Python one (no lens and `lens=kaf`
 - Frame: 720x480, **pixel-identical** to the Python emulator (`soc run --cores 2 --ms 3000 --png`) for no lens and `--lens kaf`, 3 MTTCG runs and 1 `--single -icount shift=0,sleep=off` run per lens; no tolerance needed (QEMU's PNGs are RGB, Python's are palette, so pixels are compared, not files). The JPEG stub spawns `magick` like the Python one (decision #22): same decoder, same planes, and the simplest thing that works (no library to link in QEMU's build; `g_spawn_sync` plus two temporary files, as it has no stdin).
 - Speed (UART tick of the CC against host time, 8 to 10 s runs): MTTCG 1.01 host s per guest s; `-icount shift=0,sleep=off` 4.0 host s per guest s (was 4.9 before the status-screen work, which has real work to do).
 - Viewer on `-M kp` (`qemu view --dial M --lens kaf`, driven through its page endpoints): the status screen appears, an e-dial turn (`/dial fd 3`), INFO and MENU each change the frame within the test's 6 s. The viewer's own `speed` field is `None` on QEMU (no guest clock there yet).
-- Live view on `-M kp`, `live` lever through kp-keys: mode 2 comes at once and the frame changes; mode 3 comes about 10 s later, and then the LiveView service logs `SLVS-EC Training NG`, `WaitForProcess() NG` and `Frame Drop by Process` every second: the sensor link of `emu/soc/stubs/capture.py` (SLVS-EC training, process wait) is not ported yet, so the testsrc picture does not reach the screen (the frame source fills the buffers: `liveview: filled 256x192`). That is the next Q4 item; mech (ported here) did not change it.
+- Live view on `-M kp`, `live` lever through kp-keys: mode 2 comes at once and the frame changes; mode 3 comes about 10 s later, and then the LiveView service logs `SLVS-EC Training NG`, `WaitForProcess() NG` and `Frame Drop by Process` every second: the sensor link of `emu/soc/stubs/capture.py` (SLVS-EC training, process wait) is not ported yet, so the testsrc picture does not reach the screen (the frame source fills the buffers: `liveview: filled 256x192`). Fixed in Q4: the two sensor-link stubs (see Result of Q4).
 
 ### Q3: keys, dials and the browser viewer, in real time
 
@@ -111,22 +111,26 @@ Acceptance: `soc view` on QEMU runs at 1 s host per guest s or better and the di
 
 ### Q4: SD card, capture, playback, live view
 
-- [ ] SD card: QEMU `sd-card` with a FAT image from `fatimage.py`; the firmware's file stub only where the hardware path is not modelled
-- [ ] Port capture, mech, jpeg (host JPEG through a library or a helper process), dma, rawcodec
-- [ ] Live view: VSYNC and ColorProcess timers; frames from the same ffmpeg pipe as `emu/soc/framesource.py`, the source switched at run time through a QOM property from the viewer's dropdown: `kp-framesrc.c`, `kp-stub-liveview.c`, `tests/test_qemu_framesrc.py`; `kp.c` wiring (`kp_stub_liveview_init()`) and capture-from-live-frame pending; hooks not yet run against the firmware
-- [ ] Run the capture, playback and live-view scenarios
+- [x] SD card: QEMU `sd-card` on the SDHCI with a FAT image from `fatimage.py` (launcher `--sdcard DIR|IMG`); the firmware's file stub serves C: from DIR in place, as the Python emulator does (the SDHCI card is only for the SD Writer there too)
+- [x] Port capture, mech, jpeg (host `magick`, decode and encode), dma, rawcodec
+- [x] Live view: VSYNC and ColorProcess timers; frames from the same ffmpeg pipe as `emu/soc/framesource.py`, the source switched at run time through a QOM property: `kp-framesrc.c`, `kp-stub-liveview.c`, `tests/test_qemu_framesrc.py`
+- [x] Run the capture, playback and live-view scenarios: `tests/test_qemu_capture.py`, `test_qemu_playback.py`, `test_qemu_liveview.py`
+- [ ] Live view speed: an in-process scaler for the 2000x800 -> 720x480 resize instead of `magick` per frame (see the numbers below)
 
-Acceptance: `tests/test_soc_capture.py`, `test_soc_playback.py` and `test_soc_liveview.py` pass on QEMU; a webcam source shows in `soc view`.
+Acceptance: `test_soc_capture.py`, `test_soc_playback.py` and `test_soc_liveview.py` scenarios pass on QEMU (met, MTTCG and `-icount`); a webcam or video source shows in `qemu view`.
 
-### Q7: AF loop and timing profile
-
-Goal: find where AF time goes and which parameters speed it up, measured in the emulator before anything is tried on the camera. The firmware itself is not modified; parameters change at run time.
-
-- [ ] Design the AF.S model from the code (`docs/af-loop-model.md`): AF motor encoder pulses (`AfMotor::OnInterrupt`), AF-sensor pixel data with a phase difference that depends on the lens position, the timing points from half press to focus confirmation
-- [ ] Model the AF motor and lens position, and the AF sensor's line data, in QEMU
-- [ ] Profile AF.S: integrate, compute, drive, waits; host-independent numbers from `-icount`
-- [ ] Contrast AF in live view: ColorProcess contrast statistics from the frame source, so movie AF and `Wobbling` run on a webcam picture
-- [ ] Report: where the time goes, which parameters (speed tables, wobble step, AF-C thresholds and hold times, fixed delays) help most, and their mechanical risk
+**Result of Q4**:
+- SD card: `kpemu.py qemu run --sdcard DIR|IMG --photo PICTURE`; `emu/targets/qemu.py` also has `Session` (a running QEMU for tests: log, keys, guest-time waits, screendumps). A DIR becomes a FAT32 image of its root files, padded to a power of two (QEMU wants that), on the SDHCI, and the machine property `sdcard=DIR` makes the file stub serve DIR as C: in place: the JPEG a shot writes lands in DIR, no copy-out is needed. An IMG goes on the SDHCI as it is (writable); the stub's C: is then empty (shortcut: no FAT reader). Machine properties `sdcard` and `photo` (what a shot develops; default the newest frame of a camera or video source, else `logo:`).
+- Capture (`kp-stub-capture.c`, `kp-stub-jpeg.c` encode): release permission, no AE sensor, sensor link (`TRAINING_COMPLETE` and `STANDBY_IN_COMPLETE` return 1: **this was what live view lacked**, no more `SLVS-EC Training NG`, `WaitForProcess() NG`, `Frame Drop by Process`; mode 3 comes about 3 s after mode 2 as in Python), read-out, development of the full frame and the 720x480 one, resizer by `magick`, JPEG encode by `magick` (baseline, JFIF dropped), the firmware writes the Exif and APP7 parts. A shot gives one `IMGP0001.JPG` of 6016x4000, 829058 bytes, the same layout as the Python test checks. `magick` runs through temporary files (`kp_magick`, `@IN` and `@OUT` in its arguments).
+- Three things that made the real-time (MTTCG, or thread=single without icount) runs flaky, and their fixes (before them about half of the shots wrote no file):
+  - **The codec interrupt came too early.** A timer started at the entry of `EncodeProcess` (1 ms) could fire before its body had set up what the handler looks for, because the body runs in real time and its first run is translated first. Now the entry only notes the flag and the timer starts from hooks at the return sites of the three `bl` calls (0x403B29FC encode, 0x403B32D4 analyze, 0x405092D0 decode; a 50 ms timer from the entry is the fallback).
+  - **Slow hooks stalled the guest clock only in icount.** A `magick` of a second inside a hook holds the BQL, but in real-time mode the virtual clock goes on, so the firmware's waits and its CC timed out. `kp_time_stop()` and `kp_time_start()` (`kp-hook.c`) stop the virtual clock around the host work (magick, plane copies, the live-view ring-buffer fill), so hooks take no guest time, as in the Python emulator and under `-icount`. A QOM property `guest-ms` on `/machine/kp-keys` reads the guest clock; `Session.run(ms)` waits in guest time (a key release 300 ms after the press has to follow the guest's events, not host time).
+  - `kp_hook_pc()` gives a hook the address it is hooked at (`env.regs[15]` is stale inside a hook, and writing it there breaks the translation block: a tap's log line came out garbled), so a hook can continue at `pc + 4` (the waits that Python patches to `mov r0, #1`).
+- Playback: `disp` with that card enters mode 190, `resized 6016x4000 (4:2:2)` runs, the frame has about 18000 colours.
+- Live view: steady in mode 3, no errors for seconds; a lavfi `testsrc` clip shows different frames from one screendump to the next, and `qom-set /machine/kp-framesrc source` to another clip (`smptebars`) changes the picture.
+- Tests (all skip without `qemu-system-arm`, and without `magick` or `ffmpeg`): capture, playback and live view each run MTTCG twice (`QEMU_CAPTURE_RUNS`, `QEMU_PLAYBACK_RUNS`, `QEMU_LIVEVIEW_RUNS`) and once `-icount`; each file also ran in 3 batches of 2 MTTCG + 1 icount, all passed, and about 20 single capture runs after the fixes. The icount runs are deterministic. Wall time: capture 55 s, playback about 90 s, live view about 100 s.
+- Live-view speed (`kp-stub-capture.c` resizes the 2000x800 live frame to the 720x480 display layer with `magick` for every new frame; the clock stands still meanwhile): with a 1280x720 30 fps lavfi clip the screen changes **11.8 times per wall second** (screendump polling, 15 s) while the guest runs at 0.37 guest s per host s, i.e. 32 frames per guest second (the clip's 30 fps). The viewer polls the LCD at 10 Hz, so it shows at most 10 per second. The Python emulator needs 85 s of wall for 12 s of guest. An in-process scaler instead of `magick` is the next speed-up (open box above).
+- Open: webcam source was not tried (no camera attached here; the framesrc code path for `/dev/videoN` is the one `test_qemu_framesrc.py` covers); the QEMU runs leave no stub for `soc view`'s `speed` field.
 
 ### Q5: recovery path
 

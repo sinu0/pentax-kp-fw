@@ -93,6 +93,9 @@ static inline void kp_w8(ARMCPU *cpu, uint32_t addr, uint8_t v)
     kp_write(cpu, addr, &v, 1);
 }
 
+/* The address of the instruction the running hook is hooked at (env.regs[15] is stale inside a hook). */
+uint32_t kp_hook_pc(void);
+
 /* i-th argument of the function being entered (AAPCS); valid at its entry. */
 static inline uint32_t kp_arg(ARMCPU *cpu, int i)
 {
