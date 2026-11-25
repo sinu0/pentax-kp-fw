@@ -1,10 +1,10 @@
 """Level-2 emulator on QEMU: boot the firmware on the `kp` machine in C (docs/qemu-plan.md).
 
-    kpemu.py qemu run [--ms N] [--until REGEX] [--single] [--root DIR] [--regs] [--qemu-arg ARG ...]
+    kpemu.py qemu run [--ms N] [--until REGEX [--after MS]] [--single] [--root DIR] [--regs] [--qemu-arg ARG ...]
     kpemu.py qemu view [--port N] [--dial POS] [--sfd N] [--lens L] ...     browser viewer (emu/targets/qemu_view.py)
 
 Starts ext/qemu/build/qemu-system-arm (tools/qemu/build.sh) with main.bin as -kernel, the debug UART
-on a pipe and QMP on a socket. Stops at the first UART line that matches REGEX or after N ms of host
+on a pipe, QEMU's stderr (stub log lines) as `qemu: ` lines and QMP on a socket. Stops at the first UART line that matches REGEX or after N ms of host
 time, freezes the machine with QMP, prints the log (host ms, line) and the stop reason, and quits it.
 MTTCG (one host thread per core) is the default; --single runs `-accel tcg,thread=single`.
 """
@@ -66,6 +66,7 @@ def run(argv):
     ap = argparse.ArgumentParser(prog="kpemu.py qemu run", description="Boot the firmware on QEMU and run until a stop condition.")
     ap.add_argument("--ms", type=float, default=10_000, help="host time limit in ms (default 10000)")
     ap.add_argument("--until", help="stop at the first UART line that matches this regex")
+    ap.add_argument("--after", type=float, default=0, metavar="MS", help="with --until: run MS more host ms after the match")
     ap.add_argument("--single", action="store_true", help="single-thread TCG (-accel tcg,thread=single) instead of MTTCG")
     ap.add_argument("--root", default=str(ROOT / "unpacked"), help="unpacked firmware: main.bin (default: unpacked)")
     ap.add_argument("--regs", action="store_true", help="print both cores' registers when the run ends")
@@ -80,13 +81,15 @@ def run(argv):
         cmd = [str(QEMU), "-M", "kp", "-kernel", str(Path(opts.root) / "main.bin"), "-display", "none", "-monitor", "none",
                "-serial", "stdio", "-qmp", f"unix:{sock},server=on,wait=off",
                "-accel", "tcg,thread=single" if opts.single else "tcg,thread=multi", *opts.qemu_arg]
-        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         lines = queue.Queue()
         threading.Thread(target=lambda: [lines.put(raw) for raw in proc.stdout] and lines.put(None), daemon=True).start()
+        # QEMU's own messages and the stubs' log lines (kp_log) on stderr, apart so they never split a UART line
+        threading.Thread(target=lambda: [lines.put(b"qemu: " + raw) for raw in proc.stderr], daemon=True).start()
         qmp = Qmp(sock)
         t0 = time.monotonic()
-        log, reason = [], f"time: {opts.ms:g} ms of host time passed"
-        while (left := opts.ms / 1000 - (time.monotonic() - t0)) > 0:
+        log, reason, limit = [], f"time: {opts.ms:g} ms of host time passed", opts.ms / 1000
+        while (left := limit - (time.monotonic() - t0)) > 0:
             try:
                 raw = lines.get(timeout=left)
             except queue.Empty:
@@ -96,9 +99,11 @@ def run(argv):
                 break
             text = raw.decode("latin-1").rstrip()
             log.append(((time.monotonic() - t0) * 1000, text))
-            if pattern and pattern.search(text):
-                reason = f"log: {text}"
-                break
+            if pattern and not text.startswith("qemu: ") and pattern.search(text):
+                reason, pattern = f"log: {text}", None
+                if not opts.after:
+                    break
+                limit = time.monotonic() - t0 + opts.after / 1000
         regs = ""
         if proc.poll() is None:
             qmp.call("stop")

@@ -14,7 +14,7 @@ struct KpHook {
 };
 
 static GHashTable *kp_hooks;  /* addr -> first KpHook; read-only once the guest runs */
-static DeviceState *kp_gic;
+static DeviceState *kp_gic, *kp_exiu;
 
 static bool kp_hook_at(uint32_t pc)
 {
@@ -53,12 +53,18 @@ void kp_hook(uint32_t addr, unsigned cpus, KpHookFn *fn, void *opaque)
     }
 }
 
-void kp_hooks_init(DeviceState *gic)
+void kp_hooks_init(DeviceState *gic, DeviceState *exiu)
 {
     kp_gic = gic;
+    kp_exiu = exiu;
 }
 
 qemu_irq kp_irq(int id)
 {
     return qdev_get_gpio_in(kp_gic, id - 32);
+}
+
+qemu_irq kp_ext_irq(int n)
+{
+    return qdev_get_gpio_in(kp_exiu, n);
 }

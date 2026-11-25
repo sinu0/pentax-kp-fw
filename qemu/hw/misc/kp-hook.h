@@ -13,6 +13,7 @@
 #ifndef HW_MISC_KP_HOOK_H
 #define HW_MISC_KP_HOOK_H
 
+#include "qemu/error-report.h"
 #include "hw/core/cpu.h"
 #include "hw/core/irq.h"
 #include "target/arm/cpu.h"
@@ -23,11 +24,20 @@
 typedef bool KpHookFn(ARMCPU *cpu, void *opaque);
 
 void kp_hook(uint32_t addr, unsigned cpus, KpHookFn *fn, void *opaque);
-void kp_hooks_init(DeviceState *gic);
+void kp_hooks_init(DeviceState *gic, DeviceState *exiu);
 /* The stub files, kp-stub-<name>.c: each adds its hooks. */
 void kp_stub_nand_init(void);
+void kp_stub_flash_init(void);
+void kp_stub_files_init(const char *firmware_dir);  /* the unpacked firmware: res/A, B, E */
+void kp_stub_rx113_init(void);
+void kp_stub_sric_init(void);
+void kp_stub_i2c_init(void);
+void kp_stub_ppu_init(void);
+void kp_stub_capture_init(void);
 /* The KP board's GIC input for interrupt id (as in emu/soc: 32 + SPI number). */
 qemu_irq kp_irq(int id);
+/* External interrupt pin n of the EXIU (GIC 172 + n, 208 + n - 20 from n = 20); a pulse latches in an edge channel. */
+qemu_irq kp_ext_irq(int n);
 /* A host-side message on stderr, like `machine.add_log` lines. */
 #define kp_log(...) fprintf(stderr, __VA_ARGS__)
 

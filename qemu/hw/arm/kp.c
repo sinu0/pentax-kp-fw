@@ -126,7 +126,7 @@ static void kp_init(MachineState *machine)
     MemoryRegion *sysmem = get_system_memory();
     MemoryRegion *low = g_new(MemoryRegion, 1);
     MemoryRegion *alias = g_new(MemoryRegion, 1);
-    DeviceState *gic, *dev;
+    DeviceState *gic, *exiu, *dev;
 
     memory_region_init_ram(low, NULL, "kp.lowram", KP_LOW_RAM_SIZE, &error_fatal);
     memory_region_add_subregion(sysmem, KP_LOW_RAM_BASE, low);
@@ -188,7 +188,10 @@ static void kp_init(MachineState *machine)
     kp_map("kp-gpio", 0xD0002000);
     kp_map("kp-rtc", 0xD0003000);
     kp_map("kp-pmon", 0xD0004000);
-    kp_map("kp-exiu", 0xFFF6F000);
+    exiu = kp_map("kp-exiu", 0xFFF6F000);
+    for (int n = 0; n < 32; n++) {
+        kp_wire(exiu, n, gic, n < 20 ? 172 + n : 208 + n - 20);
+    }
     kp_map("kp-mxic", 0x20010000);
     kp_map("kp-i2c", 0x2C013000);
     kp_map("kp-nandglue", 0x3F000000);
@@ -205,9 +208,20 @@ static void kp_init(MachineState *machine)
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x36000000);
 
-    kp_hooks_init(gic);
+    kp_hooks_init(gic, exiu);
     kp_hook(KP_LOG_PREPARE_RET, KP_DC, kp_log_to_uart, NULL);
     kp_stub_nand_init();
+    kp_stub_flash_init();
+    if (machine->kernel_filename) {
+        g_autofree char *dir = g_path_get_dirname(machine->kernel_filename);
+
+        kp_stub_files_init(dir);
+    }
+    kp_stub_rx113_init();
+    kp_stub_sric_init();
+    kp_stub_i2c_init();
+    kp_stub_ppu_init();
+    kp_stub_capture_init();
 
     if (machine->kernel_filename) {
         if (load_image_targphys(machine->kernel_filename, KP_RAM_BASE,
