@@ -44,7 +44,7 @@ A short sample of the Ghidra output (`unpacked/decomp/_unnamed/40000000/`, 190 f
    - `SDRAM.PAR` and `NAND.PAR`: look for their contents as tables in `main.bin` or in the factory paths of the updater (types 0, 1, 3, 4 in `docs/fw-format.md`); otherwise write them from the decoded layouts;
    - `DATA.BIN`: sram code + the main stream taken from `download/fwdc232b.bin` with `tools/pfw.py`;
    - the sram code part stays a placeholder until the stage 4 dump.
-7. Write a small "NAND boot" in the emulator: it reads the LUT and the sdram code back from the model NAND, decodes the RELC stream into `0x40000000` and starts the normal level-2 boot. It stands in for the first-stage loader, which we do not have.
+7. Write a small "NAND boot" in the emulator: it reads the LUT and the sdram code back from the model NAND, decodes the RELC stream into `0x40000000` and starts the normal level-2 boot. **Corrected:** the sram code does not look like a first-stage loader, so this step models the boot ROM (`emu/soc/romboot.py`), which reads block 0 and the tables itself. It is our model of an unseen ROM.
 
 **Files and tools.** `emu/soc/stubs/nand.py`, a new `emu/soc/devices/nandc.py`, `emu/soc/devices/sdhci.py`, `emu/targets/soc.py`, `tools/pfw.py` (a new `sdwriter` subcommand that builds the three files), `docs/sdwriter.md`.
 
@@ -52,7 +52,7 @@ A short sample of the Ghidra output (`unpacked/decomp/_unnamed/40000000/`, 190 f
 - (a) with no card, the SD Writer stops with a known error index;
 - (b) with files built from fw 1.31, it prints "complete" and the model NAND holds the stream at the decoded blocks with a valid LUT;
 - (c) the emulator boots from that NAND to the status screen (same check as `test_soc_storage.py`);
-- (d) a damaged `DATA.BIN` is refused, or at least never reported as "complete".
+- (d) a damaged `DATA.BIN` is refused, or at least never reported as "complete". **Result:** the SD Writer cannot refuse it and does report "complete"; the test asserts that and that the boot then fails (`docs/sdwriter.md`).
 
 **Effort.** L (formats S–M, NAND model M, boot-from-NAND M).
 
@@ -63,10 +63,10 @@ A short sample of the Ghidra output (`unpacked/decomp/_unnamed/40000000/`, 190 f
 - [x] Decode the block writer, the LUT format and where the LUT is stored
 - [x] Settle whether "block 1" in the updater and in the SD Writer is physical or through the LUT
 - [x] Find whether the PAR contents exist as tables in main.bin or the factory update paths
-- [ ] Add a raw-NAND model with spare area, shared by the SD Writer and the raw read stub
-- [ ] Add `pfw.py sdwriter` to build the three files from the official update
-- [ ] Add an emulator boot-from-NAND step that stands in for the first-stage loader
-- [ ] Write `tests/test_soc_sdwriter.py` covering no card, success, boot from NAND and a bad file
+- [x] Add a raw-NAND model with spare area, shared by the SD Writer and the raw read stub (`emu/soc/devices/nandc.py`, plus an SD card in `sdhci.py`)
+- [x] Add `pfw.py sdwriter` to build the three files from the official update (PAR values and sram code are placeholders)
+- [x] Add an emulator boot-from-NAND step (`rom_nand_boot`, our model of the boot ROM)
+- [x] Write `tests/test_soc_sdwriter.py` covering no card, success, boot from NAND, a damaged file and bad blocks
 - [x] Write `docs/sdwriter.md` with the formats and the NAND layout
 
 ## Stage 2: the physical trigger

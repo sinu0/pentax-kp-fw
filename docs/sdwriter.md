@@ -17,11 +17,41 @@ Facts come from the code and from emulator runs. Lines marked **(inferred)** or 
 
 ## Running it
 
+Build the card files, run the SD Writer against them, then boot from the NAND it wrote:
+
 ```sh
-.venv/bin/python -I tools/kpemu.py soc run --set boot_pins=0 --uart - --sdcard DIR --ms 12000
+.venv/bin/python -I tools/pfw.py sdwriter /tmp/card            # SDRAM.PAR, NAND.PAR, DATA.BIN from download/fwdc232b.bin
+.venv/bin/python -I tools/kpemu.py soc run --set boot_pins=0 --uart - --sdcard /tmp/card \
+    --nand /tmp/kp.nand --set nand_blocks=256 --mips 10 --ms 20000
+.venv/bin/python -I tools/kpemu.py soc run --cores 2 --nand /tmp/kp.nand --set boot=nand --ms 3000 --until 'New Mode Id 1$'
+.venv/bin/python -I tests/test_soc_sdwriter.py                 # all of it, about 80 s
 ```
 
-The emulator's SD host (`emu/soc/devices/sdhci.py`) never reports a card (PRESENT_STATE bit 16 is 0). The normal firmware reaches `--sdcard DIR` through a function-level stub, but the SD Writer has its own SDHCI driver. So today every CLI run is a **no-card** run, whatever `--sdcard` says.
+`--mips 10` makes the busy waits cheap on the host and changes nothing else. The SD Writer takes about 14 s guest time to read the card and write 129 blocks. `--sdcard` without `--nand` still writes: the model then uses a temporary file.
+
+### The files from `pfw.py sdwriter` are placeholders
+
+`DATA.BIN` is real in its first `S` = 0x1000000 bytes: the 16 MiB stream slot of the update file (file+0x200), the same bytes the user updater writes. Everything else is made up, because the camera's own files exist only in its NAND block 0 (stage 4 dump):
+- `SDRAM.PAR`: 36 lines `0xdead00NN`. The meaning of the values is unknown, and the SD Writer only copies them to page 0.
+- `NAND.PAR`: 33 lines. Words that the SD Writer uses get harmless values: both LUT sizes 0x400 (one page each), the clock generator word 0x004410e0 (what `main` writes, **hypothesis**), NAND timings 4, ECC enable 1, ECC correction 8, pin names `PZ0` and `PZ1` (a dummy word), glue mode 0, bad-block marks read, `S` = 0x1000000. Words that only go to page 0 are `0xdead00NN`.
+- sram code: one block, the text `PLACEHOLDER` and zeros.
+- Each PAR file ends with a line `PLACEHOLDER - not the camera's values, do not use on a camera`. The reader ignores lines after the 36th (`SDRAM.PAR`, still under 512 bytes) and the 33rd (`NAND.PAR`).
+
+Never put these files on a card for a real camera.
+
+### Models
+
+- **SD card** (`emu/soc/devices/sdhci.py`): `--sdcard PATH` inserts a read-only SDHC card (PRESENT_STATE bit 16). `PATH` is a host directory or an image file. A directory becomes a FAT32 image on the first card command (`emu/soc/fatimage.py`): MBR, partition at LBA 2048, one sector per cluster, **root files only**, 8.3 names, at most 16 files. The host answers CMD0 2 3 6 7 8 9 12 13 16 17 18 55 and ACMD6 13 41 42 51; anything else times out. Reads go by PIO, SDMA or ADMA2 and finish at once; writes are not modelled. Without `--sdcard` there is no card. The normal firmware does not touch this block: its card goes through `stubs/files.py`.
+- **NAND** (`emu/soc/devices/nandc.py`): `--nand FILE` (or `--set nand=FILE`) is one host file of `nand_blocks` (default 1024) x 64 pages x (2048 + 64) bytes, erased 0xff, created on the first write. `--set nand_bad=1,5` marks blocks bad (spare byte 0 of page 0 = 0) when the file is opened; a bad block fails every erase and program. The controller models the Denali indexed port (address word, erase 0x01, spare/data select 0x41/0x42, DMA of n pages with its two follow-up words), the status bits the SD Writer polls (0, 2, 5, 8, 13) and the geometry registers (see "NAND controller" below). No ECC is made or checked; a spare DMA read returns 64 bytes per page. The firmware's raw read (0x4062D5F8, `stubs/nand.py`) reads the same model, so the firmware now sees block 0 page 0 of a written NAND (it does not mind). The reset-done status is only raised in a run that uses the model (`--nand` or `boot_pins=0`), because `soc selftest` needs the un-stubbed firmware library to keep polling it.
+- **Boot from NAND** (`emu/soc/romboot.py`, `--set boot=nand`): **our model of a boot ROM nobody has seen.** It reads block 0 page 0 (`FUJITSU!`), the sdram table from page 2 (pages = ceil(2 x NAND.PAR word 2 / 2048)), reads those blocks back to back, decodes the RELC stream with `tools/pfw.py` into 0x40000000 and starts the normal boot. It ignores the sram code and its page 1 table, because after a user update that table points at zeros and the RX113 image and the camera still boots. It checks only the header text and that the stream decodes. What the real ROM checks, and whether it really finds the stream this way, is unknown.
+
+### Test result (`tests/test_soc_sdwriter.py`)
+
+- (a) No card: `Error occur! Index = 0x8`, `ShutDown ...`, `FUN_400012c8` is never entered, also not 60 s of guest time later.
+- (b) With the files: `complete!`, sram code in block 1, stream in blocks 2..129, block 0 page 0 as the header table below, page 1 = [1], page 2 = [2..129]. `rom_nand_boot` decodes the stream to exactly `unpacked/main.bin`.
+- (c) The emulator started from that NAND reaches `New Mode Id 1` (the status screen) with 2 cores.
+- (d) **Safety finding: a damaged `DATA.BIN` is accepted.** With 256 bytes of 0xff inside the stream the SD Writer still prints `complete!` and NAND is written. The boot model decodes a different image and the firmware crashes (write to address 0). Damage in another place stops the decoder (`bad back-reference`). Neither tool checks a sum, so a bad file is found only when the camera does not boot. The only defence is to check `DATA.BIN` on the host before it goes on a card. A real recovery card must be verified by hash first.
+- (e) With blocks 1 and 3 bad (`NAND.PAR` word 32 = 1, so the SD Writer reads the marks): sram code in block 2, stream in blocks 4..131, the bad blocks stay untouched, and the stream still decodes.
 
 No-card log (default `--mips 100`; times are guest ms):
 
@@ -35,7 +65,7 @@ No-card log (default `--mips 100`; times are guest ms):
 
 Nothing follows. A run to 400 s guest (`--mips 10 --ms 400000 --until 0x400012c8`) never reaches `FUN_400012c8`. The core loops in the SD start-up wait of the retry (`FUN_40002d84`, 0x40002e38..0x40002e48). `--mips 10` makes the busy waits much faster on the host and does not change the result.
 
-Empty card and card with files: checked with a throw-away harness (not committed). It used `Machine` with stubs at the SD Writer's own functions:
+Empty card and card with files were first checked with a throw-away harness (not committed); `tests/test_soc_sdwriter.py` now runs the card with files through the real SD driver and the models above, with the same result. The harness used `Machine` with stubs at the SD Writer's own functions:
 - `FUN_40002d84` (SD start) returns 0;
 - `FUN_40002ce4(lba, count, buf, ...)` copies sectors from a FAT32 image (MBR, partition at LBA 2048, made with `mkfs.fat -F 32 -s 1 -h 2048 --offset 2048` and `mcopy`);
 - `FUN_40002790` fills the geometry (2048-byte pages, 64 spare bytes, 64 pages per block);
@@ -245,15 +275,15 @@ So a no-card run cannot reach `FUN_400012c8`, even if bit 3 did not cut the powe
 
 With a card it is different. After one error, the flow goes on. The harness run with a short `SDRAM.PAR` shows the full NAND write after `ShutDown ...`, including block 0. The harness stubs the SD reads, so it shows the flow, not the SD driver. On the camera the reads most likely still work: the SD clock is already on, so `FUN_40002bc0` skips its tick delay, and the other SD waits end when the card answers **(inferred)**. On the camera, only an immediate power cut by bit 3 would stop it. **Never test with a card that holds a `NAND.PAR` and a `DATA.BIN`.**
 
-## For the NAND-model agent
+## What the models stand for, and what they do not
 
-- Stage 1 acceptance (d), "a damaged `DATA.BIN` is refused", cannot come from the SD Writer: it has no check. Only our own builder or test can refuse it.
-- The model needs: Denali indexed access at 0x32000000/0x32000010, the MAP10 commands above, DMA of whole pages to a RAM address, +0x410 status bits 0, 2, 5, 8, 13, read-only geometry at +0x150/+0x170/+0x180, and the spare-area read (command 0x41) for the bad-block mark. Glue `0x3f000000` +4 must read 0 (the LUT writer waits for it).
-- For a card the SD Writer can see, either an SDHCI card model or stubs at `FUN_40002d84` / `FUN_40002ce4` as in the harness above.
+- The card and NAND models exist so the SD Writer, and a boot from what it wrote, can be tested. They prove the file formats and the block layout, not the camera's timing, ECC or card compatibility.
+- Stage 1 acceptance (d), "a damaged `DATA.BIN` is refused", cannot come from the SD Writer: it has no check. Only our own builder or test can refuse it. `tools/pfw.py sdwriter` builds the file from a checked update file (`check()` runs first).
+- Not modelled: SD writes, card commands beyond the list above, NAND ECC and timing registers (stored, no effect), program-only-clears-bits, interrupts of both blocks.
 
 ## Open questions
 
-- What the sram code is. **Hypothesis A:** a first-stage loader that the ROM loads into SRAM through the page 1 LUT. Against it: after any user update that LUT points at zeros and the RX113 image, and the cameras still boot. **Hypothesis B:** the ROM sets up DRAM and NAND from page 0 and loads the sdram code itself through the page 2 LUT. Then the page 1 table is unused or used for something else. The stage 4 dump of block 0 and the sram blocks decides it.
+- What the sram code is. **Hypothesis A:** a first-stage loader that the ROM loads into SRAM through the page 1 LUT. Against it: after any user update that LUT points at zeros and the RX113 image, and the cameras still boot. **Hypothesis B** (the Stage 1 boot model uses it): the ROM sets up DRAM and NAND from page 0 and loads the sdram code itself through the page 2 LUT. Then the page 1 table is unused or used for something else. The stage 4 dump of block 0 and the sram blocks decides it.
 - The meaning of `NAND.PAR` words 0..11 (in page 0 but not used by the SD Writer, except +0x08 and +0x14), words 22, 23 and 27, and of all 36 `SDRAM.PAR` values. Load address, entry point and stream size are candidates for words 0..11 **(hypothesis)**.
 - What glue `0x3f000000` +8 selects (0, 8, 2, 10). The main firmware writes 0x10 there.
 - Whether bit 3 of 0xd0004000 cuts power at once on the camera.

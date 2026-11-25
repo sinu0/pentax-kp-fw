@@ -33,7 +33,8 @@ Speed: about 2–2.7 s of host time per guest second with 2 cores, under 1 s wit
 | `--mips N` | million guest instructions per guest second, default 100 |
 | `--board-ver N` | board version straps, default 4 (the value of a production camera is not known) |
 | `--uart FILE\|-` | debug UART output (the firmware's own log) |
-| `--sdcard DIR` | host directory served as the SD card (C:) |
+| `--sdcard DIR\|FILE` | host directory (or card image file) served as the SD card (C:); the SD Writer sees it as a read-only SDHC card (`docs/sdwriter.md`). No `--sdcard`: no card |
+| `--nand FILE` | host file of the raw NAND model, 64 pages x (2048 + 64) bytes per block; `--set boot=nand` starts from it like a boot ROM would (`docs/sdwriter.md`) |
 | `--flash FILE` | host file for the flash-memory records; keeps settings between runs |
 | `--png PATH` | write each new display frame here; `--until frame` stops at the first one |
 | `--keys SCRIPT` | camera buttons, e.g. `"wait 1000; menu; wait 300; down; ok"` (names: `emu/soc/keys.py`) |
@@ -80,7 +81,8 @@ In the firmware update package (`unpacked/res/E/`), both `Adjust.bin` and `WLan.
 | `emu/soc/machine.py` | `Machine`: RAM, clock, events, core scheduling, stop conditions, log tap, `state_hash` |
 | `emu/soc/cpu.py` | `Cpu`: one Unicorn instance, exception entry, `wfi`/`wfe`, stubs and taps, fault report, every Unicorn workaround |
 | `emu/soc/device.py` | `Device`, `reg`, device loading, the MMIO bus with its statistics and poll detector |
-| `emu/soc/devices/*.py` | one file per device |
+| `emu/soc/devices/*.py` | one file per device; `sdhci.py` (SD host and card), `nandc.py` (raw NAND and controller) serve the SD Writer |
+| `emu/soc/romboot.py`, `emu/soc/fatimage.py` | boot-from-NAND model of the unseen boot ROM; FAT32 card image from a directory |
 | `emu/soc/stubs/*.py` | one file per stub |
 
 From Python:
