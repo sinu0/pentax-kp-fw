@@ -9,7 +9,7 @@ Read next:
 - `docs/soc-plan.md`: level 2, the system emulator
 - `docs/bitrate.md`, `docs/icons.md`, `docs/survey.md`, `docs/mmio.md`
 
-## Resume here (updated 2026-11-25, after the review of the Gemini session)
+## Resume here (updated 2026-11-25: priority is now a recovery path)
 
 **State.** Branch `emu-level1`, all finished work committed. Level 2 runs the camera on 2 cores to the status screen, the menu and keys work, and `soc view` gives a live browser view. Ghidra pseudo-C for 51k functions is in `unpacked/decomp/` (regenerate: `docs/code-map.md`).
 
@@ -23,14 +23,18 @@ Read next:
 5. **Playback of captured JPEG** (`emu/soc/stubs/jpeg.py`, `emu/soc/stubs/dma.py`, `emu/soc/stubs/capture.py`; `tests/test_soc_playback.py`, `docs/scenarios.md`): fixed uniform codec/resizer sampling codes (`1`=4:2:2, `2`=4:2:0) and added `FrameOperationPipeService::FillRectIip` (`0x403b1b00`); `disp` enters mode 190 and renders the captured photo cleanly.
 6. **`E000` status-bar warning traced** (`docs/soc.md`): `FUN_405f0994` (`0x405f0994`) checks `E:\Adjust.bin` (`0xa55a5aa5` magic) and `E:\WLan.bin` (`WirelessLanAdjustInformation+4 != 0`); both files in `unpacked/res/E/` are blank `0xffffffff` factory templates.
 
-**Next priorities (emulation and understanding):**
-- Read `docs/scenarios.md` (traced boot / MENU / keys / INFO / playback) and `docs/gui-modes.md` (all GUI mode ids) to orient in the code.
-- Remaining emulator/RE tasks in the checklist below (e.g. CC inputs: AF sensor stub so KAF capture works in AF.S, USIO per-channel CSIO slave, mode-74 / `CreateMode` table, overheating stop, AF-C verification).
-- **Performance optimization** (deferred until after key feature implementations): interactive `soc view` currently runs ~2–2.5 s wall per guest s; optimize CC idle/spin loops, GUI redraw/PNG encoding overhead, and Unicorn quantum scheduling.
+**Next priorities: a recovery path first (decision #24).** Nothing is flashed until one is verified.
+1. **SD Writer** (`main.bin` +0, entered by `main` when P0.5 shutter full press, PD.1 AF/AE-L and, on board versions > 1, P9.1 read low; `--set boot_pins=0` boots it). Strings: `NANDFlashWriterMain`, "writing code... remain", "write sdram code and make lut", files `SDRAM.PAR`, `NAND.PAR`, `DATA.BIN`. Decode the three file formats and what it writes where in NAND; run it in the emulator with an SD card; build those files from the official update.
+2. **P9.1:** what drives it on a production board (button, test pad?) and the production board version (open task: read the straps on the real KP).
+3. **RX113 boot handshake:** `subcpu.bin` has "Boot trigger Error.", "HS error, SD BOOT mode.", "HS Timeout, waiting for DSP_TO_CPU_n". Check whether a failed M-7M boot makes the RX113 switch it to the SoC ROM's SD boot (a ROM-level unbrick path), and what that ROM expects on the card (header field 0x38?).
+4. Then, with the owner's OK: a read-only dump mod as the first flash (bootloader / NAND start / boot ROM to the SD card).
+5. After that: emulator work resumes (AF motor pulses for AF.S, the 0x4c/0xA001 boot race, performance).
+
+No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the normal USB device). The first-stage loader that puts `main.bin` into RAM is not in the update file and has not been seen.
 
 **Review notes.** `emu/soc/kp_rear.jpg` (the `soc view` body photo) is Ricoh's product photo: it is kept out of git now, but commit 83a45d5 still holds it, so rewrite that commit before any public push. One feature per commit from now on.
 
-**Agent budget:** at most 2 agents at once, only one on Fable. Small integration edits are done in the main session. Commit with explicit file lists, never `git commit -a`, because agents edit tracked files in parallel.
+**Agent budget:** at most 2 agents at once, on the cheaper models; Fable only for small, key pieces (decision #25). Small integration edits are done in the main session. Commit with explicit file lists, never `git commit -a`, because agents edit tracked files in parallel.
 
 ## Findings (fw 1.31, `fwdc232b.bin`, sha256 6c3cb030…734bb3)
 
@@ -131,6 +135,10 @@ Read next:
 - [x] Write a zebra-threshold mod (`mods/zebra.py`, 254 → 235; alarm modelled in the L2 renderer)
 - [x] Re-check zebra in real live view once the sensor/live-view input works (verified: `emu/soc/stubs/liveview.py` drives VSYNC + ColorProcess + AE-ready; stock sets `YWTH=0xfeff`, `mods/zebra.py` sets `YWTH=0xebff` in LiveViewMode mode 3)
 - [ ] Trace LiveViewMode display states 5/6 (do they switch the alarm off while recording?)
-- [ ] Owner: decide whether to flash a first, minimal mod (e.g. ×1.5 bitrate) after reviewing `docs/mods.md`
+- [ ] Owner: decide whether to flash a first, minimal mod (e.g. ×1.5 bitrate) after reviewing `docs/mods.md` (after a recovery path, decision #24)
+- [ ] Decode the SD Writer file formats (`SDRAM.PAR`, `NAND.PAR`, `DATA.BIN`) and run it in the emulator with an SD card
+- [ ] Find what drives P9.1 (third SD Writer condition) on a production board
+- [ ] Trace the RX113 boot handshake and its "SD BOOT mode" path
+- [ ] Write a read-only dump mod (bootloader / NAND start to SD); flash only with the owner's OK
 - [ ] Drop `emu/soc/kp_rear.jpg` from history (commit 83a45d5) before any public push
 - [x] Trace what the smart function dial and the 3rd dial change in the firmware, then check it in `tests/test_soc_lens_dials.py` (positions in `cc_keys.py`; the first 3rd-dial click was lost, fixed)
