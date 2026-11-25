@@ -2,7 +2,7 @@
 """Pentax KP level-1 function emulator CLI (design: docs/emu-plan.md).
 
   kpemu.py call <name|addr> [args...] [--argv] [--trace] [--budget N]
-  kpemu.py selftest
+  kpemu.py selftest [MAIN_BIN]   core smoke test; MAIN_BIN = another main.bin of the same version
   kpemu.py <target> [args...]    runs main(argv) of emu/targets/<target>.py
 
 Run it as `.venv/bin/python -I tools/kpemu.py ...`.
@@ -49,8 +49,8 @@ def call(argv):
     print("events:", ", ".join(f"{n} {kind}" for kind, n in kinds.items()) or "none")
 
 
-def selftest(_argv):
-    emu = Emu()
+def selftest(argv):
+    emu = Emu(main_bin=Path(argv[0])) if argv else Emu()
 
     def code(*words):  # ARM machine code on the guest heap
         return emu.alloc(4 * len(words), struct.pack(f"<{len(words)}I", *words))

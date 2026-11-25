@@ -16,6 +16,7 @@ Additions to the API frozen in the plan:
 - `patch(addr, data)`: overwrite loaded code, to test firmware modifications.
 - `argv_call(..., budget=, timeout_s=)`: passed through to `call`.
 - `symbols`: name -> address dict (Thumb entries keep bit 0).
+- `Emu(main_bin=path)`: load another main.bin of the same version (a modded build).
 
 Units: `budget` is approximate instructions (executed block bytes / 4).
 `events` holds (kind, pc, addr, value). For "stub" pc is the return address;
@@ -132,9 +133,10 @@ def load_symbols() -> tuple[dict[str, int], dict[int, str]]:
 
 
 class Emu:
-    def __init__(self, trace=False):
-        if not MAIN_BIN.exists():
-            raise SystemExit(f"{MAIN_BIN} is missing: run tools/pfw.py <firmware.bin> unpacked")
+    def __init__(self, trace=False, main_bin=MAIN_BIN):
+        """`main_bin`: another unpacked main.bin of the same firmware version, e.g. a modded one (tools/kpmod.py)."""
+        if not main_bin.exists():
+            raise SystemExit(f"{main_bin} is missing: run tools/pfw.py <firmware.bin> unpacked")
         self.trace = trace
         self.out: list[str] = []
         self.events: list[tuple] = []
@@ -151,7 +153,7 @@ class Emu:
         uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9)
         for base, size, _ in RAM:
             uc.mem_map(base, size)
-        uc.mem_write(LOAD_BASE, MAIN_BIN.read_bytes())
+        uc.mem_write(LOAD_BASE, main_bin.read_bytes())
         for base, size in MMIO:
             uc.mmio_map(base, size, self._on_mmio_read, base, self._on_mmio_write, base)
         uc.hook_add(UC_HOOK_MEM_READ_UNMAPPED | UC_HOOK_MEM_WRITE_UNMAPPED, self._on_unmapped)

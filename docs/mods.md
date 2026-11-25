@@ -1,0 +1,128 @@
+# Mods: from a small Python file to a verified update file (fw 1.31)
+
+A mod is one file in `mods/`. `tools/kpmod.py` applies mods to the original firmware, rebuilds the update file and checks the result in the emulator. **It never touches the camera.** Flashing is a manual step by the owner (last section).
+
+```sh
+.venv/bin/python -I tools/kpmod.py list
+.venv/bin/python -I tools/kpmod.py build bitrate_x1_5 no_25min_limit --out /tmp/kp.bin   # about 40 s
+.venv/bin/python -I tools/kpmod.py verify /tmp/kp.bin                                    # about 7 s
+.venv/bin/python -I tests/test_kpmod.py                                                  # about 1.5 min
+```
+
+`build` writes the firmware file and a manifest next to it (`/tmp/kp.bin.txt`). It writes nothing if any check fails.
+
+## Shipped mods
+
+| Mod | What it does | Its `verify(emu)` runs |
+|---|---|---|
+| `bitrate_x1_5` | Three `movw` bases × 1.5: 1080p30 ★★★ 21 → 31.5 Mbit/s. Clips shorten in proportion (`docs/bitrate.md`) | the firmware's `GetTargetBitRate`/`GetMaxBitRate` for all 60 modes, and the path into the encoder's parameter block |
+| `no_25min_limit` | Both 1500 s literals become 0xFFFFFFFF | the clip-budget function and the per-GOP runtime check, for all 60 modes |
+| `startup_screen` | Replaces `A:\Jpeg\StartUp.jpg` with `mods/assets/startup.jpg` | the firmware's `JpegDecoder::Create` and `LoadEncodedJpegData` on a fake file system |
+| `icon_example` | Icon 2 with yellow letters, from `mods/assets/icon_0002.png` | the firmware's `IconDecode` on the rebuilt `Icon.bin` |
+
+## Writing a mod
+
+Add `mods/<name>.py`. The first docstring line is what `list` shows.
+
+```python
+"""Movie bitrate ★★★ 21 -> 25 Mbit/s at 1080p30."""
+from emu.armenc import movw
+from emu.targets import bitrate
+
+ADDR = 0x409AAA2C  # movw r4, #21000
+
+
+def apply(fw):
+    fw.patch(ADDR, movw(4, 21000), movw(4, 25000))
+
+
+def verify(emu):
+    assert bitrate.rates(bitrate.make_emu(emu=emu))[0, 1, 30][0] == 25000
+```
+
+`apply(fw)` may use:
+
+| Call | Meaning |
+|---|---|
+| `fw.patch(addr, old, new)` | Replace bytes at a virtual address of `main.bin` (file offset + 0x40000000). Fails unless the bytes there equal `old`, so a mod written for 1.31 cannot corrupt another version. `old` and `new` have the same length. |
+| `fw.icon(id, png)` | Replace a UI icon with a PNG of the same size. `Icon.bin` and its index table are rebuilt once, after all mods. PNG rules: `docs/icons.md`. |
+| `fw.resource(name, path_or_bytes)` | Replace an existing `A:\` file. Size limits below. |
+| `fw.read(name)`, `fw.main` | Read a resource, or `main.bin` as it is now. |
+
+`verify(emu)` is optional but a mod without it is reported as "NOT checked". It gets a fresh `Emu` loaded with the **rebuilt** `main.bin` (API: `docs/emu-plan.md`, section 4), with `emu.fw` for the rebuilt resources. It should call the firmware function the mod changes and `assert` the new behaviour. A good `verify` fails on the original firmware; all four shipped ones do.
+
+The tool stops with an error when:
+- two mods patch overlapping bytes, or replace the same icon or resource;
+- a mod names a resource that does not exist, or one outside `A:\` (the user update only writes `A:\` files);
+- a resource is over its limit, or the rebuilt `Icon.bin` does not fit.
+
+There is no `fw.subcpu_patch`. The packer could carry it, but nothing here can check RX113 code, and that chip controls power.
+
+### Resource size limits
+
+| Resource | Limit | Source |
+|---|---|---|
+| `A:\Icon\Icon.bin` | 1177619 bytes | `IconDecoder` buffer literal at 0x4099c9a4 (`docs/icons.md`) |
+| `A:\Jpeg\*.jpg` | 142955 bytes (0x22e6b) | `JpegDecoder::Create` 0x408f0d60 allocates the u32 at 0x40d96aa0 + 0x90 for the file, and `LoadEncodedJpegData` 0x408f1164 reads the whole file into it with no size check. The value is the size of `Direct.jpg`, the largest of the five. |
+| any other `A:\` file | its original size | the loader has not been read; raise the limit in `Firmware.resource` once it has |
+
+The `A:\Jpeg` images must stay 720x480, baseline, 4:2:0: the path table at 0x40d96a78 carries 720x480 per file, and the output buffer is 720 × 480 × 1.5 bytes. `startup_screen` compares the new file's frame header, Huffman tables and scan header with the original's and refuses a difference.
+
+## What `build` does
+
+1. Checks that `download/fwdc232b.bin` is firmware 1.31 (sha256) and unpacks it to a temporary directory.
+2. Calls `apply(fw)` of each mod, in the order given.
+3. Rebuilds `Icon.bin` if a mod replaced an icon.
+4. `pfw.pack`: compresses and fixes sizes and sums.
+5. Runs the checks below on the packed bytes.
+6. Writes the file and the manifest.
+
+`verify NEWFW` repeats step 5 on an existing file. It first compares the file with the sha256 in its manifest.
+
+The manifest lists the mods, every patched range (`patch <address> <length> <mod>`), every replaced resource (`resource <name> <old size> <new size> <mod>`) and the sha256 of the file.
+
+## What is checked
+
+| Check | How |
+|---|---|
+| The file is a valid update | `pfw.check`: every region decodes with our decoder, header sizes and sums match the data, and all the rules of the camera's updater hold (`docs/fw-format.md`) |
+| The camera's updater accepts it | `tests/test_kpmod.py` runs the camera's own validation routine (0x405f6ae4) on the all-mods file |
+| Nothing else changed | The file is unpacked again and compared with firmware 1.31. `main.bin` may differ only inside the manifest's patch ranges, resources only where the manifest says. The sub-CPU image, the footer and all header words except three main-stream sizes and sums must be identical. |
+| The image still starts | The emulator loads the new `main.bin`, runs the C runtime init and static constructors, then the core selftest (printf, assert, a debug command) |
+| Icons that were not replaced | The firmware's `IconDecode` gives the original pixels for each of them (their offsets move when one icon changes) |
+| Each mod's effect | Its `verify(emu)` |
+
+## What is not checked
+
+Read this before flashing.
+
+- **No rebuilt file has ever been flashed.** Everything above is the emulator and our own tools.
+- **The boot loader's decoder.** The camera's updater copies the main LZ stream to NAND without decoding it. The loader that decodes it at boot is not in the update file. Our compressor reproduces 772 of the original's 811 blocks byte for byte; the other 39 are valid for our decoder but have never been through the real one.
+- **Header word 0x38** is unknown and kept as it was. The updater never reads it (`docs/fw-format.md`).
+- **Hardware stages.** The emulator runs single functions. It does not run the JPEG decoder, the Huffman stage of the icon decoder, the H.264 encoder, or anything on the screen. So:
+  - the start-up JPEG is only known to load into its buffer and to have the same headers as the original;
+  - a higher bitrate is known to reach the encoder's parameters, not to be sustained (`docs/bitrate.md`, Risks);
+  - nobody has seen a replaced icon on the LCD.
+- **Free space on the camera's `A:` drive.** When the `A:\` files grow in total, `build` prints a note and puts it in the manifest. All four shipped mods together add 1422 bytes. How the updater behaves when the drive is full has not been read.
+- **Heat.** The 25-minute cap may protect the body. The thermal stop has not been found.
+- **The whole system.** A patch that is right in one function can still break a caller that the mod's `verify` does not run.
+
+## Flashing (manual, owner only)
+
+There is **no known recovery** if the camera does not boot afterwards: the updater is part of the main firmware, so a camera with a bad main stream cannot load another file. That likely means a service visit. The tool cannot make this safe; it can only make mistakes less likely.
+
+The updater writes in this order (`docs/fw-format.md`): it validates the file, re-flashes the sub-CPU over serial (always, although the mods do not change it), writes the main stream to NAND with read-back, then writes the `A:\` files. A power loss at any point after validation is dangerous.
+
+The steps are Ricoh's official update procedure, written from memory. Compare them with the current instructions on Ricoh's KP firmware page before you start.
+
+1. Run `kpmod.py verify` on the exact file you are about to copy.
+2. Charge the battery fully. The updater refuses a low battery ("Battery NG!").
+3. Format an SD card in the camera. Copy the file to the card's root directory as **`fwdc232b.bin`**: the updater opens that name only, and wants exactly 18880016 bytes.
+4. Camera off, card in. Hold MENU and switch the camera on.
+5. The update screen shows the version on the card. It is still 1.31: the mods do not change it. Select Yes and press OK.
+6. Wait for "COMPLETE". Do not switch off, open a door or press anything while it runs.
+7. Switch off, remove the card, and delete the file from it (or format the card) before normal use.
+
+To go back, flash the original `download/fwdc232b.bin` the same way. That works only while the camera still boots.
+
+Start with the smallest change. A build with one mod, checked on the camera, tells more than four mods at once.

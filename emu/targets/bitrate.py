@@ -16,6 +16,7 @@ Runs the firmware's own functions on fake objects:
 import argparse
 import struct
 
+from emu.armenc import AL, EQ, movw
 from emu.core import Emu
 
 GET_TARGET = 0x409AA9FC         # H264BitRateTranslator::GetTargetBitRate(this, quality, size, fps)
@@ -51,31 +52,28 @@ FPS = (24, 25, 30, 50, 60)       # fps enum 0..4
 TIME_UNIT = 100_000              # the recording-time code counts in 10 us
 
 # Patch sites (docs/bitrate.md, section "Patch")
-BASE_MOVW = {0x409AAA2C: 21000, 0x409AAA18: 14000, 0x409AAA24: 8000}  # movw r4, #base (q0/3, q1, q2)
+BASE_MOVW = {0x409AAA2C: (21000, AL), 0x409AAA18: (14000, EQ), 0x409AAA24: (8000, EQ)}  # movw<cond> r4, #base (q0/3, q1, q2)
 TIME_LIMIT_LITERALS = (0x408E7524, 0x408E910C)  # 150_000_000 = 1500 s in 10 us units
 TIME_LIMIT = 150_000_000
 TIME_LIMIT_PATCHED = 0xFFFFFFFF  # ~11.9 h: the 4 GB cap ends every clip long before that
 U16 = 0xFFFF                     # every layer below GetMaxBitRate stores the rate in 16 bits
 
 
-def movw(word, imm):
-    """Re-encode the imm16 of an ARM movw, keeping cond and Rd."""
-    return word & 0xFFF0F000 | (imm >> 12) << 16 | imm & 0xFFF
-
-
 def apply_patch(emu, factor):
-    for addr, base in BASE_MOVW.items():
+    for addr, (base, cond) in BASE_MOVW.items():
         new = round(base * factor)
         if new > U16:
             raise SystemExit(f"factor {factor}: base {new} does not fit movw")
-        emu.patch(addr, struct.pack("<I", movw(emu.r32(addr), new)))
+        assert emu.read(addr, 4) == movw(4, base, cond), hex(addr)
+        emu.patch(addr, movw(4, new, cond))
     for addr in TIME_LIMIT_LITERALS:
         assert emu.r32(addr) == TIME_LIMIT, hex(addr)
         emu.patch(addr, struct.pack("<I", TIME_LIMIT_PATCHED))
 
 
-def make_emu(debug_flag=False, factor=None):
-    emu = Emu()
+def make_emu(debug_flag=False, factor=None, emu=None):
+    """Emulator with the DebugService stubs the bitrate functions need; `emu` reuses an existing one."""
+    emu = emu or Emu()
     pkg = emu.alloc(16)
     emu.w32(pkg + 4, emu.alloc(16))  # non-NULL debug object, so the assert stays quiet
     emu.stub(GET_DEBUG_SERVICE, ret=pkg)
