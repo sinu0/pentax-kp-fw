@@ -19,14 +19,16 @@ import struct
 from pathlib import Path
 
 from emu.core import KNOWN, LOAD_BASE, MMIO, ROOT, load_symbols
-from emu.soc import stubs as stub_files
+from emu.soc import romboot, stubs as stub_files
 from emu.soc.cpu import Cpu
 from emu.soc.device import Bus, load_devices
+from emu.soc.devices import nandc
 
 BOARD = {
     "board_ver": 4,  # (inferred) strap pins PB4 PB3 PA1 PA0; 0..3 select bring-up pin setups, a production KP's value is unknown
     "boot_pins": 1,  # level of the buttons on P0 bit 5 and PD bit 1; 0 = both held: main jumps to the SD Writer
     "mips": 100,     # million guest instructions per guest second
+    "boot": "",      # "nand": load main from the NAND model like the boot ROM would (emu/soc/romboot.py); else from main.bin
 }
 LOW_RAM = (0x01000000, 0x00100000)    # page table, vectors, exception stacks
 MAIN_RAM = (LOAD_BASE, 0x40000000)    # 1 GB; main.bin is loaded at its start
@@ -71,7 +73,11 @@ class Machine:
         self.ram = [(*LOW_RAM, low), (*MAIN_RAM, main), (*RAM_ALIAS, main)]  # (base, size, host pointer)
         self._mem = [(LOW_RAM, self._buffers[0]), (MAIN_RAM, self._buffers[1]), (RAM_ALIAS, self._buffers[1])]
         self.mmio = MMIO
-        self.write(LOAD_BASE, (self.root / "main.bin").read_bytes())
+        self.flash = nandc.flash_from_board(self.board)  # the raw NAND model: the SD Writer fills it, the boot ROM model reads it
+        if self.board["boot"] == "nand":  # before any tap: taps read the code
+            self.write(LOAD_BASE, romboot.rom_nand_boot(self.flash))
+        else:
+            self.write(LOAD_BASE, (self.root / "main.bin").read_bytes())
 
         self.bus = Bus(self)
         self.cpus = [Cpu(self, i) for i in range(cores)]

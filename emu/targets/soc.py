@@ -34,8 +34,9 @@ def run(argv, view=False):
     ap.add_argument("--set", dest="settings", action="append", default=[], metavar="KEY=VALUE",
                     help="set machine.board[KEY]: options of devices and stubs that have no flag of their own; repeatable")
     for flag, what in (("uart", 'debug UART output: "-" for stdout or a file for raw bytes'),
-                       ("sdcard", "host directory served as the SD card (drive C:)"),
+                       ("sdcard", "host directory (FAT32 image of its root files for the SD Writer) or image file served as the SD card (drive C:)"),
                        ("flash", "host file backing the flash-memory records; keeps them between runs"),
+                       ("nand", "host file of the raw NAND model (docs/sdwriter.md); --set boot=nand boots from it"),
                        ("png", "write each new display frame to this PNG; with no frame, the final screen is saved"),
                        ("keys", 'key script for the camera buttons (2 cores), e.g. "wait 1000; menu; wait 300; down; ok"')):
         ap.add_argument(f"--{flag}", help=f"{what}; same as --set {flag}=...")
@@ -67,7 +68,7 @@ def run(argv, view=False):
             with contextlib.suppress(ValueError):  # a number when it parses as one, else the text
                 value = int(value, 0)
             board[key] = value
-        board.update({k: v for k in ("uart", "sdcard", "flash", "png", "keys") if (v := getattr(opts, k)) is not None})
+        board.update({k: v for k in ("uart", "sdcard", "flash", "nand", "png", "keys") if (v := getattr(opts, k)) is not None})
         if view:
             board.setdefault("png", str(Path(tmp) / "frame.png"))  # the display writes each new frame there
         stubs = None if opts.stubs is None else [s for s in opts.stubs.split(",") if s not in ("", "none")]
