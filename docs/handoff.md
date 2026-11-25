@@ -9,7 +9,13 @@ Read next:
 - `docs/soc-plan.md`: level 2, the system emulator
 - `docs/bitrate.md`, `docs/icons.md`, `docs/survey.md`, `docs/mmio.md`
 
-## Resume here (updated 2026-11-25: priority is now a recovery path)
+## Resume here (updated 2026-11-25 evening: the QEMU emulator is the main tool)
+
+**Emulator now (decision #27, `docs/qemu-plan.md`).** QEMU 11.1.3 with our board and devices in C (`qemu/`, built by `tools/qemu/build.sh` into `ext/qemu`). Real time on 2 cores (MTTCG), deterministic with `-icount`. Works: boot, status screen (pixel-identical to Python), keys and dials, auto power-off and wake, SD card, capture, playback, live view from a camera/video/picture source, SD Writer + NAND + boot from NAND, AF.S to focus OK (Q7, `docs/af-loop-model.md`). All 43 tests pass (2026-11-25).
+- Run: `.venv/bin/python -I tools/kpemu.py qemu view [--lens kaf] [--sdcard DIR] [--window]` then http://127.0.0.1:8765/ (MJPEG stream, source dropdown); `qemu run` for scripts; `tests/backend.py` (`KP_BACKEND=qemu`) runs scenario tests on QEMU.
+- Doom/homebrew (made with the owner's other tool, branch `fw-mods`, merged): build the loader firmware as `tests/test_qemu_homebrew.py` does, card with `KPHB/AUTOEXEC.BIN` = `mods/assets/kphb/doom.kphb` + `KPHB/DOOM1.WAD`, then `qemu view --root <unpacked> --sdcard <card>`.
+- Next: AF parameter sweep and MODS.INI proposals (agent running at hand-off), LCD goes dark on half press in QEMU (same agent), Q6 switch-over (QEMU as default), AF calibration against the real camera (R_max), contrast AF statistics in live view.
+- The Python/Unicorn emulator (`soc run`/`soc view`) stays as the reference.
 
 **State.** Branch `emu-level1`, all finished work committed. Level 2 runs the camera on 2 cores to the status screen, the menu and keys work, and `soc view` gives a live browser view. Ghidra pseudo-C for 51k functions is in `unpacked/decomp/` (regenerate: `docs/code-map.md`).
 
