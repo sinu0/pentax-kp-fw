@@ -1,4 +1,5 @@
-"""SD host controller at 0x36000000, SDHCI register layout. No card is present.
+"""SD host controller at 0x36000000, SDHCI register layout. No card answers here: stubs/files.py marks
+the card initialized at the driver (`SdMemoryDriver`), so with all stubs no SD command reaches this block.
 
 +0x2c is the word of clock control (bits 0..15), timeout control and software reset (bits 24..26):
 bit 1 "internal clock stable" follows bit 0 "internal clock enable", and a reset completes at once.

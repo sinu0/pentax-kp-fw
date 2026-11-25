@@ -11,7 +11,9 @@ information, directory search), only its inner helper is replaced.
 Host directories:
     A:, B:, E:   <root>/res/A, B, E. The first write to a drive copies it to a temporary
                  directory and continues there: the resource files are never changed.
-    C:           `--set sdcard=DIR`, used in place. Without the option the drive is empty.
+    C:           the SD card: `--set sdcard=DIR`, used in place; without it an empty temporary
+                 directory (the firmware makes C:\DCIM itself). A card is always inserted: see SD_OPEN.
+                 The wrapper's mount (0x4041EB24) still runs: it reads nothing at mount time.
     other        an empty temporary directory.
 Names are matched without regard to case, as on FAT. File times are fixed, so a run does not
 depend on when the files were unpacked.
@@ -44,7 +46,6 @@ STAT_HANDLE = 0x4041F334  # (handle, record)
 FIND_FIRST = 0x4041F6E4  # (record, "dir\pattern", search); search is the caller's 0xfc bytes, used here as a key
 FIND_NEXT = 0x4041F644   # (record, search)
 FIND_CLOSE = 0x4041FAF4  # (search)
-MOUNT = 0x4041EB24       # (drive "C:"): the FAT library's mount, which would read the boot sector
 # SdMemoryDriver (two objects, one per slot): its open (driver vtable +0xc, from `FileSystemService::MountVolume`)
 # runs the card-init step table (CMD0, ACMD41, CSD...) unless byte +0x31, "initialized", is already set.
 # Setting it on entry (+0x36 is the card kind: 1 SD, 2 MMC) skips the SD protocol; without a card the
@@ -244,10 +245,6 @@ class Files:
     def op_find_close(self, cpu):
         self.finds.pop(cpu.arg(1), None)
         return 1
-
-    def op_mount(self, cpu):
-        letter = self.m.cstr(cpu.arg(1))[:1].upper()
-        return self.done(cpu, letter, OK if self.root(letter) else NOT_FOUND)
 
     def sd_open(self, cpu):
         self.m.write(cpu.arg(0) + 0x31, b"\1")
