@@ -1,11 +1,21 @@
 /*
  * The CC's phase-detection AF sensor (M100) faked at its pins (port of emu/soc/stubs/afsensor.py; the
  * protocol notes are there). shortcut: fixed integration time whatever the light, no A/D conversion time.
+ *
+ * The line data (docs/af-loop-model.md, 3): the firmware's correlation compares two images A and B of n samples.
+ * Before a block's contrast check and again before its defocus measurement (WAVE_CHECK, MEASURE) the hook writes a textured pattern into the two images A, B of n samples, B shifted by
+ * the defocus the lens model implies, so the firmware's own correlation, defocus conversion and decisions run on it.
+ * shift [samples] = (target - pos) [pulses] x gain; the sign and `gain` are the calibration of the model
+ * (docs/af-loop-model.md, 6.2). QOM /machine/kp-af: shift-gain (1/10000 sample per pulse), shift-force (a fixed shift
+ * in 1/16 sample + 100000 for calibration, 0 = off).
  */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
+#include "qom/object.h"
+#include "system/reset.h"
 #include "kp-hook.h"
 #include "kp-ui.h"
+#include <math.h>
 
 #define INTEGRATE 0x400A2AB4     /* FUN_400a2ab4(this, mode): starts an integration */
 #define ON_INTERRUPT 0x400A20AC  /* AfSensorReadout::OnInterrupt(this, 216) */
@@ -17,6 +27,17 @@
 #define INT1_PIN 28              /* EXIU channel 28, GIC 216 */
 #define RISE_NS 200000           /* (inferred) integration start -> ADEND high */
 #define FALL_NS 800000           /* rising edge taken -> ADEND low */
+
+#define WAVE_CHECK 0x4007AAB8    /* FUN_4007aab8(this, A, B, n): the contrast check of a block's two corrected wave images (zero data stops here) */
+#define MEASURE 0x40098898       /* AfPredictor::MeasureDefocus(this, A, B, n): same A, B, n, after the firmware's filters (which flatten the
+                                    scene: they need real sensor levels), so the scene goes in again here; its OperateCorrelationAll reads it */
+#define BLOCK_MAX 1024           /* the most samples per image that the hook accepts */
+#define PATTERN 4096
+#define GAIN_DEFAULT 60          /* 1/10000 sample per pulse: 1 sample = about 115 defocus units = 162 pulses, see docs/af-loop-model.md */
+#define FORCE_ORIGIN 100000
+
+static uint32_t shift_gain = GAIN_DEFAULT, shift_force;
+static int16_t pattern[PATTERN + 2 * BLOCK_MAX];   /* the scene: smoothed pseudo-random edges, +-3000 counts on 4000 */
 
 static const uint32_t sio_addrs[] = { 0x4009BBD4, 0x4009BE04, 0x4009C0CC };  /* AfSensorSio and two variants (this, tx, rx, n) */
 static QEMUTimer *rise, *fall;
@@ -65,17 +86,75 @@ static bool wait_ad_end(ARMCPU *cpu, void *opaque)
     return false;
 }
 
+/* The scene at position x (samples, fractional): linear interpolation of the pattern. */
+static double scene(double x)
+{
+    double f = floor(x);
+    int i = (int)f + BLOCK_MAX;
+
+    return pattern[i] + (pattern[i + 1] - pattern[i]) * (x - f);
+}
+
+static bool scene_in(ARMCPU *cpu, void *opaque)
+{
+    uint32_t a = kp_arg(cpu, 1), b = kp_arg(cpu, 2), n = kp_arg(cpu, 3);
+    double shift = shift_force ? ((double)shift_force - FORCE_ORIGIN) / 16
+                               : ((double)kp_af.target - kp_af.pos) * shift_gain / 10000;
+    uint16_t line[BLOCK_MAX];
+
+    if (n == 0 || n > BLOCK_MAX || a < 0x01000000 || b < 0x01000000) {
+        return false;
+    }
+    for (uint32_t i = 0; i < n; i++) {   /* exactly n samples: the buffers sit in the heap among live objects */
+        line[i] = cpu_to_le16((uint16_t)scene(i));
+    }
+    kp_write(cpu, a, line, 2 * n);
+    for (uint32_t i = 0; i < n; i++) {
+        line[i] = cpu_to_le16((uint16_t)scene(i - shift));
+    }
+    kp_write(cpu, b, line, 2 * n);
+    return false;
+}
+
 static void rise_cb(void *opaque) { edge(true); }
 static void fall_cb(void *opaque) { edge(false); }
+
+static void reset(void *opaque)   /* a power cycle: the sensor starts over with SP low and no integration running */
+{
+    timer_del(rise);
+    timer_del(fall);
+    kp_gpio_set_level(SP, false);
+}
 
 void kp_stub_afsensor_init(void)
 {
     rise = timer_new_ns(QEMU_CLOCK_VIRTUAL, rise_cb, NULL);
     fall = timer_new_ns(QEMU_CLOCK_VIRTUAL, fall_cb, NULL);
+    qemu_register_reset(reset, NULL);
     kp_gpio_set_level(SP, false);   /* a connected sensor holds SP low until told otherwise */
     for (int i = 0; i < ARRAY_SIZE(sio_addrs); i++) {
         kp_hook(sio_addrs[i], KP_CC, sio, NULL);
     }
+    {   /* smoothed pseudo-random pattern, the same every run */
+        uint32_t seed = 12345;
+        int16_t raw[sizeof(pattern) / sizeof(pattern[0])];
+
+        for (int i = 0; i < ARRAY_SIZE(raw); i++) {
+            seed = seed * 1664525 + 1013904223;
+            raw[i] = (seed >> 16) % 6001 - 3000;
+        }
+        for (int i = 2; i < ARRAY_SIZE(raw) - 2; i++) {
+            pattern[i] = 4000 + (raw[i - 2] + 2 * raw[i - 1] + 3 * raw[i] + 2 * raw[i + 1] + raw[i + 2]) / 9;
+        }
+    }
+    {
+        Object *af = object_resolve_path_component(qdev_get_machine(), "kp-af");   /* made by kp_stub_afmotor_init, first */
+
+        object_property_add_uint32_ptr(af, "shift-gain", &shift_gain, OBJ_PROP_FLAG_READWRITE);
+        object_property_add_uint32_ptr(af, "shift-force", &shift_force, OBJ_PROP_FLAG_READWRITE);
+    }
+    kp_hook(WAVE_CHECK, KP_CC, scene_in, NULL);
+    kp_hook(MEASURE, KP_CC, scene_in, NULL);
     kp_hook(INTEGRATE, KP_CC, integrate, NULL);
     kp_hook(ON_INTERRUPT, KP_CC, on_interrupt, NULL);
     kp_hook(WAIT_AD_END, KP_CC, wait_ad_end, NULL);

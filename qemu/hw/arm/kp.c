@@ -258,7 +258,9 @@ static void kp_init(MachineState *machine)
     kp_stub_ppu_init();
     kp_stub_capture_init(kp_photo);
     kp_stub_keys_init();
+    kp_stub_afmotor_init();   /* before the sensor: it adds its properties to /machine/kp-af */
     kp_stub_afsensor_init();
+    kp_stub_aflog_init();
     kp_stub_dma_init();
     kp_stub_jpeg_init();
     kp_stub_rawcodec_init();

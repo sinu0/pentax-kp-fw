@@ -46,6 +46,9 @@ void kp_regs_realize(SysBusDevice *sbd, KpRegs *r, const char *name, void *opaqu
                      const KpReg *table, size_t rows, hwaddr size);
 void kp_write_ignore(void *opaque, hwaddr off, uint64_t val);
 
+/* Event mode of reload timer 2 (kp-timer32.c): n encoder pulses of the AF motor. */
+void kp_timer32_count(unsigned pulses);
+
 static inline int64_t kp_now_ns(void)
 {
     return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);

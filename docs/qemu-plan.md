@@ -160,6 +160,22 @@ Result of Q5:
 - [ ] Make QEMU the default for `soc run` and `soc view`; keep the Python emulator for reference diffs
 - [ ] Update `docs/soc.md`, `docs/scenarios.md` and the handoff
 
+### Q7: AF.S model and timing profile
+
+Design and results: `docs/af-loop-model.md` (section 7 has the constants, the profile table and the 112 ms finding).
+
+- [x] Event-count mode for reload timer 2 in `kp-timer32.c` (CSL 3: `kp_timer32_count()` decrements TMR, underflow raises GIC 130; reset handler for all timers)
+- [x] Motor and lens: `kp-stub-afmotor.c` (taps on the PWM calls, pulses at duty x `R_max`, EXIU 16, timer 2; QOM `/machine/kp-af` `target`, `pos`, `rmax`, `trace`)
+- [x] Sensor line data: `kp-stub-afsensor.c` writes the scene into A and B at `FUN_4007aab8` and `AfPredictor::MeasureDefocus`; calibrated with `shift-force` (shift unit 256 per sample, 115 defocus units per sample, `shift-gain` 0.006 sample per pulse)
+- [x] Half press on `lens=kaf` reaches focus OK (decision code 0xc of `FUN_400582e4`), for targets 0, +100, +400, +800, +1500, +3000 and -800 pulses
+- [x] Timing log (`kp-stub-aflog.c`, `log` 1) and the profile table, run under `-icount`
+- [x] Find the 112 ms gap: a start-up effect, not a half-press wait (see the model doc)
+- [x] Reset the AF stubs and timers with the machine (power-off and wake): `tests/test_qemu_af_wake.py`
+- [x] `tests/test_qemu_af.py`: two targets, focus OK, final position within 60 pulses, timings printed
+- [ ] Vary the speed parameters of section 5.1 at run time and compare the table
+- [ ] Check the AF frame and the beep on focus OK; the LCD goes dark on a half press (DC DPU command 0x7C00)
+- [ ] End stops, acceleration and brake pulses in the lens model; the real `R_max`
+
 ## Risks
 
 - **Hook volume.** About 70 hook sites, many in the middle of functions, and many need device state. A TCG plugin alone cannot reach devices. The Q1 prototype decides.

@@ -1,0 +1,197 @@
+/*
+ * Timing points of the AF.S chain (docs/af-loop-model.md, 6.3): taps that log the guest time (virtual ns), the
+ * function and its first arguments, one line each, when /machine/kp-af `log` is 1 (the timeline) or 2 (and the per-block debug lines, thousands per
+ * second); the env var KP_AF_LOG sets it from the start. Taps only, nothing is changed.
+ */
+#include "qemu/osdep.h"
+#include "qom/object.h"
+#include "kp-hook.h"
+#include "kp-regs.h"
+
+static uint32_t enabled;
+static uint32_t shift_this;   /* the AfDefocus object of the last shift conversion */
+
+static const struct { uint32_t addr; const char *name; unsigned level; } points[] = {
+    { 0x400799D4, "key_seen", 1 },
+    { 0x400207B8, "af_task_loop", 1 },
+    { 0x40059728, "pass", 1 },
+    { 0x40059B84, "pass_b", 1 },
+    { 0x40024F98, "cc_tick", 2 },
+    { 0x400D2600, "key_scan", 2 },
+    { 0x400D33C8, "key_scan_mode", 2 },
+    { 0x40026414, "main_app_tick", 2 },
+    { 0x40049200, "f49200", 2 },
+    { 0x40024ED0, "f24ed0", 2 },
+    { 0x4003FA58, "sw_pin", 2 },
+    { 0x40047980, "sw_state", 2 },
+    { 0x40027DC4, "cc_irq", 2 },
+    { 0x4002C758, "dpu_clear_bit", 2 },
+    { 0x4002C578, "dpu_set_bit", 2 },
+    { 0x4002D60C, "dpu_clear_set", 2 },
+    { 0x4005A3CC, "af_start_check", 2 },
+    { 0x4005BC20, "af_service", 1 },
+    { 0x400CDE40, "cc_service", 1 },
+    { 0x4005F520, "s1_pin", 2 },
+    { 0x40020424, "af_command", 1 },       /* (this, command block) */
+    { 0x4004B558, "af_reset", 1 },
+    { 0x40059D38, "pass_c", 1 },
+    { 0x40058F1C, "f58f1c", 2 },
+    { 0x40058E18, "decide_ok", 1 },
+    { 0x40058758, "f58758", 2 },
+    { 0x40057490, "f57490", 2 },
+    { 0x400782A8, "block_sel", 2 },
+    { 0x40059020, "cycle_setup", 1 },
+    { 0x400A2AB4, "integrate", 1 },          /* (this, mode) */
+    { 0x400A20AC, "adend_irq", 1 },
+    { 0x400A27F8, "readout", 1 },
+    { 0x4008F664, "algorithm", 1 },
+    { 0x400A22EC, "read_ch", 2 },
+    { 0x4008EFC4, "block_op", 2 },
+    { 0x4008E354, "e354", 2 },
+    { 0x4004F808, "f808", 2 },
+    { 0x40095634, "seq_step", 2 },
+    { 0x400955B0, "set_sensor_type", 2 },
+    { 0x4008633C, "f633c", 2 },
+    { 0x4008537C, "set_object_windows", 2 },
+    { 0x400764AC, "ppu_read", 2 },
+    { 0x40098898, "measure_defocus", 2 },
+    { 0x4005838C, "decide_ng", 1 },
+    { 0x400582E4, "decision", 1 },          /* FUN_400582e4(af_control, code) */
+    { 0x400581A0, "decision_apply", 1 },
+    { 0x4006EFCC, "drive_start", 1 },
+    { 0x4006EE7C, "set_target", 1 },        /* (motor, pulses, dir, kind) */
+    { 0x4005EB38, "timer2_load", 1 },       /* (driver, mode, count) */
+    { 0x400684B8, "lens_cmd_drive", 1 },        /* (motor, kind) */
+    { 0x4006F9AC, "backlash_drive", 1 },
+    { 0x4006DA98, "drive_stop", 1 },
+    { 0x4004B744, "app_return", 2 },         /* AfAccessor::AfAppReturnProcess */
+    { 0x4005D504, "af_state", 2 },           /* (AfDebug, id) */
+    { 0x4006EB80, "motor_irq", 1 },
+};
+
+static const struct { uint32_t addr; const char *name; unsigned level; } dc_points[] = {   /* the DC side of the half press */
+    { 0x403753FC, "dc_build_switch_info", 1 },
+    { 0x406F3584, "dc_do_switch", 1 },
+    { 0x406F3430, "dc_do_app_trigger", 2 },
+    { 0x404E9DC4, "dc_judge_pre_drive", 2 },
+    { 0x404EE3C0, "dc_corecom_send", 2 },
+    { 0x406D16C8, "dc_dpu_com", 1 },
+    { 0x4053F1AC, "dc_dpu_setreg", 2 },
+};
+
+typedef struct { const char *name; unsigned level; } Point;
+
+static bool point(ARMCPU *cpu, void *opaque)
+{
+    const Point *p = opaque;
+
+    if (enabled >= p->level) {
+        kp_log("af: %lld ns %s %x %x %x\n", (long long)kp_now_ns(), p->name,
+               kp_arg(cpu, 0), kp_arg(cpu, 1), kp_arg(cpu, 2));
+    }
+    return false;
+}
+
+static bool correlate(ARMCPU *cpu, void *opaque)   /* AfCorrelation::OperateCorrelationAll(this, A, B, n) */
+{
+    uint16_t a[4], b[4];
+
+    if (enabled >= 2) {
+        kp_read(cpu, kp_arg(cpu, 1), a, sizeof(a));
+        kp_read(cpu, kp_arg(cpu, 2), b, sizeof(b));
+        kp_log("af: %lld ns correlate a=%x b=%x n=%u A %u %u %u %u B %u %u %u %u\n", (long long)kp_now_ns(), kp_arg(cpu, 1), kp_arg(cpu, 2), kp_arg(cpu, 3),
+               a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]);
+    }
+    return false;
+}
+
+static uint32_t cmd_block;   /* the AF command block that FUN_40020734(task, block) filled last */
+
+static bool cmd_in(ARMCPU *cpu, void *opaque)
+{
+    cmd_block = kp_arg(cpu, 1);
+    return false;
+}
+
+static bool cmd_dump(ARMCPU *cpu, void *opaque)   /* FUN_40020398: the end of an AF task turn */
+{
+    static uint8_t last[24];
+    uint8_t b[24];
+
+    if (enabled && cmd_block) {   /* only when it changed */
+        kp_read(cpu, cmd_block, b, sizeof(b));
+        if (!memcmp(b, last, sizeof(b))) {
+            return false;
+        }
+        memcpy(last, b, sizeof(b));
+        kp_log("af: %lld ns cmd_block %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x\n",
+               (long long)kp_now_ns(), b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12],
+               b[13], b[14], b[15], b[16], b[17], b[18], b[19]);
+    }
+    return false;
+}
+
+static bool sw_read(ARMCPU *cpu, void *opaque)   /* FUN_4003fac4(switches, ch): the CC reads a power-monitor switch */
+{
+    if (enabled >= 2 && kp_arg(cpu, 1) == 3) {
+        kp_log("af: %lld ns sw3 reg %x\n", (long long)kp_now_ns(), kp_r32(cpu, 0xD0004008));
+    }
+    return false;
+}
+
+static bool service_isr(ARMCPU *cpu, void *opaque)   /* PowerHoldService's handler of the 1 ms timer: skips while +0x5e is set */
+{
+    uint8_t busy;
+
+    kp_read(cpu, kp_arg(cpu, 0) + 0x5e, &busy, 1);
+    if (enabled >= 2) {
+        kp_log("af: %lld ns service_isr %x busy %u\n", (long long)kp_now_ns(), kp_arg(cpu, 0), busy);
+    }
+    return false;
+}
+
+static bool shift_in(ARMCPU *cpu, void *opaque)   /* FUN_4008002c(AfDefocus, shift) */
+{
+    shift_this = kp_arg(cpu, 0);
+    if (enabled >= 2) {
+        kp_log("af: %lld ns shift %d\n", (long long)kp_now_ns(), (int)kp_arg(cpu, 1));
+    }
+    return false;
+}
+
+static bool check_defocus(ARMCPU *cpu, void *opaque)   /* AfPredictor::CheckDefocusResult, after the conversion */
+{
+    if (enabled >= 2 && shift_this) {
+        kp_log("af: %lld ns defocus %d\n", (long long)kp_now_ns(), (int)kp_r32(cpu, shift_this + 0x1c));
+    }
+    return false;
+}
+
+static Point *new_point(const char *name, unsigned level)
+{
+    Point *p = g_new(Point, 1);
+
+    *p = (Point){ name, level };
+    return p;
+}
+
+void kp_stub_aflog_init(void)
+{
+    Object *af = object_resolve_path_component(qdev_get_machine(), "kp-af");   /* made by kp_stub_afmotor_init */
+
+    enabled = getenv("KP_AF_LOG") ? atoi(getenv("KP_AF_LOG")) : 0;   /* logging from the start: the QOM property comes after the boot began */
+    object_property_add_uint32_ptr(af, "log", &enabled, OBJ_PROP_FLAG_READWRITE);
+    for (int i = 0; i < ARRAY_SIZE(points); i++) {
+        kp_hook(points[i].addr, KP_CC, point, new_point(points[i].name, points[i].level));
+    }
+    kp_hook(0x4007D2E0, KP_CC, correlate, NULL);
+    for (int i = 0; i < ARRAY_SIZE(dc_points); i++) {
+        kp_hook(dc_points[i].addr, KP_DC, point, new_point(dc_points[i].name, dc_points[i].level));
+    }
+    kp_hook(0x4003FAC4, KP_CC, sw_read, NULL);
+    kp_hook(0x400CDEAC, KP_CC, service_isr, NULL);
+    kp_hook(0x40020734, KP_CC, cmd_in, NULL);
+    kp_hook(0x40020398, KP_CC, cmd_dump, NULL);
+    kp_hook(0x4008002C, KP_CC, shift_in, NULL);
+    kp_hook(0x40097E18, KP_CC, check_defocus, NULL);
+}

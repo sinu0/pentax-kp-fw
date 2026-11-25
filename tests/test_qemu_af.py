@@ -1,0 +1,71 @@
+"""Q7: AF.S on the QEMU `kp` machine with the lens model (docs/af-loop-model.md): with lens=kaf a shutter half press makes the
+firmware's own AF chain measure, drive the body motor and report focus OK, for two lens targets. Run with -icount (deterministic guest
+time) and the timing log of the AF points (/machine/kp-af `log` 1: kp-stub-aflog.c). Prints the profile table; the test asserts focus OK
+and the final lens position within 60 pulses (about 40 defocus units, the in-focus width is 12..26 units plus the measurement spread).
+Run: .venv/bin/python -I tests/test_qemu_af.py. Skips without a QEMU build."""
+import os
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from emu.targets.qemu import QEMU, Session  # noqa: E402
+
+AF = "/machine/kp-af"
+TOLERANCE = 60   # pulses
+POINTS = re.compile(r"af: (\d+) ns (pass|integrate|algorithm|decide_ok|decision|drive_start|drive_stop) ?(.*)")
+
+
+def half_press(q, delta):
+    """Set the lens target `delta` pulses from where the lens is, half press with the guest stopped (exact press time), run until
+    focus OK; return (pulses error, timing points in ms from the press)."""
+    pos = q.qom_get(AF, "pos")
+    q.qom_set(AF, "target", pos + delta)
+    q.qom_set(AF, "log", 1)
+    q.qmp.call("stop")
+    press = q.guest_ms() * 1e6
+    n = len(q.log)
+    q.hold("sws")
+    q.qmp.call("cont")
+    ok = None
+    for _ in range(40):                      # up to 4 s of guest time
+        q.run(100)
+        ev = [(int(m[1]) - press, m[2], m[3]) for _, l in q.log[n:] if (m := POINTS.search(l)) and int(m[1]) >= press]
+        ok = next((t for t, name, a in ev if name == "decision" and a.split()[1] == "c"), None)
+        if ok is not None:
+            break
+    q.qom_set(AF, "log", 0)
+    first = lambda name, after=0: next((t for t, n, a in ev if n == name and t > after), None)   # noqa: E731
+    drives = [t for t, n, a in ev if n == "drive_start"]
+    stops = [t for t, n, a in ev if n == "drive_stop" and (ok is None or t < ok) and t > (drives[0] if drives else 0)]
+    last_stop = stops[-1] if stops else None
+    ms = lambda t: None if t is None else round(t / 1e6, 1)   # noqa: E731
+    points = {"key seen (pass)": ms(first("pass")), "first integration": ms(first("integrate")), "first correlation": ms(first("algorithm")),
+              "first decision": ms(first("decide_ok")), "drive start": ms(drives[0] if drives else None), "drive end": ms(last_stop),
+              "confirm measurement": ms(first("algorithm", last_stop or 0)), "focus OK": ms(ok), "drives": len(drives)}
+    error = q.qom_get(AF, "pos") - (pos + delta)
+    q.hold("sws", False)
+    q.run(400)
+    return error, points
+
+
+def main():
+    if not QEMU.exists():
+        print(f"skip: {QEMU} is missing (tools/qemu/build.sh)")
+        return
+    os.environ["KP_AF_LOG"] = "0"
+    with Session(mode="icount", lens="kaf") as q:
+        assert q.wait(r"New Mode Id 1$", 20_000), q.text()[-1500:]
+        q.run(1700)
+        for delta in (400, 1500):
+            error, points = half_press(q, delta)
+            print(f"target +{delta} pulses: final error {error:+d} pulses, " + ", ".join(f"{k} {v}" for k, v in points.items()))
+            assert points["focus OK"] is not None, f"no focus OK for target +{delta}: {points}"
+            assert abs(error) <= TOLERANCE, f"lens {error:+d} pulses off the target +{delta}"
+    print("ok")
+
+
+if __name__ == "__main__":
+    main()

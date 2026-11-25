@@ -1,6 +1,6 @@
 # AF loop model: design for the QEMU model (fw 1.31)
 
-Design only, no emulator code. Goal: run the phase-AF loop (AF.S on the CC) in QEMU so that its timing can be measured (`docs/qemu-plan.md`, Q7). Companion docs: `docs/af.md` (AF map, speed tables, AF-C), `docs/soc.md` ("CC AF sensor"), `emu/soc/stubs/afsensor.py`, `qemu/hw/misc/kp-stub-afsensor.c` (M100 start-up only).
+Design (sections 1 to 6) and results (section 7: the model is built, AF.S runs in QEMU). Goal: run the phase-AF loop (AF.S on the CC) in QEMU so that its timing can be measured (`docs/qemu-plan.md`, Q7). Companion docs: `docs/af.md` (AF map, speed tables, AF-C), `docs/soc.md` ("CC AF sensor"), `emu/soc/stubs/afsensor.py`, `qemu/hw/misc/kp-stub-afsensor.c` (M100 start-up, and since Q7 the line data), `kp-stub-afmotor.c`, `kp-stub-aflog.c`.
 
 Legend: **[F]** fact, read in the Ghidra pseudo-C (`unpacked/decomp/`) or measured in a run, with the address; **[G]** guess or inference, to be checked. Addresses are CC image addresses (CPU1). `FUN_x` means an unnamed function: `unpacked/decomp/_unnamed/*/FUN_x.c`. Names without a `FUN_` are in `unpacked/symbols.txt`.
 
@@ -242,3 +242,46 @@ Run the same scenario with the speed parameters of 5.1 changed at run time throu
 7. [G] Focus confirmation: which `AfAppReturnProcess` code or CoreCom message carries "focus OK" to the DC (`AfCoreComAccessor`, `FUN_4004e5c4`, `FUN_4004e81c`); needed for the "half press to confirmation" timestamp. Until then use the AF log state ids (`FUN_4005d504`, ids 0xb..0x12) as the markers.
 8. [G] Names of the AF task and its priority; the raw-to-wave mapping of the SPI rows for the level B sensor model (3.2).
 9. [G] SDM/DC lens path: the lens command answers (`0x8912`, `0x8203`, `0x8016`) for lenses that move themselves; a second step once the screw-drive path works.
+
+## 7. Results (Q7, QEMU, `tests/test_qemu_af.py`)
+
+**AF.S reaches focus OK.** With `lens=kaf` a half press (`sws`) makes the firmware's own chain measure, drive the body motor and settle; the lens ends within the in-focus width of the target. Everything is the firmware's code; the model supplies the encoder pulses (motor stub), the line images (sensor stub) and the timing taps (log stub). Several corrections to section 1..6, all [F] from the runs:
+
+- **Focus OK** is the return code **0xc of `FUN_400582e4`** (`AfControl`, called in the pass `FUN_40059728` or its twin `FUN_40059d38` after the decision: 0 = first drive, 1 = correction drive, 0xc = in focus). The pass then logs `AfDebug` state 3, calls `FUN_400581a0(this, 0xc)` and locks: `FUN_40059728` runs every 7 us (state 1, checkpoint `AfAppReturnProcess` 9). The tap `decision` of `kp-stub-aflog.c` logs it. (A beep or an AF frame was not looked for: the LCD blanks on a half press in QEMU, see the open items.)
+- **The CC measures all the time**: while no half press is active the pass `FUN_40059d38` ("pass_c") runs a full measurement (integrate, read, 85 blocks) every 6.3 ms (that is the 12.6 ms of section 1.2 on QEMU timing). A half press does not start AF; it changes the pass to `FUN_40059728` 1 to 5 ms later, which uses the last measurement: first drive at +5 ms.
+- **What starts the pass**: `FUN_4005a3cc` (called by `FUN_4005bc20`, `PowerHoldService` on the 1 ms reload-timer-1 interrupt, GIC 129) reads the half-press switch itself (`FUN_4005f520` = bit 1 of 0xD0004008, 0 = pressed). Not the DC and not the command block `FUN_40020734` (that stays 0,2,3 in both emulators).
+- **The correlation is not called by the correlation stage with the sensor data**: `OperateCorrelationAll` is only reached when the wave data pass the contrast check `FUN_4007aab8(this, A, B, n)`, and `AfFilter` flattens A and B (to 16384) before `AfPredictor::MeasureDefocus` (0x40098898, same A, B, n, args r1..r3). The sensor stub therefore writes the scene at **both** entries. The buffers lie in the heap among live objects (`0x7ffc....`, A and B 0xfc8 apart): write exactly n samples, no margin (a margin before A overwrote the `PowerHoldService` busy byte and stopped the whole CC service: AF never started).
+- A drive is not one count: `FUN_4006ee7c` reloads reload timer 2 every 2.5 ms with the pulses still to go (the firmware re-measures during the drive); the drive ends when the level logic of 2.3 stops it and the next pass decides 0xc.
+- Positive defocus makes the firmware drive half-bridge B (`FUN_4005e46c` / `FUN_4005e570`); the model moves the lens toward the target on B (+1). A target beyond the infinity end (negative from the start position) gives decision 0xc at once (no drive possible).
+
+**Constants of the model** (calibrated with the constant-shift run: force `shift-force` = 100000 + 16 x s, read `defocus` after `FUN_4008002c`):
+
+| Constant | Value | Source |
+|---|---|---|
+| shift unit of the correlation (`FUN_4008002c` argument) | about 256 per sample (s = +8: 2086, s = -8: -2030, s = 0: 17..19) | run |
+| defocus per sample of shift | about 115 units of 1/256 mm (+8: 920, -8: -860; blocks 0x35/0x36 type 3 halve M = 232) | run |
+| `shift-gain` | 60 / 10000 sample per pulse = 0.006 (1 pulse = 256 / K = 0.711 units, K = 360 pulses/mm) | measured: +400 pulses read back as defocus 294 (275..301 by block), 413 pulses driven |
+| scene | 4000 +- about 2000 counts, 5-tap smoothed pseudo-random edges (LCG seed 12345), B = scene shifted by (target - pos) x gain with linear interpolation | stub |
+| `R_max` (`rmax`) | 3000 pulses/s at full duty; pulse rate = duty x R_max, duty = on / (on + off) of the PWM call (`FUN_4005e874`, `e7b0`, `e744`) or 1 for the full-power presets | assumption; the firmware's 30 ms stall limit is not hit, level 3 (duty 0.2) still gives 600 pulses/s |
+| ADEND timing | rise 0.2 ms, fall 0.8 ms after the edge was taken (unchanged) | stub |
+| time scale | `-icount shift=0`: one guest instruction = 1 ns | QEMU; the real CC clock is not known, so times scale with that |
+
+**Profile** (`tests/test_qemu_af.py`, `-icount shift=0,sleep=off`, guest ms from the half press, +-1 ms because the press time is the guest ms counter; `table.py`-style run, lens at rest at the start of each row, targets in pulses from the lens position):
+
+| target | final error | key seen (`pass`) | first correlation | drive start | drive end | confirm measurement | focus OK | drives |
+|---|---|---|---|---|---|---|---|---|
+| 0 | 0 | 5.4 | 1.1 | - | - | 1.1 | 8.6 | 0 |
+| +100 | -42 | 5.6 | 1.2 | 5.6 | 234.5 | 243.1 | 244.8 | 4 |
+| +400 | +10 | 5.6 | 1.5 | 5.6 | 184.5 | 193.4 | 198.6 | 1 |
+| +800 | +6 | 5.8 | 1.4 | 5.8 | 341.5 | 351.0 | 357.4 | 1 |
+| +1500 | +10 | 13.6 | 1.8 | 13.6 | 606.2 | 607.6 | 614.9 | 2 |
+| +3000 | +10 | 6.6 | 0.9 | 6.6 | 1098.1 | 1100.4 | 1107.6 | 2 |
+| -800 | +17 | 5.6 | 0.9 | 5.6 | 335.5 | 345.2 | 351.9 | 1 |
+
+(first integration is 0.2 to 7 ms: the idle measurement is already running, so "first correlation" is the measurement before the pass takes over.) Reading: **the drive is 95 % of the time** (about 0.4 ms per pulse at the start rate and 1.7 ms per pulse in the last 20 pulses): +400 pulses take 180 ms, +3000 take 1.09 s. A short move is expensive (+100: 4 drives, 245 ms: the 20-pulse minimum drive and the slow tail, the correction drives repeat). The tail (drive end to focus OK: 6 to 15 ms) is one measurement cycle plus the decision; the half press itself costs 5 ms.
+
+**The 112 ms gap is not a half-press wait.** In the Python run it was the start-up of the AF task (first pass at 1268.4, nothing until 1380): the half press at 1200 fell into the boot of the CC and the gap was read as a reaction to it. On QEMU the half press reaches the pass in 1 to 5 ms (above). What the gap really was is not reproduced: at start-up QEMU shows one 35 ms hole (the first integration at 176.6 ms waits for the ADEND falling edge that the sensor stub loses because the firmware has not unmasked INT1 yet: `AF_SENSOR_READ_ERROR`, `FUN_400a301c` times out after 31 ms). The DC side is slow instead: the DC notices a half press only at its switch scan (`SwitchService::BuildSwitchInfo` every 85..130 ms: 39, 165, 291, 421, 546 ms ...), then does `DoSwitch` and a DPU command (0x7C00, set/clear port 5 bit 1, reply 6.5 ms later; with it the status LCD goes dark); that latency, up to 125 ms, is probably what the user sees as "AF is slow to react" on the LCD but it does not delay AF.
+
+**Taps and properties** (`/machine/kp-af`): `target`, `pos` (read only), `rmax`, `shift-gain`, `shift-force`, `trace` (1: log every PWM call and pulse-motor event), `log` (1: timeline points, 2: per-block debug; env `KP_AF_LOG` sets it from the start). Log lines `af: <virtual ns> ns <point> <r0> <r1> <r2>` on stderr (`qemu: ` lines in `Session.log`). Level 2 is 100 000 lines per guest second: the Python side cannot drain that in time; keep it to short windows.
+
+**Open**: the lens model has no acceleration, no brake pulses after the stop, no end stops (a drive past the infinity end is not stopped); the real `R_max` and the CC clock; the LCD blanks on a half press (a display/DPU effect, `kp-disp.c`); the AF frame and the beep were not looked at; SDM lenses (`lens=ka` has no AF); the speed parameters of 5.1 were not varied yet (the model is ready: change an image word or an object field after `af_task_loop`, run the table again); the Python emulator still lacks the line data.

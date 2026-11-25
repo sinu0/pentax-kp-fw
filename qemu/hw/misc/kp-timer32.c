@@ -8,6 +8,8 @@
  * runs down from TMRLR at 27 MHz >> (2*CSL) on the virtual clock (inferred).
  * The Python model's busy-wait parking is not needed: a core spinning on TMR
  * just spins.
+ * Event-count mode (timer 2, CSL 3: the AF motor's encoder pulses, docs/af-loop-model.md): TMR does not run on
+ * the clock, kp_timer32_count() decrements it; reaching 0 is the underflow.
  */
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
@@ -15,6 +17,7 @@
 #include "qom/object.h"
 #include "hw/core/irq.h"
 #include "kp-regs.h"
+#include "system/reset.h"
 
 #define TYPE_KP_TIMER32 "kp-timer32"
 OBJECT_DECLARE_SIMPLE_TYPE(KpTimer32State, KP_TIMER32)
@@ -34,6 +37,7 @@ typedef struct KpTimer32 {
     uint32_t acked;    /* underflows acknowledged by clearing UF */
     uint32_t count;    /* TMR while stopped */
     int64_t last;      /* ticks at the last TMR read */
+    uint32_t ev_uf;    /* event mode: underflows since the trigger */
     QEMUTimer *timer;
 } KpTimer32;
 
@@ -54,6 +58,14 @@ static uint32_t reload(KpTimer32State *s, int n)
     return s->regs.v[0x10 * n + 8];
 }
 
+#define EVENT_TIMER 2
+static KpTimer32State *the_timer;
+
+static bool event_mode(KpTimer32State *s, int n)
+{
+    return n == EVENT_TIMER && (csr(s, n) >> 10 & 7) == 3;
+}
+
 static uint64_t rate(KpTimer32State *s, int n)
 {
     return CLOCK_HZ >> 2 * (csr(s, n) >> 10 & 7);
@@ -71,6 +83,9 @@ static uint32_t underflows(KpTimer32State *s, int n)
     if (s->t[n].t0 < 0) {
         return s->t[n].acked;
     }
+    if (event_mode(s, n)) {
+        return s->t[n].ev_uf;
+    }
     under = ticks(s, n) / ((uint64_t)reload(s, n) + 1);
     return csr(s, n) & RELD ? under : MIN(under, 1);
 }
@@ -87,6 +102,9 @@ static void schedule(KpTimer32State *s, int n)
     }
     if (underflows(s, n) > t->acked) {
         qemu_set_irq(s->irq[n], 1);
+        return;
+    }
+    if (event_mode(s, n)) {
         return;
     }
     wait = muldiv64(period * (t->acked + 1) - ticks(s, n),
@@ -115,7 +133,7 @@ static uint32_t counter(KpTimer32State *s, int n)
     uint64_t period = (uint64_t)reload(s, n) + 1;
     int64_t tk;
 
-    if (t->t0 < 0) {
+    if (t->t0 < 0 || event_mode(s, n)) {
         return t->count;
     }
     /* two reads never return the same count: the CC's elapsed time takes equal counts as a full wrap */
@@ -152,10 +170,51 @@ static void timer_control(void *opaque, hwaddr off, uint64_t value)
     s->regs.v[off] = value & ~(TRG | UF);
     if (value & TRG) {
         t->last = -1;
+        if ((value & CNTE) && event_mode(s, n)) {
+            t->count = reload(s, n);
+            t->ev_uf = 0;
+        }
     }
     qemu_set_irq(s->irq[n], 0);
     timer_del(t->timer);
     schedule(s, n);
+}
+
+/* Event mode: n encoder pulses reach timer 2 (the motor model calls this). */
+void kp_timer32_count(unsigned pulses)
+{
+    KpTimer32State *s = the_timer;
+    KpTimer32 *t = &s->t[EVENT_TIMER];
+
+    if (!s || t->t0 < 0 || !event_mode(s, EVENT_TIMER)) {
+        return;
+    }
+    while (pulses-- && (csr(s, EVENT_TIMER) & RELD || !t->ev_uf)) {
+        if (t->count && --t->count) {
+            continue;
+        }
+        t->ev_uf++;                     /* the target count is reached; a one-shot then stops at 0 */
+        if (csr(s, EVENT_TIMER) & RELD) {
+            t->count = reload(s, EVENT_TIMER);
+        }
+    }
+    schedule(s, EVENT_TIMER);
+}
+
+/* A power cycle: every timer stops (the registers are reset by kp-regs). */
+static void timers_reset(void *opaque)
+{
+    KpTimer32State *s = opaque;
+
+    for (int n = 0; n < TIMERS; n++) {
+        KpTimer32 *t = &s->t[n];
+
+        timer_del(t->timer);
+        t->t0 = -1;
+        t->acked = t->count = t->ev_uf = 0;
+        t->last = -1;
+        qemu_set_irq(s->irq[n], 0);
+    }
 }
 
 static const KpReg timer32_table[] = {
@@ -169,6 +228,8 @@ static void kp_timer32_realize(DeviceState *dev, Error **errp)
 {
     KpTimer32State *s = KP_TIMER32(dev);
 
+    the_timer = s;
+    qemu_register_reset(timers_reset, s);
     kp_regs_realize(SYS_BUS_DEVICE(dev), &s->regs, "kp-timer32", s, timer32_table,
                     ARRAY_SIZE(timer32_table), 0x100);
     for (int n = 0; n < TIMERS; n++) {
