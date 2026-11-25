@@ -1,0 +1,244 @@
+# AF loop model: design for the QEMU model (fw 1.31)
+
+Design only, no emulator code. Goal: run the phase-AF loop (AF.S on the CC) in QEMU so that its timing can be measured (`docs/qemu-plan.md`, Q7). Companion docs: `docs/af.md` (AF map, speed tables, AF-C), `docs/soc.md` ("CC AF sensor"), `emu/soc/stubs/afsensor.py`, `qemu/hw/misc/kp-stub-afsensor.c` (M100 start-up only).
+
+Legend: **[F]** fact, read in the Ghidra pseudo-C (`unpacked/decomp/`) or measured in a run, with the address; **[G]** guess or inference, to be checked. Addresses are CC image addresses (CPU1). `FUN_x` means an unnamed function: `unpacked/decomp/_unnamed/*/FUN_x.c`. Names without a `FUN_` are in `unpacked/symbols.txt`.
+
+How the run data below was made (Python emulator, level 1, default 100 MIPS, so times are instruction-count time of the emulator, not camera time):
+
+```sh
+.venv/bin/python -I tools/kpemu.py soc run --cores 2 --set lens=kaf \
+    --keys "wait 1200; +sws; wait 600; -sws" --ms 2200 --quiet \
+    --trace af.tsv --trace-window 1200:2000      # af.tsv (first time, hits), af.tsv.seq.txt (entry order, depth)
+.venv/bin/python -I tools/kpemu.py soc run ... --break 0x40077dd8   # registers at a function: r2 = K value
+```
+
+## 1. AF.S path: half press to focus confirmation (CC)
+
+### 1.1 Tasks and loop
+
+- [F] The AF code runs in **one CC task**, created through `Task::CreateTask` (stack at the break: `Task::CreateTask+0x43c` < 0x400ff760 < 0x400242dc < 0x40020970 < `AfApplication::Initialize+0x45c`). Its body is the endless loop **`FUN_400207b8`** (first run 1264.6 ms in the trace). The name of the task was not read.
+- [F] One loop turn: `FUN_40024f98` (the CC main-application tick: key scan, lens, power; 67 calls in the run) -> if AF is enabled (`AfAccessor+0x103 == 0`) `FUN_40020734` (`AfCoreComAccessor::ReadSettings` 0x4004e838 + the AF command block) -> `FUN_4002065c`, which dispatches on `AfAccessor+0xda2` / `+0xda4` / `+0xc2` to one **pass function**:
+  - `FUN_40059728` (flag `AfAccessor+0xa6`): the pass that ran during the half press (12 calls, 1268 to 1732 ms);
+  - `FUN_40059b84` (flag +0xa7): not seen in this run;
+  - `FUN_40059d38` (flags +0xc3, +0xc5): ran after the release (from 1835.8 ms, a cycle every 12 ms). [G] a pass without a drive (AE/AF preparation); not traced.
+  Which pass is "AF.S" and which "AF.C" is selected by `AfAccessor+0xda2/+0xda4` (AF mode, from CoreCom id 0x180/0x181 settings, `docs/af.md`); [G] `FUN_40059728` is the viewfinder AF pass of AF.S and AF.C, the difference being flags in the accessor (AF.C: `MovableObjectProcess` mode 2).
+- [F] `FUN_4004bcc8(AfAccessor, n)` is a **checkpoint with the main application**: `AfAccessor::MainAppExeProcess` 0x4004bb08 (n = 0..0xb) then `AfAccessor::AfAppReturnProcess` 0x4004b744. It is called with n = 3 after a measurement, 9 at the end of a pass, 10 before an integration, 1 inside the integration wait, 8 inside the motor test loops, 0 at integration start. [G] it lets the main application abort AF (switch released) and carries the result events (focus state) back; the exact event for "focus OK" was not decoded (see 7).
+- [F] Mode flags set per pass by `FUN_40059558(this, 0|1|2)` (enable check, calls `FUN_40059318`, a list of reasons to skip AF: lens state, `AfLens` flags, sensor error, user switch).
+
+### 1.2 Chain with measured times (trace above; guest ms, sws pressed at 1200)
+
+| t (ms) | What | Function (address) | Note |
+|---|---|---|---|
+| 1249.4 | CC sees the half press | `FUN_400799d4`, `FUN_40054d7c` | [F] 49 ms after the key script: CC key scan and debounce |
+| 1250.0 | AF data set up | `AfOperationAccessor::SetPlaneHeight` 0x40051064, `FUN_4004f6c4` | |
+| 1250.2 | sensor start | `AfSensor::WaitAfCpControl` 0x4009966c (<= 1 ms), `FUN_40099888`/`FUN_4009972c` | PPU DAC set (`AfPPUDriver::SetPPUDacData` 0x40076b54, 141 calls) |
+| 1252.8 | M100 link test | `FUN_4009b2e8` (SP/TINT read-back), `AfSensorCommunicationBase::AfSensorSio` 0x4009bbd4 (2228 calls in the run) | modelled today (`kp-stub-afsensor.c`) |
+| 1264.6 | AF task loop starts | `FUN_400207b8`; `AfCoreComAccessor::ReadSettings` | |
+| 1268.4 | first pass | `FUN_40059728` -> `AfOperationAccessor::AfOperationDataInitialize` 0x4004fa0c (2384 calls: 85 blocks x 2 + 1) | |
+| 1268.8 .. 1380.0 | **112 ms idle** | no AF function runs | [G] waits for the DC (the first command after AF start); not traced. Costs 112 ms of every first AF.S in the emulator run; check on QEMU whether it is real |
+| 1380.2 | command arrives | `AfAccessor::MainAppExeProcess`, `AfAppReturnProcess` | |
+| 1381.2 | cycle set-up | `FUN_40059020` (22 calls in the run): `AfFocus::SetInFocusWidth` 0x4006236c, `FUN_400653ec` | |
+| 1381.2 | wait for previous integration | `FUN_400a301c` (waits for `AfSensorIntegral+0x81` to clear, about 31 ms max, `AF_SENSOR_READ_ERROR`) | [F] |
+| 1383.8 | **integration start** | `FUN_400a2ab4(this, mode)` (mode 0 = first/dummy, 1 = real) | ADEND rising edge modelled at +0.2 ms |
+| 1384.0 | INT1 (ADEND) | `AfSensorReadout::OnInterrupt` 0x400a20ac (GIC 216) | |
+| 1383.8 .. 1388.8 | **read-out** | `FUN_400a27f8` -> `AfSensorReadout::WaitAdEnd` 0x400a250c (ch 1, then ch 0; 30 ms each, `AD_%d ProcessTime` error) -> `FUN_400a22ec(ch)` (PPU SPI reads, see 3) -> `FUN_400a2210/21c8/2198` (per block post-processing) | |
+| 1388.8 .. 1391.2 | wave data correction | `AfSensorWaveDataCorrect::ChangeSaSbData` 0x400a88dc, `FUN_400a6e58`, `FUN_400a7838` | [F] SA/SB swap and fixed-pattern correction |
+| 1391.2 | **operation** | `AfOperationAutoAlgorithm::Algorithm` 0x4008f664 -> `AfOperationAlgorithm::SetObjectWindows` 0x4008537c, `AfOperationSequence::SetSensorType` 0x400955b0, `AfCorrelation::OperateCorrelationAll` 0x4007d2e0, `AfPredictor::MeasureDefocus` 0x40098898 | all-zero data: every block "not OK" |
+| 1392.4 | repetition | `AfOperationAutoAlgorithm::AutoProcessInRepetition` 0x4008e5b4, `CheckReliabilityInAuto` 0x4008dd8c | |
+| 1393.2 | no result | `AfControl::OutFocusProcessInPredictorNg` 0x4005838c (from `FUN_40058758` for "predictor not OK", `FUN_40058e18` when OK), `FUN_400582e4`, `FUN_400581a0` | a drive is chosen: search drive |
+| 1393.2 | pulses to defocus | `AfPulse::ConvertPulseIntoDefocus` 0x40077dd8 (K = 0x168 = 360 pulses/mm for the `lens=kaf` test ROM) | |
+| 1429.4 | **drive** | `AfMotor::AfBacklashDriveSequence` 0x4006f9ac, `AfMotor::SetStartPwmDrive` 0x4006f700 (8935 busy-wait calls) | no encoder pulses arrive today |
+| 1585.07 | timer interrupt | `AfMotor::OnInterrupt` 0x4006eb80 (first and only call) | [F] with no pulses, the wait ends here (156 ms after drive start) |
+| every 12.6 ms | integration | `FUN_400a2ab4` at 1383.8, 1395.4, 1408.2, 1421.8, ... | [F] cycle time of the measurement while the lens does not move, emulator time |
+
+[F] The loop after a measurement: measure (integrate, read, correlate) -> decide (in focus / drive / no result) -> drive, with `FUN_400a301c` and the `WaitAdEnd` calls as the only hardware waits. In a drive (`AfMotor`) the task waits **inside the drive functions** (busy loops that call `FUN_4004e508` = main application tick, and test the elapsed time `FUN_40048ebc(.., 3)` in ms).
+
+### 1.3 Waits and time limits (all [F] unless noted)
+
+| Wait | Where | Limit / signal |
+|---|---|---|
+| previous integration finished | `FUN_400a301c` 0x400a301c | `AfSensorIntegral+0x81` cleared by `AfSensorReadout::OnInterrupt` (ADEND falling edge); about 31 ms |
+| integration end | `AfIntegral::WaitIntegralEndProcess` 0x400645bc (via `FUN_400653ec`) | loops `FUN_40099b64` (end flag) with a 1 ms housekeeping step; error `INTEGRAL_TIME_OVER_ERROR` after 1000 ms (elapsed mode 3 = ms); AGC re-start `FUN_4009f4ec`/`FUN_40099bc0` |
+| A/D end | `AfSensorReadout::WaitAdEnd` 0x400a250c | ADEND level per channel (ch 1 high, ch 0 low); 30 ms (0x1e) -> `AD_%d ProcessTime` |
+| PPU read | `FUN_40076374`, `FUN_400764ac` | `PPU AfSensor ReadRequest Comm Time:%d[us]` (> 1000 us is logged), 10000 loops -> `PPU Transfer Comm Timeout Error` |
+| lens stop before release | `AfControl::WaitLensStopBeforeExposure` 0x400569b8 | `AFC_Release_TIMEOUT` at 1000 ms |
+| motor drive start / stop | `AfMotor::AfBacklashDriveSequence`, `AfBacklashDriveSequenceForReverse` 0x4006fc18, `AfWaitDriveStop` 0x400702dc, `AfWaitForReverse` 0x4006fd8c | each loop 1000 ms (`DC_DRIVE_ERROR`, `PWM_DRIVE_ERROR`, `LENSAF_DRIVE_ERROR`, `REVERSE_BACKLASH_DRIVE_ERROR`, `DC_DRIVE_STOP_ERROR`, `PWM_DRIVE_STOP_ERROR`); reverse wait 30 ms (`REVERSE_DRIVE_WAIT_ERROR`) |
+| motor stalled | `FUN_4006dd58` / `FUN_4006dd38` | no pulse for **30 ms** (`FUN_4006dd38` returns 0x1e) ends the drive |
+| movable object | `AfMovableObject::MovableObjectProcess` 0x40073eb8 | 5 s drive timeouts (`MOVABLE_SDM_DRIVE_ERROR`, `docs/af.md`) |
+
+Elapsed time helper: `FUN_40048ebc(AfAccessor, t0, mode)` = (now - t0) / 27 (µs) for mode 0, /27/1000 (ms) for mode 3, where `FUN_4005e084` reads **reload timer 6** (27 MHz, `emu/soc/devices/timer32.py`). The model needs a free-running, strictly moving TMR6 (already there).
+
+## 2. AF motor (CC side)
+
+### 2.1 Two lens kinds
+
+- [F] `FUN_40066264(AfLens)` = bit 6 of byte 6 of the lens data = "the lens moves itself" (1: SDM/DC lens driven by commands over the lens contacts; 0: **screw-drive**, the body motor). Every `AfMotor` function starts with this test.
+- [F] Body motor path (screw drive, KAF lens in the emulator): the `AfMotor` code below, PWM outputs, reload timers and the EXIU pulse line.
+- [F] Lens motor path: `AfLensCommunication` (`FUN_400684b8` start drive, `FUN_400681a0` read status, `FUN_40068b8c` stop, `FUN_40068ea8` busy, `FUN_40068d04`, `AfLensCommunication::GetAfLensDriveState` 0x40068118). The lens commands are built into the lens TX buffer (`FUN_400be4b0(buf, cmd)`): **0x8912** drive by pulses (byte 4 = lens id byte, byte 5 bit 7 = direction, bits 0..5 + byte 6 = pulse count, 14 bit), **0x8900** drive by a 14-bit value from `AfPulse+0x32` (bytes 4..5, bit 15 = direction flag), **0x8203** read lens status (byte `+0x11`, bits 2..3 = drive state: 0 stopped, 1 or 2 = direction), **0x8016** stop. The drive is "done" when the status says stopped. To model it the lens (contacts, `cc_keys.py` / port chip) has to answer these commands; today only the KAF ROM read (`KAF_ROM_READ`) is stubbed. [G] SDM lenses are out of scope for the first model; start with the screw-drive path.
+
+### 2.2 Body motor hardware (all [F] from the driver set-up, addresses are drivers of `AfDriver::Create` 0x4005dc04)
+
+| Role | Driver id (AfDriver+) | Hardware | Evidence |
+|---|---|---|---|
+| encoder pulse counter | 0xaf (+0x58) | **reload timer 2** at 0x2c011020 (IRQ id 0x82 = GIC 130) | `TimerDriverFactory::BuildPackage` 0x4003b5dc; count read `FUN_4003ce28` = TMR (+4) |
+| drive supervision timer | 0xb2 (+0x54) | **reload timer 5** at 0x2c011050 (IRQ 0x85 = GIC 133) | same; started with `FUN_4005ed80(period, 1, 0)`, interval in µs (count x 27 ticks, `FUN_4003ca30`) |
+| encoder edge | 0x10 (+0x64) | **EXIU channel 16** (INT16, IRQ 0xbc = GIC 188: ch 0..19 -> GIC 172..191, `docs/qemu-plan.md`) | `InterruptDriverFactory::BuildPackage` 0x400360ec (id 0x10, line 0x10, GIC 0xbc); pending flag `FUN_4005ed50`, clear `FUN_4005ed60` |
+| up/down counter | 0xfe (+0x60) | **UDC ch 3** at 0x2c014060 (count, 16 bit), status 0x2c01406c, IRQ 0x5f = GIC 95 | `FUN_4003d17c` (4 UDC channels 0xfb..0xfe at 0x2c014000 + 0x20n, IRQ 0x5c..0x5f); read `FUN_4003dcf0` |
+| motor half-bridge A / B | 0xb7 (+0x40), 0xb8 (+0x44) | **PWM ch 0 and ch 1** at 0x2c012000 (IRQ 0xe1, 0xe2) | `FUN_40038584`; control register at +0x1c / +0x2c of the block (index order of the init struct, [G] not verified) |
+
+- [F] `AfMotor::Create` 0x4006d590 attaches `AfMotor::OnInterrupt` to the ids 0x82 (timer 2), 0x85 (timer 5), 0xbc (EXIU 16), 0x5f (UDC 3).
+- [F] Which pin is wired to EXIU 16 and to the timer-2 clock input is **not known**; the model does not need it (see 6).
+- [G] Timer 2 counts **encoder pulses**: TMCSR is set with `0xc00` (`FUN_4003cc50`, CSL = 3) and mode bits 0x80/0x100/0x180 by `FUN_4003cc58`; on a Fujitsu-type reload timer CSL = 3 selects the external event clock. `timer32.py` and `kp-timer32.c` treat CSL = 3 as 27 MHz >> 6; the model has to add an **event-count mode** for timer 2 (TMR decrements per pulse, underflow at 0 raises GIC 130).
+
+### 2.3 How the firmware drives and counts (all [F] unless noted)
+
+- State in the `AfMotor` object (this = `FUN_40061cfc()[+0x4c]`, `AfPulse` keeps a copy at +0x18): +0x65 drive state (1 start, 2 accelerate, 3 steady, 4 brake, 5 stopped), **+0x6f drive level** (0 stopped, 1 fast, 2 slower, 3 slowest, 4 brake, 5 reverse brake), +0x6e/+0x72 direction, +0x7e target pulse count, +0x84 last count, +0x4d "target reached" flag, +0xa0 time of the last pulse, +0xb4 pulse counter, +0x78/+0x92 timer overrides (see 5).
+- Start a drive: **`FUN_4006efcc(this, kind)`** (0x4006efcc, 10 callers; kind 0 = plain, 1/2 = search drives, 3, 4, **5 = backlash drive**, 6, 7, 8 = AF-C / contrast, 0xff = test). It computes the target pulse count (`AfPulse` +0x32 / +0xf8 backlash, defocus converted by `FUN_400778cc`: pulses = defocus x K >> 8), stores it with `FUN_4006ee7c(this, pulses, dir, kind)` -> `FUN_4006dc34` -> **`FUN_4005eb38` = load reload timer 2 with the target count** (TMRLR via `FUN_4005ea00`, arm with `FUN_4003cc58`), logs state via `FUN_4005d504(AfDebug, 0xe)`, and starts the PWM: `FUN_4006ec8c` / `FUN_4006e0ec`.
+- PWM drive: **`FUN_4005e7b0(AfDriver, on, off)`** (half-bridge channel +0x40) and **`FUN_4005e744`** (channel +0x44): `period = (on + off)` and `second value = off`, both in µs x 0.843 (`x 0x34b / 1000`, i.e. a 843 kHz tick). The channel that gets (on, off) is the **direction**; the other one is held steady by `FUN_40039c60(ch, 3)` (mode 3 = register value 0x201). Mode 0 = off (coast), 2 = 0x200, 1 = PWM. `FUN_40039960` starts the channel. Direction/brake presets: `FUN_4005e498` (A active), `FUN_4005e46c` (B active), `FUN_4005e570`/`FUN_4005e608` (brake with period), `FUN_4005e81c`/`FUN_4005e848` (coast). Always call through these functions in a hook: they carry (channel, mode, on, off) as plain arguments.
+- Levels and the PWM phases (`FUN_4006e95c`, `SetStartPwmDrive`, `FUN_4006e388`): level 1 on/off = 1000/500 µs, level 2 about 500/1000, level 3 about 500/2000; level 4 or 5 brakes (reverse-brake time `AfMotor::GetReverseBrakeTime` 0x4006e288: 0x4d / 0x7d / 0xa5 / 0xcd x 4 µs by level, shortened by the pulses already counted; the table at 0x40103a3a gives the stop time per 100 pulses: 100, 200 (101..500), 300 (above)). Duty = on / (on + off) is [G] 67 % / 33 % / 20 %.
+- The **speed profile is a function of the pulses still to go** (`FUN_4006e388`, called from the pulse handler): level 1 is chosen when 20 <= remaining < target, **level 2 when remaining < 20 (and >= 4)**, **level 3 when remaining < 4**, then `AfMotor::GetReverseBrakeTime` and level 5. So the drive always ends slowly: the last 20 pulses at about half speed, the last 3 at one third.
+- Supervision: **timer 5** is started by `AfMotor::PwmTimerControlProcess` 0x4006df84 with period `level x 500` µs (level 5 counts as 4; `+0x78` in contrast mode; `+0x92` overrides both). `OnInterrupt(0x85)`: if the EXIU-16 pending flag is set the pulse handler runs (`FUN_4006e6d8`) and the flag is cleared; if **not**, `FUN_4006ea30` runs. [G] `FUN_4006ea30` is the "no pulse in this slice" path: it advances the drive state (restarts PWM with the next phase `FUN_4006e95c`, timer to 1000 µs, or goes to brake). So pulses must arrive **faster than the timer period (0.5 to 2 ms, i.e. above 500 to 2000 pulses/s per level)** or the state machine escalates; at level 3 (2 ms) a missing pulse is normal at the end of a drive.
+- Pulse handler (EXIU 16, `FUN_4006e6d8`): reads timer 2 TMR (`FUN_4005eb88(.., 0)`), compares with the last count (`+0x84`; equal = no progress, sets `+0x5c`), updates `AfPulse` (`FUN_40078f54`), runs the level logic `FUN_4006e388`, and at the end `FUN_4004c314` / `PwmTimerControlProcess` restarts timer 5. With `+0x64` set it logs the interval between pulses (`FUN_4006db9c`, array at +0x98, 3000 entries; a test aid).
+- **Target reached**: timer 2 underflow (GIC 130) -> `OnInterrupt(0x82)` sets `+0x4d = 1`; the waits in `AfWaitDriveStop` (`FUN_4006dd40`, `+0x4d`) end on it, then `FUN_4006da98` stops all outputs (PWM off, timer off), logs state 0x10/0x11.
+- Position: the firmware's lens position is `AfMotor` count `FUN_4006d9c8` = timer-2 TMR (counting down), `AfPulse+0x3a` (absolute position, 16 bit), and for contrast AF the UDC count (`FUN_4005eb88(.., 1)`, direction aware, enabled when `AfAccessor+0xec == 1`). `AfPulse::ConvertPulseIntoDefocus` 0x40077dd8: **defocus [1/256 mm] = pulses x 256 / K**; `FUN_400778cc`: pulses = defocus x K >> 8; **K = `AfPulse+0x5a`** [pulse/mm] (360 for the test ROM).
+- Backlash: `AfPulse+0xf8` (LromBackLash from the lens), `AfBacklashDriveSequence` (kind 5) drives the backlash in the wanted direction first, then waits for stop (1000 ms limit).
+
+## 3. AF sensor (SAFOX through the M100 and the PPU)
+
+### 3.1 Control pins and link (already modelled)
+
+- [F] SP = P17 bit 2, TINT = P5 bit 4 (command read-back, `FUN_4009b2e8`), ADEND = P0 bit 4 = EXIU ch 28 (GIC 216, `OnInterrupt` 0xd8). Commands: 2-byte (register, value, each inverted) over USIO ch 3 (`AfSensorSio` 0x4009bbd4, `...TimeLimit` 0x4009be04, `...NoLatch` 0x4009c0cc). `docs/soc.md`, `kp-stub-afsensor.c` implement this. M100 itself is a **serial slave**: command and wave-data registers; the A/D results do not arrive over USIO ch 3.
+- [F] Integration is started by `FUN_400a2ab4(this, mode)`; the sensor raises ADEND when the integration ends (`FUN_400a201c` in `OnInterrupt` marks it done: `+0x81 = 0`, `+0x94 = 1`).
+
+### 3.2 Read-out path (the part that is not modelled)
+
+- [F] After the A/D, the CC reads the line data **from the PPU's memory over SPI1** (not from the M100): `FUN_400a22ec(this, ch)` (`ch` 0 or 1 = A/D channel) calls `FUN_4005f250` (set the CC destination), `FUN_4005f2f8` (-> **`FUN_400764ac(ppu, ppu_address, length)`**) per row. `FUN_400764ac` sets up the SPI + DMA (`FUN_40076374`: "PPU AfSensor ReadRequest"), then reads `length` bytes in 0x80-byte blocks with `FUN_40075c78(ppu, tx, rx, n, timeout)` (`PPU .. Comm Rx Count Error` if the byte count is wrong). It returns 1 on success. Errors print `AfSensor Read Error!!`.
+- [F] PPU address of a row = **0x110000 + offset (ch 0)** or **0x128000 + offset (ch 1)**. Destination in CC SRAM: `*(AfPPUDriver+0x144)`, set by `FUN_4005f250` to **0x0100a000 + offset (ch 0)** or **0x0100c370 + offset (ch 1)** (`DAT_400a8de8`, `DAT_400a8dec`); `+0x148` is the same address used as TX dummy.
+- [F] Row layout (from the loop in `FUN_400a22ec`; sample = 16 bit, little endian, `FUN_4007be50` reads `ushort`):
+
+  | | ch 1 | ch 0 |
+  |---|---|---|
+  | rows | 7 | 5 |
+  | first offset | 0x1c | 0x38 |
+  | row length | 0x268 bytes (308 samples) | 0x4a4 bytes (594 samples); rows 0 and 4: 0x328 bytes (404 samples) from offset +0xbc |
+  | row pitch | 0x2a0 bytes (336 samples) | 0x510 bytes (648 samples) |
+
+  The PPU address is the destination offset + 0x110000 / 0x128000, i.e. both sides use the same row geometry.
+- [F] After the read, `FUN_400a27f8` post-processes the rows (`FUN_400a2210`, `FUN_400a21c8`, `FUN_400a2198` -> `FUN_400a63c4`, `FUN_400a6a04`), then `AfSensorWaveDataCorrect::ChangeSaSbData`, `FUN_400a6e58`, `FUN_400a7838` (fixed-pattern / level-gap correction); the corrected block data are what the correlation reads.
+- [F] Zone, block and pixel addressing (`AfSensorWaveData` 0x400a451c, `AfSensorConverter` 0x4009c3f4..): 30 zone data ids (0..0x1d), 85 blocks (0..0x54) + 1 whole-frame entry (0x55). `FUN_400a469c(this, block, second)` returns the address of a block's data: blocks 0..0x18: `base + ((block / 5) x 0xc0 + (block % 5 variant: 0, 10, 0x20, 0x40)) x 2`; 0x19..0x1b: `base + 0x780 + ... `; 0x1c..0x34: `base + 0x900 + ... x 0x8c`; 0x35..0x36: `base + 0xe78 + ... x 0x54`; 0x37..0x4a: `0xc0` rows; 0x50..0x54: `base + 0x900`. The **second image (SB) lies 0x7e4 samples after the first (SA)** (`iVar9 = 0x7e4` when `second != 0`). [G] `base = *(AfSensorWaveData+0x18)` is the corrected wave buffer, not the DMA buffers above; find it at run time (read `*(AfSensorWaveData+0x18)`).
+
+### 3.3 From two images to defocus (all [F])
+
+- `AfPredictor::MeasureDefocus` 0x40098898 -> `AfCorrelation::OperateCorrelationAll(this, A, B, n)` 0x4007d2e0 (also `OperateCorrelation3D` 0x4007deac when the shift is small) with **A = SA image pointer, B = SB image pointer, n = pixel count of the block** (`param_2`, `param_3`, `param_4`).
+- The correlation is a **sum of absolute differences** `FUN_4007be50(this, a, b, n)`: `sum |a[i] - b[i + s]|` (and the sum of squares), 16-bit samples, evaluated at integer shifts `s` in `[ -range, +range ]` around a centre shift (`AfCorrelation+0x1f8`, `+0x4c`, ring `+0x4e`), keeping the three smallest points; the minimum is refined by interpolation (`FUN_4007cab4`, `FUN_4007c780`, `FUN_4007c970`: contrast and sub-pixel part, values `<< 6`), then checked (`FUN_4007c5d4`, `FUN_4007ce68`, `FUN_4007c298`) for contrast and reliability ("PredictorOk").
+- Shift to defocus (`AfDefocus`, `FUN_4008002c(this, shift)`): `defocus = (shift x M + rounding) >> 8` with **M = `AfOperationAccessor::GetSfMagnification` 0x4005115c = AfOperationData+0xd2** (default 0xee = 238 for blocks 0x35/0x36 type 0, 0xe8 = 232 type 1, 0xeb = 235 type 4/5), halved for operation type 3; plus a quadratic lens term (the `AfDefocus` correction `FUN_4007ff2c` table lookup in the aberration case) and the lens/adjust corrections of `AfPredictor::SumDefocusCorrections` 0x40098568 (10 terms). Result unit: **defocus in 1/256 mm** (AF log), sign = direction.
+- **The unit of the interpolated shift is not decoded** (it is the integer shift scaled by the interpolation code; `<< 6` appears in the contrast part). **Calibrate it instead of reading it**: see 6.4.
+- Quality gates the synthetic data must pass ([F] from `AfPredictor::CheckDefocusResult` 0x40097e18, `FUN_4007cab4`, `AfOperationAccessor::IsBackup*`): enough contrast (the contrast value per pixel `x 64` must exceed 0x20 or 0x40 depending on the sensor type; `AfContrast+0x2a`), no saturation (`SetSaturationBitNo`), a clear single minimum (reliability), shift not at the range edge. A pattern with a few strong edges (for example a smoothed step or a sum of two sine waves with amplitude of several thousand counts on a lower offset) satisfies these; flat or random data gives "not OK" (this is what the zero data does today).
+- Integration time and gain: `AfSensorData::SetIntegralTimeZoneData` 0x4009cac4 (per zone: integral time, AGC), `SetGainStep` 0x4009cb20 (1x..64x, 3 bit per zone: `FUN_4009b448/b484`), integration time unit 4 µs/step (`docs/af.md`, AF log). The model can start with a fixed integration time (as the stub does) and later take it from the zone data written to the M100 (`AfSensorCommunication` registers).
+
+## 4. Contrast AF in live view (DC)
+
+All of this is on the DC (CPU0). Facts are from `docs/af.md` plus the following new readings.
+
+- [F] **Statistics hardware: `CProAfDetectUnit` at 0x20042000**, part of the pre-process block (`PreProcessDriverFactory::BuildPackage` 0x40561310, member `m_pcAfDetectUnit`). Dump `FUN_404d3d58` (the `CAF`/`CAP_REG_PRO` register dump) names: **AFTRG +0x00, AFEBEN +0x08, AFINTENB +0x10, AFINTFLG +0x14, AFGV +0x1c, AFGH +0x20, AFGVW +0x24, AFGHW +0x28**. `FUN_404d3178` / `FUN_404d3190` set or clear the low two bits of AFTRG (enable / trigger a measurement).
+- [F] **Per-area results**: 35 area blocks (the area count is `ContrastAfService+0xac`; 0x23 = 35 entries are initialised) at **0x20042400 + 0x80 x i, i = 0..34** (`FUN_404d306c`; table at the service object +0x1c + 4i, getter `FUN_404d3d40`). Per area (read in `Af::fn_405d156c`, the body of `CAF_AfValueTest` 0x405d1654, printed as `[Af][%d] H:%d V:%d Y:%d`): **Y (brightness sum) at block +0x1c, H (horizontal high-pass sum) at +0x28, V (vertical high-pass sum) at +0x34**, 32-bit. Other blocks written by `FUN_404d306c`: 3 x 0x20042080 + 0x80i, 0x20042200, 3 x 0x20042280 + 0x80i, 2 x 0x20043580 + 0x40i (window / mask set-up, not decoded).
+- [F] Timing: `ContrastAfService` waits **once per frame** in `FUN_405ce3d4` (`EventFlag::WaitOr` on bit 1 of the flag at service +0x50, with clear before and after). The bit is set by the notify target registered with the pre-process service (`m_pcPreProcessService`, `RegistNotifyTarget`) when the AF detect unit finishes a frame (AFINTFLG, interrupt enable AFINTENB). **Which interrupt id carries it is not found**; [G] it is one of the ImageInterruptService factors next to VSYNC (0x80000001, GIC 65) and ColorProcess (0x8000002b, GIC 81) that `liveview.py` / `kp-stub-liveview.c` already raise, probably a few ms after the ColorProcess frame end. Check what sets `ContrastAfService+0x50` bit 1.
+- [F] Processing per frame: `ContrastAfDetection` (0x40917010, rings `m_dwLensPulseCountData`, `m_dwContrastAfData`, `m_dwYAveData` of 0x4000 bytes each; frame handler **`FUN_40917374`** 4216 bytes, filter helper `FUN_40917174`). It is fed with the lens pulse count at the frame, the contrast data of the area and the Y average, combines **three frames** (weights 1/2/1 for the lens position and the contrast: `(a + 2b + c) >> 2`), keeps min/max (`+0x60`, `+0x64`), and counts rising / falling trends (`+0xb8`, `+0xba`). Contrast values are software floats (`FUN_4030b880` etc.) normalised with the Y average. The format of the inputs to `FUN_40917374` (arguments 2..5: Y average, lens pulses, area data pointer, count) and the exact definition of "contrast" from H, V, Y were **not decoded**.
+- [G] To drive it from the frame source picture, the model has to compute for each area rectangle the sums H = sum |I(x+1) - I(x)|, V = sum |I(y+1) - I(y)| (or the high-pass the hardware uses, see AFGHW/AFGVW as windows or weights) and Y = sum I, from the Ch1 (256x192) or Ch0 luma plane of `kp-framesrc.c`, write them to 0x20042400 + 0x80i, then set AFINTFLG and raise the frame interrupt. The area rectangles come from `CAF_AfAreaSet` 0x405d1470 / `FUN_405d04c0` (area set-up, regs 0x20042080.. block).
+- [F] Movie AF-C is the `Wobbling` state machine (`docs/af.md`); its inputs are the same per-frame contrast samples plus the lens pulse count; the lens is moved through `FocusService` (pulse commands to the lens, or the body motor with the same pulse/PWM model as in 2).
+
+## 5. Parameters that set AF speed and behaviour
+
+"RAM" = a field of a live object (written by a debug stub or the monitor at run time, no patch of code). "Image" = a literal or table inside the loaded CC/DC image in DRAM (QEMU can write it at run time; on the camera it is a code patch, `docs/af.md` has patch proposals). Defaults are read from the image.
+
+### 5.1 Phase AF (CC)
+
+| Parameter | Address | Meaning | Default | Where |
+|---|---|---|---|---|
+| K value (pulses per mm) | `AfPulse+0x5a` (object from `FUN_40061cfc()`) | lens constant; converts defocus to pulses | 360 (`lens=kaf` test ROM) | RAM (from lens data) |
+| Backlash | `AfPulse+0xf8` | pulses of backlash drive before the real drive | from lens | RAM |
+| Search / min drive | literals in `FUN_4006efcc` 0x4006efcc, `FUN_4006e388` 0x4006e388 | 0x14 = 20 pulses = shortest drive; level thresholds 20 and 4 pulses remaining | 20, 4 | Image |
+| Drive level timer | literals 500 / 1000 / 2000 in `FUN_4006e388`, `SetStartPwmDrive` 0x4006f700, `AfMotor::PwmTimerControlProcess` 0x4006df84 (`level x 500`) | supervision slice per level, µs | 500, 1000, 1500, 2000 | Image |
+| PWM phases | `FUN_4006e95c` (on 1000 / off 500 at level 1; 500 / 1000 or 2000 at 2, 3) | motor power per level | see 2.3 | Image |
+| Timer override | `AfMotor+0x92` (ushort), `AfMotor+0x78` (ushort, contrast mode) | replaces the level timer when non-zero | 0 (not set); writers not found | RAM |
+| Stop / brake table | 0x40103a3a (2 shorts per 100 pulses, 29 rows) and `AfMotor::GetReverseBrakeTime` 0x4006e288 constants 0x4d, 0x7d, 0xa5, 0xcd | brake time at the end of a drive | 100, 200, 300 | Image |
+| Stall timeout | `FUN_4006dd38` 0x4006dd38 returns 0x1e | ms without a pulse before the drive is stopped | 30 | Image |
+| Drive error timeouts | 0x3e9 (1000 ms) in the `AfMotor` sequences; 0x1e (30 ms) `AfWaitForReverse` | | 1000 ms | Image |
+| In-focus width W | `AfFocus::SetInFocusWidth` 0x4006236c, table 0x40103313 = 12, 13, 15, 18, 22, 26 per aperture step, scale `+0xd3 / 32` | how close counts as focus | 12..26 (1/256 mm) | Image table + RAM scale |
+| Check-focus width | `AfFocus::SetCheckFocusWidth` 0x40062eb8 | W + contrast dependent margin + 25 | | Image |
+| Windows, hold times, motion threshold, AF.A thresholds | `docs/af.md` "Phase AF-C" (`G_ALG` 0x402005b8 fields, `SetHoldTime` 0x400850ec, W + 15 at 0x40085404) | AF-C and tracking behaviour | 400/800/1200 ms hold, W + 15 | RAM (windows) / Image (literals) |
+| Magnification M | `AfOperationData+0xd2` (`GetSfMagnification` 0x4005115c) | shift to defocus gain | 232..238 | RAM (adjust data) |
+| Integration time, gain, AGC | `AfSensorData::SetIntegralTimeZoneData` 0x4009cac4, `SetGainStep` 0x4009cb20, `AfSensorSoftAgc`, `AfSensorIntegral`, `AfSensorExtraGain` | measurement time per zone (4 µs/step), gain 1x..64x | per zone, from light | RAM (per run) |
+| Release timeout | 0x3e8 in `AfControl::WaitLensStopBeforeExposure` 0x400569b8 | ms | 1000 | Image |
+| Measurement cycle | no constant: the cycle is integration + A/D + SPI read + processing; one SPI read is `n x 0x80` bytes per row, 12 rows | | 12.6 ms in the emulator | emergent |
+
+Candidate levers for **faster AF.S** ([G], to be tested with the model; risk = mechanical): the drive level slices and PWM phases (higher duty at the end of the drive: the last 20 and 3 pulses run at 1/2 and 1/3 power), the thresholds 20 and 4 (later slow-down), the brake table, backlash pulses, the 112 ms start-up gap if it is real, the 12.6 ms measurement cycle (SPI read time: rows are read one at a time with an end check in between), and the integration time ceiling.
+
+### 5.2 Contrast AF (DC), from `docs/af.md`
+
+| Parameter | Address | Default | Where |
+|---|---|---|---|
+| Search speed override `CAF_SetSearchParam` (pulses/s) | `ContrastAfService+0x15d68` | 0 = computed | RAM (debug command) |
+| Movie speed cap per lens | table 0x40aaa73c, default period 1250 us at 0x406ca02c, 0x406ca0d4 | 800 pulses/s | Image |
+| Still limits per lens | table 0x40aaa6f4 | 6944 / 250..3003 | Image |
+| Still cap, body-driven lens | `movweq r6, #7000` at 0x405ca6e8 | 7000 | Image |
+| Step multipliers 4.8 / 2.4 / 1.2, depth 0.06 mm | 0x405ca4e0.., 0x405cb2c8 | | Image |
+| Wobble step 1275.0 | 0x4091e7b0 | 36 pulses at f/2.8, K = 1000 | Image |
+| Wobble hunting thresholds | float literals listed in `docs/af.md` | 0.008..0.05 | Image |
+
+## 6. Build plan for the model in QEMU
+
+House style: `qemu/hw/misc/kp-stub-<name>.c`, one file per Python module, hooks through `kp_hook(addr, KP_CC, fn, opaque)` (`kp-hook.h`: `kp_arg`, `kp_return`, `kp_wait`, `kp_r32`, `kp_read`, `kp_write`, `kp_ext_irq`, `kp_irq`), timers on `QEMU_CLOCK_VIRTUAL`, shortcuts commented `shortcut:`, pin levels through `kp_gpio_set_level` (`kp-ui.h`). Time: run with `-icount shift=0,sleep=off` for host-independent numbers; every device timer uses the virtual clock.
+
+### 6.1 Devices and hooks
+
+1. **`kp-timer32.c`: event-count mode.** When a timer's CSL (bits 10..12 of TMCSR) is 3, TMR does not run on the 27 MHz clock; it decrements by one per `kp_timer32_count(n, pulses)` call from the motor model; underflow (TMR 0 -> reload or stop) latches UF and raises the timer IRQ (timer 2: GIC 130). `timer32.py` has the same gap (CSL = 3 treated as a divided clock). Smallest change: a hook-free function in the timer device that the motor model calls.
+2. **`kp-stub-afmotor.c`** (new): the body motor and the lens position.
+   - State: `pos` (pulses, float or int), `target`, `dir`, `level`, a pulse timer.
+   - Observe the firmware, do not replace it. Hooks on the drive primitives (all in CC): `FUN_4005e7b0` (PWM A: on, off), `FUN_4005e744` (PWM B: on, off), `FUN_4005e498`, `FUN_4005e46c`, `FUN_4005e570`, `FUN_4005e608` (presets), `FUN_4005e81c`, `FUN_4005e848` (coast), `FUN_4006da98` (stop). From the arguments the model knows direction and duty. Call the original (`return false` from the hook), as the afsensor stub does.
+   - Speed: `rate = duty x R_max` pulses/s (**calibrate** `R_max`; start from 3000 and check the 30 ms stall limit and that level 3 still produces pulses faster than every 30 ms; contrast AF caps give 800..7000 pulses/s for the same motor: `docs/af.md`). Start with a step in the first 5 ms (acceleration) if needed.
+   - Pulse: every `1/rate` s, `pos += dir`, `kp_timer32_count(2, 1)`, set EXIU 16 pending (`qemu_irq_pulse(kp_ext_irq(16))`). The firmware's `FUN_4005ed50` (pending flag) reads the EXIU REQSTA/RAW bit, so the EXIU edge channel must be configured (the firmware does) and the pulse must latch (edge channel: latches until REQCLR, `kp-exiu.c`).
+   - Timer 5 needs nothing (it is a normal reload timer, interrupts at `level x 500` µs).
+   - UDC ch 3: only for contrast AF (`AfAccessor+0xec == 1`): count register 0x2c014060 follows `pos` (a small register device) and the UDC interrupt GIC 95; not needed for AF.S.
+   - Stop condition: with PWM off the position stops; the model adds a short coast (a few pulses) when mode 3/brake is set.
+   - Lens position to image: expose `pos` (QOM property, read-only) to the sensor model.
+3. **`kp-stub-afsensor.c`** (extend): the pixel data.
+   - Level A (start here): hook **`AfCorrelation::OperateCorrelationAll` 0x4007d2e0** (entry; args A, B, n are in r1, r2, r3) and write the synthetic images into the two buffers before the real code runs: `A[i] = P(i)`, `B[i] = P(i - s)` for `i` in `[0, n + 2 * range)`, 16-bit LE, with `P` a textured pattern (see 3.3), `s = round(c x (target_pos - pos))`. The real correlation, defocus conversion and all decision code then run on the data. Caveat: the correction code before it runs on zero data (harmless).
+   - Level B (later, for the PPU transfer time and the raw format): hook **`FUN_400764ac(ppu, ppu_addr, length)`** (0x400764ac): fill `*(ppu+0x144)` with `length` bytes of the raw rows (ch 0: 0x110000.. -> SRAM 0x0100a000+, ch 1: 0x128000.. -> 0x0100c370+), return 1 after a delay of `length x 8 / spi_rate` (SPI rate unknown; `PPU AfSensor ReadRequest Comm Time` prints the real transfer time, 3.2 and `FUN_40076374`). Needs the raw-to-wave mapping (3.2) and is only worth it if the read-out time is a lever.
+   - Shift model: the lens "target position" is the subject distance in pulses (a QOM property, or a function of the frame source for later); `defocus [1/256 mm] = (target - pos) x 256 / K` (2.3, [F]); `s = defocus x 256 / M` in correlation shift units (**calibrate with step 6.4**, M about 235).
+   - Integration time: keep the stub's fixed ADEND times (0.2 ms rise, 0.8 ms fall) at first; then use `0.004 ms x integral_steps` read from `AfSensorData` zone data so the integration time follows the pattern contrast (low light = long integration, the biggest real-time cost besides the drive).
+4. **`kp-stub-afcaf.c`** (later, contrast AF): registers 0x20042000 (control: AFTRG, AFEBEN, AFINTENB, AFINTFLG, as plain storage plus a flag) and 0x20042400 + 0x80i (H, V, Y). Compute them per frame from `kp-framesrc.c` luma, write them, set AFINTFLG, raise the frame interrupt (find the factor, see 4). Then `Wobbling` and `ContrastAfService` run on a webcam.
+
+### 6.2 Calibration of the shift unit (do this once)
+
+1. With hook A, set `s` to a constant (0, +4, +8, -8 samples) and read the result at `AfOperationAccessor::GetBackupDefocus` (0x4004fee4, block 0x55) or at `AfPredictor::MeasureDefocus` return, or from the AF log line (`AfDebug` `Defocus [1/256mm]`).
+2. Fit `defocus = g x s`; set `c` in the sensor model so that `(target - pos) x 256 / K = g x s`. Expect g of the order of 20..60 (1/256 mm per sample), [G].
+3. Repeat for another block type and for the sign (SA/SB order).
+
+### 6.3 What to measure and where to log (virtual time, one `kp_log` line each)
+
+Log `t_ns`, event, key values; the first column of 1.2 gives the order. Points:
+
+1. SWS pin change (key device) and `FUN_400799d4` (CC sees it).
+2. First AF task turn `FUN_400207b8`; pass start `FUN_40059728` (and the idle gap before the first command, 1.2).
+3. Integration: `FUN_400a2ab4` (start, mode), ADEND rise and fall, `AfSensorReadout::OnInterrupt` entries, `FUN_400a301c` return.
+4. Read-out: `FUN_400a27f8` entry and exit, `WaitAdEnd` entries (ch), each `FUN_400764ac` (length, duration).
+5. Compute: `AfCorrelation::OperateCorrelationAll` entry/exit, `AfPredictor::MeasureDefocus` exit (defocus), `AfControl::OutFocusProcessInPredictorNg` or `FUN_40058e18` (decision), pass end `FUN_4004bcc8(.., 9)`.
+6. Drive: `FUN_4006efcc` (kind, target pulses), first PWM write, first pulse, level changes (`AfMotor+0x6f` read after each pulse), underflow IRQ (target reached), `FUN_4006da98` (stop), `AfBacklashDriveSequence` entry/exit.
+7. Result: every `AfAccessor::AfAppReturnProcess` code (focus OK) and release.
+8. Derived numbers per AF.S: total (half press to focus OK), time in integration, in read-out, in compute, in drive, in the fixed waits; number of measurement cycles and drives; final defocus against W.
+
+Run the same scenario with the speed parameters of 5.1 changed at run time through a QOM property that writes the image word or the object field after the CC reaches the AF task (the hook that sees `FUN_400207b8` first) and compare the 8 numbers. The mechanical risk of a parameter is judged by the pulse rate it implies against the 30 ms stall limit and the brake table, not by the model.
+
+### 6.4 Open questions and guesses to check first
+
+1. [G] The 112 ms gap between the first pass (1268.4) and the first command (1380.2): what the task waits for (a DC command? the lens-info exchange?). Trace `FUN_40024f98` and the CoreCom path; if real, it dominates AF.S latency from a cold half press.
+2. [G] Encoder pulse rate per PWM duty and the meaning of `FUN_4006ea30` (timer 5 without pulse); read the rest of `AfMotor` (0x4006e95c..0x4006ea30, `FUN_4006ec38`) and `AfTestData`; the debug log ("Pwm", pulse interval array +0x98) would give real values.
+3. [G] The unit of the interpolated correlation shift and the real value of M for the user's body (`AfOperationData+0xd2`, adjust data).
+4. [G] Where the AF detect unit's frame interrupt goes (contrast AF), and the definition of the contrast value in `FUN_40917374` (inputs 2..5).
+5. [G] Timer 2 clock source (event count) and which pin is EXIU 16 (the model does not need it).
+6. [G] PWM register layout (`FUN_40038584`: control registers at +0x201c / +0x202c of the 0x2c010000 block) and mode 1/2/3 bit meanings (0x200, 0x201): only the argument-level hooks are used, so this is not blocking.
+7. [G] Focus confirmation: which `AfAppReturnProcess` code or CoreCom message carries "focus OK" to the DC (`AfCoreComAccessor`, `FUN_4004e5c4`, `FUN_4004e81c`); needed for the "half press to confirmation" timestamp. Until then use the AF log state ids (`FUN_4005d504`, ids 0xb..0x12) as the markers.
+8. [G] Names of the AF task and its priority; the raw-to-wave mapping of the SPI rows for the level B sensor model (3.2).
+9. [G] SDM/DC lens path: the lens command answers (`0x8912`, `0x8203`, `0x8016`) for lenses that move themselves; a second step once the screw-drive path works.
