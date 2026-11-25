@@ -10,6 +10,7 @@ Usage:
     .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --mode hello
     .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --mode patcher
     .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --mode doom
+    .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --mode launcher [--mods]   (GREEN+INFO menu)
     .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --enable-script-mode
 """
 import argparse
@@ -56,8 +57,14 @@ DEFAULT_MODS_INI = (
 )
 
 
+APPS_INI = (
+    "[Doom]\r\nbin=C:\\KPHB\\APPS\\DOOM.KPHB\r\ndesc=Doom shareware: arrows move, AF/shutter fire, OK enter, ERASE back\r\n\r\n"
+    "[Hello]\r\nbin=C:\\KPHB\\APPS\\HELLO.KPHB\r\ndesc=OSD1 colour test, writes HELLO.TXT, back after 1.5 s\r\n"
+)
+
+
 def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
-               enable_script_mode: bool = False) -> None:
+               enable_script_mode: bool = False, mods: bool = False) -> None:
     sd.mkdir(parents=True, exist_ok=True)
     if enable_script_mode:
         (sd / "DEVELOP.MOD").write_bytes(DEVELOP_KEY_A)
@@ -76,7 +83,8 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
 
     # Clean stale triggers from other modes
     (sd / "DUMP.REQ").unlink(missing_ok=True)
-    (sd / "KPHB/AUTOEXEC.BIN").unlink(missing_ok=True)
+    for stale in ("AUTOEXEC.BIN", "MENU.KPHB", "PATCHER.KPHB"):   # MENU.KPHB wins over AUTOEXEC.BIN at boot
+        (sd / "KPHB" / stale).unlink(missing_ok=True)
 
     if mode == "dump":
         req = dump_req if dump_req is not None else "130\r\n"
@@ -95,6 +103,23 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
         assert DOOM_WAD.exists(), f"missing {DOOM_WAD}"
         shutil.copy2(DOOM_WAD, sd / "KPHB/DOOM1.WAD")
         print(f"prepared ZERO-FLASH Doom card at {sd}")
+    elif mode == "launcher":
+        (sd / "KPHB/APPS").mkdir(exist_ok=True)
+        shutil.copy2(KPHB_DIR / "menu.kphb", sd / "KPHB/MENU.KPHB")
+        shutil.copy2(KPHB_DIR / "hello.kphb", sd / "KPHB/APPS/HELLO.KPHB")
+        ini = APPS_INI
+        if DOOM_WAD.exists():
+            shutil.copy2(KPHB_DIR / "doom.kphb", sd / "KPHB/APPS/DOOM.KPHB")
+            shutil.copy2(DOOM_WAD, sd / "KPHB/DOOM1.WAD")
+        else:
+            ini = ini[ini.index("[Hello]"):]
+            print(f"no {DOOM_WAD}: Doom left out")
+        (sd / "KPHB/APPS.INI").write_text(ini, newline="")
+        if mods:   # the loader runs PATCHER.KPHB at every boot while MODS.INI exists
+            shutil.copy2(KPHB_DIR / "patcher.kphb", sd / "KPHB/PATCHER.KPHB")
+            if not (sd / "KPHB/MODS.INI").exists():
+                (sd / "KPHB/MODS.INI").write_text(DEFAULT_MODS_INI)
+        print(f"prepared ZERO-FLASH launcher card at {sd} (hold GREEN+INFO for the menu{', mods on' if mods else ''})")
     else:
         raise ValueError(f"unknown mode: {mode}")
 
@@ -102,12 +127,13 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("sd", type=Path, help="target SD card mount directory")
-    ap.add_argument("--mode", choices=("dump", "hello", "patcher", "doom"), default="dump")
+    ap.add_argument("--mode", choices=("dump", "hello", "patcher", "doom", "launcher"), default="dump")
+    ap.add_argument("--mods", action="store_true", help="launcher: also PATCHER.KPHB + MODS.INI (runtime mods at boot)")
     ap.add_argument("--dump-req", help="override C:\\DUMP.REQ contents (e.g. '130\\r\\n' or '130 rom\\r\\n')")
     ap.add_argument("--enable-script-mode", action="store_true",
                     help="write DEVELOP.MOD + 00078380.581 to enable SCRIPT_EN_MODE + DEBUG_MODE once")
     opts = ap.parse_args()
-    prepare_sd(opts.sd, opts.mode, opts.dump_req, opts.enable_script_mode)
+    prepare_sd(opts.sd, opts.mode, opts.dump_req, opts.enable_script_mode, opts.mods)
 
 
 if __name__ == "__main__":

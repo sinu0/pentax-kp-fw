@@ -8,3 +8,4 @@ ext/
 emu/soc/kp_rear.jpg
 # Per-camera calibration backups from Development Menu2 (serial/MAC/calibration, local only)
 camera-backup/
+mods/assets/kphb/doom/build/

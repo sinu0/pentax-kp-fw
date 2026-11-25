@@ -147,6 +147,26 @@ static void poll_keys(void) {
     }
 }
 
+extern void kp_libc_cleanup(void);
+static int g_api_paused = 0;   /* camera paused through the loader (API v2), else by our own task list */
+
+static void pause_camera(void) {
+    if (g_kphb_api->version >= 2u && g_kphb_api->camera_pause(1) > 0) {
+        g_api_paused = 1;
+    } else {
+        suspend_camera_tasks();
+    }
+}
+
+static void resume_camera(void) {
+    if (g_api_paused) {
+        g_kphb_api->camera_pause(0);
+        g_api_paused = 0;
+    } else {
+        resume_camera_tasks();
+    }
+}
+
 void kp_doom_exit(int code) {
     g_kphb_api->printf("[DOOM] exit(%d) frames=%u at %u ms\n",
                        code, g_frame_count, g_kphb_api->ticks_ms());
@@ -157,7 +177,8 @@ void kp_doom_exit(int code) {
         g_kphb_api->free(g_osd_fb);
         g_osd_fb = NULL;
     }
-    resume_camera_tasks();
+    kp_libc_cleanup();
+    resume_camera();
     g_kphb_api->exit_task();
 }
 
@@ -178,7 +199,7 @@ void DG_Init(void) {
     g_main_was_on = g_kphb_api->key_is_down(KPHB_KEY_MAIN) ? 1 : 0;
 
     /* Pause stock UI / input / shutter tasks before taking over LCD OSD1 */
-    suspend_camera_tasks();
+    pause_camera();
 
     uint32_t fb_bytes = KPHB_LCD_W * KPHB_LCD_H * 4u;
     g_osd_fb = (uint32_t *)g_kphb_api->alloc(fb_bytes);

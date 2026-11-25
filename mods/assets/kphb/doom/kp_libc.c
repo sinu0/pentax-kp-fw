@@ -272,10 +272,14 @@ char *strstr(const char *hay, const char *ndl) {
 
 /* --- Heap allocator (Pool 0 with 8-byte header) --- */
 
-typedef struct {
+/* Every block is on one list, so kp_libc_cleanup() can give all of it back when Doom ends (relaunch from the menu). */
+typedef struct alloc_hdr {
     uint32_t size;
     uint32_t magic;
+    struct alloc_hdr *prev, *next;
 } alloc_hdr_t;
+
+static alloc_hdr_t *g_allocs;
 
 void *malloc(size_t size) {
     if (size == 0) size = 1;
@@ -284,6 +288,10 @@ void *malloc(size_t size) {
     if (!h) return NULL;
     h->size = (uint32_t)size;
     h->magic = 0x4B504D41u;
+    h->prev = NULL;
+    h->next = g_allocs;
+    if (g_allocs) g_allocs->prev = h;
+    g_allocs = h;
     return (void *)(h + 1);
 }
 
@@ -292,6 +300,8 @@ void free(void *ptr) {
     alloc_hdr_t *h = ((alloc_hdr_t *)ptr) - 1;
     if (h->magic == 0x4B504D41u) {
         h->magic = 0;
+        if (h->prev) h->prev->next = h->next; else g_allocs = h->next;
+        if (h->next) h->next->prev = h->prev;
         g_kphb_api->free(h);
     }
 }
@@ -475,11 +485,13 @@ typedef struct kp_file {
     uint32_t size;
     int      eof;
     int      is_std;
+    struct kp_file *next;   /* open files, for kp_libc_cleanup() */
 } FILE;
 
-static FILE g_stdin_f  = {0, 0, 0, 1, 1};
-static FILE g_stdout_f = {0, 0, 0, 0, 2};
-static FILE g_stderr_f = {0, 0, 0, 0, 3};
+static FILE g_stdin_f  = {0, 0, 0, 1, 1, NULL};
+static FILE g_stdout_f = {0, 0, 0, 0, 2, NULL};
+static FILE g_stderr_f = {0, 0, 0, 0, 3, NULL};
+static FILE *g_files;
 FILE *stdin  = &g_stdin_f;
 FILE *stdout = &g_stdout_f;
 FILE *stderr = &g_stderr_f;
@@ -533,15 +545,26 @@ FILE *fopen(const char *path, const char *mode) {
     f->size = 0;
     f->eof = 0;
     f->is_std = 0;
+    f->next = g_files;
+    g_files = f;
     g_kphb_api->file_size(h, &f->size);
     return f;
 }
 
 int fclose(FILE *f) {
     if (!f || f->is_std) return 0;
+    for (FILE **pp = &g_files; *pp; pp = &(*pp)->next) {
+        if (*pp == f) { *pp = f->next; break; }
+    }
     g_kphb_api->file_close(f->handle);
     free(f);
     return 0;
+}
+
+/* Close every open file (DOOM1.WAD) and free every malloc block: Doom never does it itself. */
+void kp_libc_cleanup(void) {
+    while (g_files) fclose(g_files);
+    while (g_allocs) free(g_allocs + 1);
 }
 
 size_t fread(void *ptr, size_t size, size_t nmemb, FILE *f) {

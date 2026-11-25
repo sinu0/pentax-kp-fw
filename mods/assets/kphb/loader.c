@@ -32,6 +32,10 @@
 #define FW_ACRE_TSK        0x40326ECCu  /* acre_tsk(const T_CTSK *) -> tid */
 #define FW_DLY_TSK         0x4046C478u  /* dly_tsk(ms) */
 #define FW_EXT_TSK         0x40316B74u  /* ext_tsk() */
+#define FW_DEL_TSK         0x403272F4u  /* del_tsk(tid): delete a dormant task */
+#define FW_GET_TSK_NAME    0x407402C8u  /* const char *FUN_407402c8(int tid), tid=1..0x96 (real KP, Doom) */
+#define FW_SUS_TSK         0x403C348Cu  /* int FUN_403c348c(int tid) -> 0 ok (real KP, Doom) */
+#define FW_RSM_TSK         0x403E4690u  /* int rsm_tsk(int tid) -> 0 ok (real KP, Doom) */
 
 #define FW_PRINTF          0x407425A4u  /* printf(fmt, ...) */
 #define FW_SPRINTF         0x40740B4Du  /* sprintf(buf, fmt, ...) [Thumb] */
@@ -93,7 +97,15 @@ static void api_sleep_ms(uint32_t ms) {
     ((void (*)(uint32_t))FW_DLY_TSK)(ms);
 }
 
+#ifdef KPHB_RAM_LOADER
+static volatile int g_app_tid;    /* task of the app exec_kphb waits for, 0 = none */
+static volatile int g_app_done;
+#endif
+
 static void api_exit_task(void) {
+#ifdef KPHB_RAM_LOADER
+    if (g_app_tid) g_app_done = 1;   /* one exec'd app at a time; the resident menu never exits */
+#endif
     ((void (*)(void))FW_EXT_TSK)();
 }
 
@@ -203,6 +215,9 @@ static uint32_t api_key_is_down(uint32_t sw_id) {
     return ((val & (uint8_t)mask) == 0u) ? 1u : 0u;
 }
 
+static int api_camera_pause(int pause);
+static int api_exec_kphb(const char *path);
+
 /* Constant API table in .rodata (all pointers are fixed VAs in 0x40ffxxxx) */
 static const kphb_api_t g_kphb_api = {
     .version        = KPHB_API_VER,
@@ -229,6 +244,8 @@ static const kphb_api_t g_kphb_api = {
     .key_is_down    = api_key_is_down,
     .board_ver_addr = FW_BOARD_VER,
     .mmu_l1_table   = FW_MMU_L1_TABLE,
+    .camera_pause   = api_camera_pause,
+    .exec_kphb      = api_exec_kphb,
 };
 
 /* --- Helpers --- */
@@ -433,12 +450,18 @@ static void run_stage4_dump(void) {
                       ok_b0, ok_stm, ok_low, ok_rom, rc_b0, b0_pages, nand_ppb);
 }
 
-/* --- Stage 6: General KPHB loader (C:\KPHB\AUTOEXEC.BIN) --- */
+/* --- Stage 6: KPHB app loader --- */
 
-static void run_kphb_loader(void) {
+typedef struct {
+    uint32_t base, total, entry, flags, stack;
+    int dyn_alloc;
+} kphb_image_t;
+
+/* Read an app into memory and flush it for instruction fetch. 0 ok, -1 no file, -2 bad header/size/address. */
+static int load_kphb(const char *path, kphb_image_t *img) {
     uint32_t h = 0;
-    if (!api_file_open("C:\\KPHB\\AUTOEXEC.BIN", KPHB_O_RDONLY, &h)) {
-        return;
+    if (!api_file_open(path, KPHB_O_RDONLY, &h)) {
+        return -1;
     }
 
     kphb_header_t hdr;
@@ -447,16 +470,16 @@ static void run_kphb_loader(void) {
     if (!api_file_size(h, &fsize) || fsize < sizeof(hdr) ||
         !api_file_read(h, &hdr, sizeof(hdr))) {
         api_file_close(h);
-        return;
+        return -2;
     }
 
-    if (hdr.magic != KPHB_MAGIC || hdr.api_ver != KPHB_API_VER ||
+    if (hdr.magic != KPHB_MAGIC || hdr.api_ver == 0u || hdr.api_ver > KPHB_API_VER ||
         hdr.image_size == 0u || hdr.image_size > fsize - sizeof(hdr) ||
         hdr.image_size > 0x04000000u || hdr.bss_size > 0x04000000u) {
-        g_kphb_api.printf("[KPHB] bad header magic=0x%08x ver=%u sz=%u\n",
-                          hdr.magic, hdr.api_ver, hdr.image_size);
+        g_kphb_api.printf("[KPHB] %s: bad header magic=0x%08x ver=%u sz=%u\n",
+                          path, hdr.magic, hdr.api_ver, hdr.image_size);
         api_file_close(h);
-        return;
+        return -2;
     }
 
     uint32_t total = hdr.image_size + hdr.bss_size;
@@ -466,20 +489,20 @@ static void run_kphb_loader(void) {
         base_va = (uint32_t)api_alloc(total);
         if (!base_va) {
             api_file_close(h);
-            return;
+            return -2;
         }
         dyn_alloc = 1;
     } else if (base_va < 0x44000000u || base_va + total > 0x7FF00000u) {
         g_kphb_api.printf("[KPHB] unsafe load_addr=0x%08x\n", base_va);
         api_file_close(h);
-        return;
+        return -2;
     }
 
     int rd_ok = api_file_read(h, (void *)base_va, hdr.image_size);
     api_file_close(h);
     if (!rd_ok) {
         if (dyn_alloc) api_free((void *)base_va);
-        return;
+        return -2;
     }
 
     if (hdr.bss_size) {
@@ -489,43 +512,190 @@ static void run_kphb_loader(void) {
     /* Flush D-cache + PL310 L2 so instruction fetch sees the loaded code */
     api_dcache_clean((const void *)base_va, total);
 
-    uint32_t entry_va = dyn_alloc ? (base_va + hdr.entry) : hdr.entry;
-    g_kphb_api.printf("[KPHB] loaded %u+%u B at 0x%08x entry=0x%08x flags=%u\n",
-                      hdr.image_size, hdr.bss_size, base_va, entry_va, hdr.flags);
-
-    if (hdr.flags & KPHB_FLAG_SYNC) {
-        ((kphb_entry_fn)entry_va)(&g_kphb_api);
-        if (dyn_alloc) api_free((void *)base_va);
-    } else {
-        uint32_t stksz = hdr.stack_size ? hdr.stack_size : 65536u;
-        stksz = (stksz + 7u) & ~7u;
-        void *stk = api_alloc(stksz);
-        if (!stk) {
-            if (dyn_alloc) api_free((void *)base_va);
-            return;
-        }
-        t_ctsk_t ctsk;
-        ctsk.tskatr  = 2u; /* TA_ACT: activate immediately */
-        ctsk.exinf   = (uint32_t)&g_kphb_api;
-        ctsk.task    = entry_va;
-        ctsk.itskpri = 20;
-        ctsk.stksz   = stksz;
-        ctsk.stk     = (uint32_t)stk;
-        int tid = ((int (*)(const t_ctsk_t *))FW_ACRE_TSK)(&ctsk);
-        g_kphb_api.printf("[KPHB] started task tid=%d stk=0x%08x\n", tid, (uint32_t)stk);
-    }
+    img->base = base_va;
+    img->total = total;
+    img->entry = dyn_alloc ? (base_va + hdr.entry) : hdr.entry;
+    img->flags = hdr.flags;
+    img->stack = ((hdr.stack_size ? hdr.stack_size : 65536u) + 7u) & ~7u;
+    img->dyn_alloc = dyn_alloc;
+    g_kphb_api.printf("[KPHB] loaded %s %u+%u B at 0x%08x entry=0x%08x flags=%u\n",
+                      path, hdr.image_size, hdr.bss_size, base_va, img->entry, hdr.flags);
+    return 0;
 }
+
+/* Start an app task at priority 20; returns the task id (> 0) or <= 0. */
+static int start_task(uint32_t task_fn, uint32_t exinf, uint32_t stksz, void **stk_out) {
+    void *stk = api_alloc(stksz);
+    if (!stk) return 0;
+    t_ctsk_t ctsk;
+    ctsk.tskatr  = 2u; /* TA_ACT: activate immediately */
+    ctsk.exinf   = exinf;
+    ctsk.task    = task_fn;
+    ctsk.itskpri = 20;
+    ctsk.stksz   = stksz;
+    ctsk.stk     = (uint32_t)stk;
+    int tid = ((int (*)(const t_ctsk_t *))FW_ACRE_TSK)(&ctsk);
+    g_kphb_api.printf("[KPHB] started task tid=%d stk=0x%08x\n", tid, (uint32_t)stk);
+    if (tid <= 0) {
+        api_free(stk);
+        stk = (void *)0;
+    }
+    if (stk_out) *stk_out = stk;
+    return tid;
+}
+
+/* Load and start one app without waiting (boot: MENU.KPHB, PATCHER.KPHB, AUTOEXEC.BIN). 1 = it ran or started. */
+static int run_kphb(const char *path) {
+    kphb_image_t img;
+    if (load_kphb(path, &img) != 0) return 0;
+    if (img.flags & KPHB_FLAG_SYNC) {
+        ((kphb_entry_fn)img.entry)(&g_kphb_api);
+        if (img.dyn_alloc) api_free((void *)img.base);
+        return 1;
+    }
+    /* the task gets the API table as its argument (exinf) */
+    if (start_task(img.entry, (uint32_t)&g_kphb_api, img.stack, (void **)0) > 0) return 1;
+    if (img.dyn_alloc) api_free((void *)img.base);
+    return 0;
+}
+
+#ifdef KPHB_RAM_LOADER
+/* --- API v2: camera pause and exec (needs writable statics: RAM loader only) --- */
+
+/* Stock DC tasks that react to buttons, shutter release, or redraw LCD OSD1 (list verified on the KP with Doom).
+ * The CC switch scan (0x41300020) and FileSystemService stay live. */
+static const char *const g_block_tasks[] = {
+    "ReleaseDriveService", "ReleaseCheckService", "SwitchService", "Scheduler", "AppSwitcher",
+    "CameraUiService", "GuiApp", "SchdlrGui", "SchedulerUi", "AESwitchDial",
+};
+#define BLOCK_TASKS (sizeof(g_block_tasks) / sizeof(g_block_tasks[0]))
+
+static int g_pause_depth;
+static int g_susp_tids[BLOCK_TASKS];
+static uint32_t g_susp_n;
+
+static int str_eq(const char *a, const char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+
+static int api_camera_pause(int pause) {
+    if (pause) {
+        if (g_pause_depth++ == 0) {
+            const char *(*get_name)(int) = (const char *(*)(int))FW_GET_TSK_NAME;
+            g_susp_n = 0;
+            for (int tid = 1; tid <= 0x96 && g_susp_n < BLOCK_TASKS; tid++) {
+                const char *name = get_name(tid);
+                if (!name || !name[0]) continue;
+                for (uint32_t i = 0; i < BLOCK_TASKS; i++) {
+                    if (str_eq(name, g_block_tasks[i])) {
+                        if (((int (*)(int))FW_SUS_TSK)(tid) == 0) g_susp_tids[g_susp_n++] = tid;
+                        break;
+                    }
+                }
+            }
+            g_kphb_api.printf("[KPHB] camera paused (%u tasks)\n", g_susp_n);
+        }
+    } else if (g_pause_depth > 0 && --g_pause_depth == 0) {
+        /* a held Shutter or half press would reach the stock release tasks the moment they run again */
+        for (uint32_t i = 0; i < 100u && (api_key_is_down(KPHB_KEY_SWR) || api_key_is_down(KPHB_KEY_SWS)); i++) {
+            api_sleep_ms(50);
+        }
+        for (int i = (int)g_susp_n - 1; i >= 0; i--) {
+            ((int (*)(int))FW_RSM_TSK)(g_susp_tids[i]);
+        }
+        g_kphb_api.printf("[KPHB] camera resumed (%u tasks)\n", g_susp_n);
+        g_susp_n = 0;
+    }
+    return g_pause_depth;
+}
+
+/* Cortex-A9 L1 I-cache is not invalidated between apps (user mode cannot ICIALLU): each fixed load address may only
+ * ever hold the same code in one power cycle. Reloading the same app is safe; another app there is refused. */
+#define MAX_SLOTS 8u
+static uint32_t g_slot_addr[MAX_SLOTS];
+static uint32_t g_slot_sum[MAX_SLOTS];
+
+static int slot_ok(const kphb_image_t *img) {
+    if (img->dyn_alloc) return 1;   /* shortcut: Pool-0 addresses can repeat across apps too; use fixed slots */
+    uint32_t sum = 0;
+    for (uint32_t a = img->base; a < img->base + img->total; a += 4u) sum = sum * 31u + *(const uint32_t *)a;
+    for (uint32_t i = 0; i < MAX_SLOTS; i++) {
+        if (g_slot_addr[i] == img->base) return g_slot_sum[i] == sum;
+    }
+    for (uint32_t i = 0; i < MAX_SLOTS; i++) {
+        if (!g_slot_addr[i]) {
+            g_slot_addr[i] = img->base;
+            g_slot_sum[i] = sum;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void app_trampoline(uint32_t entry) {
+    ((kphb_entry_fn)entry)(&g_kphb_api);
+    api_exit_task();
+}
+
+static int api_exec_kphb(const char *path) {
+    if (g_app_tid) return -1;
+    kphb_image_t img;
+    int rc = load_kphb(path, &img);
+    if (rc) return rc == -1 ? -2 : rc;
+    if (!slot_ok(&img)) {
+        g_kphb_api.printf("[KPHB] %s: 0x%08x held other code this boot, power cycle first\n", path, img.base);
+        return -3;
+    }
+    if (img.flags & KPHB_FLAG_SYNC) {
+        ((kphb_entry_fn)img.entry)(&g_kphb_api);
+    } else {
+        void *stk = (void *)0;
+        g_app_done = 0;
+        g_app_tid = start_task((uint32_t)app_trampoline, img.entry, img.stack, &stk);
+        if (g_app_tid <= 0) {
+            g_app_tid = 0;
+            if (img.dyn_alloc) api_free((void *)img.base);
+            return -2;
+        }
+        while (!g_app_done) api_sleep_ms(50);
+        api_sleep_ms(20);   /* the app (priority 20) is in ext_tsk by now; let it go dormant */
+        int del = ((int (*)(int))FW_DEL_TSK)(g_app_tid);
+        if (del == 0) api_free(stk);   /* else keep the stack: the task may still own it */
+        g_kphb_api.printf("[KPHB] %s ended (del_tsk %d)\n", path, del);
+        g_app_tid = 0;
+    }
+    if (img.dyn_alloc) api_free((void *)img.base);
+    return 0;
+}
+#else
+static int api_camera_pause(int pause) { (void)pause; return -1; }
+static int api_exec_kphb(const char *path) { (void)path; return -1; }
+#endif
 
 /* --- Entry points --- */
 
 #ifdef KPHB_RAM_LOADER
-/* Zero-flash RAM loader entry (loaded via C:\script\startup.ttl + SYS_rcftb + SYS_rcf at 0x48F00000). */
+static int file_exists(const char *path) {
+    uint32_t h = 0;
+    if (!api_file_open(path, KPHB_O_RDONLY, &h)) return 0;
+    api_file_close(h);
+    return 1;
+}
+
+/* Zero-flash RAM loader entry (loaded via C:\script\startup.ttl + SYS_rcftb + SYS_rcf at 0x48F00000).
+ * Boot chain: dump (C:\DUMP.REQ) -> PATCHER.KPHB when MODS.INI exists -> resident MENU.KPHB, else AUTOEXEC.BIN. */
 __attribute__((section(".text.entry")))
 int kphb_ram_entry(int argc, char **argv) {
     (void)argc; (void)argv;
     g_kphb_api.printf("[KPHB] zero-flash RAM loader active (stock fw 1.31!)\n");
     run_stage4_dump();
-    run_kphb_loader();
+    if (file_exists("C:\\KPHB\\MODS.INI")) {
+        run_kphb("C:\\KPHB\\PATCHER.KPHB");
+    }
+    if (!run_kphb("C:\\KPHB\\MENU.KPHB")) {
+        run_kphb("C:\\KPHB\\AUTOEXEC.BIN");
+    }
     return 0;
 }
 #else
@@ -541,6 +711,6 @@ void kphb_boot_hook(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
     }
 
     run_stage4_dump();
-    run_kphb_loader();
+    run_kphb("C:\\KPHB\\AUTOEXEC.BIN");
 }
 #endif

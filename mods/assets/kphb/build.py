@@ -7,7 +7,9 @@ from pathlib import Path
 
 DIR = Path(__file__).resolve().parent
 KPHB_MAGIC = 0x4248504B
-KPHB_API_VER = 1
+KPHB_API_VER = 2
+# One fixed address per app: the A9 I-cache is not invalidated between apps, so a slot never changes code in a boot
+SLOTS = {"doom": 0x48000000, "hello": 0x48800000, "menu": 0x48A00000, "patcher": 0x48C00000}  # loader: 0x48F00000
 
 CFLAGS_COMMON = [
     "--target=armv7a-none-eabi",
@@ -57,16 +59,17 @@ SECTIONS {{
     . = 0x{load_addr:08x};
     .text : {{ *(.text.entry) *(.text*) }}
     .rodata : ALIGN(4) {{ *(.rodata*) }}
-    .data : ALIGN(4) {{ *(.data*) }}
-    .bss : ALIGN(4) {{ *(.bss*) *(COMMON) }}
+    /* -fno-zero-initialized-in-bss: statics are file bytes, nothing clears memory after SYS_rcftb */
+    .data : ALIGN(4) {{ *(.data*) *(.bss*) *(COMMON) }}
     /DISCARD/ : {{ *(.ARM.exidx*) *(.ARM.extab*) *(.comment*) *(.note*) }}
 }}
 """)
-    run(["clang", *CFLAGS_COMMON, "-marm", "-DKPHB_RAM_LOADER", "-c", str(DIR / "loader.c"), "-o", str(obj)])
+    run(["clang", *CFLAGS_COMMON, "-marm", "-DKPHB_RAM_LOADER", "-fno-zero-initialized-in-bss", "-c", str(DIR / "loader.c"), "-o", str(obj)])
     run(["ld.lld", "-T", str(ld), str(obj), "-o", str(elf)])
     run(["llvm-objcopy", "-O", "binary", str(elf), str(out)])
     # Pad to a 4 KiB multiple so FileSystemService::Read performs whole-sector SDHCI DMA without tail memcpy
     raw = out.read_bytes()
+    assert len(raw) <= 0x4000, f"loader_ram.bin is {len(raw)} B: startup.ttl loads 0x4000 (SYS_rcftb)"
     pad = (-len(raw)) % 4096
     if pad:
         out.write_bytes(raw + b"\x00" * pad)
@@ -128,6 +131,8 @@ if __name__ == "__main__":
     build_loader()
     build_ram_loader()
     if (DIR / "hello.c").exists():
-        build_app("hello", [DIR / "hello.c"])
+        build_app("hello", [DIR / "hello.c"], SLOTS["hello"])
     if (DIR / "patcher.c").exists():
-        build_app("patcher", [DIR / "patcher.c"], flags=1)
+        build_app("patcher", [DIR / "patcher.c"], SLOTS["patcher"], flags=1)
+    if (DIR / "menu.c").exists():
+        build_app("menu", [DIR / "menu.c"], SLOTS["menu"], stack_size=32768)

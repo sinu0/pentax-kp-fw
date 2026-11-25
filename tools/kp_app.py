@@ -16,16 +16,11 @@ sys.path.insert(0, str(ROOT))
 from tools import zeroflash_sd  # noqa: E402
 
 SCRIPT_EN = 0x40416DD4   # FUN_40416dd4: SCRIPT_EN_MODE flag getter
-MODES = ("doom", "hello", "patcher")
+MODES = ("doom", "hello", "patcher", "launcher")
 
 
-def main(argv):
-    if not argv or argv[0] not in MODES:
-        raise SystemExit(f"usage: ./kp app {'|'.join(MODES)} [qemu view options]")
-    mode, rest = argv[0], argv[1:]
-    if mode == "doom" and not zeroflash_sd.DOOM_WAD.exists():
-        raise SystemExit(f"missing {zeroflash_sd.DOOM_WAD}: put the shareware DOOM1.WAD there (README.md)")
-    base = ROOT / "ext/kp-app" / mode
+def prepare(mode, base):
+    """base/root: stock main.bin with SCRIPT_EN_MODE on; base/sd: the zero-flash card for `mode`. Returns both."""
     root = base / "root"
     root.mkdir(parents=True, exist_ok=True)
     mb = bytearray((ROOT / "unpacked/main.bin").read_bytes())
@@ -34,7 +29,17 @@ def main(argv):
     if not (root / "res").exists():
         (root / "res").symlink_to((ROOT / "unpacked/res").resolve())
     zeroflash_sd.prepare_sd(base / "sd", mode)
-    view = [sys.executable, "-I", str(ROOT / "tools/kpemu.py"), "qemu", "view", "--root", str(root), "--sdcard", str(base / "sd")]
+    return root, base / "sd"
+
+
+def main(argv):
+    if not argv or argv[0] not in MODES:
+        raise SystemExit(f"usage: ./kp app {'|'.join(MODES)} [qemu view options]")
+    mode, rest = argv[0], argv[1:]
+    if mode == "doom" and not zeroflash_sd.DOOM_WAD.exists():
+        raise SystemExit(f"missing {zeroflash_sd.DOOM_WAD}: put the shareware DOOM1.WAD there (README.md)")
+    root, sd = prepare(mode, ROOT / "ext/kp-app" / mode)
+    view = [sys.executable, "-I", str(ROOT / "tools/kpemu.py"), "qemu", "view", "--root", str(root), "--sdcard", str(sd)]
     if "--lens" not in rest:
         view += ["--lens", "kaf"]
     os.execv(sys.executable, view + rest)

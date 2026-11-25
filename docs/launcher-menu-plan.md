@@ -117,12 +117,23 @@ Extend `kphb_api_t` backward-compatibly (`version = 2`, keeping all v1 fields in
 ## 6. Roadmap & Phased Rollout
 
 ### Phase 1 — Resident Launcher MVP (1–2 sessions)
-- [ ] Upgrade `loader.c` / `kphb_api.h` to API v2: add `camera_pause()`, `exec_kphb()`, `fw_rw_base()`, and boot chain (`run_stage4_dump()` → sync `PATCHER.KPHB` → async `MENU.KPHB`, keeping `AUTOEXEC.BIN` fallback for existing tests).
-- [ ] Fix `kp_libc.c` to close all open `FILE*` handles on `kp_doom_exit()`, and update `doomgeneric_kp.c` to use `api->camera_pause()` (and return cleanly to Launcher instead of orphaned task when launched from Menu).
-- [ ] Write `mods/assets/kphb/menu.c` (hotkey daemon `GREEN + INFO`, embedded 8×16 font, Apps tab from `APPS.INI`, SysInfo/key-tester tab).
-- [ ] Update `tools/zeroflash_sd.py` with `--mode launcher` (stages `PATCHER.KPHB`, `MODS.INI`, `MENU.KPHB`, `APPS.INI`, `APPS/DOOM.KPHB`, `APPS/HELLO.KPHB`) and wire into `./kp card`.
-- [ ] Add `tests/test_qemu_launcher.py` (QEMU MTTCG: boot → normal camera Mode 1 → `GREEN+INFO` opens menu → `OK` launches Doom → `ERASE` returns to menu → `MENU` returns to stock camera → `MENU` opens Pentax Mode 74).
+- [x] Upgrade `loader.c` / `kphb_api.h` to API v2: add `camera_pause()`, `exec_kphb()`, `fw_rw_base()`, and boot chain (`run_stage4_dump()` → sync `PATCHER.KPHB` → async `MENU.KPHB`, keeping `AUTOEXEC.BIN` fallback for existing tests).
+- [x] Fix `kp_libc.c` to close all open `FILE*` handles on `kp_doom_exit()`, and update `doomgeneric_kp.c` to use `api->camera_pause()` (and return cleanly to Launcher instead of orphaned task when launched from Menu).
+- [x] Write `mods/assets/kphb/menu.c` (hotkey daemon `GREEN + INFO`, embedded 8×16 font, Apps tab from `APPS.INI`, SysInfo/key-tester tab).
+- [x] Update `tools/zeroflash_sd.py` with `--mode launcher` (stages `PATCHER.KPHB`, `MODS.INI`, `MENU.KPHB`, `APPS.INI`, `APPS/DOOM.KPHB`, `APPS/HELLO.KPHB`) and wire into `./kp card`.
+- [x] Add `tests/test_qemu_launcher.py` (QEMU MTTCG: boot → normal camera Mode 1 → `GREEN+INFO` opens menu → `OK` launches Doom → `ERASE` returns to menu → `MENU` returns to stock camera → `MENU` opens Pentax Mode 74).
 - [ ] Live test on physical Pentax KP.
+- [ ] Choose a menu hotkey the stock GUI ignores: INFO of GREEN+INFO opens the control panel (mode 28) before the menu pauses the GUI, so the camera returns there
+- [ ] Add `fw_rw_base()` to the API (moved out of phase 1: the patcher keeps its own 0xB0000000 window until the Mods tab needs it)
+
+**Phase 1 as built (2026-11-26):** loader API v2 = `camera_pause(pause)` (nested, waits for shutter release) and
+`exec_kphb(path)` (0 ok, -1 busy, -2 bad file, -3 slot held other code this boot); no exit code. Apps have fixed slots
+(`build.py` `SLOTS`: Doom 0x48000000, Hello 0x48800000, Menu 0x48A00000, Patcher 0x48C00000, loader 0x48F00000) and the
+loader refuses a slot that held different code in this power cycle (no ICIALLU from user mode), so no I-cache trick is
+needed yet. Boot: dump -> PATCHER.KPHB if MODS.INI -> MENU.KPHB, else AUTOEXEC.BIN. Doom frees its heap and closes
+its files on exit (`kp_libc_cleanup`). Card: `./kp card SD --mode launcher [--mods]`; emulator: `./kp app launcher`.
+Adding an app = copy the `.kphb` to `C:\KPHB\APPS\` and add `[Name]` / `bin=` / `desc=` to `APPS.INI`; the order of
+the sections is the order in the menu.
 
 ### Phase 2 — Live Mods Editor + Multi-Launch I-Cache Safety
 - [ ] Verify `ICIALLU` (`svc` stub in SRAM `0x01004240` or PIC Pool-0 dynamic loading) on QEMU Cortex-A9 so multiple apps can be launched/closed repeatedly in one power cycle without rebooting.

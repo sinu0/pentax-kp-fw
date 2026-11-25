@@ -43,10 +43,10 @@ test)
     cat <<'EOF'
 ./kp setup                 install everything the emulator needs (re-runnable)
 ./kp view [options]        camera in the browser: http://127.0.0.1:8765/  (--lens kaf, --dial M, --sdcard DIR, --window)
-./kp app doom|hello|patcher [options]
+./kp app doom|hello|patcher|launcher [options]
                            an SD app on stock firmware, zero-flash, as on the camera (card in ext/kp-app/<app>/sd)
 ./kp run [options]         boot headless for scripts (--until REGEX, --ms N, --screendump FILE.png)
-./kp card SD_DIR --mode doom|dump|hello|patcher
+./kp card SD_DIR --mode doom|dump|hello|patcher|launcher
                            make a zero-flash SD card for the REAL camera (--enable-script-mode: the one-time unlock card)
 ./kp test [NAME]           run tests/test_*NAME*.py (logs in ext/)
 ./kp build                 rebuild QEMU after changes in qemu/

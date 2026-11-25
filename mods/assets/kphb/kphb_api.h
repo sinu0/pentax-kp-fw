@@ -4,7 +4,8 @@
 #include <stdint.h>
 
 /*
- * Pentax KP Homebrew (KPHB) binary format and runtime API v1 (fw 1.31).
+ * Pentax KP Homebrew (KPHB) binary format and runtime API v2 (fw 1.31).
+ * v2 appends fields after v1's (v1 offsets unchanged); check api->version >= 2 before using them.
  *
  * File layout of C:\KPHB\AUTOEXEC.BIN:
  *   [0x00..0x1F] kphb_header_t (32 bytes, little-endian)
@@ -12,7 +13,7 @@
  */
 
 #define KPHB_MAGIC      0x4248504Bu  /* "KPHB" */
-#define KPHB_API_VER    1u
+#define KPHB_API_VER    2u   /* the loader also accepts v1 app headers */
 
 /* Header flags */
 #define KPHB_FLAG_SYNC  (1u << 0)    /* Run synchronously in boot hook (before GUI starts) */
@@ -111,6 +112,15 @@ typedef struct kphb_api {
     /* Hardware metadata */
     uint32_t board_ver_addr;
     uint32_t mmu_l1_table;
+
+    /* --- v2 (zero-flash RAM loader only; the flash loader's versions return -1) --- */
+
+    /* pause=1 suspends the stock UI/shutter/scheduler tasks, pause=0 resumes them (nested: the outermost resume
+     * wins, and it waits for Shutter/half press release first). Returns the new depth, or -1. */
+    int      (*camera_pause)(int pause);
+    /* Load an app (.kphb) from the card, run it and return when it calls exit_task (sync apps: when they return).
+     * One app at a time. 0 ok, -1 busy/unsupported, -2 bad file, -3 slot holds other code this boot (reboot). */
+    int      (*exec_kphb)(const char *path);
 } kphb_api_t;
 
 typedef void (*kphb_entry_fn)(const kphb_api_t *api);
