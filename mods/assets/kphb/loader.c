@@ -376,8 +376,11 @@ static void run_stage4_dump(void) {
     read_nand_block_by_page(0u, nand_ppb, nand_pb, blk_buf, &b0_pages, &rc_b0);
     int ok_b0 = (b0_pages > 0u) ? write_new_file("C:\\DUMP\\NAND_B0.BIN", blk_buf, blk_bytes) : 0;
 
-    /* 2. Raw NAND blocks 1..strm_blocks (sram code + 16 MB compressed stream slot) */
+    /* 2. Raw NAND blocks 1..strm_blocks (sram code + 16 MB compressed stream slot).
+     * Note: real KP Denali returns rc=-7 (bit 0 ECC fix) on pages with correctable bitflips
+     * while still transferring DMA data cleanly; never abort the stream dump on page rc. */
     int ok_stm = 0;
+    uint32_t stm_written = 0;
     if (strm_blocks > 0u && b0_pages > 0u) {
         uint32_t sh = 0;
         api_file_delete("C:\\DUMP\\NAND_STM.BIN");
@@ -387,14 +390,16 @@ static void run_stage4_dump(void) {
                 uint32_t pg_ok = 0;
                 int b_rc = 0;
                 read_nand_block_by_page(b, nand_ppb, nand_pb, blk_buf, &pg_ok, &b_rc);
-                if (pg_ok == 0u || !api_file_write(sh, blk_buf, blk_bytes)) {
+                if (!api_file_write(sh, blk_buf, blk_bytes)) {
                     ok_stm = 0;
                     break;
                 }
+                stm_written++;
             }
             api_file_close(sh);
         }
     }
+    (void)stm_written;
 
     /* 3. Low RAM (0x01000000, 32 KB: L1 MMU table + vectors/trampolines).
      * Copy via CPU into DRAM blk_buf first: verified on real KP hardware that SDHCI DMA
@@ -514,22 +519,10 @@ static void run_kphb_loader(void) {
 /* --- Entry points --- */
 
 #ifdef KPHB_RAM_LOADER
-/* Zero-flash RAM loader entry (loaded via C:\script\startup.ttl + SYS_rcftb + SYS_mm hook at 0x48F00000). */
+/* Zero-flash RAM loader entry (loaded via C:\script\startup.ttl + SYS_rcftb + SYS_rcf at 0x48F00000). */
 __attribute__((section(".text.entry")))
 int kphb_ram_entry(int argc, char **argv) {
     (void)argc; (void)argv;
-    /* Restore original 4 SYS_mm instructions via RW DRAM alias 0xC055D590 */
-    volatile uint32_t *rw = (volatile uint32_t *)FW_SYS_MM_RW;
-    rw[0] = FW_SYS_MM_ORIG0;
-    rw[1] = FW_SYS_MM_ORIG1;
-    rw[2] = FW_SYS_MM_ORIG2;
-    rw[3] = FW_SYS_MM_ORIG3;
-    register uint32_t r0 __asm__("r0") = FW_SYS_MM_VA & ~31u;
-    register uint32_t r1 __asm__("r1") = 64u;
-    __asm__ volatile("svc #13" : "+r"(r0), "+r"(r1) :: "memory");
-    ((void (*)(void))FW_PL310_CLEAN_INV)();
-    __asm__ volatile("dsb\n\tisb" ::: "memory");
-
     g_kphb_api.printf("[KPHB] zero-flash RAM loader active (stock fw 1.31!)\n");
     run_stage4_dump();
     run_kphb_loader();
