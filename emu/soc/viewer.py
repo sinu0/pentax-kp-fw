@@ -200,6 +200,10 @@ function key(e, down) {
   const label = down ? keymap[k] : pressedBy[e.code];
   if (!label) return;
   e.preventDefault();
+  if (label === "Live view") {
+    if (down && !e.repeat) send(label, !held.has(label));
+    return;
+  }
   if (down) { if (e.repeat) return; pressedBy[e.code] = label; } else delete pressedBy[e.code];
   send(label, down);
 }

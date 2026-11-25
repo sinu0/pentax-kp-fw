@@ -115,11 +115,13 @@ def _rows(read, layer):
 
 
 def signature(disp, read, iface=LCD):
-    """A number that changes when the picture may have changed; None while the output is stopped."""
+    """A number that changes when the visible picture changes; None while the output is stopped.
+    Ignores ring-buffer RAM addresses/pitches so identical double-buffered live-view frames are not re-rendered."""
     shown = layers(disp, iface)
     if shown is None:
         return None
-    crc = zlib.crc32(repr(shown).encode())
+    meta = (shown[0], [(l[0], l[1], l[2], l[7]) if l[0] == "main" else l[:5] for l in shown[1]])
+    crc = zlib.crc32(repr(meta).encode())
     for layer in shown[1]:
         try:
             for row in _rows(read, layer):
