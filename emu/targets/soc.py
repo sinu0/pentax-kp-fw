@@ -3,6 +3,7 @@
     kpemu.py soc run [--root DIR | --fw FILE] [--cores N] [--ms N] [--until X] [--mips N]
                      [--board-ver N] [--set KEY=VALUE] [--patch ADDR:HEX] [--stubs a,b]
                      [--break ADDR] [--poll-limit N] [--mmio-report] [--quiet]
+    kpemu.py soc view [--port N] [soc run options]     live viewer in a local web page (emu/soc/viewer.py)
     kpemu.py soc selftest
 """
 import argparse
@@ -20,7 +21,7 @@ def number(s):
     return int(s, 0)
 
 
-def run(argv):
+def run(argv, view=False):
     ap = argparse.ArgumentParser(prog="kpemu.py soc run", description="Boot the firmware and run until a stop condition.")
     ap.add_argument("--root", default=str(ROOT / "unpacked"), help="unpacked firmware: main.bin and res/ (default: unpacked)")
     ap.add_argument("--fw", help="packed firmware file; unpacked to a temporary directory first")
@@ -44,6 +45,10 @@ def run(argv):
     ap.add_argument("--poll-limit", type=int, help="same-value reads of one register that count as a stuck poll; 0 = never stop")
     ap.add_argument("--mmio-report", action="store_true", help="print every MMIO page touched and its busiest registers")
     ap.add_argument("--quiet", action="store_true", help="do not print the firmware's log lines")
+    if view:
+        ap.prog, ap.description = "kpemu.py soc view", "Run the firmware continuously; show the LCD and take keys in a web page."
+        ap.add_argument("--port", type=int, default=8765, help="port on 127.0.0.1 (default 8765)")
+        ap.set_defaults(cores=2)
     opts = ap.parse_args(argv)
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -60,6 +65,8 @@ def run(argv):
                 value = int(value, 0)
             board[key] = value
         board.update({k: v for k in ("uart", "sdcard", "flash", "png", "keys") if (v := getattr(opts, k)) is not None})
+        if view:
+            board.setdefault("png", str(Path(tmp) / "frame.png"))  # the display writes each new frame there
         stubs = None if opts.stubs is None else [s for s in opts.stubs.split(",") if s not in ("", "none")]
         m = Machine(root=root, cores=opts.cores, mips=opts.mips, board=board, stubs=stubs)
         for patch in opts.patch:
@@ -71,6 +78,9 @@ def run(argv):
         if opts.poll_limit is not None:
             m.bus.poll_limit = opts.poll_limit
         m.echo = not opts.quiet
+        if view:
+            from emu.soc.viewer import Viewer
+            return Viewer(m, board["png"]).serve(opts.port)
         until = r"^frame \d+:" if opts.until == "frame" else opts.until  # disp.py logs "frame N: ..."
         if until and until != "idle":
             with contextlib.suppress(ValueError):
@@ -183,7 +193,7 @@ def selftest(_argv):
 
 
 def main(argv):
-    commands = {"run": run, "selftest": selftest}
+    commands = {"run": run, "view": lambda argv: run(argv, view=True), "selftest": selftest}
     if not argv or argv[0] not in commands:
         print(__doc__.strip())
         return 0 if argv[:1] in (["-h"], ["--help"]) else 2

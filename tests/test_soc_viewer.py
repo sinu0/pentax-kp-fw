@@ -1,0 +1,53 @@
+"""`soc view`: boots, serves the page, a MENU press over HTTP changes the frame (~15 s wall)."""
+import json
+import struct
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+proc = subprocess.Popen([sys.executable, "-I", str(ROOT / "tools/kpemu.py"), "soc", "view", "--port", "0", "--quiet"],
+                        cwd=ROOT, stdout=subprocess.PIPE, text=True)
+try:
+    line = proc.stdout.readline()
+    assert line.startswith("viewer: http://127.0.0.1:"), line
+    url = line.split()[1].rstrip("/")
+
+    def get(path):
+        with urllib.request.urlopen(url + path, timeout=10) as r:
+            return r.read()
+
+    def state():
+        return json.loads(get("/state"))
+
+    def wait_guest(ms):
+        deadline = time.monotonic() + 60
+        while (s := state())["guest_ms"] < ms:
+            assert not s["stop"] and time.monotonic() < deadline, s
+            time.sleep(0.2)
+        return s
+
+    assert b"<script>" in get("/") and b"MENU" in get("/")
+    s = wait_guest(1000)
+    assert s["frames"] > 0, s
+    status = get("/frame.png")
+    for down in (True, False):
+        req = urllib.request.Request(url + "/key", json.dumps({"name": "MENU", "down": down}).encode(), method="POST")
+        assert json.loads(urllib.request.urlopen(req, timeout=10).read()) == {"ok": True}
+        wait_guest(state()["guest_ms"] + 150)
+    wait_guest(state()["guest_ms"] + 1000)
+    menu = get("/frame.png")
+    assert menu[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", menu[16:24]) == (720, 480)
+    assert menu != status, "MENU did not change the frame"
+    bad = urllib.request.Request(url + "/key", b'{"name": "nokey", "down": true}', method="POST")
+    try:
+        urllib.request.urlopen(bad, timeout=10)
+        raise AssertionError("unknown key accepted")
+    except urllib.error.HTTPError as e:
+        assert e.code == 400
+    print("soc viewer ok", state())
+finally:
+    proc.terminate()
+    proc.wait(10)
