@@ -20,12 +20,13 @@ Read next:
 - Before committing: run `soc selftest`, `tests/test_soc_storage.py`, `tests/test_soc_viewer.py`, `tests/test_kpmod.py`. Finish or revert each part.
 
 **Next, in order (emulation and understanding):**
-2. Finish M6 capture.
-3. Live view with an image source (sensor/PPU input), which unblocks zebra checks in real LV.
-4. A lens model (contacts on port-chip port 25).
-5. Mode/e-dial rotation at run time.
-6. Playback of the captured file.
-7. The E000 warning.
+- Read `docs/scenarios.md` (traced boot / MENU / keys / INFO / playback) to orient in the code.
+1. Finish M6 capture.
+2. Live view with an image source (sensor/PPU input), which unblocks zebra checks in real LV.
+3. A lens model (contacts on port-chip port 25).
+4. Mode/e-dial rotation at run time.
+5. Playback of the captured file.
+6. The E000 warning.
 
 **Agent budget:** at most 2 agents at once, only one on Fable. Small integration edits are done in the main session. Commit with explicit file lists, never `git commit -a`, because agents edit tracked files in parallel.
 
