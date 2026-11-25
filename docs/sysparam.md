@@ -1,0 +1,40 @@
+# C:\SYSPARAM.TXT reader (fw 1.31)
+
+All addresses are in main.bin (base 0x40000000). Pseudo-C: `unpacked/decomp/DebugInfoOfferer/LoadDebugInformation_407271e8.c`.
+
+## Facts
+
+- The string `C:\SYSPARAM.TXT` is at 0x40727380. Only one function uses it.
+- Reader: `DebugInfoOfferer::LoadDebugInformation` at 0x407271e8 (source file name `DebugInfoOfferer.cpp`, assert line 0x28b).
+- It logs "[DEBUG INFO OFFERER] Get SysParam File Info / Open SysParam File : length = %d / Read SysParam File / ... Read OK" (0x40727390-0x40727424).
+- Its only caller is `FUN_40728c40` (0x40728c40). That wrapper returns at once if the "loaded" flag at param+4 is set. Otherwise it calls `FUN_4071c3d8` (0x4071c3d8), waits via `FUN_4074036c(100)`, then calls the reader. If the reader returns non-zero it sets the flag.
+- `FUN_40728c40` is called from `FUN_40633c2c` (0x40633c2c), a capture setup routine. It calls `FUN_40725b30`, then `FUN_40728c40`, then `CaptureProcessService::SetupCaptureSystem`. `FUN_40633c2c` is called from `FUN_4049ec1c`, `FUN_404ce41c` and `CAP_stilltest` (0x409ecad4).
+- So it is read when the capture system is set up (still or live view), once per flag reset. It is not a menu action. No direct menu call was found.
+- The file is read through the file service object (`GetFileService()`, vtable slots +0x14 open with mode arg 1, +0x1c read, +0x18 close; `FUN_40703408` gets file info). At most 0x400 (1024) bytes are read into a heap buffer, which is freed afterwards.
+
+### Text format (parser at 0x407271e8..0x40728bfc)
+
+- Parsing stops at the first `#` or at Ctrl-Z (0x1a) or at the end of the buffer.
+- `[KEY]` gives the key name. Up to 128 chars.
+- After `]`, values follow separated by `,`. Spaces, CR and LF are skipped. Each value is up to 128 chars.
+- `@` ends the entry. Then the key is compared (`FUN_40748604`, string compare) against a fixed list and the values are turned into integers by `FUN_4072fce0` (0x4072fce0, base 10, via `FUN_4030b754`).
+- Probable example (guess from the code, no sample file seen): `[STOREBAYER]1@`, `[DA_PARAM]1,10,20@`.
+
+### Keys and what they fill
+
+- The reader fills fields of a debug-parameter object passed in as `param_1`. Typically the first value is an enable flag (byte or bool), the next values are numbers (2 or 4 bytes).
+- Keys in this function (strings 0x40727934-0x407280e4): STOREBAYER, STOREGEN, STORECPU, STOREIQWD, FORCE_DARK_SUBTRACT, DISABLE_DARK_SUBTRACT, DISABLE_DPC_SHORT/LONG/BLACK/SERIAL, FORCE_DPC_LEVEL, DISABLE_ALL_NR, DISABLEDPC, DO_DA_CALIB, DAC_SIZE_LIMIT, DA_PARAM, DAC_PARAM, DAC_DUMP, DA_TONE_FLAT, DA_DIS_DAC_CORRECT, DAC_STORE_IMG, ENABLE_PHASE_CTL_GUI, STORE_CAF, STORE_ZAF, STORE_LVAE, DISABLE_SLICE_BULB, LV_MODE, LV_DEBUG_SW, ENABLE_ROLLING_STILL, ENABLE_RELEASE_LAP_TIME_DISPLAY, STORE_TEMP_AD, DISABLE_V_SHADING_CORR, DISABLE_SUBSTRACT_OB, ENABLE_DUMMY_RELEASE, ENABLE_DARK_FRAME_TV_RATIO, ENABLE_STORE_DFS_FRAME, SET_ADDTIONAL_OFFSET, DISABLE_ACT_OB_CORRECT, KILL_LV_AE, LV_INVALID_OFFSET_V, CIS_* and SET_CIS_* / SET_STILL_* sensor settings, CAPTURE_ALL_PIXEL, DIS_ISO_ADJ_GAIN, DIS_RGB_ADJ_GAIN, LIVEVIEW_TEMPERATURE_FREE, DISABLE_SR_TRIGGER, DISABLE_SHUTTER_OPEN, DISABLE_OB_CORRECT_PRO, SELECT_CIS_BIT, DISABLE_PPU_NR/SDPC/DDPC/PDSP/NR_PARAM, TESE0-2.
+- Unknown keys go to `FUN_40725b78` (0x40725b78), a second table with more keys (LV_INTEG_TIME, LV_FIXED_GAIN, DEBUG_MOVIE, STILL_ASPECT, SET_STILL_EE_PULSE, MIRROR_DOWN_START_DELAY, READ_OUT_START_DELAY, ...). Strings listed in `unpacked/decomp/strings.tsv`.
+- `SELECT_CIS_BIT` is logged as `m_blEnableSelectCisBit:%d` (0x40728c84).
+- The exact field offsets are in the decompile; they were not mapped to names.
+
+## Guess
+
+- These are factory / developer debug switches for image capture and live view (dark subtract, defect pixel correction, sensor timing, storing raw frames). "STORE*" keys probably make the camera save debug images or data. Not verified.
+
+## Safety: does this path write to NAND or stored camera settings?
+
+Answer: no evidence of it, but not proven. Short: probably no.
+
+- Evidence for "no": the reader only opens (mode arg 1), reads, and closes the file. No write call and no settings-store call occurs in `LoadDebugInformation`. Parsed values go only into the object passed as `param_1` (RAM). The file lives on drive `C:`, which is not proven to be the SD card or NAND (not checked; the task statement says SD).
+- Unknown: whether mode arg 1 means read-only, whether the debug object is later copied to saved settings, and what the STORE* flags make other code write (they may cause other code to write images to the card). The sub-function `FUN_40725b78` was only skimmed; it also appears to only store values into the same object.
