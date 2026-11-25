@@ -1,0 +1,270 @@
+"""One ARM core of the level-2 emulator: a Unicorn instance plus what Unicorn leaves out.
+
+Unicorn 2.1.4 executes instructions but never takes a guest exception, so this module does
+exception entry itself (SVC from the interrupt hook, IRQ between slices) and turns `wfi` and
+`wfe` into "idle" and "yield". Every Unicorn quirk the emulator depends on is handled here,
+each with a comment that starts with "quirk:".
+
+Hooks run before the instruction at their address:
+    cpu.stub(addr, fn)   replace a function: fn(cpu) -> r0 (None keeps r0), then return to lr
+    cpu.tap(addr, fn)    observe: fn(cpu), execution continues
+"""
+import struct
+
+from unicorn import (UC_ARCH_ARM, UC_ERR_INSN_INVALID, UC_HOOK_CODE, UC_HOOK_INTR, UC_HOOK_MEM_INVALID,
+                     UC_MODE_ARM, UC_PROT_ALL, Uc, UcError)
+from unicorn import arm_const
+from unicorn.arm_const import (UC_ARM_REG_CP_REG, UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0,
+                               UC_ARM_REG_SP, UC_ARM_REG_SPSR, UC_CPU_ARM_CORTEX_A9)
+
+RESET_PC = 0x40300000   # both cores enter the DC image here and branch on MPIDR
+RUN_END = 0xFFFFFFF0    # emu_start wants an end address; nothing executes here
+MASKED_STEP = 16        # slice length while an interrupt waits for CPSR.I to clear
+WAKE_STEPS = 64         # single steps tried after a wfi before falling back to MASKED_STEP (the idle loop needs 2)
+
+MODE_SVC, MODE_IRQ = 0x13, 0x12
+VEC_SVC, VEC_IRQ = 0x08, 0x18
+CPSR_T, CPSR_I, CPSR_A = 0x20, 0x80, 0x100
+# QEMU exception numbers seen by the interrupt hook
+EXCP_SWI, EXCP_PREFETCH_ABORT, EXCP_DATA_ABORT = 2, 3, 4
+EXCP_NAMES = {1: "undefined instruction", 3: "prefetch abort", 4: "data abort", 7: "breakpoint"}
+ARG_REGS = tuple(UC_ARM_REG_R0 + i for i in range(4))
+
+CP_SCR = (15, 0, 0, 1, 1, 0, 0)    # coprocessor register ids: (cp, is64, secure, crn, crm, opc1, opc2)
+CP_VBAR = (15, 0, 0, 12, 0, 0, 0)
+CP_VBAR_S = (15, 0, 1, 12, 0, 0, 0)
+# Addresses of `mrc p15, 0, rX, c0, c0, 5` (read MPIDR) that decide which core this is:
+# the reset code twice, and the CC kernel's "CPU id" SVC in low RAM (copied there at run time).
+MPIDR_READS = (0x40300028, 0x40300180, 0x010074BC)
+MPIDR_MRC = 0xEE100FB0             # the instruction with rX = 0
+WFI = {4: b"\x03\xf0\x20\xe3", 2: b"\x30\xbf"}  # by instruction size: ARM, Thumb
+WFE = {4: b"\x02\xf0\x20\xe3", 2: b"\x20\xbf"}
+CODE = ((0x40000000, 0x41000000), (0x01004000, 0x0100A000))  # where a stack word is taken for a return address
+STACK_WORDS = 96
+
+
+class Cpu:
+    def __init__(self, machine, index):
+        self.machine, self.index = machine, index
+        self.halted = False      # in wfi: skipped by the scheduler until irq_line rises
+        self.irq_line = False    # driven by the interrupt controller model
+        self.idles = 0           # wfi count
+        self.epoch = (index, 0)  # changes at every wfi; the poll detector restarts its streaks on it
+        self._stubs, self._taps = {}, {}
+        self._refire = None      # address of a tap that stopped the run before its instruction executed
+        self._masked = 1         # next slice length while an interrupt is pending but masked
+        self._woken = 0          # single steps left after leaving a wfi with the interrupt still masked
+        self._bad = None         # address of the last access outside every mapping
+        uc = self.uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9)
+        for base, size, ptr in machine.ram:
+            uc.mem_map_ptr(base, size, UC_PROT_ALL, ptr)  # quirk: regions may share a host buffer (alias, other core)
+        for base, size in machine.mmio:
+            uc.mmio_map(base, size, machine.bus.read, (self, base), machine.bus.write, (self, base))
+        uc.hook_add(UC_HOOK_INTR, self._on_intr)
+        uc.hook_add(UC_HOOK_MEM_INVALID, self._on_invalid)
+        # quirk: the A9 model resets non-secure (SCR = 1); the guest then cannot clear CPSR.F
+        uc.reg_write(UC_ARM_REG_CP_REG, (*CP_SCR, 0))
+        uc.reg_write(UC_ARM_REG_PC, RESET_PC)
+        if index:  # quirk: MPIDR always reads 0x80000000 and cannot be written
+            for site in MPIDR_READS:
+                self.tap(site + 4, Cpu._fix_mpidr)
+
+    # --- registers and arguments ------------------------------------------------
+
+    def reg(self, name, value=None) -> int:
+        """Read a register by name ("r0".."r12", "sp", "lr", "pc", "cpsr", ...); with `value`, write it."""
+        ident = getattr(arm_const, "UC_ARM_REG_" + name.upper())
+        if value is not None:
+            self.uc.reg_write(ident, value & 0xFFFFFFFF)
+        return self.uc.reg_read(ident)
+
+    @property
+    def pc(self) -> int:
+        return self.uc.reg_read(UC_ARM_REG_PC)
+
+    def arg(self, i) -> int:
+        """i-th argument of the function being entered (AAPCS); valid in a stub or tap at its entry."""
+        if i < 4:
+            return self.uc.reg_read(ARG_REGS[i])
+        return self.machine.r32(self.uc.reg_read(UC_ARM_REG_SP) + 4 * (i - 4))
+
+    # --- hooks ------------------------------------------------------------------
+
+    def stub(self, addr, fn=None, ret=0):
+        """Replace the function at addr with fn(cpu) -> r0 (None keeps r0), or with a constant return."""
+        self._hook(addr)
+        self._stubs[addr & ~1] = fn or (lambda cpu: ret)
+
+    def tap(self, addr, fn):
+        """Call fn(cpu) each time execution reaches addr; the instruction there still runs."""
+        self._hook(addr)
+        self._taps.setdefault(addr & ~1, []).append(fn)
+
+    def untap(self, addr, fn):
+        self._taps[addr & ~1].remove(fn)
+
+    def _hook(self, addr):
+        addr &= ~1
+        if addr not in self._stubs and addr not in self._taps:
+            self.uc.hook_add(UC_HOOK_CODE, self._on_code, begin=addr, end=addr)  # quirk: a one-address hook is free
+
+    def _on_code(self, uc, addr, size, _):
+        if self._refire == addr:  # quirk: a hook that stops the run fires again when the run resumes
+            self._refire = None
+            return
+        for fn in self._taps.get(addr, ()):
+            fn(self)
+        if fn := self._stubs.get(addr):
+            ret = fn(self)
+            if ret is not None:
+                uc.reg_write(UC_ARM_REG_R0, ret & 0xFFFFFFFF)
+            uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))  # bit 0 of lr selects Thumb
+        elif self.machine.stopping:
+            self._refire = addr
+
+    def _fix_mpidr(self):
+        word = self.machine.r32(self.pc - 4)
+        if word & ~0xF000 == MPIDR_MRC:  # the low-RAM site holds other data until the CC copies its vectors
+            self.uc.reg_write(UC_ARM_REG_R0 + (word >> 12 & 0xF), 0x80000000 | self.index)
+
+    # --- exceptions -------------------------------------------------------------
+
+    def exception(self, mode, vector, lr):
+        """ARM exception entry: bank lr and spsr, mask IRQs, continue at the vector in ARM state."""
+        uc = self.uc
+        cpsr = uc.reg_read(UC_ARM_REG_CPSR)
+        # clear the IT bits, T and the mode; set I, and A for everything but SVC
+        uc.reg_write(UC_ARM_REG_CPSR, cpsr & ~0x0600FC3F | mode | CPSR_I | (CPSR_A if mode != MODE_SVC else 0))
+        uc.reg_write(UC_ARM_REG_SPSR, cpsr)
+        uc.reg_write(UC_ARM_REG_LR, lr)
+        # quirk: with SCR = 0 the guest writes the secure VBAR, and the non-secure id reads 0
+        vbar = uc.reg_read(UC_ARM_REG_CP_REG, CP_VBAR_S) or uc.reg_read(UC_ARM_REG_CP_REG, CP_VBAR)
+        uc.reg_write(UC_ARM_REG_PC, vbar + vector)
+
+    def _on_intr(self, uc, intno, _):
+        # quirk: Unicorn reports a guest exception here instead of taking it
+        if intno == EXCP_SWI:
+            self.exception(MODE_SVC, VEC_SVC, uc.reg_read(UC_ARM_REG_PC))  # pc is already past the svc
+            return
+        what, addr = EXCP_NAMES.get(intno, f"CPU exception {intno}"), None
+        if intno == EXCP_PREFETCH_ABORT:
+            addr = uc.reg_read(UC_ARM_REG_PC)
+        elif intno == EXCP_DATA_ABORT:
+            text, addr = self._access()
+            what += f" in `{text}`"
+        self.machine.stop(self.report(f"fault: cpu{self.index} {what}", addr))
+
+    def _on_invalid(self, uc, access, addr, size, value, _):
+        self._bad = addr  # an access outside every mapping (MMU off, or mapped by the guest but not by us)
+        return False
+
+    def _access(self):
+        """The instruction at pc as text, and the address of its memory operand (None when it has no plain one).
+
+        quirk: when the guest MMU rejects an access, the fault address is neither in DFAR nor
+        shown to a memory hook, so it is worked out from the instruction.
+        """
+        try:
+            import capstone  # only this report needs it
+            from capstone.arm import ARM_OP_MEM, ARM_REG_PC
+        except ImportError:
+            return "?", None
+        pc, thumb = self.pc, self.uc.reg_read(UC_ARM_REG_CPSR) & CPSR_T
+        md = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB if thumb else capstone.CS_MODE_ARM)
+        md.detail = True
+        insn = next(md.disasm(self.machine.read(pc, 4), pc), None)
+        if insn is None:
+            return "?", None
+        text = f"{insn.mnemonic} {insn.op_str}"
+        for op in insn.operands:
+            if op.type == ARM_OP_MEM:
+                mem = op.mem
+                addr = (pc + 4 & ~3 if thumb else pc + 8) if mem.base == ARM_REG_PC else self.reg(insn.reg_name(mem.base))
+                if not insn.post_index:
+                    addr += mem.disp
+                    if mem.index:
+                        addr += mem.scale * (self.reg(insn.reg_name(mem.index)) << op.shift.value)
+                return text, addr & 0xFFFFFFFF
+        return text, None
+
+    # --- execution --------------------------------------------------------------
+
+    def run(self, n):
+        """Run up to n instructions. Returns early when the core idles in wfi, yields in wfe or the run stops."""
+        uc, machine = self.uc, self.machine
+        if self._refire is not None:  # finish the instruction whose tap ended the last run before an IRQ can cut in
+            self._slice(1)
+            n -= 1
+        while n > 0 and not machine.stopping:
+            if self.irq_line:
+                if self.halted:
+                    self.halted, self._woken = False, WAKE_STEPS
+                if uc.reg_read(UC_ARM_REG_CPSR) & CPSR_I:
+                    # Masked. A full slice could run past the few instructions where I is clear and
+                    # starve the interrupt (the idle loop unmasks for two instructions per turn).
+                    # So step: single instructions after a wfi, else 1 and then MASKED_STEP at a time.
+                    if self._woken:
+                        self._woken -= 1
+                        step = 1
+                    else:
+                        step = min(self._masked, n)
+                        self._masked = MASKED_STEP
+                    n -= step
+                    self._slice(step)
+                    continue
+                self.exception(MODE_IRQ, VEC_IRQ, uc.reg_read(UC_ARM_REG_PC) + 4)  # handler returns with subs pc, lr, #4
+            elif self.halted:
+                return
+            self._masked, self._woken = 1, 0
+            self._slice(n)
+            return
+
+    def _slice(self, n):
+        """Execute n instructions, fewer when the core idles (wfi), yields (wfe), faults or the run is stopped."""
+        uc = self.uc
+        pc = uc.reg_read(UC_ARM_REG_PC)
+        thumb = uc.reg_read(UC_ARM_REG_CPSR) >> 5 & 1
+        if self._refire != pc:
+            self._refire = None
+        self._bad = None
+        try:
+            uc.emu_start(pc | thumb, RUN_END, count=n)  # quirk: timeout= slices corrupt execution; count= only
+        except UcError as e:
+            # quirk: wfe raises "invalid instruction" with pc already past it; treat it as a yield
+            if not (e.errno == UC_ERR_INSN_INVALID and self._last_insn(WFE)) and not self.machine.stopping:
+                self.machine.stop(self.report(f"fault: cpu{self.index} {e}", self._bad))
+            return
+        # quirk: wfi ends emu_start without an error, pc past the instruction
+        if self._last_insn(WFI) and not self.machine.stopping:
+            self.idles += 1
+            self.epoch = (self.index, self.idles)
+            self.halted = not self.irq_line
+            self._woken = 0 if self.halted else WAKE_STEPS  # an interrupt is already pending: wfi falls through
+
+    def _last_insn(self, encodings) -> bool:
+        size = 2 if self.uc.reg_read(UC_ARM_REG_CPSR) & CPSR_T else 4
+        try:
+            return self.machine.read(self.pc - size, size) == encodings[size]
+        except ValueError:  # pc is outside RAM
+            return False
+
+    # --- fault report -----------------------------------------------------------
+
+    def report(self, what, addr=None) -> str:
+        """`what` plus pc symbol, the address involved, all registers and the code pointers on the stack."""
+        uc, m = self.uc, self.machine
+        regs = [uc.reg_read(UC_ARM_REG_R0 + i) for i in range(13)]
+        sp, lr, pc, cpsr = (uc.reg_read(r) for r in (UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_CPSR))
+        lines = [f"{what} at {m.sym(pc)}" + (f", address 0x{addr:08x}" if addr is not None else "")]
+        for i in range(0, 12, 4):
+            lines.append("  " + "  ".join(f"r{j:<2} {regs[j]:08x}" for j in range(i, i + 4)))
+        lines.append(f"  r12 {regs[12]:08x}  sp  {sp:08x}  lr  {lr:08x}  cpsr {cpsr:08x}")
+        lines.append(f"  lr: {m.sym(lr)}")
+        try:
+            words = struct.unpack(f"<{STACK_WORDS}I", m.read(sp, 4 * STACK_WORDS))
+        except ValueError:
+            words = ()
+        code = [m.sym(w) for w in words if any(lo <= w < hi for lo, hi in CODE)]
+        lines.append("  stack code pointers: " + (" < ".join(code) or "none"))
+        return "\n".join(lines)
