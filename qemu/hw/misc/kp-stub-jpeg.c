@@ -9,6 +9,7 @@
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
 #include "qemu/main-loop.h"
+#include "system/reset.h"
 #include "kp-hook.h"
 
 #define ANALYZE 0x40508E30       /* JpegCodecService::AnalyzeMarker(this, _, param) */
@@ -358,9 +359,18 @@ static bool code_size(ARMCPU *cpu, void *opaque)
     return kp_return(cpu, code_len);
 }
 
+/* a power cycle: no decode or encode in flight, nothing found */
+static void jpeg_reset(void *opaque)
+{
+    timer_del(timer);
+    flags = pending = code_len = found_w = found_h = 0;
+    found_sampling = SAMPLING_OTHER;
+}
+
 void kp_stub_jpeg_init(void)
 {
     timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, interrupt, NULL);
+    qemu_register_reset(jpeg_reset, NULL);
     kp_hook(ANALYZE, KP_DC, analyze, NULL);
     kp_hook(0x403B32D4, KP_DC, started, NULL);   /* after the call of ANALYZE */
     kp_hook(0x403B29FC, KP_DC, started, NULL);   /* ENCODE */

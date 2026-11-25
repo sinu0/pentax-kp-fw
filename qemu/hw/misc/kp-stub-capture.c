@@ -7,6 +7,7 @@
  * The JPEG encode itself is kp-stub-jpeg.c.
  */
 #include "qemu/osdep.h"
+#include <math.h>
 #include "kp-hook.h"
 #include "kp-liveview.h"
 
@@ -101,6 +102,89 @@ static bool wait_skipped(ARMCPU *cpu, void *opaque)
 }
 
 /*
+ * One plane stretched from sw x sh to dw x dh with a triangle filter (bilinear up, box-like down: its support grows with
+ * the reduction), separably. In-process replacement of magick's -resize for the per-frame live-view path.
+ */
+static void scale_plane(const uint8_t *src, unsigned sw, unsigned sh, uint8_t *dst, unsigned dw, unsigned dh)
+{
+    g_autofree float *tmp = g_new(float, (size_t)dw * sh);
+    /* shortcut: at most 64 taps, so reductions over 32x are truncated; fine for 2000x800 -> 720x480 */
+    enum { TAPS = 64 };
+    g_autofree float *wts = g_new(float, (size_t)MAX(dw, dh) * TAPS);
+    g_autofree int *first = g_new(int, MAX(dw, dh)), *count = g_new(int, MAX(dw, dh));
+
+    for (int pass = 0; pass < 2; pass++) {
+        unsigned n = pass ? dh : dw, from = pass ? sh : sw;
+        double scale = (double)from / n, support = MAX(1.0, scale);
+
+        for (unsigned i = 0; i < n; i++) {
+            double c = (i + 0.5) * scale - 0.5;
+            int lo = MAX(0, (int)ceil(c - support)), hi = MIN((int)from - 1, (int)floor(c + support));
+            int taps = MAX(1, MIN(hi - lo + 1, TAPS));
+            float *w = wts + (size_t)i * TAPS, sum = 0;
+
+            for (int k = 0; k < taps; k++) {
+                w[k] = MAX(0.0, 1.0 - fabs(lo + k - c) / support);
+                sum += w[k];
+            }
+            if (sum <= 0) {   /* no tap inside the support: nearest */
+                lo = MIN(MAX((int)c, 0), (int)from - 1);
+                w[0] = 1;
+                sum = 1;
+                taps = 1;
+            }
+            for (int k = 0; k < taps; k++) {
+                w[k] /= sum;
+            }
+            first[i] = lo;
+            count[i] = taps;
+        }
+        if (!pass) {
+            for (unsigned l = 0; l < sh; l++) {
+                for (unsigned i = 0; i < dw; i++) {
+                    const uint8_t *row = src + (size_t)l * sw + first[i];
+                    const float *w = wts + (size_t)i * TAPS;
+                    float acc = 0;
+
+                    for (int k = 0; k < count[i]; k++) {
+                        acc += w[k] * row[k];
+                    }
+                    tmp[(size_t)l * dw + i] = acc;
+                }
+            }
+        } else {
+            for (unsigned i = 0; i < dh; i++) {
+                const float *w = wts + (size_t)i * TAPS;
+
+                for (unsigned x = 0; x < dw; x++) {
+                    float acc = 0.5f;
+
+                    for (int k = 0; k < count[i]; k++) {
+                        acc += w[k] * tmp[(size_t)(first[i] + k) * dw + x];
+                    }
+                    dst[(size_t)i * dw + x] = acc > 255 ? 255 : (uint8_t)acc;
+                }
+            }
+        }
+    }
+}
+
+/* Planar Y, Cb, Cr of sw x sh (chroma sw/2 x sh/srows) stretched to dw x dh (chroma dw/2 x dh/drows); g_free. */
+static uint8_t *scale_yuv(const uint8_t *yuv, unsigned sw, unsigned sh, unsigned srows, unsigned dw, unsigned dh,
+                          unsigned drows)
+{
+    unsigned scw = sw / 2, sch = sh / srows, dcw = dw / 2, dch = dh / drows;
+    uint8_t *out = g_malloc((size_t)dw * dh + 2 * dcw * dch);
+
+    scale_plane(yuv, sw, sh, out, dw, dh);
+    for (int c = 0; c < 2; c++) {
+        scale_plane(yuv + (size_t)sw * sh + (size_t)c * scw * sch, scw, sch, out + (size_t)dw * dh + (size_t)c * dcw * dch,
+                    dcw, dch);
+    }
+    return out;
+}
+
+/*
  * Luma and chroma planes of a picture stretched to w x h (yuv from magick): `src` are magick's input arguments, `in` its
  * data when it reads stdin-like input (@IN). rows = luma rows per chroma row. false on failure.
  */
@@ -181,11 +265,10 @@ static bool develop(ARMCPU *cpu, void *opaque)
             lp = g_malloc((size_t)pitch * h);
             cp = g_malloc((size_t)pitch * h);
             if (grab) {   /* the newest frame of a camera or video, stretched */
-                g_autofree char *size = g_strdup_printf("%dx%d", fw, fh);
-                const char *src[] = { "-size", size, "-depth", "8", "-sampling-factor", fmt == KP_YUV420 ? "4:2:0" : "4:2:2",
-                                      "-interlace", "plane", "yuv:@IN", NULL };
+                g_autofree uint8_t *yuv = scale_yuv(g_bytes_get_data(grab, NULL), fw, fh, fmt == KP_YUV420 ? 2 : 1, w, h, 1);
 
-                done = planes_from(src, g_bytes_get_data(grab, NULL), g_bytes_get_size(grab), w, h, pitch, 1, lp, cp);
+                kp_planes(yuv, w, h, pitch, 1, lp, cp);
+                done = true;
                 g_bytes_unref(grab);
             } else {
                 const char *src[] = { photo ? photo : "logo:", NULL };
@@ -239,6 +322,7 @@ static bool resize(ARMCPU *cpu, void *opaque)
     g_autofree uint8_t *dl = g_malloc(dy), *dcr = g_malloc(dc);
     g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_MD5);
     GBytes *hit;
+    int64_t t0 = g_get_monotonic_time();
     bool ok;
 
     kp_time_stop();
@@ -255,11 +339,10 @@ static bool resize(ARMCPU *cpu, void *opaque)
         ok = true;
     } else {
         g_autofree uint8_t *yuv = kp_unplanes(yb, cb, s.w, s.h, s.pitch, srows);
-        g_autofree char *size = g_strdup_printf("%ux%u", s.w, s.h);
-        const char *src[] = { "-size", size, "-depth", "8", "-sampling-factor", srows == 2 ? "4:2:0" : "4:2:2",
-                              "-interlace", "plane", "yuv:@IN", NULL };
+        g_autofree uint8_t *scaled = scale_yuv(yuv, s.w, s.h, srows, d.w, d.h, drows);
 
-        ok = planes_from(src, yuv, (size_t)s.w * s.h + 2 * (s.w / 2) * (s.h / srows), d.w, d.h, d.pitch, drows, dl, dcr);
+        kp_planes(scaled, d.w, d.h, d.pitch, drows, dl, dcr);
+        ok = true;
         if (ok) {
             g_autofree uint8_t *both = g_malloc(dy + dc);
 
@@ -273,8 +356,8 @@ static bool resize(ARMCPU *cpu, void *opaque)
             }
             g_hash_table_insert(resize_cache, g_strdup(key), g_bytes_new(both, dy + dc));
         }
-        kp_log("capture: resized %ux%u (%s) -> %ux%u (%s) at 0x%08x%s\n", s.w, s.h, srows == 2 ? "4:2:0" : "4:2:2", d.w, d.h,
-               drows == 2 ? "4:2:0" : "4:2:2", d.luma, ok ? "" : ": failed, left empty");
+        kp_log("capture: resized %ux%u (%s) -> %ux%u (%s) at 0x%08x%s, %ld ms\n", s.w, s.h, srows == 2 ? "4:2:0" : "4:2:2", d.w,
+               d.h, drows == 2 ? "4:2:0" : "4:2:2", d.luma, ok ? "" : ": failed, left empty", (long)((g_get_monotonic_time() - t0) / 1000));
     }
     if (ok) {
         kp_write(cpu, d.luma + d.pitch * d.y + d.x, dl, dy);

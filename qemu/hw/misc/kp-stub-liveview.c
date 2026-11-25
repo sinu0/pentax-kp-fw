@@ -8,6 +8,7 @@
 #include "qapi/error.h"
 #include "hw/core/sysbus.h"
 #include "qemu/timer.h"
+#include "system/reset.h"
 #include "kp-hook.h"
 #include "kp-regs.h"
 #include "kp-liveview.h"
@@ -231,6 +232,25 @@ GBytes *kp_liveview_latest(int *w, int *h, KpYuv *fmt)
     return fs && kp_framesrc_live(fs) ? kp_framesrc_latest(fs, w, h, fmt) : NULL;
 }
 
+/* a power cycle: streaming stopped, no recipes, every ring buffer refilled when live view starts again */
+static void liveview_reset(void *opaque)
+{
+    KpLiveView *s = opaque;
+
+    timer_del(s->vsync_timer);
+    timer_del(s->cp_timer);
+    s->running = false;
+    s->vsync_en = s->vsync_st = s->cp_en = s->cp_st = 0;
+    s->nrecipes = 0;
+    for (int i = 0; i < MAX_RECIPES; i++) {
+        for (int ch = 0; ch < 2; ch++) {
+            g_clear_pointer(&s->filled[i][ch], g_bytes_unref);
+        }
+    }
+    qemu_set_irq(s->vsync_irq, 0);
+    qemu_set_irq(s->cp_irq, 0);
+}
+
 static void liveview_realize(DeviceState *dev, Error **errp)
 {
     KpLiveView *s = KP_LIVEVIEW(dev);
@@ -242,6 +262,7 @@ static void liveview_realize(DeviceState *dev, Error **errp)
     sysbus_init_irq(sbd, &s->cp_irq);
     s->vsync_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, vsync_tick, s);
     s->cp_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cp_done, s);
+    qemu_register_reset(liveview_reset, s);
 }
 
 static void liveview_class_init(ObjectClass *oc, const void *data)
