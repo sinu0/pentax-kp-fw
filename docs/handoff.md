@@ -32,6 +32,10 @@ Read next:
 
 **Stage 2: done except the owner's check** (`docs/mmio.md` Board version, `docs/recovery-plan.md` Stage 2 results, `tests/test_soc_sdwriter_entry.py`). P0.5 = shutter full press, PD.1 = AF/AE-L, P9.1 = card door switch (board versions > 1), P9.2 = green card-access LED (two blinks before the SD Writer). Production board most likely version 0xF (straps with pull-ups, no resistors; inference only). Owner's check, when they choose to: no card, hold shutter + AF/AE-L while switching on, once with the card door open and once closed; report the LED. Exit by removing the battery.
 
+**Stage 1: done** (`docs/sdwriter.md`, `tests/test_soc_sdwriter.py`). `--sdcard` gives a real SDHC card, `--nand FILE` a raw NAND, `pfw.py sdwriter` builds the three files (PAR values and sram code are placeholders), `--set boot=nand` boots from NAND like our model of the ROM. The SD Writer writes a damaged `DATA.BIN` and says `complete!`; only a host-side check can catch it.
+
+**Next (2026-11-25):** stage 4 (dump mod) needs the stage 1+2 go/no-go items and the owner's button check. Real PAR values: compare Samsung M7MU `sdram_param`/`nand_param` and stubby's "[M7M]" generator (`docs/milbeaut-related.md`). Opus safeguards stopped the card-file tracing agent in this phase, as Fable's did before; expect the same for the dump mod and plan around it with the owner.
+
 1. **SD Writer** (`main.bin` +0, entered by `main` when P0.5 shutter full press, PD.1 AF/AE-L and, on board versions > 1, P9.1 read low; `--set boot_pins=0` boots it). Strings: `NANDFlashWriterMain`, "writing code... remain", "write sdram code and make lut", files `SDRAM.PAR`, `NAND.PAR`, `DATA.BIN`. Decode the three file formats and what it writes where in NAND; run it in the emulator with an SD card; build those files from the official update.
 2. **P9.1:** what drives it on a production board (button, test pad?) and the production board version (open task: read the straps on the real KP).
 3. **RX113 boot handshake: done, hypothesis rejected** (`docs/rx113-boot.md`). The RX113 drives no boot strap and does not retry; after a failed handshake it keeps the DSP powered until RX P1.0 toggles, then resets itself. A ROM SD start would have to come from the SoC mode pins (`[0xd0000000]&7`, bit 2 a guess). Open: what RX P1.0 is, which of RX PB.6/PB.7 is the M-7M reset, the mode pins.
@@ -158,7 +162,9 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Trace LiveViewMode display states 5/6 (do they switch the alarm off while recording?)
 - [ ] Owner: decide whether to flash a first, minimal mod (e.g. ×1.5 bitrate) after reviewing `docs/mods.md` (after a recovery path, decision #24)
 - [x] Decode the SD Writer file formats (`SDRAM.PAR`, `NAND.PAR`, `DATA.BIN`) (`docs/sdwriter.md`)
-- [ ] Run the SD Writer in the emulator with a modelled SD card and raw NAND (stage 1 model)
+- [x] Run the SD Writer in the emulator with a modelled SD card and raw NAND (stage 1 model; `tests/test_soc_sdwriter.py`)
+- [ ] Add a host-side hash check to `pfw.py sdwriter` (the SD Writer accepts a damaged `DATA.BIN`)
+- [ ] Trace the card files (`SYSPARAM.TXT`, `NANDFS.IMG`, ...): the agent was stopped by Opus safeguards on 2026-11-25; owner decides how to continue
 - [ ] Search other Milbeaut projects (FujiMod etc.) for the `FUJITSU!` NAND boot header
 - [x] Find what drives P9.1 (third SD Writer condition) on a production board (card door switch)
 - [x] Trace the RX113 boot handshake and its "SD BOOT mode" path (`docs/rx113-boot.md`: no SD-start strap, only a powered hold)
