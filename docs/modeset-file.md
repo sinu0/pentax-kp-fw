@@ -6,7 +6,7 @@ All addresses are in main.bin (base 0x40000000). Pseudo-C is in `unpacked/decomp
 
 - Format string `C:\%08ld.%03ld` is at 0x405547c0. Two functions use it: `ModeSetOperation::AnalyzeModeSetFile` (0x405545fc) and `FUN_4055491c` (0x4055491c).
 - Both build the name with `sprintf(buf, fmt, FUN_4073aeac(), FUN_4073aea0())`. So the 8-digit part is `*0x412fff14` and the 3-digit part is `*0x412fff10`. The getters are at 0x4073aeac and 0x4073aea0; they read the words through literal pointers at 0x4073b084 and 0x4073b080. (`FUN_4073ae98` and `FUN_4073ae9c` are empty.)
-- No setting, date or serial number is used by the code. The numbers are two fixed words in a RAM block at 0x412fff10..0x412fff24 (more getters at 0x4073b088-0x4073b09c point into it). The block is outside main.bin, so the real values are not known from the static code. Who fills it was not checked.
+- No setting, date or serial number is used by the code. The numbers are two fixed words in a RAM block at 0x412fff10..0x412fff24 (more getters at 0x4073b088-0x4073b09c point into it). Correction (main session, 2026-11-25): the block is inside main.bin (it ends at 0x412fffe8). `*0x412fff14` = 0x1322c (78380, the KP's Pentax EXIF model id, also in the update header +0x1c) and `*0x412fff10` = 0x245 (581, the project number KB581, header +0x18); read from main.bin and from the emulator's RAM after boot. So the file name is `C:\00078380.581`.
 - The same two words are used elsewhere:
   - 0x412fff10 names the log files `C:\KB%03ld.DMP` (0x408d3abc in `fn_408d3804`, and `FUN_40554af4`) and `C:\KB%03ldTMP.BIN`.
   - 0x412fff14 is copied into the shooting info at +0x156c (`ShootingInformation::Update1st`, 0x40457f68, next to manufacture info and camera serial). It is compared as value/10 with a PTP value in `FUN_40a23390` and in `FUN_4073b010`/`FUN_4073b018`.
@@ -53,7 +53,7 @@ All addresses are in main.bin (base 0x40000000). Pseudo-C is in `unpacked/decomp
 
 ## Not done
 
-- Values of 0x412fff10/14 (who writes the block).
+- [x] Values of 0x412fff10/14: 78380 and 581, from main.bin.
 - What triggers `FUN_404ddf90` and who calls `FUN_404e1770`.
 - Content format of `C:\DEVELOP.MOD`.
 - Per-token trace of what the `_WRITE`/`_CLEAR` actions write.
