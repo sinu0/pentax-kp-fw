@@ -10,9 +10,15 @@
  * It is composed when the console is updated (a display window, or QMP `screendump`), at the size of the
  * layers (720x480 for the GUI). Scaling to the 640x480 panel and the colour matrices are not applied.
  * Save the picture: QMP `screendump` (filename, format png) on the first console.
+ * Live view without a console update: `-global kp-disp.shm=PATH` makes the LCD vsync compose the picture and, when it
+ * differs from the last one, copy it into the file PATH (mmap-ed, 32-byte header: "KPFB", width, height, stride,
+ * u64 sequence at offset 16, odd while the pixels are being written; then width x height x4 bytes B G R A).
  * Output: sysbus IRQ 0 = HDMI vsync, 1 = LCD vsync.
  */
 #include "qemu/osdep.h"
+#include <sys/mman.h>
+#include "qapi/error.h"
+#include "hw/core/qdev-properties.h"
 #include "qemu/timer.h"
 #include "qemu/bswap.h"
 #include "hw/core/sysbus.h"
@@ -71,6 +77,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(KpDispState, KP_DISP)
 /* shortcut: layers larger than this are skipped, frame.py would build a canvas of any size */
 #define MAX_DIM 4096
 #define BLACK 0xFF000000u
+#define SHM_HDR 32
+#define SHM_MAX_W 1280
+#define SHM_MAX_H 800
 
 typedef struct KpDispState KpDispState;
 
@@ -89,6 +98,8 @@ struct KpDispState {
     bool ticking[2];
     uint64_t vsyncs[2];     /* per interface, for the luminance alarm's blink */
     QemuConsole *con;
+    char *shm_path;         /* property shm: frame file for the viewer, NULL = none */
+    uint8_t *shm;
 };
 
 static uint32_t reg(KpDispState *s, hwaddr off)
@@ -109,6 +120,8 @@ static void set_flags(KpDispState *s, int iface, uint32_t flags)
     qemu_set_irq(s->irq[iface], !!(flags & reg(s, out | INTE) & INT_ALL));
 }
 
+static void shm_publish(KpDispState *s);
+
 static void vsync(void *opaque)
 {
     KpVsync *v = opaque;
@@ -122,6 +135,9 @@ static void vsync(void *opaque)
     timer_mod(v->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + VSYNC_NS);
     s->vsyncs[v->iface]++;
     set_flags(s, v->iface, reg(s, out | INTF) | INT_VSYNC);
+    if (v->iface == LCD && s->shm) {
+        shm_publish(s);
+    }
 }
 
 /* The firmware reads some registers bytewise, so every byte address has a row. */
@@ -378,6 +394,43 @@ static void compose(KpDispState *s, int iface)
     }
 }
 
+/* Copy the composed LCD into the frame file when it changed; the sequence is odd while the pixels are written. */
+static void shm_publish(KpDispState *s)
+{
+    uint32_t w, h;
+    DisplaySurface *surf;
+    uint8_t *data = s->shm + SHM_HDR;
+    uint64_t seq = ldq_le_p(s->shm + 16);
+
+    compose(s, LCD);
+    surf = qemu_console_surface(s->con);
+    w = surface_width(surf);
+    h = surface_height(surf);
+    if (surface_bits_per_pixel(surf) != 32 || w > SHM_MAX_W || h > SHM_MAX_H) {
+        return;
+    }
+    if (ldl_le_p(s->shm + 4) == w && ldl_le_p(s->shm + 8) == h && seq) {
+        bool same = true;
+
+        for (uint32_t y = 0; y < h && same; y++) {
+            same = !memcmp(data + (size_t)y * w * 4, (uint8_t *)surface_data(surf) + (size_t)y * surface_stride(surf), w * 4);
+        }
+        if (same) {
+            return;
+        }
+    }
+    stq_le_p(s->shm + 16, seq + 1);
+    smp_wmb();
+    stl_le_p(s->shm + 4, w);
+    stl_le_p(s->shm + 8, h);
+    stl_le_p(s->shm + 12, w * 4);
+    for (uint32_t y = 0; y < h; y++) {
+        memcpy(data + (size_t)y * w * 4, (uint8_t *)surface_data(surf) + (size_t)y * surface_stride(surf), w * 4);
+    }
+    smp_wmb();
+    stq_le_p(s->shm + 16, seq + 2);
+}
+
 static bool disp_gfx_update(void *opaque)
 {
     KpDispState *s = opaque;
@@ -412,6 +465,23 @@ static void kp_disp_realize(DeviceState *dev, Error **errp)
     }
     s->con = qemu_graphic_console_create(dev, 0, &disp_gfx_ops, s);
     qemu_console_resize(s->con, DEFAULT_W, DEFAULT_H);
+    if (s->shm_path) {
+        size_t len = SHM_HDR + (size_t)SHM_MAX_W * SHM_MAX_H * 4;
+        int fd = qemu_open_old(s->shm_path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+
+        if (fd < 0 || ftruncate(fd, len) < 0) {
+            error_setg_errno(errp, errno, "kp-disp shm %s", s->shm_path);
+            return;
+        }
+        s->shm = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        close(fd);
+        if (s->shm == MAP_FAILED) {
+            s->shm = NULL;
+            error_setg_errno(errp, errno, "kp-disp shm %s", s->shm_path);
+            return;
+        }
+        memcpy(s->shm, "KPFB", 4);
+    }
 }
 
 /* Power-on state, also when the supply is cut: the outputs stop and the LCD picture turns black. */
@@ -427,6 +497,9 @@ static void kp_disp_reset(DeviceState *dev)
         s->ticking[i] = false;
         qemu_set_irq(s->irq[i], 0);
     }
+    if (s->shm) {   /* the black picture, also for a machine whose output never starts */
+        shm_publish(s);
+    }
 }
 
 void kp_disp_power_cut(void)
@@ -438,8 +511,13 @@ void kp_disp_power_cut(void)
     }
 }
 
+static const Property kp_disp_props[] = {
+    DEFINE_PROP_STRING("shm", KpDispState, shm_path),
+};
+
 static void kp_disp_class_init(ObjectClass *oc, const void *data)
 {
+    device_class_set_props(DEVICE_CLASS(oc), kp_disp_props);
     DEVICE_CLASS(oc)->realize = kp_disp_realize;
     device_class_set_legacy_reset(DEVICE_CLASS(oc), kp_disp_reset);
 }

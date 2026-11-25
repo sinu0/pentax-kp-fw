@@ -10,6 +10,8 @@ step the viewer picks it up. Key events from the page are queued and applied bet
     GET  /body.jpg   rear photo of the black Pentax KP, 905x695 (emu/soc/kp_rear.jpg; not in git: it is
                      Ricoh's product photo. Without it the hotspots sit on a plain grey body)
     GET  /frame.png  the latest LCD frame (overlaid into the body's LCD window)
+    GET  /stream.mjpg  multipart/x-mixed-replace JPEG stream of the LCD, one part per changed frame (only when
+                     the viewer has a `stream`, see emu/targets/qemu_view.py); the page shows it instead of polling /frame.png
     GET  /state      JSON: guest_ms, speed (wall s per guest s), frames, dial, sfd, log (last line), stop
     POST /key        JSON {"name": "menu", "down": true}; name is a BUTTONS label or a key name
     POST /dial       JSON {"dial": "Av"} or {"sfd": 1} or {"turn": "fd"|"rd"|"sd", "steps": 1}
@@ -256,11 +258,12 @@ document.getElementById("src-file").onchange = async e => {
   if (r.ok) await setSource((await r.json()).spec); else srcErr.textContent = (await r.json()).error;
 };
 loadSources();
-let frames = -1;
+let frames = -1, streaming = false;
 async function poll() {
   try {
     const s = await (await fetch("/state")).json();
-    if (s.frames !== frames) { frames = s.frames; document.getElementById("lcd").src = "/frame.png?" + frames; }
+    if (s.stream && !streaming) { streaming = true; document.getElementById("lcd").src = "/stream.mjpg"; }
+    if (!streaming && s.frames !== frames) { frames = s.frames; document.getElementById("lcd").src = "/frame.png?" + frames; }
     if (s.dial && document.activeElement !== modeSel) { modeSel.value = s.dial; if (modeBadge) modeBadge.textContent = s.dial; }
     if (s.sfd !== undefined && document.activeElement !== sfdSel) { sfdSel.value = String(s.sfd); if (sfdBadge) sfdBadge.textContent = "SFD " + s.sfd; }
     if ((s.source_error || "") !== srcErr.textContent) srcErr.textContent = s.source_error || "";
@@ -283,6 +286,7 @@ class Viewer:
         self.board = machine.board if board is None else board   # live-view source and media folder live here
         self.events = queue.Queue()          # (key name, pressed), applied by the run thread
         self.frames, self.png = 0, b""
+        self.stream = None                   # an object with wait(last) -> (count, jpeg): enables /stream.mjpg
         self.speed, self.stop_reason = None, None
         self.pressed_at, self.gen = {}, {}   # keep every quick click down for at least MIN_HOLD_MS
         self.quit = threading.Event()
@@ -358,6 +362,9 @@ class Viewer:
     def _last_log(self):
         return self.m.log[-1] if self.m.log else ""
 
+    def frame_png(self):
+        return self.png
+
     def source_state(self):
         """(spec, error) of the live-view source."""
         src = framesource.current(self.board)
@@ -376,7 +383,7 @@ class Viewer:
         return {"guest_ms": round(self._now(), 1), "speed": self.speed, "frames": self.frames,
                 "dial": self._dial_name(), "sfd": self._sfd_pos(),
                 "log": self._last_log(), "stop": self.stop_reason,
-                "source": spec, "source_error": error}
+                "source": spec, "source_error": error, "stream": self.stream is not None}
 
     def sources(self):
         spec, error = self.source_state()
@@ -406,14 +413,31 @@ class Viewer:
                     self._send(200, page.encode(), "text/html; charset=utf-8")
                 elif path == "/body.jpg" and body_bytes:
                     self._send(200, body_bytes, "image/jpeg", cache="public, max-age=3600")
-                elif path == "/frame.png" and viewer.png:
-                    self._send(200, viewer.png, "image/png")
+                elif path == "/frame.png" and (png := viewer.frame_png()):
+                    self._send(200, png, "image/png")
+                elif path == "/stream.mjpg" and viewer.stream:
+                    self._mjpeg()
                 elif path == "/sources":
                     self._send(200, json.dumps(viewer.sources()).encode())
                 elif path == "/state":
                     self._send(200, json.dumps(viewer.state()).encode())
                 else:
                     self._send(404, b'{"error": "not found"}')
+
+            def _mjpeg(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=kpframe")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                last = 0
+                try:
+                    while not viewer.quit.is_set():
+                        last, jpeg = viewer.stream.wait(last)
+                        if jpeg:
+                            self.wfile.write(b"--kpframe\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n%s\r\n" % (len(jpeg), jpeg))
+                            self.wfile.flush()
+                except OSError:   # the page went away
+                    pass
 
             def do_POST(self):
                 if self.path.startswith("/upload"):

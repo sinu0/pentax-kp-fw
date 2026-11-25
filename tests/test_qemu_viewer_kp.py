@@ -88,6 +88,32 @@ def main():
             state = json.loads(get("/state"))
             print(f"status screen, e-dial, INFO and MENU ok; viewer rate: {state['speed']}, guest {state['guest_ms']} ms")
 
+            # a held key stays down (the page sends keydown and keyup only), and the stream sends a JPEG
+            bit = 1 << qmp.call("qom-get", path="/machine/kp-keys", property="key-names").split(",").index("up")
+            post("/key", {"name": "Up", "down": True})
+            time.sleep(1)
+            assert qmp.call("qom-get", path="/machine/kp-keys", property="keys") & bit, "held Up is not down"
+            post("/key", {"name": "Up", "down": False})
+            time.sleep(0.4)
+            assert not qmp.call("qom-get", path="/machine/kp-keys", property="keys") & bit, "Up stuck"
+
+            def stream_frames(seconds):
+                """Distinct JPEGs /stream.mjpg delivers in `seconds`."""
+                got, buf, end = set(), b"", time.monotonic() + seconds
+                with urllib.request.urlopen(url + "/stream.mjpg", timeout=10) as r:
+                    r.fp.raw._sock.settimeout(1)
+                    while time.monotonic() < end:
+                        try:
+                            buf += r.read1(1 << 16)
+                        except OSError:
+                            continue
+                        while (a := buf.find(b"\xff\xd8")) >= 0 and (b := buf.find(b"\xff\xd9", a)) >= 0:
+                            got.add(hashlib.md5(buf[a:b]).digest())
+                            buf = buf[b + 2:]
+                return len(got)
+
+            assert stream_frames(1) >= 1, "no frame on /stream.mjpg"
+
             if shutil.which("ffmpeg"):
                 clip = Path(tmp) / "clip.mp4"
                 subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=640x480:rate=10",
@@ -96,6 +122,10 @@ def main():
                 changes(lambda: post("/key", {"name": "Live view", "down": True}), "the live lever (mode 2, shooting guide)")
                 # shortcut: mode 3 and the moving testsrc picture need the capture sensor link stub (SLVS-EC training, Q4): not checked
                 print("live view: the lever leaves the status screen (mode 2)")
+                time.sleep(2)
+                distinct = stream_frames(3)
+                assert distinct >= 6, f"live view stream: only {distinct} distinct frames in 3 s"
+                print(f"live view stream: {distinct} distinct frames in 3 s")
             print("ok")
         finally:
             proc.terminate()

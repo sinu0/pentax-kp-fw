@@ -64,6 +64,11 @@ class Qmp:
         return self.call("human-monitor-command", **{"command-line": line})
 
 
+def display(window):
+    """The -display argument: QEMU's own GTK window, or none."""
+    return "gtk,zoom-to-fit=on" if window else "none"
+
+
 def card_args(sdcard, tmp):
     """QEMU arguments for `--sdcard DIR|IMG`: the SD card on the SDHCI (a FAT32 image of the files in DIR, built by
     emu/soc/fatimage.py, or IMG itself, writable) and, for a DIR, the machine property that makes the firmware's file
@@ -213,6 +218,7 @@ def run(argv):
     ap.add_argument("--sdcard", metavar="DIR|IMG", help="SD card: a host directory (served as drive C: in place, and a FAT32 image of its root files on the SDHCI) or an image file")
     ap.add_argument("--photo", metavar="PICTURE", help="the picture a shot develops (any picture magick reads; default: logo:)")
     ap.add_argument("--screendump", metavar="FILE", help="when the run ends, save the LCD as a PNG")
+    ap.add_argument("--window", action="store_true", help="show QEMU's own window (-display gtk,zoom-to-fit=on); keys map through kp-keys")
     ap.add_argument("--qemu-arg", action="append", default=[], metavar="ARG", help="extra QEMU argument; repeatable")
     opts = ap.parse_args(argv)
     if not QEMU.exists():
@@ -222,7 +228,7 @@ def run(argv):
     with tempfile.TemporaryDirectory() as tmp:
         sock = Path(tmp) / "qmp"
         machine = "kp" + (f",photo={opts.photo}" if opts.photo else "")
-        cmd = [str(QEMU), "-M", machine, "-kernel", str(Path(opts.root) / "main.bin"), "-display", "none", "-monitor", "none",
+        cmd = [str(QEMU), "-M", machine, "-kernel", str(Path(opts.root) / "main.bin"), "-display", display(opts.window), "-monitor", "none",
                "-serial", "stdio", "-S", "-qmp", f"unix:{sock},server=on,wait=off",
                "-accel", "tcg,thread=single" if opts.single else "tcg,thread=multi", *card_args(opts.sdcard, tmp), *opts.qemu_arg]
         proc = spawn(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
