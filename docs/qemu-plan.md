@@ -101,11 +101,13 @@ Acceptance: the status screen PNG matches the Python one (no lens and `lens=kaf`
 
 - [x] Port cc_keys and the RX113 buttons; keys and dials set through QMP or a chardev
 - [x] Make `viewer.py` drive QEMU: frames, keys, dials, state; the same page
-- [x] Run the menu, info and dial scenarios on QEMU: `tests/test_qemu_viewer_kp.py` (e-dial, INFO, MENU through the viewer on `-M kp`). The mode-dial, smart-function-dial and 3rd-dial checks of `tests/test_soc_lens_dials.py` are not repeated on QEMU yet
+- [x] Run the menu, info and dial scenarios on QEMU: `tests/test_qemu_viewer_kp.py` (e-dial, INFO, MENU through the viewer on `-M kp`). The mode-dial, smart-function-dial and 3rd-dial checks of `tests/test_soc_lens_dials.py` run on QEMU too: `tests/test_qemu_lens_dials.py` (same file, `KP_BACKEND=qemu`; no device fix was needed; 3 parallel runs pass)
 
 Display and keys (done, tested without firmware: `tests/test_qemu_ui.py`, `tests/test_qemu_viewer.py` on `-M kp-devtest`): `qemu/hw/misc/kp-disp.c` (registers and frame composition as `frame.py`, console 720x480, QMP `screendump` png/ppm), `kp-keys.c` (state and keyboard; QOM on `/machine/kp-keys`: `keys` bit mask, `dial`, `sfd`, `turn-fd|rd|sd`, `lens`, read-only `matrix`, `ports`, `wake`), `kp-ui.h` (the C API for the board and the CC port-chip hooks). The board still has to call `kp_disp_create` and `kp_keys_create`, and the hooks `kp_keys_port_*`. `kpemu.py qemu view` is `emu/targets/qemu_view.py`. Guest time in the viewer is host time (real-time mode).
 
 Acceptance: `soc view` on QEMU runs at 1 s host per guest s or better and the dial tests pass.
+
+**Flaky status test (fixed).** The no-lens status screen has a blinking "F --" (box x 499..622, y 75..116, 1216 pixels; the same blink `tests/test_soc_lens_dials.py` notes). The Python reference is dumped at a fixed guest time and always lands in one phase; QEMU's screendump lands in whichever phase host time gives, and a loaded machine shifts it (8 loops x 4 in parallel: 31 of 32 frames differed, only there). Not a race or a half-drawn frame. `tests/test_qemu_status.py` now compares everything outside that box; with a lens the frame is still exact. A stable-frame wait would not help (a blink never settles).
 
 ### Q4: SD card, capture, playback, live view
 
@@ -126,7 +128,7 @@ Acceptance: the stage 1 to 3 recovery tests pass on QEMU.
 
 ### Q6: switch over
 
-- [ ] Make every `tests/test_soc_*.py` run against a backend chosen by an option (python or qemu)
+- [ ] Make every `tests/test_soc_*.py` run against a backend chosen by an option (python or qemu). Started: `tests/backend.py` (`KP_BACKEND`, default python; `session(lens, dial, sfd)` with `run(ms|until)`, `dial`, `sfd`, `turn`, `press`, `frame`, `log`); on both backends: `test_soc_lens_dials.py` (boot log, e-dials, mode dial, sfd, 3rd dial), `test_soc_status.py` (boot log, status screen). The viewer tests stay per backend (`test_soc_viewer.py`, `test_qemu_viewer_kp.py`); capture, playback and live view are the other agent's; the rest not converted
 - [ ] Make QEMU the default for `soc run` and `soc view`; keep the Python emulator for reference diffs
 - [ ] Update `docs/soc.md`, `docs/scenarios.md` and the handoff
 
