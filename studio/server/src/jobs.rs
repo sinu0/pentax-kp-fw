@@ -224,7 +224,8 @@ impl Ctl {
         let mut found = Vec::new();
         for _ in 0..16 {
             found = self.new_files().await?;
-            if !found.is_empty() {
+            let cancelled = self.cancel.lock().unwrap().as_ref().is_some_and(|f| f.load(Relaxed));
+            if !found.is_empty() || cancelled {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
