@@ -59,7 +59,8 @@ DEFAULT_MODS_INI = (
 
 APPS_INI = (
     "[Doom]\r\nbin=C:\\KPHB\\APPS\\DOOM.KPHB\r\ndesc=Doom shareware: arrows move, AF/shutter fire, OK enter, ERASE back\r\n\r\n"
-    "[Hello]\r\nbin=C:\\KPHB\\APPS\\HELLO.KPHB\r\ndesc=OSD1 colour test, writes HELLO.TXT, back after 1.5 s\r\n"
+    "[Hello]\r\nbin=C:\\KPHB\\APPS\\HELLO.KPHB\r\ndesc=OSD1 colour test, writes HELLO.TXT, back after 1.5 s\r\n\r\n"
+    "[LV histogram]\r\nbin=C:\\KPHB\\APPS\\LVHIST.KPHB\r\nbg=1\r\ndesc=Luminance histogram in live view; OK again stops it\r\n"
 )
 
 
@@ -107,6 +108,7 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
         (sd / "KPHB/APPS").mkdir(exist_ok=True)
         shutil.copy2(KPHB_DIR / "menu.kphb", sd / "KPHB/MENU.KPHB")
         shutil.copy2(KPHB_DIR / "hello.kphb", sd / "KPHB/APPS/HELLO.KPHB")
+        shutil.copy2(KPHB_DIR / "lvhist.kphb", sd / "KPHB/APPS/LVHIST.KPHB")
         ini = APPS_INI
         if DOOM_WAD.exists():
             shutil.copy2(KPHB_DIR / "doom.kphb", sd / "KPHB/APPS/DOOM.KPHB")

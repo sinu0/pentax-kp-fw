@@ -185,9 +185,10 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [x] Write a read-only dump mod (bootloader / NAND start to SD); flash only with the owner's OK (zero-flash `startup.ttl`, real camera dump in local `camera-backup/DUMP/`)
 - [ ] Find free RAM at run time (allocator pools, unused regions) and the RAM size
 - [x] Write an SD-card code loader mod (load a binary into RAM, start it as a task); test in the emulator (`mods/assets/kphb/loader.c`, zero-flash)
-- [ ] Live-view overlay app: histogram/waveform, false colour, focus peaking on top of live view and movie (find the LV buffer and a free or shared OSD layer first)
+- [x] Live-view histogram overlay (`lvhist.kphb`, background app from the menu, OSD0 under the GUI; QEMU only)
+- [ ] Check the histogram on the KP (OSD0 order and enable on real hardware), then add waveform, false colour, focus peaking
+- [ ] Doom sound: AudioService PCM queue (48 kHz s16 stereo; AudioDebug 0x409480f4 shows the calls); QEMU needs a hook at 0x4055ee40 + audio voice
 - [ ] Eye AF in live view/movie: the contrast AF already keeps left/right eye rects and eye focus peaks (`FUN_405c53c0` tags); prefer the eye, pick left/right, draw an eye frame
-- [ ] Doom sound through the camera speaker (`AudioService`; QEMU needs an audio model to test it)
 - [ ] Focus bracketing / scripts tab in the launcher (`camctl_drivefocus`, `rlsdrv_rls` and other shell commands from `C:\script\*.TTL`)
 - [ ] Owner: pick a launcher hotkey the stock GUI ignores (GREEN+INFO opens the control panel; candidates AF/AE-L, AF, AF-mode button)
 - [ ] Check on the KP: menu Info tab no longer flickers, `[MENU] close (OSD1 taken back N times)`, Mods tab save + restart

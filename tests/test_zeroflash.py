@@ -79,7 +79,7 @@ def main():
         assert "New Mode Id 1" in r2, r2
         m2.run(ms=600)
         plog = (sd_patch / "KPHB/PATCHER.LOG").read_text()
-        assert "TOTAL ok=19 err=0" in plog, plog
+        assert "TOTAL ok=22 err=0" in plog, plog
         assert m2.read(0x40E31370, 12) == b".\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
         assert m2.read(0x409AAA2C, 4) == movw(4, 31500, AL)
         assert m2.read(0x409AAA18, 4) == movw(4, 21000, EQ)

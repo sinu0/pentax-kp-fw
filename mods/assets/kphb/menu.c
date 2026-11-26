@@ -4,7 +4,8 @@
  * Sleeps in 50 ms steps. GREEN + INFO held for 300 ms (not while the shutter is pressed) opens the menu: the stock
  * camera tasks are paused (api->camera_pause), the menu draws on its own OSD1 buffer, and closes with MENU or ERASE
  * (or the power switch) back to the camera.
- *   Apps tab: the entries of C:\KPHB\APPS.INI ([Name] / bin= / desc=); OK runs one (api->exec_kphb) and comes back.
+ *   Apps tab: the entries of C:\KPHB\APPS.INI ([Name] / bin= / desc= / bg=1); OK runs one (api->exec_kphb) and
+ *   comes back; a bg=1 app (an overlay) starts in the background instead (api->spawn_kphb) and OK again stops it.
  *   Mods tab: the runtime mods of C:\KPHB\MODS.INI (patcher.kphb applies them at the next boot): OK turns one
  *   on/off, LEFT/RIGHT change its value, "Save" writes the file; lines it does not know (patch32=...) are kept.
  *   Info tab: board version, uptime and the keys held now (a live key tester).
@@ -37,6 +38,7 @@ typedef struct {
     char name[24];
     char bin[64];
     char desc[64];
+    int bg;   /* bg=1: runs in the background beside the camera (overlays) */
 } app_t;
 
 static app_t apps[MAX_APPS];
@@ -175,9 +177,12 @@ static void load_apps(void) {
             if (cur) {
                 copy_str(cur->name, line + 1, len - 2, sizeof(cur->name));
                 cur->bin[0] = cur->desc[0] = 0;
+                cur->bg = 0;
             }
         } else if (cur && len > 4 && line[0] == 'b' && line[1] == 'i' && line[2] == 'n' && line[3] == '=') {
             copy_str(cur->bin, line + 4, len - 4, sizeof(cur->bin));
+        } else if (cur && len >= 4 && line[0] == 'b' && line[1] == 'g' && line[2] == '=') {
+            cur->bg = line[3] == '1';
         } else if (cur && len > 5 && line[0] == 'd' && line[1] == 'e' && line[2] == 's' && line[3] == 'c' && line[4] == '=') {
             copy_str(cur->desc, line + 5, len - 5, sizeof(cur->desc));
         }
@@ -380,7 +385,13 @@ static void menu_session(void) {
                                       : (has_patcher() ? "saved: restart the camera to apply"
                                                        : "saved, but no KPHB\\PATCHER.KPHB on the card"));
                 }
-                if (k == 4 && tab == 0 && sel < n_apps) {
+                if (k == 4 && tab == 0 && sel < n_apps && apps[sel].bg) {
+                    int rc = KPHB_HAS(api, spawn_kphb) ? api->spawn_kphb(apps[sel].bin) : -1;
+                    api->printf("[MENU] background %s rc=%d\n", apps[sel].bin, rc);
+                    char *p = put_s(status, rc == 1 ? "started (shows in live view): " :
+                                            rc == 0 ? "stopping: " : rc == -1 ? "another overlay runs: " : "failed: ");
+                    copy_str(p, apps[sel].name, sizeof(apps[sel].name), sizeof(status) - (uint32_t)(p - status));
+                } else if (k == 4 && tab == 0 && sel < n_apps) {
                     api->printf("[MENU] run %s\n", apps[sel].bin);
                     int rc = api->exec_kphb(apps[sel].bin);
                     api->printf("[MENU] back from %s rc=%d\n", apps[sel].name, rc);

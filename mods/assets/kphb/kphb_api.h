@@ -121,7 +121,15 @@ typedef struct kphb_api {
     /* Load an app (.kphb) from the card, run it and return when it calls exit_task (sync apps: when they return).
      * One app at a time. 0 ok, -1 busy/unsupported, -2 bad file, -3 slot holds other code this boot (reboot). */
     int      (*exec_kphb)(const char *path);
+    /* Start a background app (one at a time) and return at once; called again with the same path it asks that
+     * app to stop. 1 started, 0 stop asked, -1 another background app runs / unsupported, -2 bad file, -3 slot.
+     * A background app must poll stop_requested() and return from app_main (not call exit_task). */
+    int      (*spawn_kphb)(const char *path);
+    int      (*stop_requested)(void);
 } kphb_api_t;
+
+/* An API field exists in this loader (fields appended after v2's first ones: check before calling). */
+#define KPHB_HAS(api, field) ((api)->size > __builtin_offsetof(kphb_api_t, field))
 
 typedef void (*kphb_entry_fn)(const kphb_api_t *api);
 

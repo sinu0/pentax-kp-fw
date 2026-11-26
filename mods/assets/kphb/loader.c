@@ -217,6 +217,8 @@ static uint32_t api_key_is_down(uint32_t sw_id) {
 
 static int api_camera_pause(int pause);
 static int api_exec_kphb(const char *path);
+static int api_spawn_kphb(const char *path);
+static int api_stop_requested(void);
 
 /* Constant API table in .rodata (all pointers are fixed VAs in 0x40ffxxxx) */
 static const kphb_api_t g_kphb_api = {
@@ -246,6 +248,8 @@ static const kphb_api_t g_kphb_api = {
     .mmu_l1_table   = FW_MMU_L1_TABLE,
     .camera_pause   = api_camera_pause,
     .exec_kphb      = api_exec_kphb,
+    .spawn_kphb     = api_spawn_kphb,
+    .stop_requested = api_stop_requested,
 };
 
 /* --- Helpers --- */
@@ -668,9 +672,48 @@ static int api_exec_kphb(const char *path) {
     if (img.dyn_alloc) api_free((void *)img.base);
     return 0;
 }
+/* --- background app (overlays): started and left running; spawned again it is asked to stop --- */
+
+static volatile int g_bg_tid, g_bg_stop;
+static int g_bg_old_tid;          /* the last background task, dormant once it returned: deleted at the next spawn */
+static void *g_bg_old_stk;
+static char g_bg_path[64];
+
+static void bg_trampoline(uint32_t entry) {
+    ((kphb_entry_fn)entry)(&g_kphb_api);
+    g_bg_tid = 0;
+    ((void (*)(void))FW_EXT_TSK)();
+}
+
+static int api_spawn_kphb(const char *path) {
+    if (g_bg_tid) {
+        if (!str_eq(path, g_bg_path)) return -1;
+        g_bg_stop = 1;
+        return 0;
+    }
+    if (g_bg_old_tid && ((int (*)(int))FW_DEL_TSK)(g_bg_old_tid) == 0) api_free(g_bg_old_stk);
+    g_bg_old_tid = 0;
+    kphb_image_t img;
+    int rc = load_kphb(path, &img);
+    if (rc) return rc == -1 ? -2 : rc;
+    if (!slot_ok(&img)) return -3;
+    if (img.flags & KPHB_FLAG_SYNC) return -2;
+    uint32_t n = 0;
+    for (; path[n] && n + 1 < sizeof(g_bg_path); n++) g_bg_path[n] = path[n];
+    g_bg_path[n] = 0;
+    g_bg_stop = 0;
+    int tid = start_task((uint32_t)bg_trampoline, img.entry, img.stack, &g_bg_old_stk);
+    if (tid <= 0) return -2;
+    g_bg_tid = g_bg_old_tid = tid;
+    return 1;
+}
+
+static int api_stop_requested(void) { return g_bg_stop; }
 #else
 static int api_camera_pause(int pause) { (void)pause; return -1; }
 static int api_exec_kphb(const char *path) { (void)path; return -1; }
+static int api_spawn_kphb(const char *path) { (void)path; return -1; }
+static int api_stop_requested(void) { return 1; }
 #endif
 
 /* --- Entry points --- */
