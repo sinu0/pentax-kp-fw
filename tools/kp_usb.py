@@ -9,7 +9,7 @@ Commands:
   ./kp usb info                              device info, storage, and live KPHB agent status
   ./kp usb ls [PATH]                         list ANY dir (default C:\\KPHB; supports C:\\, A:\\, E:\\)
   ./kp usb get REMOTE [LOCAL|-]              download any file (LOCAL '-' prints to stdout)
-  ./kp usb put LOCAL REMOTE [--any-path]     upload a file with read-back verify (never FWDC*)
+  ./kp usb put LOCAL REMOTE                  upload anywhere on the card, read-back verify (never FWDC*)
   ./kp usb rm REMOTE                         delete a file under C:\\KPHB\\ or C:\\SCRIPT\\
   ./kp usb mkdir REMOTE                      create a directory under C:\\KPHB\\ or C:\\SCRIPT\\
   ./kp usb sync                              sync built KPHB apps/loader/agent/patcher over PTP
@@ -79,7 +79,6 @@ OP = {
     "KphbLog":     0x9F09,
 }
 ALLOWED = set(OP.values())
-WRITE_PREFIXES = ("C:\\KPHB\\", "C:\\SCRIPT\\")
 FOLDER = 0x3001
 KPHB_MAGIC = 0x4248504B  # "KPHB"
 
@@ -128,7 +127,7 @@ def check_shell_cmd(cmdline: str) -> str:
     return s
 
 
-def check_write_path(cam_path: str, any_path: bool = False) -> str:
+def check_write_path(cam_path: str) -> str:
     cp = norm_cam_path(cam_path)
     up = cp.upper()
     if not up.startswith("C:\\"):
@@ -136,8 +135,6 @@ def check_write_path(cam_path: str, any_path: bool = False) -> str:
     base = up.rsplit("\\", 1)[-1]
     if base.startswith("FWDC"):
         raise PtpError(f"refusing to touch firmware file {cp}")
-    if not any_path and not any(up.startswith(pre) for pre in WRITE_PREFIXES):
-        raise PtpError(f"refusing to modify {cp}: only under {WRITE_PREFIXES} (pass --any-path to override)")
     return cp
 
 
@@ -402,8 +399,8 @@ class Camera:
                 break
         return bytes(out)
 
-    def kphb_fs_write(self, path: str, data: bytes, any_path: bool = False):
-        cp = check_write_path(path, any_path=any_path)
+    def kphb_fs_write(self, path: str, data: bytes):
+        cp = check_write_path(path)
         self.kphb_fs_path(cp, 0)
         chunk = 60_000
         if not data:
@@ -413,12 +410,12 @@ class Camera:
             mode = 0 if off == 0 else 1
             self.call("KphbFsWrite", (mode, off), send=data[off:off + chunk], timeout=60_000)
 
-    def kphb_fs_delete(self, path: str, any_path: bool = False):
-        cp = check_write_path(path, any_path=any_path)
+    def kphb_fs_delete(self, path: str):
+        cp = check_write_path(path)
         self.kphb_fs_path(cp, 1)
 
-    def kphb_fs_mkdir(self, path: str, any_path: bool = False):
-        cp = check_write_path(path, any_path=any_path)
+    def kphb_fs_mkdir(self, path: str):
+        cp = check_write_path(path)
         self.kphb_fs_path(cp, 2)
 
     def kphb_log(self, since_seq: int = 0, max_len: int = 32768) -> tuple[int, str]:
@@ -454,7 +451,7 @@ class Camera:
         return self.call("GetObject", (h,), timeout=60_000)[1]
 
     def stock_put(self, data, path, tree=None):
-        check_write_path(path, any_path=False)
+        check_write_path(path)
         path = path.upper().strip("/")
         tree = tree or self.tree()
         folder, _, name = path.rpartition("/")
@@ -637,9 +634,10 @@ def selftest():
     assert norm_cam_path("KPHB/AGENT.KPHB") == "C:\\KPHB\\AGENT.KPHB"
     assert norm_cam_path("a:/cmd_dc.txt") == "A:\\cmd_dc.txt"
     assert check_write_path("KPHB/APPS/DOOM.KPHB") == "C:\\KPHB\\APPS\\DOOM.KPHB"
-    for bad in ("FWDC232B.BIN", "C:\\KPHB\\FWDC232B.BIN", "A:\\TEST.BIN", "DCIM/IMG.JPG"):
+    assert check_write_path("DCIM/100_PENT/IMGP0001.JPG") == "C:\\DCIM\\100_PENT\\IMGP0001.JPG"
+    for bad in ("FWDC232B.BIN", "C:\\KPHB\\FWDC232B.BIN", "A:\\TEST.BIN"):
         try:
-            check_write_path(bad, any_path=(bad == "C:\\KPHB\\FWDC232B.BIN"))
+            check_write_path(bad)
             raise AssertionError(f"must refuse {bad}")
         except PtpError:
             pass
@@ -740,11 +738,10 @@ def main():
                 sub = argparse.ArgumentParser(prog="kp usb put")
                 sub.add_argument("local", type=Path)
                 sub.add_argument("remote")
-                sub.add_argument("--any-path", action="store_true")
                 sa = sub.parse_args(a.args)
                 raw = sa.local.read_bytes()
                 if cam.has_kphb():
-                    cam.kphb_fs_write(sa.remote, raw, any_path=sa.any_path)
+                    cam.kphb_fs_write(sa.remote, raw)
                     back = cam.kphb_fs_read(sa.remote)
                 else:
                     cam.stock_put(raw, sa.remote)
