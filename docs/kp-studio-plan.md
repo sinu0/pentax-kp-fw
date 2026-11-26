@@ -77,7 +77,7 @@ Visual reference mockups are saved in the repo:
   - Supports `--demo` mode (serves real sample frames from `ext/kp_live_*.png` with simulated focus/dials) so UI work can be tested without the camera plugged in.
   - Clean core crate (`kp-core`) so Stage 6's `v4l2loopback` virtual webcam (or any future native UI) reuses 100% of the driver.
 - **Browser WebGL2 (`studio/web/`)**:
-  - Uploads `Y` (`R8`, 720×480) + `UV` (`RG8`, 360×240) + cached `OSD0`/`OSD1` (`RGBA8`) directly to GPU textures.
+  - Uploads `Y` (`R8`, 720×480) + `UV` (`RG8`, 360×240) + cached `OSD0`/`OSD1` (`RGBA8`) directly to GPU textures. The `LV ½` toggle (key 4) asks for the LV at half size (`Y` 360×240, `UV` 180×120), scaled to the OSD by the GPU.
   - Fragment shader computes BT.601 `NV12 -> RGB`, layer compositing (`LV+OSD` / `Clean LV` / `OSD only`), **Sobel Focus Peaking**, **animated Zebras**, **Atomos-style False Color IRE**, **Onion-Skin**, **Split A|B**, **Loupe 2×/4× + Pan**, and **Flip** in <0.5 ms on GPU.
   - Reuses existing interactive KP rear body (`emu/soc/kp_rear.jpg` + 17 hotspot coordinates from `emu/soc/viewer.py`) in the `KP Body` tab.
 
@@ -91,15 +91,16 @@ Currently `./kp usb screen` issues 4 separate PTP transactions totaling ~3.3 MB/
     - `bit 1` (`0x02`): include `OSD0` if active (`osd0_aren & 1`) AND `osd0_hash != P2`.
     - `bit 2` (`0x04`): include `OSD1` if valid AND `osd1_hash != P3`.
     - `bit 3` (`0x08`): RLE-compress OSD layers (transparent-pixel run-length encoding; shrinks ~90%-transparent LV OSD from 1.38 MB to ~40–100 KB!).
+    - `bit 5` (`0x20`, 2026-11-26): LV at half size: every other row (read in bursts) and every other pixel of `Y`, every other `Cb/Cr` pair of `UV`. 720x480 -> 360x240, 129,600 B instead of 518,400 B (a quarter of the bytes, half of the reads). Needs `w % 8 == 0`, `h % 4 == 0` and word-aligned planes, else the LV goes whole. Agents before it ignore the bit and send the LV whole; `lv_wh` always gives the size sent. Point sampling, no averaging (averaging would read every row). The hardware JPEG is not an option in lever LV: see `docs/usb-live.md`, "Live view JPEG".
   - `P2 = client_osd0_hash` (0 forces full send)
   - `P3 = client_osd1_hash` (0 forces full send)
 - **Response data layout** (written into `op->tbuf[2] + 12`, max ~8 MB):
   - **Header (`kphb_frame_hdr_t`, 48 bytes, little-endian `uint32_t[12]`)**:
     - `[0] magic` = `0x4D52464B` (`"KFRM"`)
-    - `[1] flags_out` (bit0: has_lv, bit1: has_osd0, bit2: has_osd1, bit3: osd0_rle, bit4: osd1_rle, bit5: osd0_active, bit6: osd1_active)
+    - `[1] flags_out` (bit0: has_lv, bit1: has_osd0, bit2: has_osd1, bit3: osd0_rle, bit4: osd1_rle, bit5: osd0_active, bit6: osd1_active, bit7: lv_half)
     - `[2] ticks_ms`
     - `[3] gui_mode`
-    - `[4] lv_wh` (`(h << 16) | w`)
+    - `[4] lv_wh` (`(h << 16) | w`, of the LV as sent: 360x240 with `lv_half`)
     - `[5] lv_len` (bytes of tightly packed NV12: `w*h*3/2`, or 0 if LV inactive)
     - `[6] osd0_wh` (`(h << 16) | w`)
     - `[7] osd0_hash` (fast 32-bit word hash of OSD0 framebuffer)

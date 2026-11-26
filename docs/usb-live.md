@@ -40,10 +40,11 @@ Instead of being limited to stock PTP's `DCIM/`-only filter and slow `AGENT.IN`/
 | `0x9F0A` | `KPHB_FRAME` | C→H | One live frame: LV NV12 + OSD0 + OSD1 with OSD hash cache and RLE (format below; proto v2) |
 
 ### KPHB_FRAME (`0x9F0A`, agent proto v2)
-- Request: `P1` flags (`1` LV, `2` OSD0, `4` OSD1, `8` RLE for OSD), `P2`/`P3` the OSD0/OSD1 hashes from the client's last frame (`0` forces a send).
-- Data: 48-byte header `uint32_t[12]` LE: `magic "KFRM" (0x4D52464B)`, `flags_out` (`1` LV, `2`/`4` OSD0/OSD1 sent, `8`/`16` OSD0/OSD1 RLE, `32`/`64` OSD0/OSD1 active), `ticks_ms`, `gui_mode`, `lv_wh` (`h<<16|w`), `lv_len`, then `wh`, `hash`, `len` for OSD0 and for OSD1. Body: LV NV12 packed to `w*h` Y + `w*(h/2)` UV (stride removed), OSD0, OSD1. A layer whose hash equals the client's has `len 0`.
+- Request: `P1` flags (`1` LV, `2` OSD0, `4` OSD1, `8` RLE for OSD, `0x20` LV at half size), `P2`/`P3` the OSD0/OSD1 hashes from the client's last frame (`0` forces a send).
+- Data: 48-byte header `uint32_t[12]` LE: `magic "KFRM" (0x4D52464B)`, `flags_out` (`1` LV, `2`/`4` OSD0/OSD1 sent, `8`/`16` OSD0/OSD1 RLE, `32`/`64` OSD0/OSD1 active, `0x80` LV at half size), `ticks_ms`, `gui_mode`, `lv_wh` (`h<<16|w`), `lv_len`, then `wh`, `hash`, `len` for OSD0 and for OSD1. Body: LV NV12 packed to `w*h` Y + `w*(h/2)` UV (stride removed), OSD0, OSD1. A layer whose hash equals the client's has `len 0`.
 - Hash (changed 2026-11-26, same wire format): FNV-1a over 8 phase hashes, never 0; phase k is FNV-1a over the 32-bit pixel words of rows k, k+8, k+16, ... Each frame the agent re-reads one phase (1/8 of the layer). It reads the whole layer only when that phase differs, when the layer's address, size or pitch changed, or when the layer was inactive. A change 8 or more rows tall shows in every phase, so it is seen on the next frame; a shorter one (a 1-pixel line) within 8 frames. Clients only compare hashes for equality, so nothing else changes for them. OSD0 counts as active only while `AREN` bit 0 is set.
 - Reads: the LCD layers and the LV planes are read in 32-byte `ldm`/`stm` bursts (8 words), not word by word, and the LV planes are copied as one block when the stride equals the width. OSD rows go through a 4 KB cached row buffer for hashing and RLE.
+- Half size LV (`P1` `0x20`, 2026-11-26): the agent reads every other row of Y and of UV in bursts and keeps every other Y pixel and every other Cb/Cr pair, so `lv_wh` is 360x240 and the body 129,600 B (518,400 B whole): half the reads, a quarter of the bytes. Point sampling, no averaging. It needs `w % 8 == 0`, `h % 4 == 0` and word-aligned planes, else the LV goes whole without `0x80`. Agents before it ignore the bit. `./kp usb screen --half`, `./kp usb bench-feed --half`, Studio's `LV ½` (key 4). **[QEMU]** the half frame equals the whole frame subsampled (`tests/test_qemu_lvjpeg.py`); QEMU rates do not show the KP's (TCG has no uncached memory). Real KP: not measured yet.
 - RLE: `uint32_t` tags; bit 31 set = that many transparent pixels (decode as `0`), else that many literal pixel words follow. Transparent = `0x00000000` or `0x01000000` (the firmware clears OSD layers to `0x01000000`, alpha 1), so RLE only turns alpha 1 into 0 there. If RLE is not smaller, the layer goes raw and its RLE bit is clear.
 - **Real KP (proto v2 agent, before the change):** status screen 19 FPS (~50 ms/frame; hashing 2 x 1.38 MB of OSD each frame is most of it); live view 15 FPS with LV only (67 ms/frame, ~506 KB), 7.5 FPS with LV + OSD. USB was not the limit (4-8 MB/s). The KP is ~5-10x slower per byte than QEMU. That fits reads at one bus access per word (~70 ns): 691 K words is ~50 ms, and LV's 130 K words plus the stores are ~45 ms. The layers are written by the GUI and read by the display DMA, so they are probably not cached (inference).
 - **After the change (estimate for the KP, to check):** an unchanged status screen reads 2 x 1/8 layer = 86 K words in ~11 K bursts (~2 ms instead of ~50 ms), so a frame costs mostly the PTP round trip. LV is ~16 K bursts in and out instead of 130 K words (~5 ms instead of ~45 ms), then ~506 KB over USB (~20 ms at 25 MB/s): 30-40 FPS with LV only is possible. `./kp usb do framebench` measures the reads on the camera: 8 reads of OSD1 and of the LV Y plane, word by word (the old loop) vs bursts, in ms. QEMU numbers do not show the KP's cost (TCG has no uncached memory). `bench-feed` over the emulator link, before -> after: status screen with the hash cache 314 -> 447 FPS (3.19 -> 2.24 ms/frame), raw OSD every frame 198 -> 294 FPS, LV only 452 -> 454 FPS (the link's floor, ~2.2 ms), LV + OSD with the cache 302 -> 433 FPS. QEMU `framebench` (status screen): OSD1 17 ms by words, 8 ms by bursts.
@@ -292,6 +293,21 @@ The camera has a "remote live view": the live-view pipeline encodes each frame t
 
   `GuiApplication::SetupVendorMode` 0x4049f950 is the GUI side [not traced]. Whether a real USB unplug restores the GUI is not checked.
 
+**Lever live view cannot run the encode** [code + QEMU] (checked 2026-11-26 for "JPEG while the camera stays usable")
+- The encode is a recipe step. `LiveViewProcessRecipe::CreateRecipeSequence` 0x409c5844 builds each frame's step list from a recipe type, and `FUN_406748d0` picks the type from the LV kind (`FUN_406703a0`: `+0x7db` is 2 or 3): type 1 (remote still) or 4 in remote LV, type 0, 2, 3 or 5 otherwise.
+- Step words are flags. `0x800` allocates buffer 5 (the JPEG output, recipe+0x64), `0x8` runs the encode (`FUN_4067ab78` tests bit 3, then calls `FUN_40677408`), `0x1000` frees buffer 5 unless the frame is posted (+0x443). `FUN_409c5fdc` steps through them.
+  - **[QEMU]** Remote LV runs type 1: `3 20000000 20 200 20000000 24004 940 20000000 18 1400 20000000 40000000` (`0x940` has `0x800`, `0x18` has `0x8`).
+  - Type 0 (lever LV, mode 3): `2001/2011 100/140 20000000 30/20 20000000 24000 20000000 40000000`. No `0x800`, no `0x8`, so there is no JPEG buffer and no encode step.
+- `+0x94ba` is only the "this frame" gate inside `FUN_40677408`. **[QEMU]** Setting `LiveViewService`+0x94ba = 1 in mode 3 gives no encode (`tests/test_qemu_lvjpeg.py`). `LiveViewService` is the object with vtable 0x40e0a640, 0x42fe1cb4 in QEMU. In lever LV, `FUN_4067a884` returns at once, so nothing clears the flag either.
+- The hand-off `FUN_409c8ed0(recipe, display, post, &+0x94bc, +0x24)` gets `display = !remote` and `post = remote`. So remote LV never updates the LCD's LV plane (`FUN_4072de94`), and lever LV never posts a frame.
+- Making lever LV encode would need the LV kind set to 2 (which turns the LCD off and changes the sensor drive and recipe types) or step words rewritten in each new recipe, in a race with the LV task. Neither is a data write the pipeline keeps, so it was not built.
+- Not tried: queuing an encode job ourselves, outside the recipe, through the LV JPEG queue (`FUN_4067145c(lvs, 4, params, 0)` posts to `LiveViewService`+0x9f0). It would encode the LCD's LV plane into an agent buffer and needs:
+  - the job layout: `FUN_409c8b98` fills it at recipe+0x334..+0x40e;
+  - a reply object, since the reply goes to `LiveViewService`+0x24 and the LV task would take it for one of its own recipes;
+  - proof that it shares the codec with a still capture as safely as stock remote LV does.
+
+**Remote LV mode 14 is not a usable camera** [QEMU] (no vendor mode, `camctl_setcammode 6`): LCD main layer off (`trg` 2, was 3 in lever LV) with its address frozen; MENU and INFO do nothing; `camctl_setcammode 0` brings mode 1 back. So the agent does not use it for Studio. The half size raw LV is the fast path instead, with zero firmware interaction.
+
 **Without vendor mode (agent)** [QEMU]
 - The firmware's debug shell has the remote-control commands `camctl_*` (0x40a35de0..). They are allowed by the agent's denylist.
   - `camctl_setcammode N` sends SetCameraMode N (`FUN_40a36fdc(0xc, N)`). It is the same call the vendor LV start makes.
@@ -320,7 +336,7 @@ The camera has a "remote live view": the live-view pipeline encodes each frame t
   - The camera GUI is blank and the keys are dead for the whole session.
   - The host guard (`kp_usb.ALLOWED`, `studio/server/src/ptp.rs`) must allow 0x1016 for 0xD035 only.
   - If the host dies mid-session, the camera stays in mode 0 or 14.
-- (b) Agent, **recommended**:
+- (b) Agent (not built: mode 14 blanks the LCD and ignores the keys, see above):
   1. Enable: set sink 2 and `FUN_409ec1fc(pfs, 1)`, then run `camctl_setcammode 6`.
   2. Per frame, a new agent op (or a KPHB_FRAME flag): `buf = FUN_409ec18c(pfs)` (0 = no frame yet), `len = FUN_409ec1a0(pfs)`, copy, `FUN_409ec1b4(pfs)`.
   3. Disable: `camctl_setcammode 0`, `FUN_409ec1fc(pfs, 0)`.

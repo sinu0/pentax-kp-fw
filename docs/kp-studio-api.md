@@ -24,11 +24,11 @@ Errors: HTTP 4xx/5xx with `{"ok": false, "error": "text"}`. Without a camera eve
 
 `State`:
 ```json
-{"connected": true, "demo": false, "usb": "25fb:017f", "fps": 31.5, "frame_ms": 21,
+{"connected": true, "demo": false, "usb": "25fb:017f", "fps": 31.5, "frame_ms": 21, "lv": "720x480",
  "gui_mode": 1, "gui_mode_name": "StatusScreen", "uptime_ms": 81548,
  "sd_total": 67860000000, "sd_free": 66790000000, "battery": null, "board": 15, "log_seq": 133, "error": null}
 ```
-Fields the server cannot fill are `null`. `battery` is the percent the camera's icon stands for (100, 66, 50, 33, 0), `"DC"` on the AC adapter, or `null` when the camera reports no level (`docs/usb-live.md`, "Exposure and battery"). `error` says why there is no camera (for example the `gio mount -u gphoto2://...` line when gvfs holds it) or why the agent does not answer; `null` when all is well.
+Fields the server cannot fill are `null`. `lv` is the LV size the last frame carried, with ` half` when the agent halved it (`"360x240 half"`, `flags_out` bit 7); `null` while frames carry no LV. `battery` is the percent the camera's icon stands for (100, 66, 50, 33, 0), `"DC"` on the AC adapter, or `null` when the camera reports no level (`docs/usb-live.md`, "Exposure and battery"). `error` says why there is no camera (for example the `gio mount -u gphoto2://...` line when gvfs holds it) or why the agent does not answer; `null` when all is well.
 
 ## WebSocket `/ws/feed` (binary, server -> client)
 
@@ -36,8 +36,9 @@ Each message is one `KFRM` frame exactly as `KPHB_FRAME` (0x9F0A, `docs/kp-studi
 
 - When the server has a cached OSD (hash match, `osd*_len == 0`), the client keeps the OSD it last received.
 - RLE OSD bodies (`flags_out` bit 3/4) are decoded by the client.
+- `flags_out` bit 7: the LV is at half size (P1 bit 5 asked for it). The body is still NV12 of `lv_wh`; the client scales it to the OSD's size.
 
-Client -> server text messages: `{"flags": 15}` sets the `KPHB_FRAME` P1 flags (default 15 = LV + OSD0 + OSD1 + RLE); `{"pause": true}` stops polling, `{"pause": false}` resumes it.
+Client -> server text messages: `{"flags": 15}` sets the `KPHB_FRAME` P1 flags (default 15 = LV + OSD0 + OSD1 + RLE; add 0x20 for the LV at half size, so 47; other bits are dropped); `{"pause": true}` stops polling, `{"pause": false}` resumes it.
 
 ## WebSocket `/ws/events` (JSON text, server -> client)
 

@@ -251,9 +251,14 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [x] KP Studio server: a unix-socket transport next to nusb, so the Rust server runs against `./kp emu-link`
 - [ ] Stage 1: sync the proto v2 agent to the KP, power-cycle, run `./kp usb bench-feed` (flags 0x1, 0xf) and compare with stock `GetLiveViewFrameData` 0x9006; record the numbers in `docs/usb-live.md`
 - [x] Find the live-view JPEG producer behind `GetLiveViewFrameData` 0x9006 and run it in QEMU, with and without vendor mode (`docs/usb-live.md`, "Live view JPEG"; `tests/test_qemu_lvjpeg.py`)
-- [ ] Fix `kp usb remote on|off`: SetPentaxVendorMode needs (0xD, 78380, on, 0, 0); (0, 0, on, 0, 0) gets 0x201D
+- [x] Fix `kp usb remote on|off`: SetPentaxVendorMode needs (0xD, 78380, on, 0, 0); (0, 0, on, 0, 0) gets 0x201D (off also runs `camctl_setcammode 0`; not run on the KP)
 - [ ] KP: `shell camctl_setcammode 6`, then `0`; check GUI mode 14 and back to 1, and note what the LCD shows in mode 14
-- [ ] Agent: JPEG live-view op (store on, `camctl_setcammode 6`, read `FUN_409ec18c`/`FUN_409ec1a0`, release `FUN_409ec1b4`), then measure FPS and frame size on the KP
+- [ ] Agent: JPEG live-view op (store on, `camctl_setcammode 6`, read `FUN_409ec18c`/`FUN_409ec1a0`, release `FUN_409ec1b4`), then measure FPS and frame size on the KP (on hold: in QEMU mode 14 turns the LCD's LV layer off and ignores MENU/INFO, so the camera is not usable meanwhile)
+- [x] Check whether lever LV (mode 3) can run the hardware JPEG encode as data only: no, its recipe type 0 has no JPEG buffer (step 0x800) or encode step (0x8); +0x94ba = 1 encodes nothing (`docs/usb-live.md`, "Lever live view cannot run the encode")
+- [x] Agent: half size raw LV in KPHB_FRAME (P1 0x20, flags_out 0x80, 360x240 = 129,600 B); `kp usb screen --half`, `bench-feed --half`; Studio `LV ½` (key 4), `State.lv`; QEMU tests
+- [ ] KP: `./kp usb bench-feed --flags 0x1` and `--flags 0x1 --half` in live view, and with 0xf; record FPS and ms/frame in `docs/usb-live.md`
+- [ ] Studio: make `LV ½` the default on USB if the KP numbers show it faster
+- [ ] Research: an agent encode job through the LV JPEG queue (`FUN_4067145c(lvs, 4, ...)`) with its own reply object, encoding the LCD's LV plane; first check how it shares the codec with a still capture
 - [ ] Decode the values of `camctl_rlvresoS`/`camctl_rlvfpsS` (remote-LV size and fps)
 - [ ] KP: check whether the GUI comes back after vendor mode off without `camctl_setcammode 0` (in QEMU it stays in mode 0)
 - [ ] Check on the KP that OSD layers are cleared to `0x01000000` as in QEMU (else KPHB_FRAME RLE falls back to raw)
