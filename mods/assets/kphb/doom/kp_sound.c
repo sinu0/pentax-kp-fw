@@ -68,15 +68,21 @@ static boolean use_prefix;
 
 /* C:\KPHB\SOUND.LOG: the service's state at start, after 5 s and at exit, to see on the card why it is silent */
 static char logbuf[1536];
-static uint32_t loglen, done_bufs, starts, updates, logged_5s;
+static uint32_t loglen, done_bufs, starts, stalls, updates, logged_5s;
+
+static uint32_t drv_next(void) {
+    uint32_t drv = *(volatile uint32_t *)(svc + 0xC0u);
+    return drv ? *(volatile uint32_t *)(drv + 0x84u) : 0u;
+}
 
 static void slog_state(const char *when) {
     if (!svc || loglen > sizeof(logbuf) - 200u) return;
     volatile uint8_t *s = (volatile uint8_t *)svc;
     loglen += (uint32_t)snprintf(logbuf + loglen, sizeof(logbuf) - loglen,
-        "%s t=%u state=%u 3f=%u 40=%u route=%u ac=%u ad=%u vol=%u dbg114=%u count=%u queued=%u done=%u starts=%u updates=%u\r\n",
+        "%s t=%u state=%u 3f=%u 40=%u route=%u ac=%u ad=%u vol=%u dbg114=%u count=%u next=0x%08x queued=%u done=%u "
+        "starts=%u stalls=%u updates=%u\r\n",
         when, g_kphb_api->ticks_ms(), s[0x3D], s[0x3F], s[0x40], s[0x41], s[0xAC], s[0xAD], s[0xB8], s[0x114],
-        *(volatile uint32_t *)(svc + 0x60u), queued, done_bufs, starts, updates);
+        *(volatile uint32_t *)(svc + 0x60u), drv_next(), queued, done_bufs, starts, stalls, updates);
 }
 
 static void slog_flush(void) {
@@ -182,31 +188,58 @@ static void mix(int16_t *out) {
     }
 }
 
+static void queue_one(void) {
+    int16_t *b = bufs + head * FRAMES * 2u;
+    mix(b);
+    au_desc_t *d = &desc[head];
+    memset(d, 0, sizeof(*d));
+    d->addr = (uint32_t)b;
+    d->bytes = FRAMES * 4u;
+    d->tag = 0xFF;
+    FW(FW_AU_QUEUE, int (*)(uint32_t, au_desc_t *))(svc, d);
+    head = (head + 1u) % NBUF;
+    queued++;
+}
+
+/*
+ * The driver plays one buffer and holds one "next" (drv+0x84); its play-done IRQ starts that next one and only then
+ * does AudioService (message 17, 0x406e5388) pop the played buffer and set the next from the queue's second entry.
+ * The queue call fills the next slot only when it is empty and the queue is not, and the start handler (0x406e5ab4)
+ * overwrites it and clears it: so everything queued before the start ran is lost as "next" and the DMA stops after
+ * the first buffer (seen on the KP: done=1, then nothing). Hence: start with one buffer, queue the rest once playing.
+ */
+static uint32_t last_progress;
+
 static void Update(void) {
     if (!svc) return;
+    volatile uint8_t *st = (volatile uint8_t *)(svc + 0x3Du);
     uint32_t fw = *(volatile uint32_t *)(svc + 0x60u);
+    uint32_t now = g_kphb_api->ticks_ms();
     updates++;
-    if (fw < queued) {   /* the firmware finished (or took) the oldest ones */
+    if (fw < queued) {   /* the firmware finished (or dropped) the oldest ones */
         done_bufs += queued - fw;
-        queued = fw;
+        last_progress = now;
     }
-    while (queued < QUEUE_MAX) {
-        int16_t *b = bufs + head * FRAMES * 2u;
-        mix(b);
-        au_desc_t *d = &desc[head];
-        memset(d, 0, sizeof(*d));
-        d->addr = (uint32_t)b;
-        d->bytes = FRAMES * 4u;
-        d->tag = 0xFF;
-        FW(FW_AU_QUEUE, int (*)(uint32_t, au_desc_t *))(svc, d);
-        head = (head + 1u) % NBUF;
-        queued++;
-    }
-    if (*(volatile uint8_t *)(svc + 0x3Du) == 1u) {   /* idle: start (again after a dry spell) */
+    queued = fw;
+    if (*st == 1u) {   /* idle: at first, after an underrun or after the watchdog's stop */
+        if (fw) FW(FW_AU_CLEAR, void (*)(uint32_t))(svc);
+        queued = 0;
+        queue_one();
         FW(FW_AU_START, int (*)(uint32_t, uint32_t, uint32_t))(svc, 1u, 0u);
         starts++;
+        for (int i = 0; i < 20 && *st != 3u; i++) g_kphb_api->sleep_ms(1);   /* AudioService task runs the start */
+        last_progress = now;
     }
-    if (!logged_5s && g_kphb_api->ticks_ms() > 5000u && updates > 100u) {
+    if (*st != 3u) return;
+    while (queued < QUEUE_MAX) queue_one();
+    uint32_t drv = *(volatile uint32_t *)(svc + 0xC0u);
+    if (now - last_progress > 400u && drv && !*(volatile uint32_t *)(drv + 0x84u)) {
+        /* shortcut: a stalled DMA (next slot lost to a race) is stopped and restarted, a ~0.4 s gap */
+        FW(FW_AU_STOP, int (*)(uint32_t))(svc);
+        stalls++;
+        last_progress = now;
+    }
+    if (!logged_5s && now > 5000u && updates > 100u) {
         logged_5s = 1;
         slog_state("running");
         slog_flush();
