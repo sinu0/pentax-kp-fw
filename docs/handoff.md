@@ -191,7 +191,9 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Add waveform, false colour, focus peaking to the overlay
 - [x] Doom sound effects: `doom/kp_sound.c` mixes 8 channels into the AudioService PCM queue (QEMU: format accepted, 6 buffers queued, state 3 playing; no audio model, so not heard)
 - [x] Doom sound on the KP was silent: one buffer played, then the DMA stopped (SOUND.LOG done=1). Fix: start with one buffer, queue the rest while playing, as `PlaybackMovService::_Play` does (driver "next" slot drv+0x84 is cleared by the start handler 0x406e5ab4); stall watchdog
-- [ ] Owner: listen to Doom on the KP (volume 14 of 20, crackles, delay); then music (MUS -> OPL) if wanted
+- [x] Owner: listen to Doom on the KP: sound works (2026-11-26); SOUND.LOG: 16 restarts in 53 s (the play IRQ came before the next buffer was set)
+- [ ] Check on the KP: Doom with 43 ms buffers and the DMA kick (0x4055f584) has no gaps (SOUND.LOG kicks/stalls)
+- [ ] Doom music (MUS -> OPL) if wanted
 - [ ] QEMU audio: hook 0x4055ee40 (source r1, bytes r2), play through a QEMU voice, raise the DMA-done IRQ (GIC 145?) so the queue drains
 - [ ] Owner earlier: "mods stopped working" after a Mods-tab save (the card's files boot fine on QEMU: patcher 22 ok) and no histogram in live view (it must be started from the menu after every power-on); recheck
 - [x] Eye AF side choice: `eye_af_side=1|2` (stock already does eye AF in LV face detection; docs/features.md 6)
@@ -229,6 +231,9 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [ ] USB PTP read-only client: decode the Pentax vendor opcodes (`PtpPackageBuilder::CreatePtpOperations` 0x40a088ac) and use `GetAllCondition` (state + lens), `GetLiveViewFrameData` (LV frames for `kp-framesrc`), later `FocusControl`/`InitiatePentaxCapture` for scripted KP runs; never send FormatStore, DeleteObject, SendObject, SetDevicePropValue, PentaxShutdown, InvokeCameraTask or PtpGeneralCommand before they are decoded
 - [x] `./kp usb` (stock PTP file transfer, opcode whitelist) and the test agent `agent.kphb` (launcher cards: polls `KPHB/AGENT.IN`, writes `AGENT.OUT`; keys through the firmware key emulation 0x40a57538, QEMU: emulated MENU opens mode 74)
 - [x] Check on the KP over USB (2026-11-26): PTP ("PC DEBUG" in debug mode) works without root but shows only `DCIM/`, so the agent's files are out of reach there; gvfsd-gphoto2 grabs the camera (`gio mount -u gphoto2://...` frees it). MSC (Setup menu, USB connection = MSC) mounts the whole card; `udisksctl unmount` + `power-off` lets the camera go
+- [x] Find why a cable on the running KP does nothing: USB runs as the ExtComApp application, started only at power-on (StartupMode USB, GuiApp off); AUTO_TEST_MODE gives "PC DEBUG"
+- [x] Agent `usbstart` (menu: Apps -> USB connect): ExtComApp's PTP session loop 0x40559fb4 on the agent's own task, GuiApp keeps running (QEMU ok up to mwusb_initialize)
+- [ ] Check on the KP: USB connect -> the camera shows up over PTP and keeps working
 - [ ] Agent: own PTP opcode registered in RAM (opcode table 0x40a08058, holder list +0x190, count +0x322) for files under KPHB/, logs and agent commands over the PTP cable without MSC
 - [ ] `./kp usb msc-sync` / `msc-logs`: the MSC path scripted (find the KP disk, copy changed apps with cmp, read logs, unmount + power-off)
 - [ ] Agent: settings by ID (not only by key presses), a screenshot command (LCD layers to the card), the firmware log

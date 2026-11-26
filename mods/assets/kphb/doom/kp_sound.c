@@ -30,13 +30,15 @@ extern const kphb_api_t *g_kphb_api;
 #define FW_AU_START    0x406E4ACCu   /* (svc, 1, 0): only from idle (+0x3d == 1) */
 #define FW_AU_STOP     0x406E4B80u   /* (svc) */
 #define FW_AU_OUTPUT   0x406E4DC4u   /* (svc): driver stereo flag + output on (FUN_405ef504 calls it for playback) */
+#define FW_DRV_KICK    0x4055F584u   /* (drv): start the DMA on the driver's next buffer and clear it, what the
+                                        play IRQ (AudioDriver::OnInterrupt 0x91) does when the next one is set */
 #define FW_DRV_VOLUME  0x4055F6BCu   /* (drv, 0..20): what AudioService's volume setter ends in; that setter
                                         returns early when svc+0x114 is set (it logs "Debug Mode Return") */
 
 #define RATE       48000u
-#define FRAMES     1024u
-#define NBUF       8u
-#define QUEUE_MAX  6u
+#define FRAMES     2048u   /* 43 ms: more time for AudioService to set the driver's next buffer before the IRQ */
+#define NBUF       6u
+#define QUEUE_MAX  4u
 #define NCH        8
 #define VOLUME     14u   /* camera speaker volume 0..20 */
 
@@ -68,7 +70,7 @@ static boolean use_prefix;
 
 /* C:\KPHB\SOUND.LOG: the service's state at start, after 5 s and at exit, to see on the card why it is silent */
 static char logbuf[2048];
-static uint32_t loglen, done_bufs, starts, stalls, updates, logged_5s;
+static uint32_t loglen, done_bufs, starts, stalls, kicks, updates, logged_5s;
 
 static uint32_t drv_next(void) {
     uint32_t drv = *(volatile uint32_t *)(svc + 0xC0u);
@@ -80,9 +82,9 @@ static void slog_state(const char *when) {
     volatile uint8_t *s = (volatile uint8_t *)svc;
     loglen += (uint32_t)snprintf(logbuf + loglen, sizeof(logbuf) - loglen,
         "%s t=%u state=%u 3f=%u 40=%u route=%u ac=%u ad=%u vol=%u dbg114=%u count=%u next=0x%08x queued=%u done=%u "
-        "starts=%u stalls=%u updates=%u\r\n",
+        "starts=%u stalls=%u kicks=%u updates=%u\r\n",
         when, g_kphb_api->ticks_ms(), s[0x3D], s[0x3F], s[0x40], s[0x41], s[0xAC], s[0xAD], s[0xB8], s[0x114],
-        *(volatile uint32_t *)(svc + 0x60u), drv_next(), queued, done_bufs, starts, stalls, updates);
+        *(volatile uint32_t *)(svc + 0x60u), drv_next(), queued, done_bufs, starts, stalls, kicks, updates);
 }
 
 static void slog_stall(uint32_t idle_ms) {
@@ -243,7 +245,16 @@ static void Update(void) {
     }
     if (*st != 3u) return;
     while (queued < QUEUE_MAX) queue_one();
-    if (now - last_progress > 300u) {
+    uint32_t drv = *(volatile uint32_t *)(svc + 0xC0u);
+    if (now - last_progress > 2u * FRAMES * 1000u / RATE && drv && *(volatile uint32_t *)(drv + 0x84u) &&
+        *(volatile uint8_t *)(drv + 0x5Eu) == 1u && kicks < 1000u) {
+        /* KP: the play IRQ came before AudioService had set the next buffer, so the DMA stopped with a next one
+           waiting (drv+0x5e still 1). Start it the way the IRQ would; no gap beyond the one buffer */
+        FW(FW_DRV_KICK, void (*)(uint32_t))(drv);
+        kicks++;
+        last_progress = now;
+    }
+    if (now - last_progress > 400u) {
         /* shortcut: a stalled DMA (KP: stopped after 87 buffers with the next one set) is stopped and restarted,
            a ~0.3 s gap; the first stalls are logged with the driver's flags to find the cause */
         if (stalls < 3u) slog_stall(now - last_progress);
