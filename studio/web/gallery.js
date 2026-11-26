@@ -152,10 +152,23 @@ $("#g-reject").onclick = () => doRate({ pick: ratings.get(selB)?.pick === false 
 $("#g-stars").append(...[1, 2, 3, 4, 5].map((n) => {
   const b = el("button", { type: "button", textContent: "★", disabled: true });
   b.setAttribute("aria-label", `${n} star${n > 1 ? "s" : ""}`);
+  b.setAttribute("aria-keyshortcuts", String(n));
+  b.title = `${n} (key ${n}; 0 clears)`;
   b.onclick = () => doRate({ rating: ratings.get(selB)?.rating === n ? 0 : n });
   return b;
 }));
 on("rated", renderStrip);
+// keys as in Studio: 1-5 stars (the same number again clears), 0 clears, P pick, X reject
+addEventListener("keydown", (e) => {
+  if (S.tab !== "gallery" || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
+  const k = e.key.toLowerCase();
+  if (k === "0" && selB && ratings.get(selB)?.rating) { e.preventDefault(); doRate({ rating: 0 }); return; }
+  const b = k === "p" ? $("#g-pick") : k === "x" ? $("#g-reject") : /^[1-5]$/.test(k) ? $$("#g-stars button")[k - 1] : null;
+  if (!b || b.disabled) return;
+  e.preventDefault();
+  b.click();
+});
 $("#g-download").onclick = async () => {
   const b = $("#g-download"), p = selB;
   b.disabled = true;
