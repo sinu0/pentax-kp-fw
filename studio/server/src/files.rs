@@ -115,7 +115,6 @@ pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>) -> Res
     let name = base_name(path)?;
     let key = format!("{:08x}", crate::frame::hash(format!("{}|{size:?}", norm_cam_path(path)).as_bytes()));
     let cache = root.join("ext/studio-session/thumbs").join(format!("{key}.img"));
-    // shortcut: the thumb cache on disk is never trimmed; clear ext/studio-session/thumbs when it grows
     if let Ok(b) = tokio::fs::read(&cache).await {
         return Ok(b);
     }
@@ -135,9 +134,36 @@ pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>) -> Res
     }
     if let Some(d) = cache.parent() {
         let _ = std::fs::create_dir_all(d);
+        trim(d, THUMB_CACHE_MAX.saturating_sub(jpeg.len() as u64));
     }
     let _ = std::fs::write(&cache, &jpeg);
     Ok(jpeg)
+}
+
+/// The thumb cache on disk: a KP PEF preview is ~3 MB, so ~170 of them.
+const THUMB_CACHE_MAX: u64 = 512 << 20;
+
+/// Delete the oldest files of `dir` until it holds at most `max` bytes.
+/// shortcut: oldest by write time, not by last use (a hit does not touch the file); fine for a cache this size.
+fn trim(dir: &Path, max: u64) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<_> = rd
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok().filter(|m| m.is_file())?;
+            Some((m.modified().ok()?, m.len(), e.path()))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    files.sort();
+    for (_, len, p) in files {
+        if total <= max {
+            break;
+        }
+        if std::fs::remove_file(&p).is_ok() {
+            total -= len;
+        }
+    }
 }
 
 /// `POST /api/download`: the file into the session folder; `session/<name>`.
@@ -305,6 +331,25 @@ mod tests {
             }
             let _ = tiff_preview(&b);
         }
+    }
+
+    #[test]
+    fn trim_drops_oldest_first() {
+        let d = std::env::temp_dir().join(format!("kp-thumb-trim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let t0 = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        for i in 0..5u64 {
+            let p = d.join(format!("{i}.img"));
+            std::fs::write(&p, vec![0u8; 100]).unwrap();
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(t0 + std::time::Duration::from_secs(i)).unwrap();
+        }
+        trim(&d, 250);
+        let mut left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["3.img", "4.img"]);
+        trim(&d.join("missing"), 0);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// The real KP samples when they are there (ext/samples, outside git).
