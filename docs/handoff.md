@@ -3,6 +3,8 @@
 Goals: better video, better AF, and features inspired by Sony bodies. Nothing is flashed to the camera without the owner's explicit approval.
 
 Read next:
+- `docs/kp-studio-plan.md`: **active roadmap** for KP Studio (Stage 0 -> Stage 6: `0x9F0A KPHB_FRAME` fast feed, Rust backend, unified Studio WebGL2 UI, visual mockups in `docs/mockups/`)
+- `docs/usb-live.md`: live USB PTP implementation (`AGENT.KPHB` + `tools/kp_usb.py`)
 - `docs/decisions.md`: the decisions log, open for review
 - `docs/fw-format.md`: file format and the updater's own checks
 - `docs/emu-plan.md`: level 1, the function emulator
@@ -154,7 +156,7 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [x] Map the contrast/movie AF parameters (`docs/af.md`; 3 patch proposals verified in the emulator)
 - [ ] Find the overheating stop for movie recording
 - [ ] Confirm the movie menu's quality, size and fps lists (setting 0x21b)
-- [ ] Read the board version from the real KP (strap pins PA0, PA1, PB3, PB4)
+- [x] Read the board version from the real KP (`board=0xf`, confirmed via `KPHB_INFO` over live USB PTP, 2026-11-26)
 - [x] Rate the Sony-style features by feasibility (`docs/features.md`)
 - [x] Recover CC-image symbols (392 from CC asserts, 275 Af* functions)
 - [x] Set up headless Ghidra (ext/, outside git) and export pseudo-C for all 51k functions to unpacked/decomp/ (`docs/code-map.md`)
@@ -234,11 +236,10 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [x] Find why a cable on the running KP does nothing: USB runs as the ExtComApp application, started only at power-on (StartupMode USB, GuiApp off); AUTO_TEST_MODE gives "PC DEBUG"
 - [x] Agent `usbstart` (menu: Apps -> USB connect): ExtComApp's PTP session loop 0x40559fb4 on the agent's own task, GuiApp keeps running (QEMU ok up to mwusb_initialize)
 - [x] Check on the KP: USB connect starts USB on the running camera and the camera keeps working (2026-11-26; came up as MSC with orders 0x18 and 0x17, so the class is +0x92)
-- [ ] Make usbstart come up as PTP (017f), not MSC: cases and findings in `docs/usb-live.md` (next: what sets the class code in `FUN_40a126ec` / device +0x30; try order 0x1a)
-- [ ] Let usbstart act on a session that already runs (now `err 1`; the session does not end on unplug)
-- [ ] Agent: own PTP opcode registered in RAM (opcode table 0x40a08058, holder list +0x190, count +0x322) for files under KPHB/, logs and agent commands over the PTP cable without MSC
-- [ ] `./kp usb msc-sync` / `msc-logs`: the MSC path scripted (find the KP disk, copy changed apps with cmp, read logs, unmount + power-off)
-- [ ] Agent: settings by ID (not only by key presses), a screenshot command (LCD layers to the card), the firmware log
+- [x] Solved MSC-vs-PTP root cause & implemented full USB PTP control (`docs/usb-live.md`): `ExtComApp` order `0x19` (`BuildSubOrderPrinter`) sets `+0x93 = 2` (PTP), allocates the 16 MB `PtpExtendBuffer`, sets `UsbDeviceService+0x44 = 2` -> `UsbDeviceDriver+0x30 = 2` -> `mwusb` class `3` (PID `0x017f`) even when Setup menu `0x2c3` is MSC; `agent.c` now auto-starts PTP on cable plug (`sw_usb` 0x409c2b4c) and cleanly tears down on unplug (`FUN_40559ba4` + `FUN_40559dac`)
+- [x] Agent: 10 custom KPHB PTP opcodes registered in RAM (`0x9F00..0x9F09` in `PtpInstanceHolder` `*(0x4104cfdc+4)`) for full `C:\` filesystem (ls/read/write/rm/mkdir/stat, refusing `FWDC*`), RAM peek/poke with MMU RW window, synchronous command RPC (keys, dials `fd`/`rd`/`md`/`sfd`, settings by ID, `run`/`spawn`, zero-patch firmware debug `shell <cmd>` with captured stdout), live LCD screen grab (`./kp usb screen`), and zero-patch live `Log()` ring streaming (`./kp usb fwlog`); verified end-to-end on QEMU (`tests/test_qemu_agent.py`)
+- [x] `./kp usb`: full CLI (`info`, `ls`, `get`, `put`, `rm`, `mkdir`, `sync`, `logs`, `fwlog`, `do`, `key`, `dial`, `shell`, `setting`, `run`, `spawn`, `peek`, `poke`, `screen`, `remote`, `condition`, `shoot`, `focus`, `msc-sync`, `msc-logs`)
+- [x] Verified on the real KP (2026-11-26): plugging USB into the running camera auto-connected as PTP `25fb:017f` (`board=0xf`, `send_buf=8192 KB`); verified `./kp usb info`, `ls C:\KPHB`, `logs`, `fwlog`, `shell USB_status` (`---- [USBDet] 1`), `key menu` (mode 1 <-> 74), `sync` (all 8 files over PTP), `put`/`get`/`rm` with read-back, and pixel-accurate 720x480 live LCD `screen` capture while the camera stayed fully operational
 - [ ] Agent: decode the PTP vendor ops' parameters (`InitiatePentaxCapture`, `FocusControl`, `GetAllCondition` layout) for `./kp usb` camera control without the agent
 - [ ] Write a `fwlog` KPHB app: copy the firmware's `Log()` output (ring buffer or a hook) to `C:\KPHB\FW.LOG`, so KP runs can be diffed against QEMU logs (also the way to catch the P-mode live-view reset)
 - [ ] Write a `snap` KPHB app: on a key, save the task list, LCD/OSD layer registers, AudioDriver/AudioService structs and GIC enable/pending bits to the card; compare with QEMU in the same state
