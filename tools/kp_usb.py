@@ -1,7 +1,7 @@
 """Test on the real KP over USB (PTP) without taking the SD card out: put files on the card, read logs back, control
 the camera. Only the stock firmware's PTP operations are used (table: PtpPackageBuilder 0x40a08058, fw 1.31), through
 a whitelist: FormatStore, PentaxShutdown, InvokeCameraTask, PtpGeneralCommand and SetDevicePropValue are never sent,
-and DeleteObject only for files under KPHB/ or script/ (to replace them).
+and DeleteObject and writes only for files under KPHB/ or script/ (so never a firmware file or a photo).
 
 The camera: Setup menu, USB connection = PTP, cable in, camera on.
 
@@ -204,8 +204,10 @@ class Camera:
         return self.call("GetObject", (h,), timeout=60_000)[1]
 
     def put(self, data, path, tree=None):
-        tree = tree or self.tree()
         path = path.upper().strip("/")
+        if not path.startswith(DELETE_OK):   # never a firmware file (FWDC*.BIN in the card root) or DCIM
+            raise PtpError(f"refusing to write {path}: only under {DELETE_OK}")
+        tree = tree or self.tree()
         folder, _, name = path.rpartition("/")
         if path in tree:
             self.delete(path, tree)
@@ -253,6 +255,11 @@ def selftest():
     assert c == bytes.fromhex("10000000 0100 0210 00000000 01000000".replace(" ", "")), c.hex()
     assert read_pstr(pstr("AB"), 0) == ("AB", 7)
     assert all(OP[n] not in (0x100F, 0x9002, 0x900A, 0x97FF, 0x1016) for n in OP)
+    try:
+        Camera.put(None, b"", "FWDC232B.BIN", tree={})
+        raise AssertionError("put outside KPHB/ must be refused")
+    except PtpError:
+        pass
     print("kp_usb selftest ok")
 
 
