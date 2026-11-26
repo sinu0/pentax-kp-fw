@@ -4,10 +4,11 @@ process with its log in ext/<test>.log, then prints a table (test, result, secon
     run.py [NAME|quick] [-j JOBS]
 
 Tests are independent (each QEMU has its own temporary directory, QMP socket and card), so they can run side by side.
-The slowest tests of the last report start first; the real-time ones (ALONE) run after the rest, one at a time.
+The slowest tests of earlier runs (ext/test-times.json) start first; the real-time ones (ALONE) run after the rest, one at a time.
 A test that prints a line starting with `skip` counts as skipped.
 `quick` is boot, launcher, agent, hostlink, patcher and mods, with one MTTCG run where a test repeats its boot."""
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT = ROOT / "ext"
 REPORT = EXT / "test-report.txt"
+TIMES = EXT / "test-times.json"
 QUICK = ["test_qemu_boot", "test_qemu_launcher", "test_qemu_agent", "test_qemu_hostlink", "test_qemu_patcher",
          "test_qemu_mods"]
 QUICK_ENV = {"QEMU_BOOT_RUNS": "1"}
@@ -27,10 +29,9 @@ TIMEOUT_S = 900   # a hung test fails instead of stopping the run (the slowest, 
 
 
 def last_seconds():
-    """Seconds per test from the last report, to start the slow ones first."""
+    """Seconds per test from earlier runs (ext/test-times.json), to start the slow ones first."""
     try:
-        rows = [line.split() for line in REPORT.read_text().splitlines()[2:]]
-        return {r[0]: float(r[2]) for r in rows if len(r) == 3}
+        return json.loads(TIMES.read_text())
     except (OSError, ValueError):
         return {}
 
@@ -89,6 +90,7 @@ def main(argv):
               f"{sum(s for *_, s in rows):.0f} s in tests, -j {opts.jobs}" + (f"; failed: {' '.join(failed)}" if failed else "")]
     print("\n" + "\n".join(table))
     REPORT.write_text("\n".join(table) + "\n")
+    TIMES.write_text(json.dumps({**before, **{n: round(sec, 1) for n, _, sec in rows}}, indent=0, sort_keys=True))
     return 1 if failed else 0
 
 
