@@ -10,6 +10,8 @@
  *   run PATH              exec_kphb (waits for the app), spawn PATH = background app (again = stop it)
  *   peek ADDR [LEN]       read-only hex dump, LEN <= 256
  *   ping                  uptime
+ *   usbstart              start the stock USB PTP session (ExtComApp, as StartupMode USB does) on a task of ours
+ *                         while the camera keeps running: plug the cable, then ./kp usb works (PTP only, never MSC)
  * KEY: a name from the firmware's own key-emulation table (FUN_4037486c: ok left right up down info live afareasel
  * afmode erase raw afmdsel lock movie md flpop iso xvavset preview green afstart swr self sws menu disp light ...).
  * Keys go through the stock key emulation (0x40a57538(key, 1|0) -> SwitchService KeyEmu), the path the firmware's
@@ -23,6 +25,57 @@
 #define RES_PATH "C:\\KPHB\\AGENT.OUT"
 
 static const kphb_api_t *api;
+
+/* --- USB PTP on the running camera ---
+ * The firmware runs USB as its own application, ExtComApp (vtable 0x40e2bbd4, name at +0x38), which the scheduler
+ * switches to only at power-on with a cable in (StartupMode USB); GuiApp is then off and the camera blocked. Its
+ * session loop 0x40559fb4 (vt[14]: start 0x40559e68, then events until the cable goes) is called here on our own
+ * task with the PTP order 0x18 at +0xc, so GuiApp keeps running. Traced on QEMU (2026-11-26, gdb on StartupMode USB). */
+#define FW_ACRE_TSK      0x40326ECCu
+#define FW_EXT_TSK       0x40316B74u
+#define EXTCOM_VTABLE    0x40e2bbd4u
+#define EXTCOM_SESSION   0x40559FB4u
+#define EXTCOM_ORDER_PTP 0x18u
+#define EXTCOM_NAME_LIT  0x40559d00u   /* "ExtComApp" */
+
+typedef struct { uint32_t tskatr, exinf, task, itskpri, stksz, stk; } t_ctsk_t;
+static uint32_t g_extcom;
+static volatile int g_usb_state;   /* 0 idle, 1 running, 2 ended */
+
+static uint32_t find_extcom(void) {
+    for (uint32_t a = 0x42000000u; a < 0x44000000u; a += 4u) {
+        const volatile uint32_t *w = (const volatile uint32_t *)a;
+        if (w[0] == EXTCOM_VTABLE && w[0x38 / 4] == EXTCOM_NAME_LIT) return a;
+    }
+    return 0;
+}
+
+static void usb_task(uint32_t exinf) {
+    *(volatile uint32_t *)(exinf + 0xCu) = EXTCOM_ORDER_PTP;
+    api->printf("[AGENT] USB PTP session start (ExtComApp 0x%08x)\n", exinf);
+    ((void (*)(uint32_t))EXTCOM_SESSION)(exinf);
+    api->printf("[AGENT] USB PTP session ended\n");
+    g_usb_state = 2;
+    ((void (*)(void))FW_EXT_TSK)();
+}
+
+static int usb_start(void) {
+    if (g_usb_state == 1) return -1;
+    if (!g_extcom) g_extcom = find_extcom();
+    if (!g_extcom) return -2;
+    static t_ctsk_t c;
+    c.tskatr = 2u;   /* TA_ACT */
+    c.exinf = g_extcom;
+    c.task = (uint32_t)usb_task;
+    c.itskpri = 16u;   /* ExtComApp's own priority */
+    c.stksz = 0x4000u;
+    c.stk = (uint32_t)api->alloc(c.stksz);
+    if (!c.stk) return -3;
+    int tid = ((int (*)(const t_ctsk_t *))FW_ACRE_TSK)(&c);
+    if (tid <= 0) return -4;
+    g_usb_state = 1;
+    return tid;
+}
 
 static const struct { const char *name; uint8_t id; } keys[] = {
     {"ok", 0}, {"left", 1}, {"right", 2}, {"up", 3}, {"down", 4}, {"info", 5}, {"live", 6}, {"afareasel", 7},
@@ -133,6 +186,10 @@ static void run_line(char *line) {
         int rc = KPHB_HAS(api, spawn_kphb) ? api->spawn_kphb(a1) : -1;
         out("rc ");
         out_dec((uint32_t)rc);
+    } else if (streq(cmd, "usbstart")) {
+        int rc = usb_start();
+        out(rc > 0 ? "ok task " : "err ");
+        out_dec((uint32_t)(rc > 0 ? rc : -rc));
     } else if (streq(cmd, "peek") && number(a1, &v) && (!*a2 || number(a2, &n))) {
         if (!*a2) n = 4;
         if (!peek_ok(v, n)) {

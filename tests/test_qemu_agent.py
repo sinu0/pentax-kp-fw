@@ -33,13 +33,17 @@ def main():
             assert lines[0] == "id 7" and lines[1].startswith("ping ok "), res
             assert "peek ok" in res and "press ok menu" in res and "bogus err" in res, res
             assert q.wait(r"New Mode Id 74$", 3000, at), q.text()[-2000:]
-            # the USB connect app through the agent: sets sw_usb via the key emulation, logs it, flips USB.ON
+            # USB connect (menu app) -> AGENT.IN "usbstart" -> the agent starts ExtComApp's PTP session on its own
+            # task; QEMU has no USB controller (mwusb_initialize fails) but the camera must keep working
             at = len(q.log)
             (sd / "KPHB/AGENT.IN").write_bytes(b"id 8\r\nrun C:\\KPHB\\APPS\\USBCONN.KPHB\r\n")
-            assert q.wait(r"\[AGENT\] done", 8000, at), q.text()[-2000:]
-            assert "run rc 0" in (sd / "KPHB/AGENT.OUT").read_text(), (sd / "KPHB/AGENT.OUT").read_text()
-            assert (sd / "KPHB/USB.LOG").read_bytes() == b"sw_usb=1 rc=0\r\n" and (sd / "KPHB/USB.ON").exists()
-    print("qemu agent ok: AGENT.IN taken, AGENT.OUT written, emulated MENU opened mode 74")
+            assert q.wait(r"\[AGENT\] USB PTP session start", 10_000, at), q.text()[-2000:]
+            q.run(1500)
+            assert "usbstart ok task" in (sd / "KPHB/AGENT.OUT").read_text(), (sd / "KPHB/AGENT.OUT").read_text()
+            at = len(q.log)
+            (sd / "KPHB/AGENT.IN").write_bytes(b"id 9\r\npress menu\r\n")
+            assert q.wait(r"New Mode Id 1$", 5000, at), q.text()[-2000:]   # MENU leaves the menu: GuiApp still runs
+    print("qemu agent ok: AGENT.IN taken, AGENT.OUT written, emulated MENU opened mode 74, USB session started")
 
 
 if __name__ == "__main__":
