@@ -250,10 +250,23 @@ select, input[type="number"], input[type="text"], textarea { padding: 5px 8px; b
 .body-state { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 0; font-size: 13px; }
 .body-state dt { color: var(--dim); }
 .body-state dd { margin: 0; font-family: var(--mono); }
-.dev { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 8px; padding: 8px; }
+.dev { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 8px; padding: 8px; }
 .log-card { display: flex; flex-direction: column; min-height: 0; }
-.log-card .chip { margin-left: 8px; text-transform: none; }
+.log-tools, .row-form { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.log-tools input, .row-form input, .row-form textarea { flex: 1; min-width: 0; font-family: var(--mono); }
+.row-form textarea { resize: vertical; }
 .log { flex: 1; overflow: auto; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: #0a0b0e; font-size: 12.5px; white-space: pre-wrap; }
+.dev-side { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: auto; }
+.out { max-height: 180px; min-height: 60px; margin: 0; }
+.out .err { color: var(--amber); }
+.fs-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.fs-list { max-height: 220px; overflow: auto; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: 6px; background: #0a0b0e; }
+.fs-list li { display: flex; justify-content: space-between; gap: 8px; padding: 3px 8px; font: 12.5px var(--mono); }
+.fs-list li + li { border-top: 1px solid #161a22; }
+.fs-list a, .fs-list button { padding: 0; border: 0; background: none; color: var(--text); text-decoration: none; text-align: left; }
+.fs-list button { color: var(--amber); }
+.fs-list a:hover, .fs-list button:hover { text-decoration: underline; }
+.apps { display: flex; flex-wrap: wrap; gap: 6px; }
 .log .err { color: var(--amber); }
 .log .cam { color: var(--text); }
 .log .ui { color: var(--dim); }

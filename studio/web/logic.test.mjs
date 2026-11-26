@@ -73,6 +73,8 @@ test("formatting", () => {
   assert.equal(fmtBytes(3.1e9), "3.1 GB");
   assert.equal(fmtBytes(28.6e6), "29 MB");
   assert.equal(fmtBytes(null), "—");
+  assert.equal(fmtBytes(16620), "16.6 KB");
+  assert.equal(fmtBytes(760), "760 B");
 });
 
 test("easing ends at 0 and 1, inout is symmetric", () => {

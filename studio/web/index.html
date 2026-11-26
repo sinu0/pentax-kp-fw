@@ -279,13 +279,39 @@
       </aside>
     </section>
 
-    <!-- DEV (log panel) -->
+    <!-- DEV -->
     <section id="view-dev" class="view dev" role="tabpanel" aria-labelledby="tab-dev" hidden>
       <section class="card log-card" aria-labelledby="h-log">
-        <h2 id="h-log" class="card-title">Log <span class="dim">(KPHB_LOG, files, UI errors)</span><button id="log-clear" class="chip">Clear</button></h2>
+        <h2 id="h-log" class="card-title">Log <span class="dim">KPHB_LOG, files, jobs, UI errors</span></h2>
+        <div class="log-tools">
+          <input type="text" id="log-filter" placeholder="Filter" aria-label="Filter the log">
+          <button id="log-pause" class="chip" aria-pressed="false">Pause</button>
+          <button id="log-clear" class="chip">Clear</button>
+        </div>
         <div id="log" class="log mono" role="log" aria-live="polite"></div>
       </section>
-      <section class="card"><h2 class="card-title">Shell, file browser, KPHB apps</h2><p class="dim">Stage 6.</p></section>
+      <div class="dev-side">
+        <section class="card" aria-labelledby="h-shell">
+          <h2 id="h-shell" class="card-title">Shell <span class="dim">denylist checked on host and camera</span></h2>
+          <form id="sh-form" class="row-form"><input type="text" id="sh-in" placeholder="e.g. USB_status" aria-label="Shell command" autocomplete="off" spellcheck="false"><button class="chip">Run</button></form>
+          <form id="cmd-form" class="row-form"><textarea id="cmd-in" rows="2" placeholder="Raw agent lines, e.g. press menu" aria-label="Raw agent command lines" spellcheck="false"></textarea><button class="chip">Send</button></form>
+          <pre id="sh-out" class="log mono out" aria-live="polite"></pre>
+        </section>
+        <section class="card" aria-labelledby="h-files">
+          <h2 id="h-files" class="card-title">Card &amp; flash files</h2>
+          <div class="row-form">
+            <select id="fs-drive" aria-label="Drive"><option>C:\</option><option>A:\</option><option>E:\</option></select>
+            <button id="fs-up" class="chip" aria-label="Parent folder">↑</button>
+            <span id="fs-path" class="mono dim fs-path"></span>
+          </div>
+          <ul id="fs-list" class="fs-list"></ul>
+        </section>
+        <section class="card" aria-labelledby="h-kphb">
+          <h2 id="h-kphb" class="card-title">KPHB</h2>
+          <div class="row-form"><button id="sync" class="chip" title="Copy the built KPHB files to the card and read each back">Sync KPHB files to the card</button><button id="apps-reload" class="chip">Reload apps</button></div>
+          <div id="apps" class="apps" role="group" aria-label="Spawn a KPHB app"></div>
+        </section>
+      </div>
     </section>
   </main>
 

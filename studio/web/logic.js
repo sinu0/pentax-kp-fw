@@ -107,7 +107,8 @@ export function fmtDuration(s) {
   return h ? `${h}h ${String(m).padStart(2, "0")}m` : m ? `${m}m ${r}s` : `${s % 60}s`;
 }
 
-export const fmtBytes = (b) => (b == null ? "—" : b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${(b / 1e6).toFixed(b >= 1e7 ? 0 : 1)} MB`);
+export const fmtBytes = (b) => (b == null ? "—" : b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(b >= 1e7 ? 0 : 1)} MB`
+  : b >= 1e3 ? `${(b / 1e3).toFixed(1)} KB` : `${b} B`);
 
 // Focus pull easing: t in 0..1 -> 0..1.
 export const EASE = {
