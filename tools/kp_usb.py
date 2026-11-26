@@ -28,7 +28,7 @@ from pathlib import Path
 KPHB_DIR = Path(__file__).resolve().parents[1] / "mods/assets/kphb"
 SYNC = {"loader_ram.bin": "KPHB/LOADER.BIN", "menu.kphb": "KPHB/MENU.KPHB", "agent.kphb": "KPHB/AGENT.KPHB", "patcher.kphb": "KPHB/PATCHER.KPHB",
         "hello.kphb": "KPHB/APPS/HELLO.KPHB", "lvhist.kphb": "KPHB/APPS/LVHIST.KPHB",
-        "doom.kphb": "KPHB/APPS/DOOM.KPHB"}
+        "doom.kphb": "KPHB/APPS/DOOM.KPHB", "usbconn.kphb": "KPHB/APPS/USBCONN.KPHB"}
 
 CMD, DATA, RESP, EVENT = 1, 2, 3, 4
 OK = 0x2001

@@ -17,6 +17,8 @@
  *   movie_af_wobble_pct=75        # % of stock 1275.0 (25..150)
  *   eye_af_side=1                 # live-view face AF with both eyes found: 1 right eye, 2 left eye (stock: the
  *                                 # first eye to peak); falls back to the other eye when the chosen one is missing
+ *   usb_normal=1                  # USB as on a stock camera although AUTO_TEST_MODE is set: plugging the cable
+ *                                 # into the running camera starts MSC/PTP (Setup menu) instead of "PC DEBUG"
  *   patch32=0xADDR,0xOLD,0xNEW    # generic 32-bit patch (for Q7 AF-C etc.)
  *   patch16=0xADDR,0xOLD,0xNEW    # generic 16-bit patch (for tables)
  *
@@ -62,6 +64,7 @@ static uint32_t g_rw_base = RAM_RW_FALLBACK;
 #define AF_DEF_1           0x406CA0D4u  /* movw r5, #1250 */
 
 #define AF_WOBBLE_LIT      0x4091E7B0u  /* float 1275.0f = 0x449f6000 */
+#define USB_AUTOTEST_WRAP  0x404E66E8u  /* scheduler's AUTO_TEST_MODE check (4 callers: startup + USB order) */
 #define EYE_BOTH_STATUS    0x405CD638u  /* FUN_405cd5ec: movhi r1, #3 (EyeDetectStatus 3 = both eyes) */
 
 static uint32_t arm_movw(uint32_t rd, uint32_t imm16, uint32_t cond) {
@@ -398,6 +401,13 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
                 apply_patch32_logged(api, &lb, "eye_af_side", EYE_BOTH_STATUS, 0x83A01003u, 0x83A01000u | num,
                                      &ok_cnt, &err_cnt);
             }
+        } else if (str_eq(key, "usb_normal") && parse_u32(val, &num, (const char **)0) && num == 1u) {
+            /* ldr r0,[r0,#4]; b FUN_40416e00 -> mov r0,#0; bx lr: the scheduler takes the stock USB path
+             * (SchedulerDispatchControl::BuildSubOrderExternal) instead of BuildSubOrderAutoTest ("PC DEBUG") */
+            apply_patch32_logged(api, &lb, "usb_normal_0", USB_AUTOTEST_WRAP, 0xE5900004u, 0xE3A00000u,
+                                 &ok_cnt, &err_cnt);
+            apply_patch32_logged(api, &lb, "usb_normal_1", USB_AUTOTEST_WRAP + 4u, 0xEAFCC1C3u, 0xE12FFF1Eu,
+                                 &ok_cnt, &err_cnt);
         } else if (str_eq(key, "debug_banner")) {
             /* Replace "DebugMode\0\0\0" at 0x40E31370 (up to 11 chars; "none" or "" -> invisible),
              * drop the box behind it and move it to the bottom-right corner */

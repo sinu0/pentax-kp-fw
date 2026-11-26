@@ -70,6 +70,7 @@ static const mod_def_t MODS[] = {
     {"movie_af_speed",      "Movie AF speed",   400, 2500, 50, 1250},
     {"movie_af_wobble_pct", "Movie AF wobble %", 25,  150,  5,   75},
     {"eye_af_side",         "Eye AF (LV face)",   1,    2,  1,    1, {"right", "left"}},   /* off = stock auto */
+    {"usb_normal",          "USB as stock",       1,    1,  1,    1},   /* MSC/PTP instead of "PC DEBUG" */
     {"debug_banner",        "DebugMode label",    0,    1,  1,    0, {".", "none"}},       /* stays last: text value */
 };
 #define N_MODS ((int)(sizeof(MODS) / sizeof(MODS[0])))

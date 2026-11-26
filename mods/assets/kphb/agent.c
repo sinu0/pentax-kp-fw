@@ -28,7 +28,7 @@ static const struct { const char *name; uint8_t id; } keys[] = {
     {"ok", 0}, {"left", 1}, {"right", 2}, {"up", 3}, {"down", 4}, {"info", 5}, {"live", 6}, {"afareasel", 7},
     {"afmode", 8}, {"erase", 9}, {"raw", 10}, {"afmdsel", 11}, {"lock", 12}, {"movie", 13}, {"md", 14},
     {"flpop", 16}, {"iso", 19}, {"xvavset", 20}, {"preview", 23}, {"green", 29}, {"afstart", 30}, {"swr", 31},
-    {"self", 32}, {"sws", 33}, {"menu", 34}, {"disp", 49}, {"light", 50},
+    {"self", 32}, {"sws", 33}, {"menu", 34}, {"disp", 49}, {"light", 50}, {"usb", 26},
 };
 
 static char res[4096];

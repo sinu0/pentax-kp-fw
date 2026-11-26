@@ -9,7 +9,7 @@ DIR = Path(__file__).resolve().parent
 KPHB_MAGIC = 0x4248504B
 KPHB_API_VER = 2
 # One fixed address per app: the A9 I-cache is not invalidated between apps, so a slot never changes code in a boot
-SLOTS = {"doom": 0x48000000, "hello": 0x48800000, "menu": 0x48A00000, "lvhist": 0x48B00000, "patcher": 0x48C00000, "agent": 0x48D00000}  # loader: 0x48F00000
+SLOTS = {"doom": 0x48000000, "hello": 0x48800000, "menu": 0x48A00000, "lvhist": 0x48B00000, "patcher": 0x48C00000, "agent": 0x48D00000, "usbconn": 0x48E00000}  # loader: 0x48F00000
 
 CFLAGS_COMMON = [
     "--target=armv7a-none-eabi",
@@ -138,5 +138,7 @@ if __name__ == "__main__":
         build_app("menu", [DIR / "menu.c"], SLOTS["menu"], stack_size=32768)
     if (DIR / "agent.c").exists():
         build_app("agent", [DIR / "agent.c"], SLOTS["agent"], stack_size=16384)
+    if (DIR / "usbconn.c").exists():
+        build_app("usbconn", [DIR / "usbconn.c"], SLOTS["usbconn"], stack_size=8192)
     if (DIR / "lvhist.c").exists():
         build_app("lvhist", [DIR / "lvhist.c"], SLOTS["lvhist"], stack_size=16384)
