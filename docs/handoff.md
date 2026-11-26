@@ -120,8 +120,9 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 
 ## Tasks
 - [x] Merge fw-backport (K-3 III / K-1 II / KF backports) into emu-level1; full suite after the merge: 65 of 68 ok, launcher test fixed (it counted 9 mods), wake_liveview runs alone (frame drops under load)
-- [ ] Find why tests/test_soc_homebrew.py fails (Doom does not exit on ERASE in the Python soc emulator); it already failed before the fw-backport merge (5d9fb6a)
+- [x] Find why tests/test_soc_homebrew.py fails (Doom does not exit on ERASE in the Python soc emulator): a 150 ms tap fell between Doom's per-frame key polls; the test holds ERASE now; it already failed before the fw-backport merge (5d9fb6a)
 - [ ] Try the backport mods and apps on the real KP one at a time (start with Custom Image looks and crop; AF, SR and astro last)
+- [x] Patcher: truncate `C:\KPHB\PATCHER.LOG` on write (a shorter log keeps the tail of the previous one): deleted before the write, as other apps do; `ASTRO3.CSV` too
 
 - [x] Download fw 1.31 and identify the container format
 - [x] Write the unpacker `tools/pfw.py` with header self-checks
@@ -147,7 +148,7 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Level 2: CC inputs left (PPU comm, 0xD0004008 switch poll, accelerometer)
 - [ ] Level 2: AF.S focus OK: AF motor encoder pulses (`AfMotor::OnInterrupt`; the CC spins in `AfMotor::SetStartPwmDrive`) and AF-sensor pixel data with a converging phase difference
 - [ ] Level 2: trace the no-lens boot race: CC→DC 0xA001 at 460 ms vs the DC's 200 ms wait on flag 0x4c (`CameraInstructionService::vfunc_4+0x6a0`); it moved frame 1 from ~700 to ~1060 ms (measured before the real-wait change; frame 1 is now at 1506 ms)
-- [ ] Add the AF-sensor pins (P17.2 SP, P5.4 TINT, P0.4 ADEND = EXIU ch 28) to `docs/mmio.md`
+- [x] Add the AF-sensor pins (P17.2 SP, P5.4 TINT, P0.4 ADEND = EXIU ch 28) to `docs/mmio.md`
 - [x] Level 2 M4: key injection changes the frame (`--keys`, `emu/soc/keys.py`; menu in docs/img/l2-m4-menu.png)
 - [x] Trace the E000 camera warning shown in the status bar (`FUN_405f0994`: unadjusted `0xffffffff` `E:\Adjust.bin` / `E:\WLan.bin` templates vs `0xa55a5aa5` magic; see `docs/soc.md`)
 - [x] Model e-dial / smart-function-dial / mode-dial rotation at run time (`cc_keys.py`, `keys.py`, `viewer.py`; `tests/test_soc_lens_dials.py`)
@@ -183,7 +184,7 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Owner: decide whether to flash a first, minimal mod (e.g. ×1.5 bitrate) after reviewing `docs/mods.md` (after a recovery path, decision #24)
 - [x] Decode the SD Writer file formats (`SDRAM.PAR`, `NAND.PAR`, `DATA.BIN`) (`docs/sdwriter.md`)
 - [x] Run the SD Writer in the emulator with a modelled SD card and raw NAND (stage 1 model; `tests/test_soc_sdwriter.py`)
-- [ ] Add a host-side hash check to `pfw.py sdwriter` (the SD Writer accepts a damaged `DATA.BIN`)
+- [x] Add a host-side hash check to `pfw.py sdwriter` (the SD Writer accepts a damaged `DATA.BIN`)
 - [ ] Trace the card files (`SYSPARAM.TXT`, `NANDFS.IMG`, ...): the agent was stopped by Opus safeguards on 2026-11-25; owner decides how to continue
 - [ ] Search other Milbeaut projects (FujiMod etc.) for the `FUJITSU!` NAND boot header
 - [x] Find what drives P9.1 (third SD Writer condition) on a production board (card door switch)
@@ -224,7 +225,7 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Find how the "Development Menu1/2" is reached
 - [ ] Plan the QEMU + Rust level-2 emulator (decision #27) from a recon of qemu-expeed and QEMU's Rust device support
 - [x] Feed the laptop webcam (`/dev/video0` via ffmpeg) into live view and capture
-- [ ] Fix docs/af-loop-model.md sections 2.3 and 5.1: table 0x40103a3a is the slow-down distance (100/200/300 pulses), not a brake time (section 8 is right)
+- [x] Fix docs/af-loop-model.md sections 2.3 and 5.1: table 0x40103a3a is the slow-down distance (100/200/300 pulses), not a brake time (section 8 is right)
 - [ ] Drop `emu/soc/kp_rear.jpg` from history (commit 83a45d5) before any public push
 - [x] Trace what the smart function dial and the 3rd dial change in the firmware, then check it in `tests/test_soc_lens_dials.py` (positions in `cc_keys.py`; the first 3rd-dial click was lost, fixed)
 
@@ -294,7 +295,7 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [ ] Find the DC Data Abort in `tests/test_qemu_afhv.py` (2 runs in 8 at -j 4, DFAR 0x0430xxxx; same on QEMU without the turbo patch) and in `tests/test_qemu_launcher.py` (Mods tab, DFAR 0; once in the baseline run and once with turbo)
 - [ ] Find why `tests/test_qemu_focstack.py` gets 2 of 3 photos under -j 4 load (K=1 too; passes alone)
 - [ ] Find why `tests/test_qemu_shutter.py` once saw two captures from one QEMU-key shot (modes 259, 1, 259, 4, 1; with turbo, then 12 of 12 passed)
-- [ ] Make `tests/test_qemu_wake_liveview.py` wake with `press_until` (at K=1 it once did not boot again after `info`, likely the RX113 lost press)
+- [x] Make `tests/test_qemu_wake_liveview.py` wake with `press_until` (at K=1 it once did not boot again after `info`; info is a CC key, not an RX113 one, so the lost wake press is still unexplained)
 - [ ] Turbo the host-time waits of the kpemu/backend tests (`test_qemu_sdwriter`: 15 s hang check and 20 s no-boot check; `test_qemu_status`) via guest time
 - [ ] Turbo for the icount compute runs (capture/playback `run(1200/1500)` after a shot) if a log line can replace the fixed wait
 
@@ -308,7 +309,7 @@ Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0
 - [x] `?demo` feed (`demo.js`): real KFRM messages from a test pattern, OSD hash cache, raw OSD0 + RLE OSD1, defocus blur for peaking
 - [ ] Run the web UI against `studio/server --demo` and then the real KP (frame parse, OSD cache, input latency)
 - [ ] Contract: add battery % to `State`, a 3rd e-dial to `/api/dial`, and say whether `{"pause": false}` resumes the feed
-- [ ] Stage 3 in the shader: peaking colours and threshold
+- [x] Stage 3 in the shader: peaking colours and threshold (`uPeakColor`, `uPeakThr`)
 - [x] Stage 3 Studio: false colour + IRE legend, loupe 2x/4x with click-pan, flip, onion skin and split A|B against a filmstrip/gallery image, exposure read-out from `/api/exposure`, RGB histogram, centre sharpness, focus Set A/B + Pull A->B job, keyboard shortcuts with `<kbd>` hints, shutter busy until `/api/shoot` answers and its file in the filmstrip
 - [x] Gallery & Tether: folders/files, lazy thumbnails, split compare A|B with amber divider and browser-side sharpness score, 1:1 loupe, pick/reject/stars via `/api/rate`, download/save, tether + auto-download, file events, send as onion-skin
 - [x] Automation: stack/pull/interval forms with validation, time and SD space estimates, easing curve, job list with progress from `job` events and cancel; HDR and presets disabled with the reason
@@ -317,7 +318,8 @@ Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0
 - [x] `?demo` answers every v2 call; all five tabs clicked through in headless Chromium with no console errors, and against `kp-studio --demo`
 - [ ] Show the server's focus position once `State` carries it (the Studio counts steps since page load; pull/stack jobs move focus on the server)
 - [ ] Show ratings and EXIF (aperture, shutter, ISO, focus position) in Gallery once `/api/gallery` returns them
-- [ ] Peaking colour/threshold controls, onion-skin opacity, keyboard rating in Gallery
+- [x] Peaking colour/threshold controls, onion-skin opacity (under Peak and Onion while they are on)
+- [x] Keyboard rating in Gallery (1-5, 0, P, X)
 - [ ] Check KP Body key hold and the shutter progress on the real KP (and QEMU via `--emu`)
 
 ### KP Studio server (`studio/server`, Stage 2 of `docs/kp-studio-plan.md`)
@@ -355,10 +357,10 @@ Rust (axum + nusb). `./kp studio --demo` runs without a camera, `./kp studio` wi
 - [ ] Check on the KP: `dial md 4` -> Av, then turning the physical mode dial takes over (log `dial 0x0e: physical dial moved`); same for `dial sfd 5`
 - [ ] Check on the KP: `./kp usb do framebench` (OSD1 / LV Y reads, words vs bursts) and `bench-feed` (flags 0x6, 0x1, 0xf) with the burst + phase-hash agent; record in `docs/usb-live.md`
 - [ ] Check on the KP after a shot: `./kp usb do osdstat` on the status screen, to find the layer and rows that make KPHB_FRAME resend ~500 KB every frame
-- [ ] Shoot from live view on the KP with the new agent (status screen is done)
+- [x] Shoot from live view on the KP with the new agent (status screen is done; LV shot with Studio streaming OK on 2026-11-26 after the no-LV poll pacing)
 - [ ] Make LV capture write a file in QEMU (`dwBufferAddress` asserts on DspCore), so Studio shots from live view can be tested
 - [x] Decode exposure (shutter, aperture, ISO, EV, mode) from a source checked against the screen: AeInformationService + ModeInformationService by `KPHB_PEEK`, cached with the status tick; `./kp usb exposure`; `tests/test_studio_exposure.py`
 - [ ] Check `./kp usb exposure` and the Studio read-out against the KP's status screen and battery icon (battery levels never seen in QEMU, which runs on DC IN)
 - [ ] Find what program 3 and the U modes' ISO AUTO look like on the KP (`docs/usb-live.md` "Exposure and battery", not checked)
-- [ ] Trim the thumb cache (`ext/studio-session/thumbs`, never trimmed now)
+- [x] Trim the thumb cache (`ext/studio-session/thumbs`): oldest files go above 512 MB (`files.rs` `trim`)
 - [ ] Tether: the camera's own shots are found by listing DCIM every 2 s while the GUI rests; check on the KP that this listing never overlaps a card write
