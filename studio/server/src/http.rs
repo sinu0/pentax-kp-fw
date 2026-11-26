@@ -311,7 +311,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn demo_smoke() {
         let root = PathBuf::from(crate::ROOT);
-        let (hub, jobs) = Hub::new(true);
+        let (hub, jobs) = Hub::new(true, "demo");
         let (h, r) = (hub.clone(), root.clone());
         std::thread::spawn(move || {
             crate::worker::run(h, jobs, move || Ok(Box::new(crate::demo::Demo::new(&r)) as Box<dyn crate::worker::Cam>))

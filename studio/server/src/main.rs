@@ -11,23 +11,25 @@ use std::path::PathBuf;
 pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 fn usage() -> ! {
-    eprintln!("usage: kp-studio [--demo] [--port N]   (default port 8732, listens on 127.0.0.1 only)");
+    eprintln!("usage: kp-studio [--demo | --emu SOCKET] [--port N]   (default port 8732, listens on 127.0.0.1 only)");
     std::process::exit(2)
 }
 
 #[tokio::main]
 async fn main() {
-    let (mut demo, mut port) = (false, 8732u16);
+    let (mut demo, mut port, mut emu) = (false, 8732u16, None::<PathBuf>);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--demo" => demo = true,
+            "--emu" => emu = Some(args.next().unwrap_or_else(|| usage()).into()),
             "--port" => port = args.next().and_then(|p| p.parse().ok()).unwrap_or_else(|| usage()),
             _ => usage(),
         }
     }
     let root = PathBuf::from(ROOT).canonicalize().unwrap_or_else(|_| ROOT.into());
-    let (hub, jobs) = worker::Hub::new(demo);
+    let usb = if demo { "demo" } else if emu.is_some() { "emu" } else { "25fb:017f" };
+    let (hub, jobs) = worker::Hub::new(demo, usb);
     let (h, r) = (hub.clone(), root.clone());
     std::thread::spawn(move || {
         let journal = r.join("ext/settings-journal.tsv");
@@ -35,13 +37,17 @@ async fn main() {
             if demo {
                 return Ok(Box::new(demo::Demo::new(&r)));
             }
-            Ok(Box::new(ptp::Camera::open(Box::new(ptp::open_usb()?), journal.clone())?))
+            let t: Box<dyn ptp::Transport> = match &emu {
+                Some(sock) => Box::new(ptp::open_unix(sock)?),
+                None => Box::new(ptp::open_usb()?),
+            };
+            Ok(Box::new(ptp::Camera::open(t, journal.clone())?))
         })
     });
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap_or_else(|e| {
         eprintln!("kp-studio: cannot listen on 127.0.0.1:{port}: {e}");
         std::process::exit(1)
     });
-    eprintln!("kp-studio: http://127.0.0.1:{port}/{}", if demo { "  (demo, no camera)" } else { "" });
+    eprintln!("kp-studio: http://127.0.0.1:{port}/{}", match usb { "demo" => "  (demo, no camera)", "emu" => "  (QEMU emulator link)", _ => "" });
     axum::serve(listener, http::router(hub, root)).await.unwrap();
 }

@@ -63,6 +63,8 @@ pub type Job = Box<dyn FnOnce(Result<&mut dyn Cam>) -> bool + Send>;
 
 pub struct Hub {
     pub demo: bool,
+    /// `State.usb`: "25fb:017f", "emu" or "demo".
+    pub usb: &'static str,
     jobs: mpsc::Sender<Job>,
     pub frames: watch::Sender<Option<Arc<Frame>>>,
     pub state: watch::Sender<State>,
@@ -73,10 +75,11 @@ pub struct Hub {
 }
 
 impl Hub {
-    pub fn new(demo: bool) -> (Arc<Hub>, mpsc::Receiver<Job>) {
+    pub fn new(demo: bool, usb: &'static str) -> (Arc<Hub>, mpsc::Receiver<Job>) {
         let (jobs, rx) = mpsc::channel();
         let hub = Hub {
             demo,
+            usb,
             jobs,
             frames: watch::channel(None).0,
             state: watch::channel(State { demo, ..Default::default() }).0,
@@ -156,7 +159,7 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
     let mut st = State {
         connected: true,
         demo: hub.demo,
-        usb: Some(if hub.demo { "demo" } else { "25fb:017f" }.into()),
+        usb: Some(hub.usb.into()),
         ..Default::default()
     };
     let mut cache: OsdCache = [None, None];

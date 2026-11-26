@@ -79,12 +79,15 @@ pub fn parse_container(c: &[u8]) -> Result<(u16, u16, u32, &[u8])> {
     Ok((u16_at(4), u16_at(6), u32::from_le_bytes(c[8..12].try_into().unwrap()), &c[12..]))
 }
 
+/// The agent's send buffer is 8 MB; anything past 16 MB is a link out of step, not data.
+pub const MAX_CONTAINER: usize = 16 << 20;
+
 pub fn words(b: &[u8]) -> Vec<u32> {
     b.chunks_exact(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect()
 }
 
 /// Carries the PTP container stream: what goes over bulk OUT, and whole containers from bulk IN.
-/// USB now; the QEMU hostlink socket (`--emu`) plugs in here later.
+/// USB, or the QEMU hostlink socket (`--emu`).
 pub trait Transport: Send {
     fn send(&mut self, bytes: &[u8], timeout: Duration) -> Result<()>;
     /// One whole container (12-byte header + payload).
@@ -165,7 +168,7 @@ impl Transport for UsbTransport {
                 Some(b) => u32::from_le_bytes(b.try_into().unwrap()) as usize,
                 None => 12,
             };
-            if need < 12 {
+            if !(12..=MAX_CONTAINER).contains(&need) {
                 return Err(Error::Usb(format!("bad PTP container length {need}")));
             }
             if buf.len() >= need {
@@ -183,6 +186,43 @@ impl Transport for UsbTransport {
             c.status.map_err(usb_err)?;
             buf.extend_from_slice(&c.buffer[..c.actual_len]);
         }
+    }
+}
+
+/// The QEMU emulator link (qemu/hw/misc/kp-hostlink.c, `./kp emu-link`): the same container bytes as
+/// USB bulk over a unix socket; the first u32 of each container is its length.
+pub struct UnixTransport(std::os::unix::net::UnixStream);
+
+pub fn open_unix(path: &std::path::Path) -> Result<UnixTransport> {
+    std::os::unix::net::UnixStream::connect(path).map(UnixTransport).map_err(|e| {
+        Error::NoCamera(format!("no emulator link at {} ({e}): start one with ./kp emu-link", path.display()))
+    })
+}
+
+fn sock_err(e: std::io::Error) -> Error {
+    Error::Usb(format!("emulator link: {e}"))
+}
+
+impl Transport for UnixTransport {
+    fn send(&mut self, bytes: &[u8], timeout: Duration) -> Result<()> {
+        use std::io::Write;
+        self.0.set_write_timeout(Some(timeout)).map_err(sock_err)?;
+        self.0.write_all(bytes).map_err(sock_err)
+    }
+
+    fn recv(&mut self, timeout: Duration) -> Result<Vec<u8>> {
+        use std::io::Read;
+        // shortcut: the timeout is per read, not per container; a guest that trickles bytes could take longer
+        self.0.set_read_timeout(Some(timeout)).map_err(sock_err)?;
+        let mut buf = vec![0u8; 4];
+        self.0.read_exact(&mut buf).map_err(sock_err)?;
+        let need = u32::from_le_bytes(buf[..4].try_into().unwrap()) as usize;
+        if !(12..=MAX_CONTAINER).contains(&need) {
+            return Err(Error::Usb(format!("emulator link: bad container length {need}")));
+        }
+        buf.resize(need, 0);
+        self.0.read_exact(&mut buf[4..]).map_err(sock_err)?;
+        Ok(buf)
     }
 }
 

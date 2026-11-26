@@ -25,7 +25,19 @@ view)  ready; exec "$PY" -I "$ROOT/tools/kpemu.py" qemu view "$@" ;;
 run)   ready; exec "$PY" -I "$ROOT/tools/kpemu.py" qemu run "$@" ;;
 app)   ready; exec "$PY" -I "$ROOT/tools/kp_app.py" "$@" ;;
 usb)   [ -x "$PY" ] || { echo "run ./kp setup" >&2; exit 1; }; exec "$PY" -I "$ROOT/tools/kp_usb.py" "$@" ;;
-studio) exec cargo run --release --manifest-path "$ROOT/studio/server/Cargo.toml" -- "$@" ;;
+studio)
+    manifest="$ROOT/studio/server/Cargo.toml"
+    # `--emu` without a SOCKET: boot QEMU with the emulator link too (its log in ext/studio-emu-link.log)
+    if [ "${1:-}" = "--emu" ] && case ${2:---} in -*) true ;; *) false ;; esac; then
+        shift
+        ready
+        "$ROOT/kp" emu-link > "$ROOT/ext/studio-emu-link.log" 2>&1 &
+        link=$!
+        trap 'kill $link 2>/dev/null' EXIT INT TERM
+        cargo run --release --manifest-path "$manifest" -- --emu "$ROOT/ext/kp-app/emu-link/hostlink.sock" "$@"
+        exit
+    fi
+    exec cargo run --release --manifest-path "$manifest" -- "$@" ;;
 emu-link) ready; exec "$PY" -I "$ROOT/tools/kp_usb.py" emu-link "$@" ;;
 card)  [ -x "$PY" ] || { echo "run ./kp setup" >&2; exit 1; }; exec "$PY" -I "$ROOT/tools/zeroflash_sd.py" "$@" ;;
 test)
@@ -55,8 +67,9 @@ test)
                            full control of the REAL camera over USB (PTP): auto-connects with AGENT.KPHB
                            (--emu SOCKET before the command: the emulator instead, see ./kp emu-link)
 ./kp emu-link [options]    QEMU with the launcher card and the emulator link (`./kp view` options); prints SOCKET
-./kp studio [--demo] [--port N]
-                           KP Studio web app for the REAL camera over USB: http://127.0.0.1:8732/ (--demo: no camera)
+./kp studio [--demo | --emu [SOCKET]] [--port N]
+                           KP Studio web app for the REAL camera over USB: http://127.0.0.1:8732/ (--demo: no camera;
+                           --emu: QEMU over ./kp emu-link, started too unless SOCKET is given)
 ./kp test [NAME]           run tests/test_*NAME*.py (logs in ext/)
 ./kp build                 rebuild QEMU after changes in qemu/
 EOF
