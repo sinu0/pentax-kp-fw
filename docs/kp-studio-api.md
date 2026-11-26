@@ -48,3 +48,47 @@ Client -> server text messages: `{"flags": 15}` sets the `KPHB_FRAME` P1 flags (
 ## `--demo`
 
 The server answers every call without a camera: frames from `ext/kp_live_*.png` (converted once to NV12 + OSD at start), a simulated focus position and dials, `State.demo = true`.
+
+# v2 additions (Stages 3-6)
+
+All v1 rules hold (errors, 503 without a camera, `--demo` answers everything). New fields may be `null` while their source is not decoded.
+
+## Server options
+- `--emu SOCKET`: talk to the agent in QEMU over the `kp-hostlink` unix socket (`./kp emu-link`) instead of USB. `State.usb` is then `"emu"`.
+- `./kp studio --emu` starts `./kp emu-link` and the server together.
+
+## Controls
+| Method, path | Body | Answer |
+|---|---|---|
+| `POST /api/key` | `{"key": "menu", "action": "down"}` / `"up"` | `{"ok": true}`: hold/release for the KP Body tab (`ms` press stays as in v1); the server releases every key it holds when the last client disconnects |
+| `GET /api/exposure` | | `{"ok": true, "mode": "Av", "shutter": "1/30", "aperture": "F2.8", "iso": "1600", "ev": "0.0", "battery": null}`, strings as the camera shows them, `null` when unknown |
+
+## Shooting
+`POST /api/shoot` pauses frame polling from just before the shutter until the camera is back on a known GUI mode (or 5 s), then resumes; the answer comes after the shot: `{"ok": true, "file": "C:\\DCIM\\101_2611\\IMGP4425.DNG"}` or `"file": null` when no new file appeared (AF did not lock, card full, ...).
+
+## Gallery & Tether
+| Method, path | Answer |
+|---|---|
+| `GET /api/gallery?folder=C:\DCIM\101_2611` | `{"ok": true, "folders": [...], "files": [{"path", "name", "size", "local": "session/..." or null}]}` newest first; no `folder` = newest folder |
+| `GET /api/thumb?path=...` | JPEG: the embedded preview of a DNG/PEF, or the JPEG itself scaled by the browser; cached on disk |
+| `POST /api/download` `{"path": "..."}` | `{"ok": true, "local": "session/IMGP4425.DNG"}`; runs between frames, does not stop the feed for more than one chunk at a time |
+| `GET /session/<name>` | a downloaded file |
+| `POST /api/tether` `{"on": true, "auto_download": true}` | after each shot (Studio or the camera's own button) new files are found and downloaded; `{"type": "file", ...}` events as in v1, plus `"local"` |
+
+Session folder: `ext/studio-session/<date>/` (outside git). Pick/reject/star go to `<file>.json` next to the file: `POST /api/rate {"local": "...", "rating": 0..5, "pick": true|false|null}`.
+
+## Automation (jobs)
+| Method, path | Body |
+|---|---|
+| `POST /api/jobs` | `{"type": "stack", "frames": 10, "step": 40, "settle_ms": 300, "return": true}` focus stacking (`camctl_drivefocus` steps between shots) |
+| | `{"type": "pull", "from": 0, "to": 800, "duration_s": 5, "ease": "inout"}` focus pull A->B |
+| | `{"type": "interval", "every_s": 10, "frames": 100, "bulb_s": null}` intervalometer (bulb = hold `swr` for that time, Bulb mode only) |
+| `GET /api/jobs` | `{"ok": true, "jobs": [{"id", "type", "state": "running"|"done"|"failed"|"cancelled", "done", "total", "msg"}]}` |
+| `DELETE /api/jobs/<id>` | cancel; the job releases every key it holds |
+
+One job at a time (409 if one runs). Events: `{"type": "job", "id", "state", "done", "total", "msg"}`. HDR bracketing waits until the exposure-compensation setting ID is known.
+
+## Dev
+- `POST /api/cmd` stays the shell/agent entry (`shell X` is checked against the denylist).
+- `POST /api/sync` `{}`: copies the built KPHB files to the card like `./kp usb sync` (read back each), answers the list of updated files.
+- `/api/ls` and `/api/file` browse `C:\`, `A:\`, `E:\`.
