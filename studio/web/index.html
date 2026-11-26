@@ -57,6 +57,10 @@
         <div class="group" role="group" aria-labelledby="g-assist">
           <div id="g-assist" class="group-label">GPU Assist</div>
           <button class="tool" id="t-peak" aria-pressed="false" aria-keyshortcuts="P"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 14 6 5l3 5 2-3 4 7z"/></svg>Peak<kbd>P</kbd></button>
+          <div class="tool-opts" id="peak-opts" hidden>
+            <label>Colour <select id="peak-color"><option value="green">Green</option><option value="red">Red</option><option value="yellow">Yellow</option><option value="blue">Blue</option><option value="white">White</option></select></label>
+            <label>Sensitivity <input type="range" id="peak-thr" min="0.15" max="0.9" step="0.05" value="0.6"></label>
+          </div>
           <button class="tool" id="t-zebra" aria-pressed="false" aria-keyshortcuts="Z"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 7 7 1M1 12 12 1M4 15 15 4M9 15l6-6"/></svg>Zebra<kbd>Z</kbd></button>
           <button class="tool" id="t-false" aria-pressed="false" aria-keyshortcuts="F" title="False colour (IRE)"><span class="ico-txt" aria-hidden="true">IRE</span>IRE<kbd>F</kbd></button>
           <button class="tool" id="t-grid" aria-pressed="false" aria-keyshortcuts="G"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13"/><path d="M6 1.5v13M10 1.5v13M1.5 6h13M1.5 10h13"/></svg>Grid<kbd>G</kbd></button>
@@ -66,6 +70,9 @@
           <div id="g-viewtools" class="group-label">View</div>
           <button class="tool" id="t-loupe" aria-pressed="false" aria-keyshortcuts="L" title="Loupe 1×, 2×, 4×; click the picture to move it"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4.5"/><path d="m10 10 5 5"/></svg>Loupe <span id="loupe-x"></span><kbd>L</kbd></button>
           <button class="tool" id="t-onion" aria-pressed="false" aria-keyshortcuts="O" title="Onion skin over the reference image (filmstrip or Gallery)"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6" cy="8" r="4.5"/><circle cx="10" cy="8" r="4.5"/></svg>Onion<kbd>O</kbd></button>
+          <div class="tool-opts" id="onion-opts" hidden>
+            <label>Opacity <input type="range" id="onion-alpha" min="0.1" max="0.9" step="0.05" value="0.5"></label>
+          </div>
           <button class="tool" id="t-split" aria-pressed="false" aria-keyshortcuts="B" title="Split: live left, reference right; click the picture to move the divider"><span class="ico-txt" aria-hidden="true">A|B</span>A|B<kbd>B</kbd></button>
           <button class="tool" id="t-flip" aria-pressed="false" aria-keyshortcuts="H" title="Mirror horizontally"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1v14M6 3 1 13h5zM10 3l5 10h-5z"/></svg>Flip<kbd>H</kbd></button>
         </div>

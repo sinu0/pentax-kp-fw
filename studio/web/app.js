@@ -15,7 +15,7 @@ const LV_HALF = 0x20; // KPHB_FRAME P1: LV at half size (lv_wh says the size; ag
 const LV_JPEG = 0x40; // KPHB_FRAME P1: LV hardware JPEG compressed on camera (server decodes to 720x480 NV12)
 const FEED_TABS = ["studio", "body"]; // tabs that show the live view; the feed pauses elsewhere
 // Studio live view: default to Studio HUD + HW JPEG (60 FPS clean LV in Mode 3, native OSD auto-enabled in Menu/Playback).
-const view = { layer: "hud", half: false, jpeg: true, level: true, peak: false, zebra: false, falseColor: false, flip: false, refMode: 0, split: 0.5, zoom: 1, center: [0.5, 0.5] };
+const view = { layer: "hud", half: false, jpeg: true, level: true, peak: false, peakThr: 0.45, peakColor: [0.133, 0.773, 0.369], onion: 0.5, zebra: false, falseColor: false, flip: false, refMode: 0, split: 0.5, zoom: 1, center: [0.5, 0.5] };
 let feed = null, renderer = null, lastHudInLv = null;
 
 // ---- top bar ----
@@ -155,7 +155,12 @@ toggle("#t-jpeg", (on) => {
   if (on && view.half) { view.half = false; $("#t-half").setAttribute("aria-pressed", false); }
   sendFeedCtl();
 });
-toggle("#t-peak", (on) => { view.peak = on; draw(); });
+toggle("#t-peak", (on) => { view.peak = on; $("#peak-opts").hidden = !on; draw(); });
+const PEAK_COLORS = { green: [0.133, 0.773, 0.369], red: [0.94, 0.2, 0.2], yellow: [0.98, 0.85, 0.1], blue: [0.25, 0.55, 1], white: [1, 1, 1] };
+$("#peak-color").onchange = (e) => { view.peakColor = PEAK_COLORS[e.target.value]; draw(); };
+// the slider is sensitivity: right = more edges = a lower Sobel level
+$("#peak-thr").oninput = (e) => { view.peakThr = 1.05 - Number(e.target.value); draw(); };
+$("#onion-alpha").oninput = (e) => { view.onion = Number(e.target.value); draw(); };
 toggle("#t-zebra", (on) => { view.zebra = on; draw(); });
 toggle("#t-false", (on) => { view.falseColor = on; $("#ire-legend").hidden = !on; draw(); });
 toggle("#t-grid", (on) => $("#screen").classList.toggle("grid", on));
@@ -202,6 +207,7 @@ function setRefMode(mode) {
   $("#t-split").setAttribute("aria-pressed", mode === 2);
   $("#screen").classList.toggle("split", mode === 2);
   $("#ref-badge").hidden = !mode;
+  $("#onion-opts").hidden = mode !== 1;
   draw();
 }
 for (const [id, mode] of [["#t-onion", 1], ["#t-split", 2]]) $(id).onclick = () => {

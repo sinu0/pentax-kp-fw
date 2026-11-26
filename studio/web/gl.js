@@ -23,7 +23,8 @@ out vec4 o;
 uniform sampler2D uY, uUV, uO0, uO1, uRef;
 uniform bool uLv, uO0on, uO1on, uPeak, uZebra, uFalse, uFlip;
 uniform int uRefMode; // 0 off, 1 onion skin, 2 split (reference right of uSplit)
-uniform float uTime, uZoom, uSplit, uW;
+uniform float uTime, uZoom, uSplit, uW, uPeakThr, uOnion;
+uniform vec3 uPeakColor;
 uniform vec2 uCenter;
 float luma(vec2 p) { return texture(uY, p).r; }
 vec3 falseColor(float y) {
@@ -48,9 +49,9 @@ void main() {
       float ml = luma(v + t * vec2(-1, 0)), mr = luma(v + t * vec2(1, 0));
       float bl = luma(v + t * vec2(-1, 1)), bc = luma(v + t * vec2(0, 1)), br = luma(v + t * vec2(1, 1));
       float gx = tr + 2.0 * mr + br - tl - 2.0 * ml - bl, gy = bl + 2.0 * bc + br - tl - 2.0 * tc - tr;
-      if (length(vec2(gx, gy)) > 0.45) c = vec3(0.133, 0.773, 0.369);
+      if (length(vec2(gx, gy)) > uPeakThr) c = uPeakColor;
     }
-    if (uRefMode == 1) c = mix(c, texture(uRef, v).rgb, 0.5);
+    if (uRefMode == 1) c = mix(c, texture(uRef, v).rgb, uOnion);
   }
   if (!ref && uO0on) { vec4 s = texture(uO0, v); c = mix(c, s.rgb, s.a); }
   if (!ref && uO1on) { vec4 s = texture(uO1, v); c = mix(c, s.rgb, s.a); }
@@ -114,14 +115,19 @@ export function createRenderer(canvas) {
       gl.activeTexture(gl.TEXTURE4);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, img);
     },
-    // layer: "hud" | "lvosd" | "clean" | "osd"; refMode 0/1/2 (off, onion, split); zoom 1/2/4 around center [x, y] (0..1).
-    draw({ layer, peak, zebra, falseColor = false, flip = false, refMode = 0, split = 0.5, zoom = 1, center = [0.5, 0.5] }) {
+    // layer: "hud" | "lvosd" | "clean" | "osd"; refMode 0/1/2 (off, onion, split); zoom 1/2/4 around center [x, y] (0..1);
+    // peakThr: Sobel edge level 0..1 (lower = more edges), peakColor [r, g, b] 0..1; onion: reference opacity 0..1.
+    draw({ layer, peak, zebra, falseColor = false, flip = false, refMode = 0, split = 0.5, zoom = 1, center = [0.5, 0.5],
+           peakThr = 0.45, peakColor = [0.133, 0.773, 0.369], onion = 0.5 }) {
       const showCamOsd = layer === "lvosd" || layer === "osd" || (layer === "hud" && !hasLv);
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.uniform1i(U("uLv"), hasLv && layer !== "osd");
       gl.uniform1i(U("uO0on"), showCamOsd && haveOsd[0] && osdActive[0]);
       gl.uniform1i(U("uO1on"), showCamOsd && haveOsd[1] && osdActive[1]);
       gl.uniform1i(U("uPeak"), !!peak);
+      gl.uniform1f(U("uPeakThr"), peakThr);
+      gl.uniform3f(U("uPeakColor"), ...peakColor);
+      gl.uniform1f(U("uOnion"), onion);
       gl.uniform1i(U("uZebra"), !!zebra);
       gl.uniform1f(U("uTime"), (performance.now() / 1000) % 1000);
       gl.uniform1i(U("uFalse"), falseColor);
