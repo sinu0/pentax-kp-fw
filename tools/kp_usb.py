@@ -282,7 +282,7 @@ def main():
                 print("properties:", " ".join(f"{o:04x}" for o in di["props"]))
                 for sid in cam.storages():
                     _, s = cam.call("GetStorageInfo", (sid,))
-                    cap, free = struct.unpack_from("<QQ", s, 8)
+                    cap, free = struct.unpack_from("<QQ", s, 6)   # type, fs type, access: 3 x u16
                     print(f"storage 0x{sid:08x}: {cap / 1e9:.1f} GB, {free / 1e9:.1f} GB free")
             elif a.cmd == "ls":
                 pre = (a.args[0].upper().strip("/") + "/") if a.args else ""
