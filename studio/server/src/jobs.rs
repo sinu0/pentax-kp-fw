@@ -220,9 +220,9 @@ impl Ctl {
         }
         hub.shooting.store(false, Relaxed);
         r?;
-        // the file shows up once it is written; look a few times
+        // the file shows up once it is written; look for up to 8 s (3 s missed it once in QEMU on a busy host)
         let mut found = Vec::new();
-        for _ in 0..6 {
+        for _ in 0..16 {
             found = self.new_files().await?;
             if !found.is_empty() {
                 break;
