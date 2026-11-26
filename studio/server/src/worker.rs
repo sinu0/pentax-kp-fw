@@ -65,7 +65,8 @@ pub trait Cam: Send {
     /// Bounds checked, old value journaled; returns the old value.
     fn setting_set(&mut self, id: u32, val: u32) -> Result<u8>;
     fn status(&mut self) -> Result<Telemetry>;
-    /// KPHB_INFO only (no storage ops): safe while the camera captures.
+    /// The agent's `ping` (GUI mode only: no LCD registers, no storage ops), for use while the
+    /// camera captures.
     fn gui_mode(&mut self) -> Result<u32>;
     fn log(&mut self, since: u32) -> Result<(u32, String)>;
     fn frame(&mut self, flags: u32, cache: &mut OsdCache) -> Result<Frame>;

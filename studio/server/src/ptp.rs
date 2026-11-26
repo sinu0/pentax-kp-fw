@@ -532,7 +532,7 @@ impl Cam for Camera {
     }
 
     fn gui_mode(&mut self) -> Result<u32> {
-        Ok(self.info()?.gui_mode)
+        parse_ping_mode(&self.cmd_raw(&["ping".into()])?)
     }
 
     fn log(&mut self, since: u32) -> Result<(u32, String)> {
@@ -640,6 +640,12 @@ pub fn check_setting(id: u32, val: Option<u32>) -> Result<()> {
     Ok(())
 }
 
+/// `ping` answers `ping ok <ticks> mode=<id> usb=1 ptp=1`.
+pub fn parse_ping_mode(out: &str) -> Result<u32> {
+    out.split("mode=").nth(1).and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok())
+        .ok_or_else(|| Error::Ptp(format!("ping failed: {}", out.trim())))
+}
+
 /// `setting get` answers `setting ok 0x00000001 (1)`.
 pub fn parse_setting_get(out: &str) -> Result<u8> {
     out.split("ok 0x")
@@ -732,6 +738,8 @@ mod tests {
         assert_eq!(parse_setting_get("setting ok 0x00000001 (1)\r\n").unwrap(), 1);
         assert!(parse_setting_get("setting ok 0xffffffff (4294967295)").is_err());
         assert!(parse_setting_get("setting err").is_err());
+        assert_eq!(parse_ping_mode("ping ok 81548 mode=259 usb=1 ptp=1\r\n").unwrap(), 259);
+        assert!(parse_ping_mode("ping err").is_err());
         assert_eq!(journal_line("2026-11-26 15:37:47", 0x2c3, 0, 1), "2026-11-26 15:37:47\t0x2c3\t0\t1\n");
         assert_eq!(local_time().len(), 19);
     }
@@ -754,6 +762,7 @@ mod tests {
             let _ = parse_info(&b);
             let _ = parse_container(&b);
             let _ = parse_setting_get(&String::from_utf8_lossy(&b));
+            let _ = parse_ping_mode(&String::from_utf8_lossy(&b));
             let _ = norm_cam_path(&String::from_utf8_lossy(&b));
             let _ = check_cmd_line(&String::from_utf8_lossy(&b));
         }
