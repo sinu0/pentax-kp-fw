@@ -4,7 +4,8 @@ process with its log in ext/<test>.log, then prints a table (test, result, secon
     run.py [NAME|quick] [-j JOBS]
 
 Tests are independent (each QEMU has its own temporary directory, QMP socket and card), so they can run side by side.
-The slowest tests of the last report start first. A test that prints a line starting with `skip` counts as skipped.
+The slowest tests of the last report start first; the real-time ones (ALONE) run after the rest, one at a time.
+A test that prints a line starting with `skip` counts as skipped.
 `quick` is boot, launcher, agent, hostlink, patcher and mods, with one MTTCG run where a test repeats its boot."""
 import argparse
 import os
@@ -20,6 +21,8 @@ REPORT = EXT / "test-report.txt"
 QUICK = ["test_qemu_boot", "test_qemu_launcher", "test_qemu_agent", "test_qemu_hostlink", "test_qemu_patcher",
          "test_qemu_mods"]
 QUICK_ENV = {"QEMU_BOOT_RUNS": "1"}
+# real-time checks (no live-view frame drops in MTTCG, frames per host second in the viewer): alone, after the others
+ALONE = {"test_qemu_liveview", "test_qemu_viewer_kp"}
 
 
 def last_seconds():
@@ -60,12 +63,17 @@ def main(argv):
     before = last_seconds()
     names.sort(key=lambda n: -before.get(n, 1e9))   # unknown ones first: they may be slow
     t0, rows = time.monotonic(), []
+
+    def done(name, result, secs):
+        rows.append((name, result, secs))
+        print(f"{result:5} {name:30} {secs:6.1f} s{'  (log: ext/' + name + '.log)' if result == 'FAIL' else ''}", flush=True)
+
     with ThreadPoolExecutor(opts.jobs) as pool:
-        for job in as_completed([pool.submit(run_one, n, env) for n in names]):
-            name, result, secs = job.result()
-            rows.append((name, result, secs))
-            print(f"{result:5} {name:30} {secs:6.1f} s{'  (log: ext/' + name + '.log)' if result == 'FAIL' else ''}",
-                  flush=True)
+        for job in as_completed([pool.submit(run_one, n, env) for n in names if n not in ALONE or opts.jobs == 1]):
+            done(*job.result())
+    for name in names:
+        if name in ALONE and opts.jobs > 1:
+            done(*run_one(name, env))
     rows.sort()
     wall = time.monotonic() - t0
     failed = [n for n, r, _ in rows if r == "FAIL"]

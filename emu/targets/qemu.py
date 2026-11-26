@@ -100,6 +100,28 @@ def symbolize(text, names, addrs):
     return re.sub(r"\bR15=([0-9a-f]{8})", one, text)
 
 
+CT = "\x1b[1;4m[CT]"
+ESCAPES = re.compile(r"^(?:\x1b\[[0-9;]*m)+")
+
+
+def join_ct(carry, line):
+    """The CC prints its [CT] lines on the UART directly, so one can land inside a DC line: `...New Mode Id ` +
+    `[CT] ... Error.` on one line and `74` on the next. Returns (the line to log, the part to put before the next
+    line): the [CT] line alone, and the DC line whole once its rest comes."""
+    if carry:
+        line = carry + ESCAPES.sub("", line)
+    at = line.find(CT, 1)
+    if at > 0 and ESCAPES.sub("", line[:at]):
+        return line[at:], line[:at]
+    return line, ""
+
+
+assert join_ct("", "\x1b[m[DP] 1 [GuiApp  ] New Mode Id " + CT + " 2 [CCMain  ] Error.") == \
+    (CT + " 2 [CCMain  ] Error.", "\x1b[m[DP] 1 [GuiApp  ] New Mode Id ")
+assert join_ct("\x1b[m[DP] 1 [GuiApp  ] New Mode Id ", "\x1b[1m74") == ("\x1b[m[DP] 1 [GuiApp  ] New Mode Id 74", "")
+assert join_ct("", "\x1b[1m" + CT + " 2 [CCMain  ] Error.") == ("\x1b[1m" + CT + " 2 [CCMain  ] Error.", "")
+
+
 class Session:
     """A running QEMU for the tests: `with Session(sdcard=..., photo=..., mode=...) as q`, then q.wait(regex, ms),
     q.press("swr"), q.hold("live"), q.run(ms), q.screendump(path), q.qom_set(path, prop, value). The UART and the
@@ -120,7 +142,7 @@ class Session:
         cmd = [str(QEMU), "-M", machine, "-kernel", str(self.root / "main.bin"), "-display", "none", "-monitor", "none",
                "-serial", "stdio", "-S", "-qmp", f"unix:{sock},server=on,wait=off", *accel, *card_args(self.sdcard, self.tmp.name), *self.args]
         self.proc = spawn(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.lines, self.seen = queue.Queue(), 0
+        self.lines, self.seen, self.carry = queue.Queue(), 0, ""
         threading.Thread(target=lambda: [self.lines.put(raw) for raw in self.proc.stdout], daemon=True).start()
         threading.Thread(target=lambda: [self.lines.put(b"qemu: " + raw) for raw in self.proc.stderr], daemon=True).start()
         self.qmp = Qmp(sock)
@@ -144,7 +166,11 @@ class Session:
         except queue.Empty:
             return False
         if raw is not None:
-            self.log.append(((time.monotonic() - self.t0) * 1000, raw.decode("latin-1").rstrip()))
+            now, text = (time.monotonic() - self.t0) * 1000, raw.decode("latin-1").rstrip()
+            if not text.startswith("qemu: "):
+                text, self.carry = join_ct(self.carry, text)
+            if text:
+                self.log.append((now, text))
         return True
 
     def guest_ms(self):
@@ -259,7 +285,7 @@ def run(argv):
                     raise SystemExit(f"--{prop} {value}: {reply.get('desc', reply)}")
         qmp.call("cont")
         t0 = time.monotonic()
-        log, reason, limit = [], f"time: {opts.ms:g} ms of host time passed", opts.ms / 1000
+        log, reason, limit, carry = [], f"time: {opts.ms:g} ms of host time passed", opts.ms / 1000, ""
         while (left := limit - (time.monotonic() - t0)) > 0:
             try:
                 raw = lines.get(timeout=left)
@@ -269,9 +295,10 @@ def run(argv):
                 reason = f"exit: QEMU ended with code {proc.wait()}"
                 break
             text = raw.decode("latin-1").rstrip()
-            log.append(((time.monotonic() - t0) * 1000, text))
-            if pattern and not text.startswith("qemu: ") and pattern.search(text):
-                reason, pattern = f"log: {text}", None
+            log.append(((time.monotonic() - t0) * 1000, text))   # as it came; --until sees DC lines whole (join_ct)
+            whole, carry = ("", carry) if text.startswith("qemu: ") else join_ct(carry, text)
+            if pattern and whole and pattern.search(whole):
+                reason, pattern = f"log: {whole}", None
                 if not opts.after:
                     break
                 limit = time.monotonic() - t0 + opts.after / 1000

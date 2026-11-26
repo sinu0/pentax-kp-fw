@@ -122,7 +122,7 @@ def boot(on, tmp):
         q.run(2500)
         at = len(q.log)
         q.press("menu", 150)
-        assert q.wait(r"New Mode Id 74$", 8000, at), q.text()[-1500:]
+        assert q.wait(r"New Mode Id 74$", 8000, at), [line for _, line in q.log if "Mode Id" in line or "IMGP" in line]
     assert len(list(sd.rglob("*.JPG"))) == 1, list(sd.rglob("*"))
     log = (sd / "KPHB/PATCHER.LOG").read_text()
     assert f"TOTAL ok={N_PATCHES if on else 0} err=0" in log, log
