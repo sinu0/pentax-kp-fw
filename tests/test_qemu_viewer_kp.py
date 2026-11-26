@@ -48,14 +48,41 @@ def main():
                 text = json.loads(get("/state"))["log"]
                 return text if isinstance(text, str) else "\n".join(text)
 
-            def settle(seconds=1.2):
-                """The frame once it has not changed for `seconds`."""
-                seen, since = frame(), time.monotonic()
+            def settle(seconds=1.2, limit=30):
+                """The frame once it has not changed for `seconds` (a scrolling menu line never stops: `limit`)."""
+                seen, since, end = frame(), time.monotonic(), time.monotonic() + limit
                 while time.monotonic() - since < seconds:
+                    assert time.monotonic() < end, f"the LCD did not settle in {limit} s\n{log()[-800:]}"
                     time.sleep(0.1)
                     if (now := frame()) != seen:
                         seen, since = now, time.monotonic()
                 return seen
+
+            def word(addr, unit="w"):
+                return int(qmp.hmp(f"xp /1{unit}x {addr:#x}").split(":")[1], 16)
+
+            def mode():
+                """GuiModeManager::GetActiveModeId (0x406ed14c, as the agent reads it): u16 at manager+0x3918."""
+                gui = word(0x4101FDE4)   # GuiApp
+                return word(word(gui + 0xAC) + 0x3918, "h") if gui else None
+
+            def click_until(name, want, tries=3):
+                """The GUI drops a key while it still builds the mode it just entered (MENU right after mode 74 is
+                set): click again until mode `want` comes."""
+                for _ in range(tries):
+                    click(name)
+                    try:
+                        return wait_mode(want, 3)
+                    except AssertionError:
+                        pass
+                wait_mode(want, 0)
+
+            def wait_mode(want, seconds=10):
+                """Wait for the GUI to reach mode `want` (a key is acted on only once the mode before it is set up)."""
+                end = time.monotonic() + seconds
+                while mode() != want:
+                    assert time.monotonic() < end, f"mode {mode()}, not {want}\n{log()[-800:]}"
+                    time.sleep(0.1)
 
             def changes(action, what, seconds=6):
                 before = settle()
@@ -82,9 +109,11 @@ def main():
             assert get("/frame.png")[:8] == b"\x89PNG\r\n\x1a\n" and json.loads(get("/state"))["frames"] > 1
             changes(lambda: post("/dial", {"turn": "fd", "steps": 3}), "e-dial turn")
             changes(lambda: click("INFO"), "INFO")
-            click("INFO")
+            wait_mode(28)   # the control panel; MENU leaves it (a second INFO does not, and then MENU opened the menu)
+            click_until("MENU", 1)
             changes(lambda: click("MENU"), "MENU")
-            click("MENU")
+            wait_mode(74)
+            click_until("MENU", 1)
             state = json.loads(get("/state"))
             print(f"status screen, e-dial, INFO and MENU ok; viewer rate: {state['speed']}, guest {state['guest_ms']} ms")
 

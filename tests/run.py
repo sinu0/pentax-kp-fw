@@ -23,6 +23,7 @@ QUICK = ["test_qemu_boot", "test_qemu_launcher", "test_qemu_agent", "test_qemu_h
 QUICK_ENV = {"QEMU_BOOT_RUNS": "1"}
 # real-time checks (no live-view frame drops in MTTCG, frames per host second in the viewer): alone, after the others
 ALONE = {"test_qemu_liveview", "test_qemu_viewer_kp"}
+TIMEOUT_S = 900   # a hung test fails instead of stopping the run (the slowest, test_qemu_wake, takes ~130 s)
 
 
 def last_seconds():
@@ -38,8 +39,12 @@ def run_one(name, env):
     t0 = time.monotonic()
     log = EXT / f"{name}.log"
     with log.open("w") as out:
-        rc = subprocess.run([sys.executable, "-I", str(ROOT / "tests" / f"{name}.py")], stdout=out,
-                            stderr=subprocess.STDOUT, env=env, cwd=ROOT).returncode
+        try:
+            rc = subprocess.run([sys.executable, "-I", str(ROOT / "tests" / f"{name}.py")], stdout=out,
+                                stderr=subprocess.STDOUT, env=env, cwd=ROOT, timeout=TIMEOUT_S).returncode
+        except subprocess.TimeoutExpired:   # the test's QEMUs die with it (PR_SET_PDEATHSIG)
+            print(f"\nrun.py: stopped after {TIMEOUT_S} s", file=out)
+            rc = 1
     skipped = rc == 0 and any(line.startswith("skip") for line in log.read_text(errors="replace").splitlines()[-3:])
     return name, "skip" if skipped else "ok" if rc == 0 else "FAIL", time.monotonic() - t0
 
