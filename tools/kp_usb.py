@@ -132,8 +132,7 @@ def check_write_path(cam_path: str) -> str:
     up = cp.upper()
     if not up.startswith("C:\\"):
         raise PtpError(f"refusing to modify non-SD path {cp}")
-    base = up.rsplit("\\", 1)[-1]
-    if base.startswith("FWDC"):
+    if any(part.startswith("FWDC") for part in up.split("\\")):
         raise PtpError(f"refusing to touch firmware file {cp}")
     return cp
 
@@ -635,7 +634,7 @@ def selftest():
     assert norm_cam_path("a:/cmd_dc.txt") == "A:\\cmd_dc.txt"
     assert check_write_path("KPHB/APPS/DOOM.KPHB") == "C:\\KPHB\\APPS\\DOOM.KPHB"
     assert check_write_path("DCIM/100_PENT/IMGP0001.JPG") == "C:\\DCIM\\100_PENT\\IMGP0001.JPG"
-    for bad in ("FWDC232B.BIN", "C:\\KPHB\\FWDC232B.BIN", "A:\\TEST.BIN"):
+    for bad in ("FWDC232B.BIN", "C:\\KPHB\\FWDC232B.BIN", "C:\\FWDC232B.BIN\\", "C:/FWDC232B.BIN/", "A:\\TEST.BIN"):
         try:
             check_write_path(bad)
             raise AssertionError(f"must refuse {bad}")

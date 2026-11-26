@@ -145,12 +145,12 @@ static int starts_with_ci(const char *s, const char *pre) {
 }
 
 static int contains_fwdc_root(const char *path) {
-    /* Refuse writing or deleting any FWDC* file anywhere on C:\ root (or anywhere named FWDC*.BIN) */
-    const char *base = path;
+    /* Refuse any path with a component named FWDC* (also "C:\\FWDC232B.BIN\\" with a trailing separator) */
+    if (starts_with_ci(path, "FWDC")) return 1;
     for (const char *p = path; *p; p++) {
-        if (*p == '\\' || *p == '/') base = p + 1;
+        if ((*p == '\\' || *p == '/') && starts_with_ci(p + 1, "FWDC")) return 1;
     }
-    return starts_with_ci(base, "FWDC");
+    return 0;
 }
 
 static int contains_ci(const char *s, const char *sub) {

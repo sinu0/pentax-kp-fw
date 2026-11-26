@@ -240,6 +240,15 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [x] Agent: 10 custom KPHB PTP opcodes registered in RAM (`0x9F00..0x9F09` in `PtpInstanceHolder` `*(0x4104cfdc+4)`) for full `C:\` filesystem (ls/read/write/rm/mkdir/stat, refusing `FWDC*`), RAM peek/poke with MMU RW window, synchronous command RPC (keys, dials `fd`/`rd`/`md`/`sfd`, settings by ID, `run`/`spawn`, zero-patch firmware debug `shell <cmd>` with captured stdout), live LCD screen grab (`./kp usb screen`), and zero-patch live `Log()` ring streaming (`./kp usb fwlog`); verified end-to-end on QEMU (`tests/test_qemu_agent.py`)
 - [x] `./kp usb`: full CLI (`info`, `ls`, `get`, `put`, `rm`, `mkdir`, `sync`, `logs`, `fwlog`, `do`, `key`, `dial`, `shell`, `setting`, `run`, `spawn`, `peek`, `poke`, `screen`, `remote`, `condition`, `shoot`, `focus`, `msc-sync`, `msc-logs`)
 - [x] Verified on the real KP (2026-11-26): plugging USB into the running camera auto-connected as PTP `25fb:017f` (`board=0xf`, `send_buf=8192 KB`); verified `./kp usb info`, `ls C:\KPHB`, `logs`, `fwlog`, `shell USB_status` (`---- [USBDet] 1`), `key menu` (mode 1 <-> 74), `sync` (all 8 files over PTP), `put`/`get`/`rm` with read-back, and pixel-accurate 720x480 live LCD `screen` capture while the camera stayed fully operational
+- [x] Agent and `kp_usb`: the FWDC* guard checks every path component, so a trailing separator no longer gets past it
+- [ ] Agent: KPHB_POKE validates the whole range up front and stops all later chunks after a denied one (`poke_write_chunk`)
+- [ ] Agent: `shell` capture without moving the shared UART ring counters (printf hook or own buffer), so serial logs from other tasks are not lost
+- [ ] Agent: close a leftover `g_fs_write_h` at the next FS_WRITE and at session end (cable pulled during `put`)
+- [ ] Agent: run `usbstop`/`usbstart` sent over PTP after the reply, so the session can end
+- [ ] Agent: own result buffer for PTP KPHB_CMD, separate from AGENT.IN
+- [ ] Agent: drain the firmware Log() ring from one task only (now agent loop and PTP ops both do)
+- [ ] `kp_usb`: stock-PTP `get`/`put` fallback accepts `C:\KPHB\...` paths
+- [ ] `kp_usb`: decode the parameters of `focus` and `shoot --tether` before trusting them (now guessed)
 - [ ] Agent: decode the PTP vendor ops' parameters (`InitiatePentaxCapture`, `FocusControl`, `GetAllCondition` layout) for `./kp usb` camera control without the agent
 - [ ] Write a `fwlog` KPHB app: copy the firmware's `Log()` output (ring buffer or a hook) to `C:\KPHB\FW.LOG`, so KP runs can be diffed against QEMU logs (also the way to catch the P-mode live-view reset)
 - [ ] Write a `snap` KPHB app: on a key, save the task list, LCD/OSD layer registers, AudioDriver/AudioService structs and GIC enable/pending bits to the card; compare with QEMU in the same state
