@@ -603,14 +603,15 @@ static void run_line(char *line) {
         api->sleep_ms(v);
         out("ok");
     } else if ((streq(cmd, "press") || streq(cmd, "hold") || streq(cmd, "release")) && (k = key_id(a1)) >= 0) {
+        /* The CC's key emulation (KeyEmulate, FUN_400d1f34 adds, FUN_400d2220 applies each scan): 0 = down (the
+         * switch-block bit is 0 while pressed; swr also drives P0.5 low), 1 = up, 0xFF = end, the hardware owns the
+         * key again. A 0 or 1 stays in force until 0xFF: it masks the physical key, and a swr left on 0 is a full
+         * press held for ever (the GUI stuck on mode 259; docs/usb-live.md "Shutter over PTP"). So release is up,
+         * then end: the CC applies each value for 3 scans before it takes the next. */
         int rc = 0;
-        if (!streq(cmd, "release")) rc = key_emu(k, 1u);
-        if (streq(cmd, "press")) {
-            api->sleep_ms(number(a2, &v) && v <= 10000u ? v : 150u);
-            rc |= key_emu(k, 0u);
-        } else if (streq(cmd, "release")) {
-            rc = key_emu(k, 0u);
-        }
+        if (!streq(cmd, "release")) rc = key_emu(k, 0u);
+        if (streq(cmd, "press")) api->sleep_ms(number(a2, &v) && v <= 10000u ? v : 150u);
+        if (!streq(cmd, "hold")) rc |= key_emu(k, 1u) | key_emu(k, 0xFFu);
         out(rc ? "err rejected " : "ok ");
         out(a1);
     } else if (streq(cmd, "dial") && *a1 && number(a2, &v)) {
