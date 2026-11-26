@@ -135,6 +135,9 @@ async fn key(State(app): S, b: Bytes) -> Result<Json<Value>> {
     if !KEYS.contains(&key.as_str()) || ms > 10_000 {
         return Err(Error::Refused(format!("key: one of {} and ms <= 10000", KEYS.join(", "))));
     }
+    if key == "swr" {
+        app.ctl.shoot_allowed()?; // a full press is a shot
+    }
     let down = match action.as_deref() {
         None | Some("press") => return agent(&app, vec![format!("press {key} {ms}")]).await,
         Some("down") => true,

@@ -28,7 +28,7 @@ Commands:
   ./kp usb bench-feed [--seconds N] [--flags F]  KPHB_FRAME feed speed (FPS, MB/s, OSD cache hits)
   ./kp usb remote on|off                     toggle Pentax Vendor Mode (Image Transmitter tether)
   ./kp usb condition [-o FILE]               dump Pentax GetAllCondition (0x900F)
-  ./kp usb shoot [--tether]                  take a shot (agent sws+swr, or --tether 0x9011)
+  ./kp usb shoot [--tether] [--force]        take a shot (agent sws+swr, or --tether 0x9011); USB needs --force
   ./kp usb focus STEPS                       focus step via Pentax FocusControl (0x9016)
   ./kp usb msc-sync [DIR]                    initial/recovery deploy to an MSC-mounted SD card
   ./kp usb msc-logs [DIR]                    read KPHB/*.LOG from an MSC-mounted SD card
@@ -986,6 +986,10 @@ def main():
         return msc_sync(find_msc_mount(a.args[0] if a.args else None))
     if a.cmd == "msc-logs":
         return msc_logs(find_msc_mount(a.args[0] if a.args else None))
+    if a.cmd == "shoot" and not EMU_SOCKET and "--force" not in a.args:
+        # the old agent left swr pressed: the KP's GUI stayed on mode 259 (docs/usb-live.md, "Shutter over PTP")
+        sys.exit("kp usb: shoot on the real KP is off until the agent's key fix is checked there; add --force to "
+                 "shoot anyway (watch the camera; if it hangs, pull the battery)")
 
     try:
         with Camera() as cam:

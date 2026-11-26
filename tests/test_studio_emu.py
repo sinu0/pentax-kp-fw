@@ -189,6 +189,12 @@ def main():
             time.sleep(1)
             assert frames and frames[-1][0] > t1, "the feed did not resume"
             print(f"shoot: {shot['file']} in {t1 - t0:.1f} s, feed paused for {gap:.1f} s")
+            # the camera is free again: status screen, and a key works (the old agent left swr down, GUI on 259)
+            api.wait_state(lambda s: s["gui_mode"] == 1, 10, "status screen after the shot")
+            api.post("/api/key", {"key": "menu", "ms": 120})
+            api.wait_state(lambda s: s["gui_mode"] == 74, 10, "menu after the shot")
+            api.post("/api/key", {"key": "menu", "ms": 120})
+            api.wait_state(lambda s: s["gui_mode"] == 1, 10, "back after the shot")
 
             code, gal = api.get("/api/gallery")
             assert code == 200 and shot["file"] in [f["path"] for f in gal["files"]], gal

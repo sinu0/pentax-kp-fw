@@ -36,6 +36,8 @@ pub struct Ctl {
     next_id: AtomicU32,
     /// One shot at a time (a job and a click must not interleave key sequences).
     shot: tokio::sync::Mutex<()>,
+    /// `--allow-shoot`: shots on a real USB camera (QEMU and --demo always shoot).
+    pub allow_shoot: AtomicBool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -132,7 +134,17 @@ impl Ctl {
             cancel: Mutex::new(None),
             next_id: AtomicU32::new(1),
             shot: tokio::sync::Mutex::new(()),
+            allow_shoot: AtomicBool::new(false),
         })
+    }
+
+    /// Shots on the real KP need `--allow-shoot` until the agent's key fix is checked there: the old
+    /// agent left swr pressed and the GUI stuck on mode 259 (docs/usb-live.md, "Shutter over PTP").
+    pub fn shoot_allowed(&self) -> Result<()> {
+        if matches!(self.hub.usb, "demo" | "emu") || self.allow_shoot.load(Relaxed) {
+            return Ok(());
+        }
+        Err(Error::Refused("shooting on the real KP is off until the agent's key fix is checked there; start the server with --allow-shoot".into()))
     }
 
     /// Card files of the newest folder (and that folder's name), as paths.
@@ -192,6 +204,7 @@ impl Ctl {
     /// as an async KPHB_CMD, so no PTP op stays open during the capture; polling resumes once the
     /// camera is back on a known GUI mode (or after 5 s). The newest new file, or None.
     pub async fn shoot(self: &Arc<Self>, bulb: Option<(f64, &AtomicBool)>) -> Result<Option<String>> {
+        self.shoot_allowed()?;
         let _one = self.shot.lock().await;
         let hub = &self.hub;
         if self.seen.files.lock().unwrap().is_none() {
@@ -285,6 +298,9 @@ impl Ctl {
 
     pub fn start(self: &Arc<Self>, spec: Spec) -> Result<u32> {
         let (kind, total) = spec.check()?;
+        if matches!(spec, Spec::Stack { .. } | Spec::Interval { .. }) {
+            self.shoot_allowed()?;
+        }
         let mut cancel = self.cancel.lock().unwrap();
         if cancel.is_some() {
             return Err(Error::Conflict("a job is running".into()));
@@ -432,6 +448,18 @@ mod tests {
             assert!(serde_json::from_str::<Spec>(bad).unwrap().check().is_err(), "{bad}");
         }
         assert!(serde_json::from_str::<Spec>(r#"{"type": "hdr"}"#).is_err());
+    }
+
+    #[test]
+    fn shoot_gate() {
+        let ctl = |usb| Ctl::new(Hub::new(false, usb).0, PathBuf::new());
+        let usb = ctl("25fb:017f");
+        assert!(usb.shoot_allowed().is_err());
+        let interval: Spec = serde_json::from_str(r#"{"type": "interval", "every_s": 5, "frames": 3}"#).unwrap();
+        assert!(matches!(usb.start(interval), Err(Error::Refused(_))));
+        usb.allow_shoot.store(true, Relaxed);
+        assert!(usb.shoot_allowed().is_ok());
+        assert!(ctl("emu").shoot_allowed().is_ok() && ctl("demo").shoot_allowed().is_ok());
     }
 
     #[test]
