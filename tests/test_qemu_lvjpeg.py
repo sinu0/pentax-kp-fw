@@ -44,7 +44,7 @@ def ptp(cam, code, params=(), send=None):
         cam._write(kp_usb.container(kp_usb.DATA, code, cam.tid, payload=send))
     data = b""
     while True:
-        kind, rcode, body = cam._read_container()
+        kind, rcode, body, _tid = cam._read_container()
         if kind == kp_usb.DATA:
             data += body
         elif kind == kp_usb.RESP:
