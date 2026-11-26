@@ -188,7 +188,9 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [x] Live-view histogram overlay (`lvhist.kphb`, background app from the menu, OSD0 under the GUI; QEMU only)
 - [ ] Check the histogram on the KP (OSD0 order and enable on real hardware), then add waveform, false colour, focus peaking
 - [ ] Doom sound: AudioService PCM queue (48 kHz s16 stereo; AudioDebug 0x409480f4 shows the calls); QEMU needs a hook at 0x4055ee40 + audio voice
-- [ ] Eye AF in live view/movie: the contrast AF already keeps left/right eye rects and eye focus peaks (`FUN_405c53c0` tags); prefer the eye, pick left/right, draw an eye frame
+- [x] Eye AF side choice: `eye_af_side=1|2` (stock already does eye AF in LV face detection; docs/features.md 6)
+- [ ] Test eye AF on the KP: AF area = face detection in live view, `eye_af_side` 1 and 2, which physical eye is which
+- [ ] Eye frame on the LCD and "always the eye" with a guard (code cave or app); eye AF in movie AF-C
 - [ ] Focus bracketing / scripts tab in the launcher (`camctl_drivefocus`, `rlsdrv_rls` and other shell commands from `C:\script\*.TTL`)
 - [ ] Owner: pick a launcher hotkey the stock GUI ignores (GREEN+INFO opens the control panel; candidates AF/AE-L, AF, AF-mode button)
 - [ ] Check on the KP: menu Info tab no longer flickers, `[MENU] close (OSD1 taken back N times)`, Mods tab save + restart

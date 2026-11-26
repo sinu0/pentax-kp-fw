@@ -15,6 +15,8 @@
  *   zebra_low=16                  # 0..254 (stock 0=off; shadows blink yellow)
  *   movie_af_speed=1250           # pulses/s (400..2500; stock 800)
  *   movie_af_wobble_pct=75        # % of stock 1275.0 (25..150)
+ *   eye_af_side=1                 # live-view face AF with both eyes found: 1 right eye, 2 left eye (stock: the
+ *                                 # first eye to peak); falls back to the other eye when the chosen one is missing
  *   patch32=0xADDR,0xOLD,0xNEW    # generic 32-bit patch (for Q7 AF-C etc.)
  *   patch16=0xADDR,0xOLD,0xNEW    # generic 16-bit patch (for tables)
  *
@@ -60,6 +62,7 @@ static uint32_t g_rw_base = RAM_RW_FALLBACK;
 #define AF_DEF_1           0x406CA0D4u  /* movw r5, #1250 */
 
 #define AF_WOBBLE_LIT      0x4091E7B0u  /* float 1275.0f = 0x449f6000 */
+#define EYE_BOTH_STATUS    0x405CD638u  /* FUN_405cd5ec: movhi r1, #3 (EyeDetectStatus 3 = both eyes) */
 
 static uint32_t arm_movw(uint32_t rd, uint32_t imm16, uint32_t cond) {
     return (cond << 28) | 0x03000000u | (((imm16 >> 12) & 0xFu) << 16)
@@ -389,6 +392,11 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
                 uint32_t fbits = u32_div100_to_f32(1275u * num);
                 apply_patch32_logged(api, &lb, "af_wobble", AF_WOBBLE_LIT,
                                      0x449F6000u, fbits, &ok_cnt, &err_cnt);
+            }
+        } else if (str_eq(key, "eye_af_side") && parse_u32(val, &num, (const char **)0)) {
+            if (num == 1u || num == 2u) {   /* status 1 = right eye only, 2 = left eye only (docs/features.md 6) */
+                apply_patch32_logged(api, &lb, "eye_af_side", EYE_BOTH_STATUS, 0x83A01003u, 0x83A01000u | num,
+                                     &ok_cnt, &err_cnt);
             }
         } else if (str_eq(key, "debug_banner")) {
             /* Replace "DebugMode\0\0\0" at 0x40E31370 (up to 11 chars; "none" or "" -> invisible),

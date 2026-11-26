@@ -59,6 +59,7 @@ static const struct { uint8_t id; const char *name; } KEYS[] = {
 typedef struct {
     const char *key, *label;
     int16_t min, max, step, def;
+    const char *show[2];   /* two-choice values: what min and max are called on screen */
 } mod_def_t;
 
 static const mod_def_t MODS[] = {
@@ -68,7 +69,8 @@ static const mod_def_t MODS[] = {
     {"zebra_low",           "Zebra low",          0,   64,  4,   16},
     {"movie_af_speed",      "Movie AF speed",   400, 2500, 50, 1250},
     {"movie_af_wobble_pct", "Movie AF wobble %", 25,  150,  5,   75},
-    {"debug_banner",        "DebugMode label",    0,    1,  1,    0},   /* 0 ".", 1 "none" */
+    {"eye_af_side",         "Eye AF (LV face)",   1,    2,  1,    1, {"right", "left"}},   /* off = stock auto */
+    {"debug_banner",        "DebugMode label",    0,    1,  1,    0, {".", "none"}},       /* stays last: text value */
 };
 #define N_MODS ((int)(sizeof(MODS) / sizeof(MODS[0])))
 #define MODS_HEADER "# Pentax KP fw 1.31 runtime mods (applied in RAM at boot, zero NAND writes)"
@@ -285,7 +287,7 @@ static void draw(int tab, int sel) {
             text(24, y + 2, mod_on[i] ? "[x]" : "[ ]", c, 2);
             text(88, y + 2, MODS[i].label, mod_on[i] ? c : (i == sel ? C_DARK : C_DIM), 2);
             char v[12];
-            if (i == N_MODS - 1) put_s(v, mod_val[i] ? "none" : ".");
+            if (MODS[i].show[0]) put_s(v, MODS[i].show[mod_val[i] != MODS[i].min]);
             else if (MODS[i].min == MODS[i].max) put_s(v, "");
             else put_u(v, (uint32_t)mod_val[i]);
             text(560, y + 2, v, c, 2);

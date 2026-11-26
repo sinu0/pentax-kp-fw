@@ -92,6 +92,29 @@ What exists (read):
 
 Rating: S to change the look of the frames (colour, thickness, which frame is the main one). M to show eye frames, since the eye rectangles are already computed but the GUI path that draws frames (`LiveViewMode::SetContrastAfInfoFace` 0x4051c778) was not read. Whether tracking works during movie AF-C was not traced; if it does not, adding it is L.
 
+### Eye AF (traced 2026-11-26, static analysis; the patch site checked on QEMU)
+
+The stock firmware already focuses on eyes in live-view contrast AF, with no menu entry and no eye frame, when the
+contrast-AF area setting (0x8f still, 0x1bc movie, read by `FUN_405cd97c` into `ContrastAfService`+0x3ec0) is the
+face-detection value (2, inferred).
+- Data: the face library (`EnumerateDetectedFaces` 0x4054afa0) gives each face two eye rectangles; `FUN_40698d28`
+  keeps the main face at `LiveViewServiceAeAfAwb`+0x3458 (face W/H/X/Y +4..+0x10, eye1 +0x1c..+0x28, eye2
+  +0x2c..+0x38); `FUN_409abee4` copies it to `ContrastAfService`+0x1315c.
+- `FUN_405cd5ec` sets `EyeDetectStatus` (+0xbfe5: 0 none, 1 right only, 2 left only, 3 both; an eye counts above
+  20x20 in the 720x480 AF space); `FUN_405ccdc8` places 2 or 3 AF areas (face, eye, left eye).
+- `FUN_405c8de0` (area mode 2) records which area peaked first and keeps scanning for the eye up to a reserve-pulse
+  budget; `FUN_405c8400` picks the lens position: normally the nearest peak, and when the face peaked first the eye
+  wins only within a depth-of-field threshold (`cmp r1, lr` at 0x405c8518).
+- With both eyes the nearer (first to peak) wins. **Mod `eye_af_side=1|2`** (patcher, Mods tab): 0x405cd638
+  `movhi r1,#3` -> `#1` right / `#2` left; the other eye is still used when the chosen one is missing. Which
+  physical side "right" is (the library's order) needs a test on the camera.
+- Not done: "always the eye" (`patch32=0x405C8518,0xE151000E,0xE3510801`) can send the lens to pulse 0 when no eye
+  peaked; an eye frame (`patch32=0x4051C7EC,0xE1A02007,0xE2872018` puts the main face frame on eye1) has no
+  no-eye check. Both need a guard in a code cave or an app.
+- QEMU cannot run face detection: it needs the engine at 0x24140000 (`AhipService::FdStart` 0x409581ec), not
+  modelled; fake face data poked into +0x3458 would exercise the area setup and the frame path. Movie AF-C
+  (wobbling) with eyes is not traced.
+
 ## 7. Histogram in video
 
 - `GuiHistogram` is a ready GUI component: `CreateGuiHistogram` 0x408f4bf0 (created by `GuiComponentBuilder::CreateGuiComponent`), `SetHistogramSize` 0x408f4a98, `SetHistogram` 0x408f4d84.
