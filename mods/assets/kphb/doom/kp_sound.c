@@ -67,7 +67,7 @@ static channel_t ch[NCH];
 static boolean use_prefix;
 
 /* C:\KPHB\SOUND.LOG: the service's state at start, after 5 s and at exit, to see on the card why it is silent */
-static char logbuf[1536];
+static char logbuf[2048];
 static uint32_t loglen, done_bufs, starts, stalls, updates, logged_5s;
 
 static uint32_t drv_next(void) {
@@ -83,6 +83,17 @@ static void slog_state(const char *when) {
         "starts=%u stalls=%u updates=%u\r\n",
         when, g_kphb_api->ticks_ms(), s[0x3D], s[0x3F], s[0x40], s[0x41], s[0xAC], s[0xAD], s[0xB8], s[0x114],
         *(volatile uint32_t *)(svc + 0x60u), drv_next(), queued, done_bufs, starts, stalls, updates);
+}
+
+static void slog_stall(uint32_t idle_ms) {
+    uint32_t drv = *(volatile uint32_t *)(svc + 0xC0u);
+    if (!drv || loglen > sizeof(logbuf) - 200u) return;
+    volatile uint8_t *d = (volatile uint8_t *)drv;
+    loglen += (uint32_t)snprintf(logbuf + loglen, sizeof(logbuf) - loglen,
+        "stall t=%u idle=%u done=%u drv5c=%u 5d=%u 5e=%u 96=%u next=0x%08x len=%u count=%u state=%u\r\n",
+        g_kphb_api->ticks_ms(), idle_ms, done_bufs, d[0x5C], d[0x5D], d[0x5E], d[0x96],
+        *(volatile uint32_t *)(drv + 0x84u), *(volatile uint32_t *)(drv + 0x88u),
+        *(volatile uint32_t *)(svc + 0x60u), *(volatile uint8_t *)(svc + 0x3Du));
 }
 
 static void slog_flush(void) {
@@ -232,9 +243,10 @@ static void Update(void) {
     }
     if (*st != 3u) return;
     while (queued < QUEUE_MAX) queue_one();
-    uint32_t drv = *(volatile uint32_t *)(svc + 0xC0u);
-    if (now - last_progress > 400u && drv && !*(volatile uint32_t *)(drv + 0x84u)) {
-        /* shortcut: a stalled DMA (next slot lost to a race) is stopped and restarted, a ~0.4 s gap */
+    if (now - last_progress > 300u) {
+        /* shortcut: a stalled DMA (KP: stopped after 87 buffers with the next one set) is stopped and restarted,
+           a ~0.3 s gap; the first stalls are logged with the driver's flags to find the cause */
+        if (stalls < 3u) slog_stall(now - last_progress);
         FW(FW_AU_STOP, int (*)(uint32_t))(svc);
         stalls++;
         last_progress = now;
