@@ -6,6 +6,9 @@ link (qemu/hw/misc/kp-hostlink.c; the JPEG stub encodes with ImageMagick).
   0xD035 = 0 -> mode 1; vendor off -> mode 0, which stays until `camctl_setcammode 0` -> mode 1.
 - (b) Without vendor mode: dispatcher sink 2 (USB), frame store on (PtpFileService +0x324), `shell camctl_setcammode 6` -> mode 14, frames,
   `shell camctl_setcammode 0` -> mode 1, MENU works.
+- Lever LV with the encode flag set by hand (LiveViewService +0x94ba = 1) still encodes nothing: the kind-0 recipe
+  (CreateRecipeSequence type 0) has no JPEG buffer (0x800) or encode (0x8) step, so the JPEG path needs remote LV.
+- The agent's half size raw LV (KPHB_FRAME P1 0x20) in lever LV: 360x240 NV12, every other pixel of every other row.
 Emulator-link artifact: the agent dispatches PTP ops itself, so ExternalOperationService's event loop never handles a
 transaction; every frame post (event 0x2000) ends a batch with result 0 and the loop resets the responders, which
 clears the vendor flag (PtpCameraModeControl +0x18) -> 0x9006 answers 0x2017. The test sets the flag again before each
@@ -26,6 +29,7 @@ from tools import kp_app, kp_usb  # noqa: E402
 
 PFS = 0x4104D1A8      # PtpFileService (FUN_409e7ce8); +0x324 frame store on, +0x314 frame, +0x318 size
 VMODE = 0x4104D4D4    # PtpCameraModeControl (FUN_406ad388); +0x18 vendor mode on
+LVS_VT = 0x40E0A640   # LiveViewService vtable (vfunc_0 0x4066f5c0); +0x7db LV kind, +0x94ba encode this frame
 DISP_PTR = 0x409388A8 # literal: the remote-LV frame dispatcher (FUN_40938770); +8 sink 0 none, 1 Wi-Fi, 2 USB PTP
 MODEL = 78380         # *0x412fff14, P2 of SetPentaxVendorMode (compared /10)
 
@@ -78,6 +82,42 @@ def frames(q, cam, seconds):
     return first, n / dt, nbytes // max(n, 1)
 
 
+def find_lvs(cam):
+    vt = struct.pack("<I", LVS_VT)
+    for base in range(0x42000000, 0x48000000, 0x400000):
+        b = cam.kphb_peek(base, 0x400000)
+        i = b.find(vt)
+        while i >= 0 and i % 4:
+            i = b.find(vt, i + 1)
+        if i >= 0:
+            return base + i
+    raise AssertionError("LiveViewService not found")
+
+
+def half_check(q, cam):
+    """Full and half size KPHB_FRAME LV in lever LV: sizes, flags, and the half frame is the full one subsampled."""
+    full = cam.kphb_frame(0x01)
+    half = cam.kphb_frame(0x01 | kp_usb.LV_HALF)
+    w, h = full["lv_wh"] & 0xFFFF, full["lv_wh"] >> 16
+    assert full["flags"] & 0x81 == 0x01 and half["flags"] & 0x81 == 0x81, (hex(full["flags"]), hex(half["flags"]))
+    assert half["lv_wh"] == ((h // 2) << 16) | (w // 2) and half["lv_len"] == full["lv_len"] // 4, half["lv_wh"]
+    fy, hy = full["lv"], half["lv"]
+    sub = bytes(fy[y * 2 * w + x * 2] for y in range(h // 2) for x in range(w // 2))
+    fuv = fy[w * h:]
+    sub += bytes(fuv[y * 2 * w + x * 4 + c] for y in range(h // 4) for x in range(w // 4) for c in (0, 1))
+    assert len(sub) == len(hy)
+    diff = sum(abs(a - b) for a, b in zip(sub, hy)) / len(sub)
+    assert diff < 12, f"half NV12 differs from the subsampled full NV12 by {diff:.1f} on average"
+    rates = []
+    for flags in (0x01, 0x01 | kp_usb.LV_HALF):
+        n, t0 = 0, time.perf_counter()
+        while time.perf_counter() - t0 < 2.0:
+            n += bool(cam.kphb_frame(flags, decode=False)["lv_len"])
+        rates.append(n / (time.perf_counter() - t0))
+    print(f"lever LV raw: full {w}x{h} {full['lv_len']} B {rates[0]:.0f} FPS, half {w // 2}x{h // 2} {half['lv_len']} B "
+          f"{rates[1]:.0f} FPS (QEMU rates; the KP's cost is the uncached reads), mean |d| {diff:.1f}")
+
+
 def encodes(q):
     return sum(1 for _, line in q.log if "jpeg: encoded" in line)
 
@@ -101,6 +141,14 @@ def main():
                 assert mode_after(q, cam, 3, 8000) == 3, "lever live view did not start"
                 q.run(2000)
                 assert encodes(q) == before, "lever live view ran the JPEG encoder"
+                lvs = find_lvs(cam)
+                assert cam.kphb_peek(lvs + 0x7DB, 1) == b"\x00"   # kind 0, lever LV
+                cam.kphb_poke(lvs + 0x94BA, b"\x01")
+                q.run(1500)
+                assert encodes(q) == before, "the encode ran in lever LV with +0x94ba set"
+                cam.kphb_poke(lvs + 0x94BA, b"\x00")
+                half_check(q, cam)
+                assert cam.kphb_info()["gui_mode"] == 3
                 cam.kphb_cmd(["release live"])
                 assert mode_after(q, cam, 1) == 1
 
@@ -144,7 +192,7 @@ def main():
                 cam.kphb_cmd(["press menu"])
                 assert mode_after(q, cam, 1) == 1
             assert not re.search(r"Fatal|Data Abort|Prefetch Abort", q.text()), q.text()[-1500:]
-    print("qemu lvjpeg ok: lever LV no encode; vendor 0x9001/0xD035/0x9006 JPEG; camctl_setcammode 6/0 JPEG without vendor mode")
+    print("qemu lvjpeg ok: lever LV no encode (also with +0x94ba set), half size raw LV; vendor 0x9001/0xD035/0x9006 JPEG; camctl_setcammode 6/0 JPEG without vendor mode")
 
 
 if __name__ == "__main__":

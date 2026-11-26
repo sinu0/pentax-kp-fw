@@ -24,8 +24,8 @@ Commands:
   ./kp usb run PATH | spawn PATH             execute or toggle a background .kphb app
   ./kp usb peek ADDR LEN [-o FILE]           read RAM / MMIO (hex dump or raw file)
   ./kp usb poke ADDR DATA [--u32] [--lcd]    write RAM + cache sync (live hot-patch)
-  ./kp usb screen OUT.png [--layer ...]      grab live LCD (composite|osd1|osd0|lv) to PNG
-  ./kp usb bench-feed [--seconds N] [--flags F]  KPHB_FRAME feed speed (FPS, MB/s, OSD cache hits)
+  ./kp usb screen OUT.png [--layer ...] [--half]  grab live LCD (composite|osd1|osd0|lv) to PNG (--half: LV at half size)
+  ./kp usb bench-feed [--seconds N] [--flags F] [--half]  KPHB_FRAME feed speed (FPS, MB/s, OSD cache hits)
   ./kp usb remote on|off                     toggle Pentax Vendor Mode (Image Transmitter tether)
   ./kp usb condition [-o FILE]               dump Pentax GetAllCondition (0x900F)
   ./kp usb exposure                          mode, shutter, aperture, ISO, EV, battery (read-only)
@@ -633,12 +633,27 @@ def encode_png_rgba(w: int, h: int, rgba: bytes) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 1)) + chunk(b"IEND", b"")
 
 
-def grab_screen_png(cam: Camera, layer: str = "composite") -> tuple[int, int, bytes]:
+def upscale2(w: int, h: int, rgba: bytes) -> bytes:
+    """RGBA w x h -> 2w x 2h, each pixel repeated (a half size LV under the full size OSD)."""
+    out = bytearray()
+    for y in range(h):
+        row, d = rgba[y * w * 4:(y + 1) * w * 4], bytearray(w * 8)
+        for k in range(8):
+            d[k::8] = row[k % 4::4]
+        out += d + d
+    return bytes(out)
+
+
+LV_HALF = 0x20  # KPHB_FRAME P1: LV at half size (agent flags_out 0x80, lv_wh the sent size); older agents send it whole
+
+
+def grab_screen_png(cam: Camera, layer: str = "composite", half: bool = False) -> tuple[int, int, bytes]:
     """Capture LCD framebuffers via KPHB_FRAME (proto v2) or KPHB_INFO + KPHB_PEEK (v1); return (w, h, png)."""
     inf = cam.kphb_info()
     if inf is None:
         raise PtpError("screen capture requires AGENT.KPHB (KPHB_INFO 0x9F00)")
-    fr = cam.kphb_frame({"osd1": 0x0C, "osd0": 0x0A, "lv": 0x01}.get(layer, 0x0F)) if inf["proto_ver"] >= 2 else None
+    flags = {"osd1": 0x0C, "osd0": 0x0A, "lv": 0x01}.get(layer, 0x0F) | (LV_HALF if half else 0)
+    fr = cam.kphb_frame(flags) if inf["proto_ver"] >= 2 else None
 
     W, H = 720, 480
 
@@ -723,6 +738,8 @@ def grab_screen_png(cam: Camera, layer: str = "composite") -> tuple[int, int, by
 
     # Composite: black -> LV main -> OSD0 (if AREN) -> OSD1
     lv = read_lv()
+    if lv is not None and lv[:2] == (W // 2, H // 2):
+        lv = (W, H, upscale2(*lv))
     if lv is not None and lv[:2] == (W, H):
         canvas = bytearray(lv[2])
     else:
@@ -888,7 +905,7 @@ def bench_feed(cam, seconds: float, flags: int):
     inf = cam.kphb_info()
     if not inf or inf["proto_ver"] < 2:
         raise PtpError("bench-feed needs an agent with KPHB_FRAME (proto v2); run ./kp usb sync and restart")
-    h0 = h1 = frames = nbytes = hits = asks = 0
+    h0 = h1 = frames = nbytes = hits = asks = lv_wh = 0
     t0 = time.perf_counter()
     while time.perf_counter() - t0 < seconds:
         fr = cam.kphb_frame(flags, h0, h1, decode=False)  # transfer only: RLE decode is the client's cost
@@ -898,11 +915,12 @@ def bench_feed(cam, seconds: float, flags: int):
             if flags & (2 << i) and fr["flags"] & (0x20 << i):
                 asks += 1
                 hits += fr[f"{name}_len"] == 0
-        h0, h1 = fr["osd0_hash"], fr["osd1_hash"]
+        h0, h1, lv_wh = fr["osd0_hash"], fr["osd1_hash"], fr["lv_wh"] if fr["lv_len"] else lv_wh
     dt = time.perf_counter() - t0
     print(f"flags {flags:#x}: {frames} frames in {dt:.1f} s = {frames / dt:.1f} FPS, {1000 * dt / frames:.1f} ms/frame, "
           f"{nbytes / dt / 1e6:.1f} MB/s, {nbytes / frames / 1024:.0f} KB/frame, OSD cache hits {hits}/{asks}"
-          + (f" ({100 * hits / asks:.0f}%)" if asks else ""))
+          + (f" ({100 * hits / asks:.0f}%)" if asks else "")
+          + (f", LV {lv_wh & 0xFFFF}x{lv_wh >> 16}" if lv_wh else ""))
 
 
 def selftest():
@@ -936,6 +954,7 @@ def selftest():
     inf = parse_kphb_info(raw_info)
     assert inf["gui_mode"] == 74 and inf["send_buf_max"] == 0x800000 and inf["ticks_ms"] == 1234
     assert encode_png_rgba(2, 2, b"\xff\x00\x00\xff" * 4).startswith(b"\x89PNG\r\n\x1a\n")
+    assert upscale2(2, 1, b"ABCDabcd") == b"ABCDABCDabcdabcd" * 2
     for bad in ((SETTING_COUNT, None), (-1, None), (0x2C3, 256)):
         try:
             check_setting(*bad)
@@ -1271,8 +1290,9 @@ def main():
                 sub = argparse.ArgumentParser(prog="kp usb screen")
                 sub.add_argument("out", type=Path)
                 sub.add_argument("--layer", choices=("composite", "osd1", "osd0", "lv"), default="composite")
+                sub.add_argument("--half", action="store_true", help="LV at half size (a quarter of the bytes)")
                 sa = sub.parse_args(a.args)
-                w, h, png = grab_screen_png(cam, sa.layer)
+                w, h, png = grab_screen_png(cam, sa.layer, sa.half)
                 sa.out.write_bytes(png)
                 print(f"saved {sa.layer} {w}x{h} ({len(png)} bytes) -> {sa.out}")
 
@@ -1280,13 +1300,16 @@ def main():
                 sub = argparse.ArgumentParser(prog="kp usb bench-feed")
                 sub.add_argument("--seconds", type=float, default=5.0)
                 sub.add_argument("--flags", type=parse_hex_or_int, default=0x0F,
-                                 help="1 LV, 2 OSD0, 4 OSD1, 8 RLE (default 0xf)")
+                                 help="1 LV, 2 OSD0, 4 OSD1, 8 RLE, 0x20 LV half size (default 0xf)")
+                sub.add_argument("--half", action="store_true", help="add 0x20: LV at half size")
                 sa = sub.parse_args(a.args)
-                bench_feed(cam, sa.seconds, sa.flags)
+                bench_feed(cam, sa.seconds, sa.flags | (LV_HALF if sa.half else 0))
 
             elif a.cmd == "remote":
                 on = 1 if a.args[:1] == ["on"] else 0
-                cam.call("SetPentaxVendorMode", (0, 0, on, 0, 0))
+                cam.call("SetPentaxVendorMode", (0xD, 78380, on, 0, 0))   # P1 0xD, P2 the KP's model id (docs/usb-live.md)
+                if not on and cam.has_kphb():   # vendor off leaves GUI mode 0 (no screen, dead keys) until this
+                    cam.kphb_cmd(["shell camctl_setcammode 0"])
                 di = parse_device_info(cam.call("GetDeviceInfo")[1])
                 print(f"remote {'on' if on else 'off'}; ops:", " ".join(f"{o:04x}" for o in di["ops"]))
 

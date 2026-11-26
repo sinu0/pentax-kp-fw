@@ -18,7 +18,7 @@
  *        0x9F07 KPHB_FS_READ   (dir=2) read file chunk (P1=offset, P2=len; resp P1=total_size)
  *        0x9F08 KPHB_FS_WRITE  (dir=1) write file chunk (P1=mode 0:create/1:append, P2=offset)
  *        0x9F09 KPHB_LOG       (dir=2) read live firmware UART/Log/printf ring buffer (P1=since_seq)
- *        0x9F0A KPHB_FRAME     (dir=2) live LV NV12 + OSD0/OSD1 in one transfer (hash cache, RLE)
+ *        0x9F0A KPHB_FRAME     (dir=2) live LV NV12 (full or half size) + OSD0/OSD1 in one transfer (hash cache, RLE)
  *   4. Keeps C:\KPHB\AGENT.IN -> C:\KPHB\AGENT.OUT file polling for QEMU & fallback compatibility.
  *   5. QEMU only: serves the same PTP containers over the emulator link (hostlink_enabled(); inert on the real KP).
  */
@@ -1462,10 +1462,11 @@ static uint32_t log_send(kphb_ptp_op_t *op) {
     return 1;
 }
 
-/* --- 0x9F0A KPHB_FRAME (dir=2): P1=flags (1 LV, 2 OSD0, 4 OSD1, 8 RLE), P2/P3=client OSD0/OSD1 hash ---
+/* --- 0x9F0A KPHB_FRAME (dir=2): P1=flags (1 LV, 2 OSD0, 4 OSD1, 8 RLE, 0x20 LV half size), P2/P3=client OSD0/OSD1 hash ---
  * Data: uint32_t hdr[12] = {magic "KFRM", flags_out, ticks_ms, gui_mode, lv_wh, lv_len,
  *        osd0_wh, osd0_hash, osd0_len, osd1_wh, osd1_hash, osd1_len}, then LV NV12 (Y then UV, stride
- *        stripped), OSD0, OSD1. flags_out: 1 lv, 2/4 osd0/osd1 sent, 8/16 osd0/osd1 RLE, 32/64 active.
+ *        stripped), OSD0, OSD1. flags_out: 1 lv, 2/4 osd0/osd1 sent, 8/16 osd0/osd1 RLE, 32/64 active,
+ *        0x80 lv is half size (every other pixel of every other row of Y and of UV; lv_wh is the sent size).
  * OSD RLE: uint32_t tags; bit31 set = run of (tag & 0x7FFFFFFF) transparent pixels (decoded as 0), else
  * tag literal words follow. Transparent = 0x00000000 or 0x01000000 (the firmware clears OSD layers to
  * 0x01000000, alpha 1), so RLE only turns alpha 1 into 0 on black. All work is done in check: the firmware
@@ -1484,6 +1485,19 @@ static void copy_plane(uint8_t *dst, uint32_t src, uint32_t w, uint32_t stride, 
     }
     if (stride == w) { w *= rows; rows = 1u; }   /* no stride padding: one block */
     for (uint32_t y = 0; y < rows; y++, src += stride, dst += w) copy_words((uint32_t *)dst, (const uint32_t *)src, w >> 2);
+}
+
+/* Half size NV12 plane: every other row, read in bursts, and every other pixel (Y) or Cb/Cr pair (UV) of it.
+ * Reads half of the plane's words and sends a quarter of its bytes (w % 8 == 0, word-aligned rows). */
+static void copy_half(uint8_t *dst, uint32_t src, uint32_t w, uint32_t stride, uint32_t rows, int uv) {
+    for (uint32_t y = 0; y < rows; y++, src += stride << 1) {
+        const uint32_t *s = osd_row(src, w >> 2);
+        for (uint32_t x = 0; x < (w >> 3); x++, dst += 4, s += 2) {
+            uint32_t a = s[0], b = s[1];
+            wr32(dst, uv ? (a & 0xFFFFu) | (b << 16)
+                         : (a & 0xFFu) | ((a >> 8) & 0xFF00u) | ((b & 0xFFu) << 16) | ((b << 8) & 0xFF000000u));
+        }
+    }
 }
 
 /* OSD change detection. A layer's hash is FNV-1a over 8 phase hashes; phase k is FNV-1a over the pixel words of rows
@@ -1596,13 +1610,21 @@ static uint32_t frame_check(kphb_ptp_op_t *op) {
     uint32_t ysa = MMIO32(LCD_MAIN + 0x210u), csa = MMIO32(LCD_MAIN + 0x220u), yhga = MMIO32(LCD_MAIN + 0x240u);
     if ((flags & 1u) && (MMIO32(LCD_MAIN + 0x100u) & 3u) == 3u && MMIO32(LCD_MAIN + 0x200u) == 4u
         && ysa && csa && w && h && w <= 1024u && h <= 768u && yhga >= w) {
+        int half = (flags & 0x20u) && !(w & 7u) && !(h & 3u) && !((ysa | csa | yhga) & 3u);
+        if (half) { w >>= 1; h >>= 1; }
         uint32_t ylen = w * h, n = ylen + w * (h >> 1);
         if (off + n > cap) {
             ptp_set_resp(op, PTP_GENERAL_ERR, 0, 0, 0, 0);
             return 0;
         }
-        copy_plane(base + off, ysa, w, yhga, h);
-        copy_plane(base + off + ylen, csa, w, yhga, h >> 1);
+        if (half) {
+            copy_half(base + off, ysa, w << 1, yhga, h, 0);
+            copy_half(base + off + ylen, csa, w << 1, yhga, h >> 1, 1);
+            hdr[1] |= 0x80u;
+        } else {
+            copy_plane(base + off, ysa, w, yhga, h);
+            copy_plane(base + off + ylen, csa, w, yhga, h >> 1);
+        }
         hdr[1] |= 1u;
         hdr[4] = (h << 16) | w;
         hdr[5] = n;
