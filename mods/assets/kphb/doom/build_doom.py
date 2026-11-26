@@ -36,6 +36,7 @@ DG_FILES = [
 ]
 
 HEADERS = {
+    "SDL_mixer.h": "#pragma once\n",   # i_sound.c includes it under FEATURE_SOUND; nothing of SDL is used
     "stddef.h": """#pragma once
 typedef unsigned int size_t;
 typedef int ptrdiff_t;
@@ -250,6 +251,7 @@ CFLAGS = [
     "-DDOOMGENERIC_RESX=320",
     "-DDOOMGENERIC_RESY=200",
     "-DNORMALUNIX",
+    "-DFEATURE_SOUND",   # kp_sound.c: DG_sound_module through the camera speaker
     "-D_DEFAULT_SOURCE",
     "-Wno-unused-variable",
     "-Wno-unused-function",
@@ -285,7 +287,7 @@ def main():
     write_headers()
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
 
-    sources = [DOOM_DIR / "kp_libc.c", DOOM_DIR / "doomgeneric_kp.c"] + [DG_SRC / f for f in DG_FILES]
+    sources = [DOOM_DIR / "kp_libc.c", DOOM_DIR / "doomgeneric_kp.c", DOOM_DIR / "kp_sound.c"] + [DG_SRC / f for f in DG_FILES]
     jobs = [(s, BUILD_DIR / (s.stem + ".o")) for s in sources]
 
     print(f"Compiling {len(jobs)} C files for ARMv7-A Thumb-2 ...", flush=True)

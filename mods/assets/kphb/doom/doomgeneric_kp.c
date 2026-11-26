@@ -16,6 +16,7 @@
 #include <stddef.h>
 #include "kphb_api.h"
 #include "doomgeneric.h"
+#include "i_sound.h"
 #include "doomkeys.h"
 
 const kphb_api_t *g_kphb_api = NULL;
@@ -173,6 +174,7 @@ void kp_doom_exit(int code) {
     if (g_orig_fb) {
         g_kphb_api->osd_set_fb(g_orig_fb, g_orig_w, g_orig_h, g_orig_pitch);
     }
+    I_ShutdownSound();   /* stop the speaker DMA before Doom's memory is given back */
     if (g_osd_fb) {
         g_kphb_api->free(g_osd_fb);
         g_osd_fb = NULL;

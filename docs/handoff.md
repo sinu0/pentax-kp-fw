@@ -189,7 +189,10 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [x] Check the histogram on the KP: works in photo live view (owner, 2026-11-26); movie live view drew nothing (the GUI keeps its own OSD0 buffer there) -> now drawn into that buffer
 - [ ] Owner: find what resets the camera / loses the shot after changing a setting in P-mode live view (bisect: histogram off, Mods off one by one, startup.ttl off = debug mode only)
 - [ ] Add waveform, false colour, focus peaking to the overlay
-- [ ] Doom sound: AudioService PCM queue (48 kHz s16 stereo; AudioDebug 0x409480f4 shows the calls); QEMU needs a hook at 0x4055ee40 + audio voice
+- [x] Doom sound effects: `doom/kp_sound.c` mixes 8 channels into the AudioService PCM queue (QEMU: format accepted, 6 buffers queued, state 3 playing; no audio model, so not heard)
+- [ ] Owner: listen to Doom on the KP (volume 14 of 20, crackles, delay); then music (MUS -> OPL) if wanted
+- [ ] QEMU audio: hook 0x4055ee40 (source r1, bytes r2), play through a QEMU voice, raise the DMA-done IRQ (GIC 145?) so the queue drains
+- [ ] Owner earlier: "mods stopped working" after a Mods-tab save (the card's files boot fine on QEMU: patcher 22 ok) and no histogram in live view (it must be started from the menu after every power-on); recheck
 - [x] Eye AF side choice: `eye_af_side=1|2` (stock already does eye AF in LV face detection; docs/features.md 6)
 - [ ] Test eye AF on the KP: AF area = face detection in live view, `eye_af_side` 1 and 2, which physical eye is which
 - [ ] Eye frame on the LCD and "always the eye" with a guard (code cave or app); eye AF in movie AF-C
