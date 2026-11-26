@@ -250,6 +250,12 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [ ] Emulator link: multi-chunk data-in (stock `GetObject` larger than the 8 MB send buffer gets 0x2002 now)
 - [x] KP Studio server: a unix-socket transport next to nusb, so the Rust server runs against `./kp emu-link`
 - [ ] Stage 1: sync the proto v2 agent to the KP, power-cycle, run `./kp usb bench-feed` (flags 0x1, 0xf) and compare with stock `GetLiveViewFrameData` 0x9006; record the numbers in `docs/usb-live.md`
+- [x] Find the live-view JPEG producer behind `GetLiveViewFrameData` 0x9006 and run it in QEMU, with and without vendor mode (`docs/usb-live.md`, "Live view JPEG"; `tests/test_qemu_lvjpeg.py`)
+- [ ] Fix `kp usb remote on|off`: SetPentaxVendorMode needs (0xD, 78380, on, 0, 0); (0, 0, on, 0, 0) gets 0x201D
+- [ ] KP: `shell camctl_setcammode 6`, then `0`; check GUI mode 14 and back to 1, and note what the LCD shows in mode 14
+- [ ] Agent: JPEG live-view op (store on, `camctl_setcammode 6`, read `FUN_409ec18c`/`FUN_409ec1a0`, release `FUN_409ec1b4`), then measure FPS and frame size on the KP
+- [ ] Decode the values of `camctl_rlvresoS`/`camctl_rlvfpsS` (remote-LV size and fps)
+- [ ] KP: check whether the GUI comes back after vendor mode off without `camctl_setcammode 0` (in QEMU it stays in mode 0)
 - [ ] Check on the KP that OSD layers are cleared to `0x01000000` as in QEMU (else KPHB_FRAME RLE falls back to raw)
 - [x] Agent: KPHB_POKE validates the whole range up front and stops all later chunks after a denied one (`poke_write_chunk`; `tests/test_qemu_agent_ctl.py`)
 - [ ] Agent: `shell` capture without moving the shared UART ring counters (printf hook or own buffer), so serial logs from other tasks are not lost (no clean way without a hook found; needs the ring's TX drain traced, `docs/usb-live.md` "Agent guards")
