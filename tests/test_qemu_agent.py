@@ -40,6 +40,7 @@ def main():
                 b"ping\r\n"
                 b"peek 0x40000000 8\r\n"
                 b"setting get 0x2c3\r\n"
+                b"setting set 0x2f8 1\r\n"
                 b"shell USB_status\r\n"
                 b"shell MED_nfformat\r\n"
                 b"dial rd 1\r\n"
@@ -54,6 +55,7 @@ def main():
             assert lines[0] == "id 7", res
             assert lines[1].startswith("ping ok ") and "mode=1" in lines[1] and "ptp=1" in lines[1], res
             assert "peek ok" in res and "setting ok" in res, res
+            assert "setting err" in res, f"out-of-range setting ID 0x2f8 was not refused:\n{res}"
             assert "[USBDet] 0" in res, f"shell stdout capture failed:\n{res}"
             assert "shell err blocked unsafe command" in res, f"unsafe shell cmd was not blocked:\n{res}"
             assert "dial ok rd 1" in res and "press ok menu" in res and "bogus err" in res, res

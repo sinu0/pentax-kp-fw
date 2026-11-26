@@ -343,7 +343,12 @@ static uint32_t get_gui_mode_id(void) {
     return ((uint32_t (*)(uint32_t))FW_GUI_ACTIVE_MODE)(mgr);
 }
 
+/* The firmware's SettingDataService has 0x2F8 one-byte settings (0..0x1AD per user mode, 0x1AE..0x2F7 common;
+ * FUN_40732860 loops to 0x2F8) and FUN_407305ec writes *(base + id) without a range check. */
+#define SETTING_COUNT       0x2F8u
+
 static uint32_t get_setting(uint32_t id) {
+    if (id >= SETTING_COUNT) return 0xFFFFFFFFu;
     uint32_t svc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
     if (!svc) return 0xFFFFFFFFu;
     ((void (*)(uint32_t))FW_SETTING_SYNC)(svc);
@@ -351,6 +356,7 @@ static uint32_t get_setting(uint32_t id) {
 }
 
 static int set_setting(uint32_t id, uint32_t val) {
+    if (id >= SETTING_COUNT || val > 0xFFu) return 0;
     uint32_t svc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
     if (!svc) return 0;
     ((void (*)(uint32_t))FW_SETTING_SYNC)(svc);

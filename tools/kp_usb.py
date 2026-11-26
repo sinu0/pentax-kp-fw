@@ -19,7 +19,8 @@ Commands:
   ./kp usb key NAME [MS]                     press a camera button (menu, ok, live, sws, swr, ...)
   ./kp usb dial fd|rd|md|sfd VAL             turn a dial (fd/rd +/-1, md/sfd position)
   ./kp usb shell CMD [ARGS...]               run any Pentax debug shell command & print stdout
-  ./kp usb setting get ID | set ID VAL       read/write camera SettingDataService by ID
+  ./kp usb setting get ID | set ID VAL       read/write one setting byte (ID < 0x2F8), old value journaled
+  ./kp usb setting undo | dump [FILE]        undo the last set from the journal | save all 0x2F8 settings
   ./kp usb run PATH | spawn PATH             execute or toggle a background .kphb app
   ./kp usb peek ADDR LEN [-o FILE]           read RAM / MMIO (hex dump or raw file)
   ./kp usb poke ADDR DATA [--u32] [--lcd]    write RAM + cache sync (live hot-patch)
@@ -33,6 +34,7 @@ Commands:
   ./kp usb selftest                          offline encode/decode/safety checks
 """
 import argparse
+import re
 import filecmp
 import shutil
 import struct
@@ -622,6 +624,46 @@ def msc_logs(mount: Path):
         print(p.read_bytes().decode("latin-1", errors="replace").rstrip())
 
 
+# The firmware has 0x2F8 one-byte settings and does not range-check the ID (docs/usb-live.md, "Settings").
+SETTING_COUNT = 0x2F8
+SETTING_JOURNAL = Path(__file__).resolve().parents[1] / "ext/settings-journal.tsv"
+
+
+def check_setting(sid: int, val: int | None = None):
+    if not 0 <= sid < SETTING_COUNT:
+        raise PtpError(f"setting ID {sid:#x} out of range (0..{SETTING_COUNT - 1:#x})")
+    if val is not None and not 0 <= val <= 0xFF:
+        raise PtpError(f"setting value {val} out of range (one byte, 0..255)")
+
+
+def parse_setting_get(out: str) -> int:
+    m = re.search(r"ok 0x([0-9a-fA-F]{8})", out)
+    if not m or int(m.group(1), 16) == 0xFFFFFFFF:
+        raise PtpError(f"setting get failed: {out.strip()}")
+    return int(m.group(1), 16) & 0xFF
+
+
+def setting_get(cam, sid: int) -> int:
+    check_setting(sid)
+    return parse_setting_get(cam.kphb_cmd([f"setting get {sid:#x}"]))
+
+
+def setting_set(cam, sid: int, val: int, journal: bool = True) -> int:
+    """Set one setting, journal the old value first, read it back. Returns the old value."""
+    check_setting(sid, val)
+    old = setting_get(cam, sid)
+    if old == val:
+        return old
+    if journal:
+        SETTING_JOURNAL.parent.mkdir(exist_ok=True)
+        with SETTING_JOURNAL.open("a") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{sid:#x}\t{old}\t{val}\n")
+    out = cam.kphb_cmd([f"setting set {sid:#x} {val}"])
+    if "err" in out or setting_get(cam, sid) != val:
+        raise PtpError(f"setting set {sid:#x} {val} failed: {out.strip()}")
+    return old
+
+
 def selftest():
     oi = object_info(0x10001, 7, "SOUND.LOG", 123)
     p = parse_object_info(oi)
@@ -653,6 +695,14 @@ def selftest():
     inf = parse_kphb_info(raw_info)
     assert inf["gui_mode"] == 74 and inf["send_buf_max"] == 0x800000 and inf["ticks_ms"] == 1234
     assert encode_png_rgba(2, 2, b"\xff\x00\x00\xff" * 4).startswith(b"\x89PNG\r\n\x1a\n")
+    for bad in ((SETTING_COUNT, None), (-1, None), (0x2C3, 256)):
+        try:
+            check_setting(*bad)
+            raise AssertionError(f"must refuse setting {bad}")
+        except PtpError:
+            pass
+    check_setting(0x2F7, 255)
+    assert parse_setting_get("setting ok 0x00000001 (1)") == 1
     print("kp_usb selftest ok")
 
 
@@ -844,9 +894,30 @@ def main():
                 print(cam.kphb_cmd(["shell " + scmd]).rstrip())
 
             elif a.cmd == "setting":
-                if len(a.args) < 2:
-                    raise PtpError("usage: kp usb setting get ID | set ID VAL")
-                print(cam.kphb_cmd(["setting " + " ".join(a.args)]).rstrip())
+                sub, rest = (a.args[0], a.args[1:]) if a.args else ("", [])
+                if sub == "get" and len(rest) == 1:
+                    sid = int(rest[0], 0)
+                    v = setting_get(cam, sid)
+                    print(f"{sid:#x} = {v} ({v:#04x})")
+                elif sub == "set" and len(rest) == 2:
+                    sid, val = int(rest[0], 0), int(rest[1], 0)
+                    old = setting_set(cam, sid, val)
+                    print(f"{sid:#x}: {old} -> {val} (read back ok; undo: ./kp usb setting undo)")
+                elif sub == "undo" and not rest:
+                    # shortcut: IDs < 0x1AE belong to the active user mode; undo with the same mode dial position
+                    lines = SETTING_JOURNAL.read_text().splitlines() if SETTING_JOURNAL.exists() else []
+                    if not lines:
+                        raise PtpError(f"nothing to undo ({SETTING_JOURNAL})")
+                    _, sid, old, new = lines[-1].split("\t")
+                    setting_set(cam, int(sid, 0), int(old), journal=False)
+                    SETTING_JOURNAL.write_text("".join(l + "\n" for l in lines[:-1]))
+                    print(f"{sid}: {new} -> {old} (undone, {len(lines) - 1} left in journal)")
+                elif sub == "dump" and len(rest) <= 1:
+                    dst = Path(rest[0]) if rest else SETTING_JOURNAL.parent / time.strftime("settings-%Y%m%d-%H%M%S.bin")
+                    dst.write_bytes(bytes(setting_get(cam, i) for i in range(SETTING_COUNT)))
+                    print(f"{SETTING_COUNT} settings -> {dst}")
+                else:
+                    raise PtpError("usage: kp usb setting get ID | set ID VAL | undo | dump [FILE]")
 
             elif a.cmd in ("run", "spawn"):
                 if not a.args:

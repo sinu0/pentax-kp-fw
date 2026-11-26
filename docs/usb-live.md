@@ -84,6 +84,13 @@ Instead of being limited to stock PTP's `DCIM/`-only filter and slow `AGENT.IN`/
      ./kp usb sync          # future deploys directly over PTP — no more MSC needed!
      ```
 
+## Settings (`./kp usb setting`)
+
+- `SettingDataService` has 0x2F8 one-byte settings: IDs 0..0x1AD are per user mode (the active one unless a mode index is given), 0x1AE..0x2F7 are common. `FUN_40732860` loops over exactly these; the save routine `FUN_407095e4` copies the common block (`+0x2D0`, 0x14A bytes) and the user-mode blocks (0x70E bytes each).
+- `FUN_407305ec` (set) and `FUN_40731f34` (get) do no range check: the ID is an offset, so an ID past 0x2F7 writes another block or any RAM. The agent and `kp_usb` refuse ID >= 0x2F8 and values > 0xFF.
+- Factory calibration is not in these blocks (it is in the `.ADJ` data, backed up in `camera-backup/`).
+- Settings are saved by the camera and survive a power cycle. `setting set` reads the old value first, writes it to `ext/settings-journal.tsv`, reads the new one back; `setting undo` restores the last one (for IDs < 0x1AE, with the same user mode active). `setting dump` saves all 0x2F8 bytes.
+
 ## Rules kept
 - Never MSC while the camera runs: `agent.c` exclusively uses `order = 0x19` (PTP).
 - Never write or delete `FWDC*` files from USB tools (enforced in both `agent.c` and `tools/kp_usb.py`).
