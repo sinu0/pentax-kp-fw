@@ -28,7 +28,7 @@ Errors: HTTP 4xx/5xx with `{"ok": false, "error": "text"}`. Without a camera eve
  "gui_mode": 1, "gui_mode_name": "StatusScreen", "uptime_ms": 81548,
  "sd_total": 67860000000, "sd_free": 66790000000, "battery": null, "board": 15, "log_seq": 133, "error": null}
 ```
-Fields the server cannot fill are `null` (`battery` is `null` until its source is decoded). `error` says why there is no camera (for example the `gio mount -u gphoto2://...` line when gvfs holds it) or why the agent does not answer; `null` when all is well.
+Fields the server cannot fill are `null`. `battery` is the percent the camera's icon stands for (100, 66, 50, 33, 0), `"DC"` on the AC adapter, or `null` when the camera reports no level (`docs/usb-live.md`, "Exposure and battery"). `error` says why there is no camera (for example the `gio mount -u gphoto2://...` line when gvfs holds it) or why the agent does not answer; `null` when all is well.
 
 ## WebSocket `/ws/feed` (binary, server -> client)
 
@@ -61,7 +61,7 @@ All v1 rules hold (errors, 503 without a camera, `--demo` answers everything). N
 | Method, path | Body | Answer |
 |---|---|---|
 | `POST /api/key` | `{"key": "menu", "action": "down"}` / `"up"` | `{"ok": true}`: hold/release for the KP Body tab (`ms` press stays as in v1); the server releases every key it holds when the last client disconnects |
-| `GET /api/exposure` | | `{"ok": true, "mode": "Av", "shutter": "1/30", "aperture": "F2.8", "iso": "1600", "ev": "0.0", "battery": null}`, strings as the camera shows them, `null` when unknown |
+| `GET /api/exposure` | | `{"ok": true, "mode": "Av", "shutter": "1/30", "aperture": "F2.8", "iso": "1600", "ev": "0.0", "battery": null}`, strings as the camera shows them (`"Bulb"`, `"AUTO 400"` with ISO AUTO, `"U1"`..`"U5"` for the user modes, battery as in `State`), `null` when unknown; refreshed with the 1 s status tick |
 
 ## Shooting
 `POST /api/shoot` pauses frame polling from just before the shutter until the camera is back on a known GUI mode (or 5 s), then resumes; the answer comes after the shot: `{"ok": true, "file": "C:\\DCIM\\101_2611\\IMGP4425.DNG"}` or `"file": null` when no new file appeared (AF did not lock, card full, ...).

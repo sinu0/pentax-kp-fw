@@ -187,11 +187,14 @@ async fn shoot(State(app): S) -> Result<Json<Value>> {
     Ok(Json(json!({"ok": true, "file": file})))
 }
 
-/// Shutter, aperture, ISO, EV, mode: `null` until a source is verified (GetAllCondition 0x900F
-/// answers 0x2017 in QEMU, so its fields cannot be checked against the screen there).
+/// Shutter, aperture, ISO, EV, mode, battery as cached by the status tick (`null` where unknown).
 async fn exposure(State(app): S) -> Result<Json<Value>> {
-    app.hub.run(|c| c.gui_mode()).await?;
-    Ok(Json(json!({"ok": true, "mode": null, "shutter": null, "aperture": null, "iso": null, "ev": null, "battery": null})))
+    if !app.hub.state.borrow().connected {
+        return Err(Error::NoCamera("no camera".into()));
+    }
+    let mut v = serde_json::to_value(&*app.hub.exposure.lock().unwrap()).unwrap();
+    v["ok"] = true.into();
+    Ok(Json(v))
 }
 
 async fn gallery(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<Json<Value>> {

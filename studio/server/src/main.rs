@@ -1,5 +1,6 @@
 //! KP Studio server: http://127.0.0.1:8732/ for the Pentax KP over USB PTP (docs/kp-studio-api.md).
 mod demo;
+mod exposure;
 mod files;
 mod frame;
 mod http;

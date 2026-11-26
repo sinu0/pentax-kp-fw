@@ -531,6 +531,13 @@ impl Cam for Camera {
         Ok(Telemetry { gui_mode: i.gui_mode, uptime_ms: i.ticks_ms, log_seq: i.log_seq, board: i.board_ver, sd_total, sd_free })
     }
 
+    /// KPHB_PEEK of the firmware's information services, plus `setting get 0x69` when ISO AUTO depends on it.
+    fn exposure(&mut self) -> Result<crate::exposure::Exposure> {
+        let raw = crate::exposure::read(|a, n| self.peek(a, n))?;
+        let iso = if raw.needs_iso_setting() { Some(self.setting_get(crate::exposure::ISO_AUTO_SETTING)?) } else { None };
+        Ok(raw.decode(iso))
+    }
+
     fn gui_mode(&mut self) -> Result<u32> {
         parse_ping_mode(&self.cmd_raw(&["ping".into()])?)
     }

@@ -303,7 +303,7 @@ Rust (axum + nusb). `./kp studio --demo` runs without a camera, `./kp studio` wi
 - [x] API v1 of `docs/kp-studio-api.md` except the `file` event, `/ws/feed` with drop-stale and per-client OSD splice (`src/http.rs`, `src/frame.rs`)
 - [x] `--demo` from `ext/kp_live_*.png` and `./kp studio`; checked with the web client's `kfrm.js` over `/ws/feed` (30 fps, OSD sent once, pause)
 - [ ] Live test on the KP: `./kp studio`, feed on the proto v1 agent (INFO+PEEK) and on proto v2, unplug/replug, gvfs message, key/dial/focus latency while streaming
-- [ ] Fill `State.battery` once its source is decoded
+- [x] Fill `State.battery` once its source is decoded (BatteryCheckInformationService: percent or `"DC"`, `docs/usb-live.md` "Exposure and battery")
 - [x] Stage 4: `file` event on `/ws/events` after a shot
 - [x] Add `--emu SOCKET` with a `UnixTransport` once the QEMU hostlink device exists
 - [x] `./kp studio --emu` starts `./kp emu-link` and the server
@@ -317,6 +317,8 @@ Rust (axum + nusb). `./kp studio --demo` runs without a camera, `./kp studio` wi
 - [ ] Remove the `--allow-shoot` (server) and `--force` (`./kp usb shoot`) gate once the KP shot is clean
 - [ ] End `dial md` emulation with 0xFF too: its record stays in force and masks the physical mode dial
 - [ ] Make LV capture write a file in QEMU (`dwBufferAddress` asserts on DspCore), so Studio shots from live view can be tested
-- [ ] Decode exposure (shutter, aperture, ISO, EV, mode) from a source checked against the screen; `/api/exposure` answers `null` until then
+- [x] Decode exposure (shutter, aperture, ISO, EV, mode) from a source checked against the screen: AeInformationService + ModeInformationService by `KPHB_PEEK`, cached with the status tick; `./kp usb exposure`; `tests/test_studio_exposure.py`
+- [ ] Check `./kp usb exposure` and the Studio read-out against the KP's status screen and battery icon (battery levels never seen in QEMU, which runs on DC IN)
+- [ ] Find what program 3 and the U modes' ISO AUTO look like on the KP (`docs/usb-live.md` "Exposure and battery", not checked)
 - [ ] Trim the thumb cache (`ext/studio-session/thumbs`, never trimmed now)
 - [ ] Tether: the camera's own shots are found by listing DCIM every 2 s while the GUI rests; check on the KP that this listing never overlaps a card write

@@ -1,0 +1,258 @@
+//! Exposure and battery as the camera shows them, read from the firmware's information services
+//! with KPHB_PEEK (fw 1.31; addresses and encodings in docs/usb-live.md, "Exposure and battery").
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::ptp::Result;
+
+/// CameraInformationServiceFactory, a static object: +0x10 ModeInformationService,
+/// +0x14 AeInformationService, +0x1c BatteryCheckInformationService (pointers).
+const REGISTRY: u32 = 0x4104_9d84;
+const REGISTRY_VT: u32 = 0x40e2_af58;
+/// (offset in the registry, vtable, offset of the two buffer pointers in the service, data bytes)
+const MODE: (u32, u32, usize, usize) = (0x10, 0x40e1_cbd0, 0xc, 0x28);
+const AE: (u32, u32, usize, usize) = (0x14, 0x40e1_67b4, 0xc, 0x40);
+const BATT: (u32, u32, usize, usize) = (0x1c, 0x40e2_a464, 4, 2);
+/// The per-user-mode setting that turns ISO AUTO on in P, Tv, Av, AUTO (`FUN_4070d728`).
+pub const ISO_AUTO_SETTING: u32 = 0x69;
+
+// HttpRequestSpec's tables (1/2 and 1/3 EV steps merged; the codes never clash), shutter strings as the LCD shows them.
+const TV: &[(u8, &str)] = &[(28, "30\""), (31, "25\""), (32, "20\""), (33, "20\""), (36, "15\""), (39, "13\""), (40, "10\""), (41, "10\""), (44, "8\""), (47, "6\""), (48, "6\""), (49, "5\""), (52, "4\""), (55, "3\""), (56, "3\""), (57, "2.5\""), (60, "2\""), (63, "1.6\""), (64, "1.5\""), (65, "1.3\""), (68, "1\""), (71, "0.8\""), (72, "0.7\""), (73, "0.6\""), (76, "0.5\""), (79, "0.4\""), (80, "0.3\""), (81, "0.3\""), (84, "1/4"), (87, "1/5"), (88, "1/6"), (89, "1/6"), (92, "1/8"), (95, "1/10"), (96, "1/10"), (97, "1/13"), (100, "1/15"), (103, "1/20"), (104, "1/20"), (105, "1/25"), (108, "1/30"), (111, "1/40"), (112, "1/45"), (113, "1/50"), (116, "1/60"), (119, "1/80"), (120, "1/90"), (121, "1/100"), (124, "1/125"), (127, "1/160"), (128, "1/180"), (129, "1/200"), (132, "1/250"), (135, "1/320"), (136, "1/350"), (137, "1/400"), (140, "1/500"), (143, "1/640"), (144, "1/750"), (145, "1/800"), (148, "1/1000"), (151, "1/1250"), (152, "1/1500"), (153, "1/1600"), (156, "1/2000"), (159, "1/2500"), (160, "1/3000"), (161, "1/3200"), (164, "1/4000"), (167, "1/5000"), (168, "1/6000"), (169, "1/6400"), (172, "1/8000"), (175, "1/10000"), (176, "1/12000"), (177, "1/12800"), (180, "1/16000"), (184, "1/24000")];
+const AV: &[(u8, &str)] = &[(68, "1.0"), (71, "1.1"), (72, "1.2"), (73, "1.3"), (76, "1.4"), (79, "1.6"), (80, "1.7"), (81, "1.8"), (84, "2.0"), (87, "2.2"), (88, "2.4"), (89, "2.5"), (92, "2.8"), (95, "3.2"), (96, "3.5"), (97, "3.5"), (100, "4.0"), (103, "4.5"), (104, "4.5"), (105, "5.0"), (108, "5.6"), (111, "6.3"), (112, "6.7"), (113, "7.1"), (116, "8.0"), (119, "9.0"), (120, "9.5"), (121, "10"), (124, "11"), (127, "13"), (128, "13"), (129, "14"), (132, "16"), (135, "18"), (136, "19"), (137, "20"), (140, "22"), (143, "25"), (144, "27"), (145, "29"), (148, "32"), (151, "36"), (152, "38"), (153, "40"), (156, "45"), (159, "51"), (160, "54"), (161, "57"), (164, "64"), (167, "72"), (168, "76"), (169, "81"), (172, "90")];
+const SV: &[(u8, &str)] = &[(32, "100"), (35, "125"), (36, "140"), (37, "160"), (40, "200"), (43, "250"), (44, "280"), (45, "320"), (48, "400"), (51, "500"), (52, "560"), (53, "640"), (56, "800"), (59, "1000"), (60, "1100"), (61, "1250"), (64, "1600"), (67, "2000"), (68, "2200"), (69, "2500"), (72, "3200"), (75, "4000"), (76, "4500"), (77, "5000"), (80, "6400"), (83, "8000"), (84, "9000"), (85, "10000"), (88, "12800"), (91, "16000"), (92, "18000"), (93, "20000"), (96, "25600"), (99, "32000"), (100, "36000"), (101, "40000"), (104, "51200"), (107, "64000"), (108, "72000"), (109, "80000"), (112, "102400"), (115, "128000"), (116, "144000"), (117, "160000"), (120, "204800"), (123, "256000"), (124, "288000"), (125, "320000"), (128, "409600"), (131, "512000"), (132, "576000"), (133, "640000"), (136, "819200")];
+
+#[derive(Serialize, Clone, Default, PartialEq, Debug)]
+pub struct Exposure {
+    pub mode: Option<String>,
+    pub shutter: Option<String>,
+    pub aperture: Option<String>,
+    pub iso: Option<String>,
+    pub ev: Option<String>,
+    /// Percent (Pentax's own Wi-Fi mapping of the icon level), "DC" on the AC adapter, null when unknown.
+    pub battery: Option<Value>,
+}
+
+/// The current data of each service, None when its pointer or vtable is not the expected one.
+#[derive(Default, Debug)]
+pub struct Raw {
+    pub ae: Option<Vec<u8>>,
+    pub mode: Option<Vec<u8>>,
+    pub batt: Option<Vec<u8>>,
+}
+
+fn ram(a: u32) -> bool {
+    (0x4000_0000..0x8000_0000).contains(&a)
+}
+
+fn word(b: &[u8], o: usize) -> u32 {
+    b.get(o..o + 4).map_or(0, |w| u32::from_le_bytes(w.try_into().unwrap()))
+}
+
+/// Read the three services. Each keeps two buffers and an index word after the two pointers; bit 15
+/// of the index means a write is on, and readers then take the other buffer (`FUN_4071ccac`).
+pub fn read(mut peek: impl FnMut(u32, usize) -> Result<Vec<u8>>) -> Result<Raw> {
+    let reg = peek(REGISTRY, 0x20)?;
+    if word(&reg, 0) != REGISTRY_VT {
+        return Ok(Raw::default());
+    }
+    let mut service = |(slot, vt, bufs, len): (u32, u32, usize, usize)| -> Result<Option<Vec<u8>>> {
+        let svc = word(&reg, slot as usize);
+        if !ram(svc) {
+            return Ok(None);
+        }
+        let h = peek(svc, bufs + 12)?;
+        let idx = word(&h, bufs + 8);
+        let buf = word(&h, bufs + 4 * (if idx & 0x8000 != 0 { !idx & 1 } else { idx & 1 }) as usize);
+        if word(&h, 0) != vt || !ram(buf) {
+            return Ok(None);
+        }
+        Ok(Some(peek(buf + 4, len)?).filter(|d| d.len() == len))
+    };
+    Ok(Raw { ae: service(AE)?, mode: service(MODE)?, batt: service(BATT)? })
+}
+
+impl Raw {
+    /// ModeInformationService id 0: the exposure program the camera runs.
+    fn prog(&self) -> Option<u8> {
+        self.mode.as_ref().map(|m| m[0])
+    }
+
+    /// Whether ISO AUTO depends on setting 0x69 (else the program decides it alone).
+    pub fn needs_iso_setting(&self) -> bool {
+        self.ae.is_some() && self.prog().is_some_and(|p| iso_auto(p, None).is_none())
+    }
+
+    pub fn decode(&self, iso_setting: Option<u8>) -> Exposure {
+        let mut e = Exposure { battery: self.batt.as_deref().and_then(battery), ..Default::default() };
+        let (Some(a), Some(m)) = (&self.ae, &self.mode) else { return e };
+        let prog = m[0];
+        // AeInformationService ids 2..6: bytes 0x10 Tv, 0x11 Av, 0x12 Sv, 0x13 + 0x14 Xv
+        e.mode = mode(prog, m[0x12]).map(Into::into);
+        e.shutter = if matches!(prog, 9 | 12) { Some("Bulb".into()) } else { nearest(TV, a[0x10]).map(Into::into) };
+        // 10, 11, 12: Av, M, B without an A-position lens (the LCD shows "F--")
+        e.aperture = if matches!(prog, 10..=12) { None } else { nearest(AV, a[0x11]).map(|f| format!("F{f}")) };
+        e.iso = iso_auto(prog, iso_setting).and_then(|auto| iso(a[0x12], auto));
+        e.ev = ev(a[0x13].wrapping_add(a[0x14]));
+        e
+    }
+}
+
+/// The table entry within 2/8 EV of `code` (the program line gives any 1/8 step; the LCD shows the nominal one).
+fn nearest(t: &[(u8, &'static str)], code: u8) -> Option<&'static str> {
+    t.iter().min_by_key(|(k, _)| k.abs_diff(code)).filter(|(k, _)| k.abs_diff(code) <= 2).map(|(_, s)| *s)
+}
+
+/// Mode dial position for the user modes (ModeInformationService id 0x36), else the program (id 0).
+pub fn mode(prog: u8, dial: u8) -> Option<&'static str> {
+    Some(match (dial, prog) {
+        (2, _) => "U1",
+        (10, _) => "U2",
+        (11, _) => "U3",
+        (9, _) => "U4",
+        (8, _) => "U5",
+        (_, 0 | 2 | 3) => "P",
+        (_, 1) => "AUTO",
+        (_, 4 | 6) => "Tv",
+        (_, 5 | 7 | 10) => "Av",
+        (_, 8 | 11) => "M",
+        (_, 9 | 12) => "B",
+        (_, 13 | 14) => "TAv",
+        (_, 15) => "Sv",
+        _ => return None,
+    })
+}
+
+/// ISO AUTO per the status screen (`FUN_4070adac` + `FUN_4070d674`): TAv always, Sv/M/B never,
+/// P/Tv/Av/AUTO when setting 0x69 is on; None when that setting is needed and unknown.
+pub fn iso_auto(prog: u8, setting: Option<u8>) -> Option<bool> {
+    match prog {
+        3 | 13 | 14 => Some(true),
+        0 | 1 | 2 | 4 | 5 | 6 | 7 | 10 => setting.map(|s| s != 0),
+        _ => Some(false),
+    }
+}
+
+/// Sv code (32 = ISO 100, 8 per EV); in AUTO the value the camera picked follows.
+pub fn iso(code: u8, auto: bool) -> Option<String> {
+    match (nearest(SV, code), auto) {
+        (Some(n), true) => Some(format!("AUTO {n}")),
+        (Some(n), false) => Some(n.into()),
+        (None, true) => Some("AUTO".into()),
+        (None, false) => None,
+    }
+}
+
+/// Xv code: 64 = 0.0, 8 per EV, lower is brighter; 1/3 steps shown as .3/.7 as the camera does.
+pub fn ev(code: u8) -> Option<String> {
+    if code > 128 {
+        return None;
+    }
+    let v = 64 - code as i32;
+    let a = v.unsigned_abs();
+    let sign = if v > 0 { "+" } else if v < 0 { "-" } else { "" };
+    Some(format!("{sign}{}.{}", a / 8, [0, 1, 3, 3, 5, 7, 8, 9][a as usize % 8]))
+}
+
+/// BatteryCheckInformationService bytes 0, 1: id 0 (low nibble) the source (2 body, 3 grip, 4 AC),
+/// id 3 (byte 1 high nibble) the body level, id 2 (low nibble) the grip level. The icon table
+/// (0x40a79564) shows 5 full, 4 and 6 two thirds, 3 one third, 2 empty (red), 0 and 1 crossed out.
+pub fn battery(b: &[u8]) -> Option<Value> {
+    let kind = b[0] & 0xf;
+    if kind == 4 {
+        return Some("DC".into());
+    }
+    let level = if kind == 3 { b[1] & 0xf } else { b[1] >> 4 };
+    Some(match level {
+        5 => 100,
+        4 => 66,
+        6 => 50,
+        3 => 33,
+        2 => 0,
+        _ => return None,
+    }
+    .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ptp::Error;
+
+    #[test]
+    fn decoders_match_the_lcd() {
+        // (code, what QEMU's status screen / live view showed)
+        for (c, s) in [(124, "1/125"), (127, "1/160"), (128, "1/180"), (121, "1/100"), (68, "1\""), (64, "1.5\""), (95, "1/10"), (184, "1/24000")] {
+            assert_eq!(nearest(TV, c), Some(s), "tv {c}");
+        }
+        for (c, s) in [(116, "8.0"), (113, "7.1"), (111, "6.3"), (108, "5.6"), (92, "2.8"), (86, "2.2")] {
+            assert_eq!(nearest(AV, c), Some(s), "av {c}");
+        }
+        assert_eq!((nearest(TV, 0), nearest(AV, 0), nearest(SV, 200)), (None, None, None));
+        assert_eq!(iso(56, false).as_deref(), Some("800"));
+        assert_eq!(iso(48, true).as_deref(), Some("AUTO 400"));
+        assert_eq!(iso(0, true).as_deref(), Some("AUTO"));
+        for (c, s) in [(64, "0.0"), (59, "+0.7"), (61, "+0.3"), (60, "+0.5"), (67, "-0.3"), (109, "-5.7"), (0, "+8.0"), (128, "-8.0")] {
+            assert_eq!(ev(c).as_deref(), Some(s), "ev {c}");
+        }
+        assert_eq!(ev(129), None);
+        for (p, d, m) in [(2, 1, "P"), (15, 5, "Sv"), (4, 7, "Tv"), (6, 1, "Tv"), (5, 6, "Av"), (10, 6, "Av"), (13, 14, "TAv"), (8, 15, "M"), (9, 12, "B"), (1, 3, "AUTO"), (2, 2, "U1"), (8, 8, "U5")] {
+            assert_eq!(mode(p, d), Some(m), "prog {p} dial {d}");
+        }
+        assert_eq!(mode(0x30, 1), None);
+        assert_eq!((iso_auto(13, None), iso_auto(8, Some(1)), iso_auto(2, None), iso_auto(2, Some(1))), (Some(true), Some(false), None, Some(true)));
+        assert_eq!(battery(&[0xf4, 0x11]), Some("DC".into()));
+        assert_eq!(battery(&[0xf2, 0x51]), Some(100.into()));
+        assert_eq!(battery(&[0x03, 0x16]), Some(50.into()));
+        assert_eq!(battery(&[0xf2, 0x11]), None);
+    }
+
+    /// RAM of a fake camera: the registry, the services and their buffers, as QEMU had them.
+    fn fake(prog: u8, idx: u32) -> impl FnMut(u32, usize) -> Result<Vec<u8>> {
+        let mut mem = std::collections::HashMap::<u32, u8>::new();
+        let mut put = |a: u32, b: &[u8]| b.iter().enumerate().for_each(|(i, v)| _ = mem.insert(a + i as u32, *v));
+        let w = |v: u32| v.to_le_bytes();
+        put(REGISTRY, &[0; 0x20]);
+        put(REGISTRY, &w(REGISTRY_VT));
+        for (slot, svc) in [(0x10, 0x4305_b528u32), (0x14, 0x4305_b460), (0x1c, 0x4305_a344)] {
+            put(REGISTRY + slot, &w(svc));
+        }
+        put(0x4305_b528, &[w(MODE.1), w(0), w(0), w(0x4305_b4d8), w(0x4305_b49c), w(idx)].concat());
+        put(0x4305_b460, &[w(AE.1), w(0), w(0), w(0x4305_b3fc), w(0x4305_b3ac), w(idx)].concat());
+        put(0x4305_a344, &[w(BATT.1), w(0x4305_a31c), w(0x4305_a2f4), w(idx)].concat());
+        let mut ae = [0u8; 0x40];
+        ae[0x10..0x15].copy_from_slice(&[124, 116, 32, 64, 0]);
+        let mut md = [0u8; 0x28];
+        (md[0], md[0x12]) = (prog, 15);
+        // buffer 1 holds the current data when idx says 1 (or 0 with a write on); buffer 0 stale zeros
+        let cur = (idx & 1 == 1) != (idx & 0x8000 != 0);
+        put(if cur { 0x4305_b3ac + 4 } else { 0x4305_b3fc + 4 }, &ae);
+        put(if cur { 0x4305_b49c + 4 } else { 0x4305_b4d8 + 4 }, &md);
+        put(if cur { 0x4305_a2f4 + 4 } else { 0x4305_a31c + 4 }, &[0xf2, 0x41]);
+        move |a, n| (0..n as u32).map(|i| mem.get(&(a + i)).copied().ok_or(Error::Ptp(format!("unmapped {:#x}", a + i)))).collect()
+    }
+
+    #[test]
+    fn pointer_chain() {
+        for idx in [0, 1, 0x8000, 0x8001] {
+            let raw = read(fake(8, idx)).unwrap();
+            assert!(!raw.needs_iso_setting());
+            let e = raw.decode(None);
+            assert_eq!(e.mode.as_deref(), Some("M"), "idx {idx:#x}");
+            assert_eq!((e.shutter.as_deref(), e.aperture.as_deref(), e.iso.as_deref(), e.ev.as_deref()), (Some("1/125"), Some("F8.0"), Some("100"), Some("0.0")));
+            assert_eq!(e.battery, Some(66.into()));
+        }
+        let raw = read(fake(2, 0)).unwrap();
+        assert!(raw.needs_iso_setting());
+        assert_eq!(raw.decode(Some(1)).iso.as_deref(), Some("AUTO 100"));
+        assert_eq!(raw.decode(None).iso, None);
+        assert_eq!(read(fake(11, 0)).unwrap().decode(None).aperture, None); // M without an A lens
+        // another firmware: the registry's vtable differs, so nothing is read past it
+        let mut calls = 0;
+        let raw = read(|_, n| {
+            calls += 1;
+            Ok(vec![0; n])
+        })
+        .unwrap();
+        assert_eq!((raw.decode(Some(1)), calls), (Exposure::default(), 1));
+    }
+}

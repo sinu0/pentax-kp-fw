@@ -28,6 +28,7 @@ Commands:
   ./kp usb bench-feed [--seconds N] [--flags F]  KPHB_FRAME feed speed (FPS, MB/s, OSD cache hits)
   ./kp usb remote on|off                     toggle Pentax Vendor Mode (Image Transmitter tether)
   ./kp usb condition [-o FILE]               dump Pentax GetAllCondition (0x900F)
+  ./kp usb exposure                          mode, shutter, aperture, ISO, EV, battery (read-only)
   ./kp usb shoot [--tether] [--force]        take a shot (agent sws+swr, or --tether 0x9011); USB needs --force
   ./kp usb focus STEPS                       focus step via Pentax FocusControl (0x9016)
   ./kp usb msc-sync [DIR]                    initial/recovery deploy to an MSC-mounted SD card
@@ -831,6 +832,58 @@ def setting_set(cam, sid: int, val: int, journal: bool = True) -> int:
     return old
 
 
+# Exposure and battery (docs/usb-live.md "Exposure and battery"; the same as studio/server/src/exposure.rs, fw 1.31)
+EXP_TV = {28: '30"', 31: '25"', 32: '20"', 33: '20"', 36: '15"', 39: '13"', 40: '10"', 41: '10"', 44: '8"', 47: '6"', 48: '6"', 49: '5"', 52: '4"', 55: '3"', 56: '3"', 57: '2.5"', 60: '2"', 63: '1.6"', 64: '1.5"', 65: '1.3"', 68: '1"', 71: '0.8"', 72: '0.7"', 73: '0.6"', 76: '0.5"', 79: '0.4"', 80: '0.3"', 81: '0.3"', 84: '1/4', 87: '1/5', 88: '1/6', 89: '1/6', 92: '1/8', 95: '1/10', 96: '1/10', 97: '1/13', 100: '1/15', 103: '1/20', 104: '1/20', 105: '1/25', 108: '1/30', 111: '1/40', 112: '1/45', 113: '1/50', 116: '1/60', 119: '1/80', 120: '1/90', 121: '1/100', 124: '1/125', 127: '1/160', 128: '1/180', 129: '1/200', 132: '1/250', 135: '1/320', 136: '1/350', 137: '1/400', 140: '1/500', 143: '1/640', 144: '1/750', 145: '1/800', 148: '1/1000', 151: '1/1250', 152: '1/1500', 153: '1/1600', 156: '1/2000', 159: '1/2500', 160: '1/3000', 161: '1/3200', 164: '1/4000', 167: '1/5000', 168: '1/6000', 169: '1/6400', 172: '1/8000', 175: '1/10000', 176: '1/12000', 177: '1/12800', 180: '1/16000', 184: '1/24000'}
+EXP_AV = {68: '1.0', 71: '1.1', 72: '1.2', 73: '1.3', 76: '1.4', 79: '1.6', 80: '1.7', 81: '1.8', 84: '2.0', 87: '2.2', 88: '2.4', 89: '2.5', 92: '2.8', 95: '3.2', 96: '3.5', 97: '3.5', 100: '4.0', 103: '4.5', 104: '4.5', 105: '5.0', 108: '5.6', 111: '6.3', 112: '6.7', 113: '7.1', 116: '8.0', 119: '9.0', 120: '9.5', 121: '10', 124: '11', 127: '13', 128: '13', 129: '14', 132: '16', 135: '18', 136: '19', 137: '20', 140: '22', 143: '25', 144: '27', 145: '29', 148: '32', 151: '36', 152: '38', 153: '40', 156: '45', 159: '51', 160: '54', 161: '57', 164: '64', 167: '72', 168: '76', 169: '81', 172: '90'}
+EXP_SV = {32: '100', 35: '125', 36: '140', 37: '160', 40: '200', 43: '250', 44: '280', 45: '320', 48: '400', 51: '500', 52: '560', 53: '640', 56: '800', 59: '1000', 60: '1100', 61: '1250', 64: '1600', 67: '2000', 68: '2200', 69: '2500', 72: '3200', 75: '4000', 76: '4500', 77: '5000', 80: '6400', 83: '8000', 84: '9000', 85: '10000', 88: '12800', 91: '16000', 92: '18000', 93: '20000', 96: '25600', 99: '32000', 100: '36000', 101: '40000', 104: '51200', 107: '64000', 108: '72000', 109: '80000', 112: '102400', 115: '128000', 116: '144000', 117: '160000', 120: '204800', 123: '256000', 124: '288000', 125: '320000', 128: '409600', 131: '512000', 132: '576000', 133: '640000', 136: '819200'}
+
+
+def read_exposure(cam) -> dict:
+    """Mode, shutter, aperture, ISO, EV, battery from the firmware's information services (KPHB_PEEK + one
+    `setting get 0x69`); None where unknown."""
+    u32 = lambda b, o: struct.unpack_from("<I", b, o)[0] if len(b) >= o + 4 else 0
+    ram = lambda a: 0x40000000 <= a < 0x80000000
+    reg = cam.kphb_peek(0x41049D84, 0x20)
+    out = dict.fromkeys(("mode", "shutter", "aperture", "iso", "ev", "battery"))
+    if u32(reg, 0) != 0x40E2AF58:
+        return out
+
+    def service(slot, vt, bufs, n):   # double buffer: two pointers, then the index (bit 15: use the other one)
+        svc = u32(reg, slot)
+        if not ram(svc):
+            return None
+        h = cam.kphb_peek(svc, bufs + 12)
+        idx = u32(h, bufs + 8)
+        buf = u32(h, bufs + 4 * ((~idx & 1) if idx & 0x8000 else (idx & 1)))
+        return cam.kphb_peek(buf + 4, n) if u32(h, 0) == vt and ram(buf) else None
+
+    def nearest(t, c):
+        k = min(t, key=lambda k: abs(k - c))
+        return t[k] if abs(k - c) <= 2 else None
+
+    ae, md, bt = service(0x14, 0x40E167B4, 0xC, 0x40), service(0x10, 0x40E1CBD0, 0xC, 0x28), service(0x1C, 0x40E2A464, 4, 2)
+    if bt:
+        kind, level = bt[0] & 0xF, (bt[1] & 0xF) if bt[0] & 0xF == 3 else bt[1] >> 4
+        out["battery"] = "DC" if kind == 4 else {5: 100, 4: 66, 6: 50, 3: 33, 2: 0}.get(level)
+    if not (ae and md):
+        return out
+    prog, dial = md[0], md[0x12]
+    out["mode"] = {2: "U1", 10: "U2", 11: "U3", 9: "U4", 8: "U5"}.get(dial) or next(
+        (m for ps, m in (((0, 2, 3), "P"), ((1,), "AUTO"), ((4, 6), "Tv"), ((5, 7, 10), "Av"), ((8, 11), "M"),
+                          ((9, 12), "B"), ((13, 14), "TAv"), ((15,), "Sv")) if prog in ps), None)
+    out["shutter"] = "Bulb" if prog in (9, 12) else nearest(EXP_TV, ae[0x10])
+    f = None if prog in (10, 11, 12) else nearest(EXP_AV, ae[0x11])
+    out["aperture"] = f and f"F{f}"
+    auto = True if prog in (3, 13, 14) else setting_get(cam, 0x69) != 0 if prog in (0, 1, 2, 4, 5, 6, 7, 10) else False
+    n = nearest(EXP_SV, ae[0x12])
+    out["iso"] = (f"AUTO {n}" if n else "AUTO") if auto else n
+    xv = (ae[0x13] + ae[0x14]) & 0xFF
+    if xv <= 128:
+        v = 64 - xv
+        out["ev"] = f"{'+' if v > 0 else '-' if v < 0 else ''}{abs(v) // 8}.{[0, 1, 3, 3, 5, 7, 8, 9][abs(v) % 8]}"
+    return out
+
+
 def bench_feed(cam, seconds: float, flags: int):
     inf = cam.kphb_info()
     if not inf or inf["proto_ver"] < 2:
@@ -967,7 +1020,7 @@ def main():
     cmds = [
         "info", "ls", "get", "put", "rm", "mkdir", "sync", "logs", "fwlog",
         "do", "key", "hold", "release", "dial", "shell", "setting", "run", "spawn",
-        "peek", "poke", "screen", "remote", "condition", "shoot", "focus",
+        "peek", "poke", "screen", "remote", "condition", "shoot", "focus", "exposure",
         "bench-feed", "msc-sync", "msc-logs", "selftest", "emu-link",
     ]
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1236,6 +1289,10 @@ def main():
                 cam.call("SetPentaxVendorMode", (0, 0, on, 0, 0))
                 di = parse_device_info(cam.call("GetDeviceInfo")[1])
                 print(f"remote {'on' if on else 'off'}; ops:", " ".join(f"{o:04x}" for o in di["ops"]))
+
+            elif a.cmd == "exposure":
+                e = read_exposure(cam)
+                print("  ".join(f"{k} {'—' if v is None else v}" for k, v in e.items()))
 
             elif a.cmd == "condition":
                 sub = argparse.ArgumentParser(prog="kp usb condition")

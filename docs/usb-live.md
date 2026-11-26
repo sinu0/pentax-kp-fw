@@ -165,6 +165,54 @@ QEMU has no USB device controller, so the PTP tools reach the agent in QEMU thro
 - Factory calibration is not in these blocks (it is in the `.ADJ` data, backed up in `camera-backup/`).
 - Settings are saved by the camera and survive a power cycle. `setting set` reads the old value first, writes it to `ext/settings-journal.tsv`, reads the new one back; `setting undo` restores the last one (for IDs < 0x1AE, with the same user mode active). `setting dump` saves all 0x2F8 bytes.
 
+## Exposure and battery (`/api/exposure`, `State.battery`, `./kp usb exposure`, 2026-11-26)
+
+Read-only: `KPHB_PEEK` of RAM plus at most one `setting get 0x69` per read. No vendor mode (`GetAllCondition` stays unused), no new agent op. Addresses are fw 1.31. Code: `studio/server/src/exposure.rs` (the server reads it in the 1 s status tick and caches it; `/api/exposure` answers from the cache), `read_exposure` in `tools/kp_usb.py` (the same decode).
+
+**Source.** The camera-control side publishes its state in "information services". The GUI (status screen, live view) and the Wi-Fi API (`HttpRequestCameraStatus`, `FUN_4061bc90` fills its JSON from them) copy the services out; the API reads the same copies.
+- Registry: `CameraInformationServiceFactory`, a static object at `0x41049D84` (vtable `0x40E2AF58`; `FUN_4073c05c` returns it). Pointers: +0x10 ModeInformationService (vtable `0x40E1CBD0`), +0x14 AeInformationService (`0x40E167B4`), +0x1C BatteryCheckInformationService (`0x40E2A464`). In QEMU: `0x4305B528`, `0x4305B460`, `0x4305A344`.
+- Each service has two data buffers and an index word after their pointers (Mode and AE: buffers at +0x0C/+0x10, index at +0x14; Battery: +0x04/+0x08, index at +0x0C). Index bit 15 means a write is on: read the other buffer (`FUN_4071ccac`). The data starts at buffer+4: AE 0x40 bytes, Mode 0x28, Battery 0x14.
+- The reader checks each vtable and that every pointer is in DRAM. A mismatch (another firmware) gives `null`, not garbage.
+
+| Value | Where (data byte, service id) | Encoding |
+|---|---|---|
+| shutter | AE 0x10 (id 2) | Tv code, 8 per EV, 68 = 1 s, 124 = 1/125; B shows `Bulb` |
+| aperture | AE 0x11 (id 3) | Av code, 68 = F1.0, 116 = F8.0; `null` for programs 10/11/12 (no A-position lens, the LCD shows `F--`) |
+| ISO | AE 0x12 (id 4) | Sv code, 32 = ISO 100, 56 = 800; `AUTO 400` when ISO AUTO is on (the value the camera picked) |
+| EV | AE 0x13 + 0x14 (ids 5 + 6, summed as the Wi-Fi API does) | 64 = 0.0, 8 per EV, lower is plus: 59 = +0.7, 67 = -0.3 |
+| program | Mode 0x00 (id 0) | 1 AUTO, 2 P, 4 Tv, 5 Av, 6 Tv (P shifted with the front dial, "HYPER"), 8 M, 9 B, 13 TAv, 15 Sv; 10/11/12 Av/M/B without an A lens; 7, 11, 12, 14 per `GetCaptureMode` (0x406199a8) |
+| mode dial | Mode 0x12 (id 0x36) | 1 P, 5 Sv, 7 Tv, 6 Av, 14 TAv, 15 M, 12 B, 3 AUTO, 2/10/11/9/8 = U1..U5 (the API says `U1`.. for the user modes) |
+| ISO AUTO | program + setting 0x69 | TAv always, Sv/M/B never, P/Tv/Av/AUTO when setting 0x69 is not 0 (`FUN_4070adac`, `FUN_4070d674`, `FUN_4070d728`) |
+| battery source | Battery 0x00 low nibble (id 0) | 2 body battery, 3 grip, 4 AC adapter (LCD `DC IN`, icon 610); the API says `"DC"` |
+| battery level | Battery 0x01: high nibble (id 3) body, low nibble (id 2) grip | icon table `0x40A79564`: 5 full (icon 611), 4 and 6 two thirds (612), 3 one third (832), 2 empty red (831), 0/1 crossed out (255). The API gives percent as Pentax's Wi-Fi API does (`FUN_4061babc`): 5 = 100, 4 = 66, 6 = 50, 3 = 33, 2 = 0, else `null` |
+
+Strings come from the `HttpRequestSpec` tables: `GetShutterSpeedString` 0x4043B308, `GetFNumberString` 0x4043AC50, ISO 0x4043AF74, EV 0x4043B11C. The 1/2-step and 1/3-step tables are merged, and their codes never clash. A code between entries takes the nearest one within 2/8 EV (the program line moves in 1/8 steps); further off it is `null`. The tables write shutter speeds as `num.den`; the API writes them as the LCD does: `1/125`, `2"`, `1.5"`.
+
+**Checked in QEMU** (`lens=kaf`, `tests/test_studio_exposure.py`; the screen PNG compared by eye at each step):
+- M: 1/125 F8.0 ISO 100.
+- Front dial: 1/160, then 1/180 (124 -> 127 -> 128).
+- Rear dial: F7.1, F6.3, F5.6 (113, 111, 108).
+- Av F8.0 (116); Tv 1/180 (128); TAv 1/180 F5.6; B shows `Bulb F5.6`.
+- ISO screen header `P 1/125 F2.8 0.0` (124, 92, 64).
+- ISO set to 800: the status screen shows 800 (56) and setting 0x69 goes 1 -> 0.
+- xvavset + rear dial 2 clicks: the EV scale moves to +0.7 (59).
+- P live view `1/100 F8.0 ISO 800` (121, 116, 56); with ISO AUTO the live view shows `ISO AUTO` (Sv 48 = the 400 the camera picked).
+- Mode dial positions P/Sv/Tv/TAv/B/AUTO/U1 give programs 2/15/4/13/9/1/2, and dial codes as the table.
+- `lens=none`: Av gives program 10 and the LCD `F --`; M gives program 11 with Av 0.
+- QEMU runs on the AC adapter: battery bytes `F4 11` and the LCD shows `DC IN`.
+
+**Not checked.**
+- Battery levels: QEMU's CC always reports the AC adapter. Poking the buffer is undone at the next battery check (any GUI mode change), so the level mapping rests on the firmware's icon and Wi-Fi tables only, including the odd 6 = 50 %.
+- On the real KP: the pointer chain (same fw, static registry, so it should hold), ISO AUTO in the AUTO and U modes, and program 3 (shown as P after the Wi-Fi API).
+- In P/Sv/AUTO the status screen hides shutter and aperture until metering, but the API still gives the program's current values (the ISO and live-view screens show the same ones).
+
+**Real KP check** (read-only, the agent as deployed):
+```sh
+./kp usb exposure                      # compare with the status screen; then turn the dials, change ISO/EV and repeat
+./kp usb peek 0x41049D84 0x20          # registry: vtable 58 af e2 40, then the service pointers
+```
+In Studio (`./kp studio`) the top bar shows the battery (percent, or `DC` on the adapter), and the Studio read-out shows the same values.
+
 ## Rules kept
 - Never MSC while the camera runs: `agent.c` exclusively uses `order = 0x19` (PTP).
 - Never write or delete `FWDC*` files from USB tools (enforced in both `agent.c` and `tools/kp_usb.py`).

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tokio::sync::{broadcast, oneshot, watch};
 
+use crate::exposure::Exposure;
 use crate::frame::{Frame, OsdCache};
 use crate::ptp::{Error, Result};
 
@@ -40,7 +41,8 @@ pub struct State {
     pub uptime_ms: Option<u32>,
     pub sd_total: Option<u64>,
     pub sd_free: Option<u64>,
-    pub battery: Option<u32>,
+    /// Percent or "DC" (crate::exposure::battery).
+    pub battery: Option<serde_json::Value>,
     pub board: Option<u32>,
     pub log_seq: Option<u32>,
     pub error: Option<String>,
@@ -70,6 +72,10 @@ pub trait Cam: Send {
     fn gui_mode(&mut self) -> Result<u32>;
     fn log(&mut self, since: u32) -> Result<(u32, String)>;
     fn frame(&mut self, flags: u32, cache: &mut OsdCache) -> Result<Frame>;
+    /// Exposure and battery as the camera shows them (all null where the source is not known).
+    fn exposure(&mut self) -> Result<Exposure> {
+        Ok(Exposure::default())
+    }
 }
 
 /// A command for the worker; returns true when the link broke while running it.
@@ -99,6 +105,8 @@ pub struct Hub {
     pub clients: AtomicUsize,
     /// Focus position relative to the server start, summed from `camctl_drivefocus` steps.
     pub focus_pos: AtomicI32,
+    /// /api/exposure, refreshed with the status tick.
+    pub exposure: Mutex<Exposure>,
 }
 
 /// A queued call older than this is answered 503 without touching the camera.
@@ -125,6 +133,7 @@ impl Hub {
             held: Mutex::new(BTreeSet::new()),
             clients: AtomicUsize::new(0),
             focus_pos: AtomicI32::new(0),
+            exposure: Mutex::new(Exposure::default()),
         };
         (Arc::new(hub), rx)
     }
@@ -285,6 +294,13 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
                     st.gui_mode_name = Some(mode_name(t.gui_mode));
                     (st.gui_mode, st.uptime_ms, st.log_seq, st.board) = (Some(t.gui_mode), Some(t.uptime_ms), Some(t.log_seq), Some(t.board));
                     (st.sd_total, st.sd_free, st.error) = (t.sd_total, t.sd_free, None);
+                    let e = match cam.exposure() {
+                        Ok(e) => e,
+                        Err(e @ Error::Usb(_)) => return Err(e),
+                        Err(_) => Exposure::default(),
+                    };
+                    st.battery = e.battery.clone();
+                    *hub.exposure.lock().unwrap() = e;
                 }
                 Err(e @ Error::Usb(_)) => return Err(e),
                 Err(e) => {
