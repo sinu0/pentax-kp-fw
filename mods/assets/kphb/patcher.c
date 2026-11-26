@@ -63,6 +63,8 @@ static uint32_t g_rw_base = RAM_RW_FALLBACK;
 #define AF_DEF_0           0x406CA02Cu  /* movw r5, #1250 */
 #define AF_DEF_1           0x406CA0D4u  /* movw r5, #1250 */
 #define LV_AF_SCREW_CAP    0x405CA6E8u  /* movweq r6, #7000 (still LV screw-drive cap) */
+#define FOCUS_LIMIT_PULSE  0x405C7ED0u  /* movwne r0, #0x7fff (CAF max travel SDM/DC/PLM) */
+#define FOCUS_LIMIT_SCREW  0x405C7ED4u  /* movweq r0, #0xffff (CAF max travel screw-drive) */
 
 #define AF_WOBBLE_LIT      0x4091E7B0u  /* float 1275.0f = 0x449f6000 */
 #define AFC_HOLD_LOW       0x400850FCu  /* movweq r1, #400  (AF.C hold Low ms) */
@@ -72,6 +74,8 @@ static uint32_t g_rw_base = RAM_RW_FALLBACK;
 #define AFA_MOVE_THR       0x40055824u  /* mov r3, #13      (AF.A move threshold) */
 #define ASTRO_OMEGA_LIT    0x400D07D0u  /* Orbit_calc omega: 7.27220468e-5 rad/s = 0x3898825a */
 #define RADIANT_MAT_VA     0x40B766D6u  /* Custom Image Radiant 3x3 Q2.13 ColorMatrix (9 x int16) */
+#define CROP_43_W_VA       0x4050756Cu  /* movweq r3, #5312 (ImageResolutionTranslator 4:3 L width) */
+#define CROP_43_H_VA       0x40507570u  /* movweq r1, #3984 (ImageResolutionTranslator 4:3 L height) */
 #define USB_AUTOTEST_WRAP  0x404E66E8u  /* scheduler's AUTO_TEST_MODE check (4 callers: startup + USB order) */
 #define EYE_BOTH_STATUS    0x405CD638u  /* FUN_405cd5ec: movhi r1, #3 (EyeDetectStatus 3 = both eyes) */
 
@@ -409,6 +413,14 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
                 apply_patch32_logged(api, &lb, "lv_af_cap", LV_AF_SCREW_CAP,
                                      arm_movw(6, 7000u, 0x0u), arm_movw(6, num, 0x0u), &ok_cnt, &err_cnt);
             }
+        } else if (str_eq(key, "focus_limit_pulses") && parse_u32(val, &num, (const char **)0)) {
+            /* Universal Contrast-AF Focus Limiter (all K-mount lenses: SDM/DC/PLM + screw-drive) */
+            if (num >= 500u && num <= 20000u) {
+                apply_patch32_logged(api, &lb, "flim_pulse", FOCUS_LIMIT_PULSE,
+                                     arm_movw(0, 0x7FFFu, 0x1u), arm_movw(0, num, 0x1u), &ok_cnt, &err_cnt);
+                apply_patch32_logged(api, &lb, "flim_screw", FOCUS_LIMIT_SCREW,
+                                     arm_movw(0, 0xFFFFu, 0x0u), arm_movw(0, num, 0x0u), &ok_cnt, &err_cnt);
+            }
         } else if (str_eq(key, "afc_sensitivity") && parse_u32(val, &num, (const char **)0)) {
             /* K-3 III v2.00 style 5-level AF.C Focus Sensitivity (1=sticky .. 5=snappy) */
             static const struct { uint16_t lo, md, hi; uint8_t mot, afa; } AFC_LVL[5] = {
@@ -462,6 +474,17 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
                     apply_patch16_logged(api, &lb, "cim_rad", RADIANT_MAT_VA + i * 2u,
                                          (uint16_t)OLD_RAD[i], (uint16_t)sel_m[i], &ok_cnt, &err_cnt);
                 }
+            }
+        } else if (str_eq(key, "crop_43_mode")) {
+            /* K-3 III 1.3x (4608x3072) or 1.7x (3520x2352) 3:2 crop mapped onto KP's 4:3 L slot */
+            uint32_t cw = 0u, ch = 0u;
+            if (str_eq(val, "1.3x")) { cw = 4608u; ch = 3072u; }
+            else if (str_eq(val, "1.7x")) { cw = 3520u; ch = 2352u; }
+            if (cw != 0u) {
+                apply_patch32_logged(api, &lb, "crop_w", CROP_43_W_VA,
+                                     arm_movw(3, 5312u, 0x0u), arm_movw(3, cw, 0x0u), &ok_cnt, &err_cnt);
+                apply_patch32_logged(api, &lb, "crop_h", CROP_43_H_VA,
+                                     arm_movw(1, 3984u, 0x0u), arm_movw(1, ch, 0x0u), &ok_cnt, &err_cnt);
             }
         } else if (str_eq(key, "eye_af_side") && parse_u32(val, &num, (const char **)0)) {
             if (num == 1u || num == 2u) {   /* status 1 = right eye only, 2 = left eye only (docs/features.md 6) */

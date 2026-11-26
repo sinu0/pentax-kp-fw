@@ -90,7 +90,15 @@ In KP v1.31:
 
 - **Grad ND Shooting**: KP already has `BayerOperationPipeService::MultiExpBlend` (`0x403a99c0`) and full RAW Bayer buffer management (`CaptureProcessService`), matching K-1 II's `BPS_GradNdBayer` / `GradNdCommonProcess`.
 - **Fx Button Customization**: KP already has `GuiSwitchState::SwitchFunctionFx1/2/3` (`0x40652498`, `0x4065229c`, `0x406520d0`) and `GetLongPushState`, which can be extended to support K-3 III's `"While Pressed"` momentary overrides.
-- **Crop & Orientation**: KP already has `CaptureAssociatedDataHelper::TransCropModeToAspectRatio` (`0x40712ad8`) and electronic level pitch/roll telemetry (`CPU_levelupdate`) needed for `AF Point for H/V Comp` and extra crop ratios.
+- **Crop & Orientation**: KP already has `ImageResolutionTranslator::GetResolution` (`0x405074b4`), `CaptureAssociatedDataHelper::TransCropModeToAspectRatio` (`0x40712ad8`), and `AutoHorizontalInformationService` (`*(FUN_4073c05c() + 0x20)`, byte `+4 & 7` = orientation `1/2/3/4`) needed for `AF Point for H/V Comp` and extra crop ratios.
+
+### 3.4 2021–2025 Lens AF & Wobbling Table Binary Diff (KP v1.31 vs KF v1.33 vs K-1 II v2.51)
+
+Binary comparison of the three `ContrastAfLensInfo` / `Wobbling` tables across all three M-7M firmwares:
+- **`caf_tbl1`** (KP `0x40aaa6f4`, 9 rows; KF `0x409e2fa0`, 9 rows; K-1 II `0x40a56614`, 10 rows): **KP v1.31 and KF v1.33 (Dec 2025) are 100% byte-identical**. K-1 II v2.51 added 1 row: `(8, 226, 65534, 65535)` (`HD PENTAX-DA* 11-18mm F2.8`).
+- **`caf_tbl2`** (KP `0x40aaa73c`, 5 rows; KF `0x409e2fe8`, 5 rows): **100% byte-identical** between KP v1.31 and KF v1.33.
+- **`wobble`** (KP `0x40aaa90c`, 8 rows; KF `0x409e31b8`, 8 rows; K-1 II `0x40a56864`, 8 rows): **100% byte-identical** across all three cameras (KP, KF v1.33, K-1 II v2.51).
+- Consequently, post-2017 PLM/SDM/DC lenses use KP's generic pulse-lens ROM path and default CAF pulse period (`1250 us` at `0x406ca02c`/`0x406ca0d4`), which is already user-tunable via our existing `movie_af_speed` and `lv_af_speed` runtime mods — no table replacement is needed for KF v1.33 parity!
 
 ---
 
@@ -133,23 +141,34 @@ Effort scale (for zero-flash `.kphb` app / RAM patcher unless noted):
 
 ---
 
-## 5. Implemented Independent Backport Mods & Apps (Verified on Unicorn & QEMU)
+## 5. Implemented Independent Backport Mods & Apps (ALL Tier 1 & Tier 2 Complete, Verified on Unicorn & QEMU)
 
-All mods below live in `.worktrees/fw-backport` (`fw-backport` branch), do **not** touch `studio/`, and appear independently on the Launcher **Mods** tab (`menu.c` with scrolling viewport + `patcher.c`), the Launcher **Apps** tab (`APPS.INI`), and/or `tools/kpmod.py list`:
+All mods and apps below live in `.worktrees/fw-backport` (`fw-backport` branch), do **not** touch `studio/` or `agent.c`, and appear independently on the Launcher **Mods** tab (`menu.c` with scrolling viewport + `patcher.c`), the Launcher **Apps** tab (`APPS.INI` / `zeroflash_sd.py`), and/or `tools/kpmod.py list`:
 
-| # | Mod / App | Where on List | Origin | Verification |
+### Independent Runtime Mods (Launcher Mods Tab + `patcher.c` + `mods/*.py`)
+
+| # | Mod | Where on List | Origin | Verification |
 |---|---|---|---|---|
 | 1 | **Astrotracer Type 2** (`astrotracer_speed_pct=25\|50\|75\|100`, `mods/astrotracer_type2.py`) | Mods tab (`AstroTracer %`) + `kpmod.py list` | K-3 III / K-1 II v2.40 / KF v1.33 | Unicorn `Orbit_calc` (`Type2@120s == Type1@60s`) + QEMU QMP RAM (`test_qemu_backport_mods.py`) |
 | 2 | **6 KF v1.33 Custom Images** (`custom_image_radiant=satobi\|harubeni\|katen\|kyushu\|fuyuno\|gold`, `mods/custom_image_satobi.py`) | Mods tab (`Radiant -> KF`) + `kpmod.py list` | K-3 III → KF v1.33 (all lenses unlocked!) | Unicorn `ColorMatrixService` (`0x40323d84`) + QEMU QMP RAM (`test_qemu_backport_mods.py`) |
 | 3 | **AF.C Focus Sensitivity (5-level)** (`afc_sensitivity=1..5`, `mods/afc_sensitivity.py`) | Mods tab (`AF.C Sensitivity`) + `kpmod.py list` | K-3 III v2.00 (`AfCFocusSensitivity`) | Unicorn `SetHoldTime`/`SetObjectWindows` + QEMU QMP RAM (`test_qemu_backport_mods.py`) |
 | 4 | **Still LV AF Speed Cap** (`lv_af_speed=5000..12000`, `mods/lv_af_speed.py`) | Mods tab (`LV AF speed`) + `kpmod.py list` | KP `docs/af.md` Proposal 3 | Unicorn `ContrastAfService` + QEMU QMP RAM (`test_qemu_backport_mods.py`) |
-| 5 | **USER Mode BOX** (`userbox.kphb`, slot `0x49000000`) | Apps tab (`[USER Mode BOX]`) | K-3 III v2.00 | QEMU end-to-end save/load/checksum (`test_qemu_userbox.py`) |
-| 6 | **Star FWHM Focus Assist** (`starfwhm.kphb`, `bg=1`, slot `0x49100000`) | Apps tab (`[Star FWHM]`) | K-3 III v2.20 / K-1 II (`AstroCalcFwhm`) | QEMU synthetic star video LV + OSD0 (`test_qemu_starfwhm.py`) |
-| 7 | **Live Tone Curve Overlay** (`tonecurve.kphb`, `bg=1`, slot `0x49200000`) | Apps tab (`[Tone Curve]`) | K-3 III v1.31 (`ToneCurveView`) | QEMU LV + OSD0 (`test_qemu_tonecurve.py`) |
-| 8 | **Fine Focus / Astro Stepper** (`finefocus.kphb`, slot `0x49300000`) | Apps tab (`[Fine Focus]`) | K-3 III v2.20 / K-1 II (`VIEW_FineFocus`) | QEMU `ContrastAfService::MicromotionFocus` (`test_qemu_finefocus.py`) |
+| 5 | **Universal Contrast-AF Focus Limiter** (`focus_limit_pulses=500..20000`, `mods/focus_limiter.py`) | Mods tab (`Focus Limit pls`) + `kpmod.py list` | K-3 III v1.70 / K-1 II / KF (all K-mount AF lenses!) | Unicorn `FUN_405c7ec0` (`SDM/DC=3000, screw=3000`) + QEMU QMP RAM (`test_qemu_backport_mods.py`) |
+| 6 | **1.3x / 1.7x Crop Mode** (`crop_43_mode=1.3x\|1.7x`, `mods/crop_mode.py`) | Mods tab (`Crop 4:3 ->`) + `kpmod.py list` | K-3 III v1.70 (`3520x2352` / `4608x3072` on 4:3 L) | Unicorn `ImageResolutionTranslator::GetResolution` (`0x405074b4`) + QEMU QMP RAM (`test_qemu_backport_mods.py`) |
 
-### Next Remaining Tier 1 / Tier 2 Features (Ready to Implement Next)
-- **Universal Focus Limiter** (software pulse-range clamp for any AF lens)
-- **Fx Button "While Pressed" Momentary Overrides** (hook on `GuiSwitchState::SwitchFunctionFx1/2/3`)
-- **AF Point Memory for H/V Composition** (`ElectronicLevelService` orientation polling)
-- **Astrotracer Type 3 (GPS-less optical star tracking)** & **Grad ND Shooting (2-shot Bayer composite)** (ported from K-1 II v2.51 M-7M reference)
+### Independent KPHB Homebrew Apps & Background Overlays (Launcher Apps Tab)
+
+| # | App | Slot & Mode | Origin | Verification |
+|---|---|---|---|---|
+| 7 | **USER Mode BOX** (`userbox.kphb`) | `0x49000000` (interactive) | K-3 III v2.00 (8 FNV-1a checksummed banks on SD) | QEMU save/load/verify (`test_qemu_userbox.py`) |
+| 8 | **Star FWHM Focus Assist** (`starfwhm.kphb`) | `0x49100000` (`bg=1` LV overlay) | K-3 III v2.20 / K-1 II (`AstroCalcFwhm`) | QEMU synthetic Gaussian star LV + OSD0 (`test_qemu_starfwhm.py`) |
+| 9 | **Live Tone Curve Overlay** (`tonecurve.kphb`) | `0x49200000` (`bg=1` LV overlay) | K-3 III v1.31 (`ToneCurveView`) | QEMU LV + OSD0 (`test_qemu_tonecurve.py`) |
+| 10 | **Fine Focus / Astro Stepper** (`finefocus.kphb`) | `0x49300000` (interactive) | K-3 III v2.20 / K-1 II (`VIEW_FineFocus`) | QEMU `ContrastAfService::MicromotionFocus` (`test_qemu_finefocus.py`) |
+| 11 | **Fx Button "While Pressed"** (`fxhold.kphb`) | `0x49400000` (`bg=1` daemon) | K-3 III v2.10 (`FXHOLD.INI` momentary override) | QEMU hold RAW `0xDA->2`, release restore (`test_qemu_fxhold.py`) |
+| 12 | **Star AF Auto-Sweep** (`staraf.kphb`) | `0x49500000` (`bg=1` LV app) | K-3 III v2.20 / K-1 II (`SAF_*` V-curve AF) | QEMU synthetic V-curve star video + `FUN_405cf6f0` (`test_qemu_staraf.py`) |
+| 13 | **AF Point Memory H/V** (`afhv.kphb`) | `0x49600000` (`bg=1` daemon) | K-3 III v1.70 (3 orientation banks `0xA4`/`0xA1` + `AFHV.BIN`) | QEMU `AutoHorizontalInformationService` 0->1->2->0 (`test_qemu_afhv.py`) |
+| 14 | **Astrotracer Type 3 (No-GPS)** (`astro3.kphb`) | `0x49700000` (`bg=1` LV app) | K-3 III v1.41 / K-1 II v2.40 (`AstroTracerType3`) | QEMU drifting star video -> signed drift + `ASTRO3.CSV` (`test_qemu_astro3.py`) |
+| 15 | **Grad ND Shooting** (`gradnd.kphb`) | `0x49800000` (interactive) | K-3 III v2.10 / K-1 II v2.40 (`GradNdCommonProcess`) | QEMU 16-bit Bayer DNG smoothstep blend (`test_qemu_gradnd.py`) |
+| 16 | **Astrophoto Image Processing** (`astroproc.kphb`) | `0x49900000` (interactive) | K-3 III v2.20 / K-1 II v2.51 (`DigitalFilterAstroEffect`) | QEMU 6-stage sky/clarity/star/cast/fringe/vignette (`test_qemu_astroproc.py`) |
+
+- **2021–2025 Lens Table Audit**: Verified binary-identical `caf_tbl1`/`caf_tbl2`/`wobble` tables between KP v1.31 and KF v1.33 (Dec 2025); post-2017 pulse-lens default CAF speeds are already tunable via `movie_af_speed` / `lv_af_speed` (Section 3.4).

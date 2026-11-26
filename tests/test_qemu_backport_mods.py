@@ -54,11 +54,13 @@ def main():
             "custom_image_radiant=satobi\r\n"
             "afc_sensitivity=5\r\n"
             "lv_af_speed=9000\r\n"
+            "focus_limit_pulses=3000\r\n"
+            "crop_43_mode=1.7x\r\n"
         )
 
-        # 1 (astro) + 9 (satobi 3x3 u16) + 5 (afc_sensitivity) + 1 (lv_af_speed) = 16 patches
+        # 1 (astro) + 9 (satobi) + 5 (afc_sensitivity) + 1 (lv_af_speed) + 2 (focus_limiter) + 2 (crop_43_mode) = 20 patches
         with Session(sdcard=sd, root=unpacked, lens="kaf") as q:
-            assert q.wait(r"\[PATCHER\] done: ok=16 err=0", 10_000), q.text()[-1500:]
+            assert q.wait(r"\[PATCHER\] done: ok=20 err=0", 10_000), q.text()[-1500:]
             assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
             q.run(200)
 
@@ -77,11 +79,17 @@ def main():
             assert qmp_read_u32(q, 0x40055824) == 0xE3A03009
             # 4. Still LV screw-drive AF speed cap 9000 pulses/s
             assert qmp_read_u32(q, 0x405CA6E8) == struct.unpack("<I", movw(6, 9000, EQ))[0]
+            # 5. Universal Contrast-AF Focus Limiter 3000 pulses
+            assert qmp_read_u32(q, 0x405C7ED0) == struct.unpack("<I", movw(0, 3000, 1))[0]
+            assert qmp_read_u32(q, 0x405C7ED4) == struct.unpack("<I", movw(0, 3000, EQ))[0]
+            # 6. 1.7x Crop Mode (3520x2352 on 4:3 L)
+            assert qmp_read_u32(q, 0x4050756C) == struct.unpack("<I", movw(3, 3520, EQ))[0]
+            assert qmp_read_u32(q, 0x40507570) == struct.unpack("<I", movw(1, 2352, EQ))[0]
 
         log_txt = (sd / "KPHB/PATCHER.LOG").read_text()
-        assert "TOTAL ok=16 err=0" in log_txt, log_txt
+        assert "TOTAL ok=20 err=0" in log_txt, log_txt
 
-    print("qemu backport mods ok: Astrotracer Type 2 + KF SATOBI + AF.C Sensitivity L5 + LV AF 9000 verified in live RAM")
+    print("qemu backport mods ok: Astrotracer2 + SATOBI + AF.C L5 + LV AF 9000 + Focus Limiter 3000 + Crop 1.7x verified in RAM")
 
 
 if __name__ == "__main__":
