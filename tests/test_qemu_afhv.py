@@ -38,7 +38,7 @@ def main():
         with Session(sdcard=sd, root=root, lens="kaf") as q:
             assert q.wait(r"New Mode Id 1$", 15_000), q.text()[-1500:]
             if q.guest_ms() < 1800:
-                q.run(1800 - q.guest_ms())
+                q.run(1800 - q.guest_ms(), turbo=True)
 
             def toggle():
                 q.hold("green")

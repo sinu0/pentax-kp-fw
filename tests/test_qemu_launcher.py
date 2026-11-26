@@ -39,7 +39,7 @@ def main():
             assert q.wait(r"\[MENU\] resident", 15_000), q.text()[-1500:]
             assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
             if q.guest_ms() < 1800:
-                q.run(1800 - q.guest_ms())   # the CC scans keys from about 1.5 s
+                q.run(1800 - q.guest_ms(), turbo=True)   # the CC scans keys from about 1.5 s
             camera = q.screendump(Path(td) / "camera.png")[2]
 
             q.hold("green")

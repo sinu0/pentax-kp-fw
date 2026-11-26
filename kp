@@ -57,9 +57,10 @@ test)  ready; exec "$PY" -I "$ROOT/tests/run.py" "$@" ;;
 ./kp studio [--demo | --emu [SOCKET]] [--port N]
                            KP Studio web app for the REAL camera over USB: http://127.0.0.1:8732/ (--demo: no camera;
                            --emu: QEMU over ./kp emu-link, started too unless SOCKET is given)
-./kp test [NAME|quick] [-j N]
+./kp test [NAME|quick] [-j N] [--no-turbo | --turbo K]
                            run tests/test_*NAME*.py, N at a time (logs in ext/, table in ext/test-report.txt);
-                           quick: boot, launcher, agent, hostlink, patcher, mods
+                           quick: boot, launcher, agent, hostlink, patcher, mods; turbo (default): firmware timer
+                           waits K times faster; --no-turbo: all real time (run it regularly)
 ./kp build                 rebuild QEMU after changes in qemu/
 EOF
     ;;

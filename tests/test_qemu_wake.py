@@ -33,7 +33,7 @@ def main():
         assert q.wait(BOOT, 15000), "no boot"
         at = len(q.log)
         for wake in ("info", "sws"):
-            assert q.wait(r"Good-bye", 80000, skip=at), "no auto power off after 80 s"
+            assert q.wait(r"Good-bye", 80000, skip=at, turbo=True), "no auto power off after 80 s"
             q.run(2000)
             assert bright(q, shot) == 0, "LCD not black after power off"
             at = n = len(q.log)

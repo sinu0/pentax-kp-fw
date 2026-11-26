@@ -31,7 +31,7 @@ def main():
             assert q.wait(r"\[MENU\] resident", 15_000), q.text()[-1500:]
             assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
             if q.guest_ms() < 1800:
-                q.run(1800 - q.guest_ms())
+                q.run(1800 - q.guest_ms(), turbo=True)
 
             q.hold("green")
             q.hold("info")

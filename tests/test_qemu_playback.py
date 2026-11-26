@@ -15,7 +15,7 @@ from emu.targets.qemu import QEMU, Session  # noqa: E402
 
 def boot(q):
     assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
-    q.run(1700)   # the CC scans keys from about 1.5 s of guest time
+    q.run(1700, turbo=True)   # the CC scans keys from about 1.5 s of guest time
 
 
 def playback(mode, tmp):

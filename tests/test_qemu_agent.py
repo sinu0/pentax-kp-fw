@@ -34,7 +34,7 @@ def main():
             assert q.wait(r"\[AGENT\] registered 11 KPHB PTP ops", 15_000), q.text()[-1500:]
             assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
             if q.guest_ms() < 1800:
-                q.run(1800 - q.guest_ms())
+                q.run(1800 - q.guest_ms(), turbo=True)
 
             # 1. Basic commands + shell stdout capture + dial + setting + menu key
             at = len(q.log)

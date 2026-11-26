@@ -56,7 +56,7 @@ def main():
         link = ["-chardev", f"socket,id=hostlink,path={sock},server=on,wait=off"]
         with Session(sdcard=sd, root=root, lens="kaf", args=link) as q:
             assert q.wait(r"\[AGENT\] USB PTP session start.*order 0x19", 20_000), q.text()[-1500:]
-            q.run(2000)   # the CC scans keys from about 1.5 s of guest time
+            q.run(2000, turbo=True)   # the CC scans keys from about 1.5 s of guest time
 
             def qemu_keys():
                 q.hold("sws"); q.run(400); q.hold("swr"); q.run(150); q.hold("swr", False); q.hold("sws", False)

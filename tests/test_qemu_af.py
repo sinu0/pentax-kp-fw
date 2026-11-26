@@ -59,7 +59,7 @@ def lcd_half_press():
     shot = Path(tempfile.mkdtemp()) / "lcd.png"
     with Session(mode="icount", lens="kaf") as q:
         assert q.wait(r"New Mode Id 1$", 20_000), q.text()[-1500:]
-        q.run(1700)
+        q.run(1700, turbo=True)
         before = q.screendump(shot)
         assert before[3] > 2, f"status screen has {before[3]} colours"
         q.hold("sws")
@@ -78,7 +78,7 @@ def main():
     os.environ["KP_AF_LOG"] = "0"
     with Session(mode="icount", lens="kaf") as q:
         assert q.wait(r"New Mode Id 1$", 20_000), q.text()[-1500:]
-        q.run(1700)
+        q.run(1700, turbo=True)
         for delta in (400, 1500):
             error, points = half_press(q, delta)
             print(f"target +{delta} pulses: final error {error:+d} pulses, " + ", ".join(f"{k} {v}" for k, v in points.items()))

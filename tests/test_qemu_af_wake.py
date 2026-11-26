@@ -38,15 +38,15 @@ def main():
         return
     with Session(lens="kaf") as q:
         assert q.wait(BOOT, 15_000), "no boot"
-        q.run(1700)
+        q.run(1700, turbo=True)
         assert focus_ok(q, 300), "no focus OK before the power-off"
         at = len(q.log)
-        assert q.wait(r"Good-bye", 90_000, skip=at), "no auto power off after 90 s"
+        assert q.wait(r"Good-bye", 90_000, skip=at, turbo=True), "no auto power off after 90 s"
         q.run(2000)
         at = len(q.log)
         q.press("info", 300)
         assert q.wait(BOOT, 20_000, skip=at), "the camera did not boot again"
-        q.run(1700)
+        q.run(1700, turbo=True)
         assert focus_ok(q, 300), "no focus OK after the wake-up"
     print("ok")
 

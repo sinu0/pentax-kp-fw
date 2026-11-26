@@ -27,7 +27,7 @@ def main():
         assert q.wait(BOOT, 15000), "no boot"
         q.qom_set("/machine/kp-framesrc", "source", str(tmp / "a.mp4"))
         at = len(q.log)
-        assert q.wait(r"Good-bye", 80000, skip=at), "no auto power off after 80 s"
+        assert q.wait(r"Good-bye", 80000, skip=at, turbo=True), "no auto power off after 80 s"
         q.run(2000)
         at = len(q.log)
         q.press("info", 300)

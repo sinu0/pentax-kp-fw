@@ -19,7 +19,7 @@ def capture(mode, tmp):
     sd.mkdir()
     with Session(sdcard=sd, mode=mode) as q:
         assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]   # the GUI is up
-        q.run(1700)                                                  # the CC scans keys from about 1.5 s of guest time
+        q.run(1700, turbo=True)                                        # the CC scans keys from about 1.5 s of guest time
         q.hold("sws")
         q.run(300)
         q.hold("swr")

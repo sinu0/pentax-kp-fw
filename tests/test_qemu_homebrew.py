@@ -90,7 +90,7 @@ def main():
 
                 # Wait until CC key scanning is active, then start E1M1 and exit cleanly via ERASE
                 if q.guest_ms() < 1650:
-                    q.run(1700 - q.guest_ms())
+                    q.run(1700 - q.guest_ms(), turbo=True)
                 for _ in range(4):
                     q.press("ok", 150)
                     q.run(350)

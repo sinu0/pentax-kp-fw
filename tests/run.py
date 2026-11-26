@@ -1,12 +1,15 @@
 """The test runner behind `./kp test`: runs tests/test_*NAME*.py (or the `quick` set), JOBS at a time, each in its own
 process with its log in ext/<test>.log, then prints a table (test, result, seconds) and writes it to ext/test-report.txt.
 
-    run.py [NAME|quick] [-j JOBS]
+    run.py [NAME|quick] [-j JOBS] [--turbo K | --no-turbo]
 
 Tests are independent (each QEMU has its own temporary directory, QMP socket and card), so they can run side by side.
 The slowest tests of earlier runs (ext/test-times.json) start first; the real-time ones (ALONE) run after the rest, one at a time.
 A test that prints a line starting with `skip` counts as skipped.
-`quick` is boot, launcher, agent, hostlink, patcher and mods, with one MTTCG run where a test repeats its boot."""
+`quick` is boot, launcher, agent, hostlink, patcher and mods, with one MTTCG run where a test repeats its boot.
+Turbo (default): the tests in TURBO get KP_TURBO=K, so their waits marked `turbo=True` (firmware timeouts, the settle
+after a boot) run guest time K times faster (emu/targets/qemu.py Session); --no-turbo runs everything in real time, which
+a periodic run must do so that turbo does not hide a timing bug."""
 import argparse
 import json
 import os
@@ -25,7 +28,14 @@ QUICK = ["test_qemu_boot", "test_qemu_launcher", "test_qemu_agent", "test_qemu_h
 QUICK_ENV = {"QEMU_BOOT_RUNS": "1"}
 # real-time checks (no live-view frame drops in MTTCG, frames per host second in the viewer): alone, after the others
 ALONE = {"test_qemu_liveview", "test_qemu_wake_liveview", "test_qemu_viewer_kp"}
-TIMEOUT_S = 900   # a hung test fails instead of stopping the run (the slowest, test_qemu_wake, takes ~130 s)
+# K per test (each run 3 times with turbo and once without). The auto power-off waits use 8 (wake_liveview's live view
+# runs after them at K=1): at 10 the DC's 1 ms tick loses about 10% of its interrupts (the 60 s timer took 70 guest s,
+# once over the 80 s limit under load). The others only turbo the settle after a boot (the CC scans keys from ~1.5 s).
+# Live-view tests (frame drops) and tests that check the screen right after the settle (mods) stay real time.
+TURBO = {"test_qemu_wake": 8, "test_qemu_af_wake": 8, "test_qemu_wake_liveview": 8,
+         **{f"test_qemu_{n}": 10 for n in ("af", "afhv", "agent", "astroproc", "capture", "finefocus", "fxhold", "gradnd",
+                                           "homebrew", "launcher", "playback", "playback_zoom", "shutter", "userbox")}}
+TIMEOUT_S = 900   # a hung test fails instead of stopping the run (the slowest, test_qemu_wake at --no-turbo, takes ~130 s)
 
 
 def last_seconds():
@@ -36,8 +46,10 @@ def last_seconds():
         return {}
 
 
-def run_one(name, env):
+def run_one(name, env, turbo=None):
     t0 = time.monotonic()
+    k = TURBO.get(name, 1) if turbo is None else turbo if name in TURBO else 1
+    env = {**env, "KP_TURBO": str(k)}
     log = EXT / f"{name}.log"
     with log.open("w") as out:
         try:
@@ -55,6 +67,8 @@ def main(argv):
     ap.add_argument("name", nargs="?", default="", help="substring of the test name, or `quick`")
     ap.add_argument("-j", "--jobs", type=int, default=max(1, (os.cpu_count() or 4) // 6),
                     help="tests at a time (default: CPUs / 6; each MTTCG QEMU keeps 2-3 host threads busy)")
+    ap.add_argument("--turbo", type=int, metavar="K", help="K for every test in TURBO (default: its own)")
+    ap.add_argument("--no-turbo", dest="turbo", action="store_const", const=1, help="real time for every test")
     opts = ap.parse_args(argv)
     names = sorted(p.stem for p in (ROOT / "tests").glob("test_*.py"))
     env = dict(os.environ)
@@ -75,11 +89,11 @@ def main(argv):
         print(f"{result:5} {name:30} {secs:6.1f} s{'  (log: ext/' + name + '.log)' if result == 'FAIL' else ''}", flush=True)
 
     with ThreadPoolExecutor(opts.jobs) as pool:
-        for job in as_completed([pool.submit(run_one, n, env) for n in names if n not in ALONE or opts.jobs == 1]):
+        for job in as_completed([pool.submit(run_one, n, env, opts.turbo) for n in names if n not in ALONE or opts.jobs == 1]):
             done(*job.result())
     for name in names:
         if name in ALONE and opts.jobs > 1:
-            done(*run_one(name, env))
+            done(*run_one(name, env, opts.turbo))
     rows.sort()
     wall = time.monotonic() - t0
     failed = [n for n, r, _ in rows if r == "FAIL"]
@@ -87,7 +101,8 @@ def main(argv):
     table += [f"{n:30} {r:6} {s:7.1f}" for n, r, s in rows]
     table += ["-" * 45, f"{len(rows)} tests, {sum(r == 'ok' for _, r, _ in rows)} ok, "
               f"{sum(r == 'skip' for _, r, _ in rows)} skipped, {len(failed)} failed; {wall:.0f} s wall, "
-              f"{sum(s for *_, s in rows):.0f} s in tests, -j {opts.jobs}" + (f"; failed: {' '.join(failed)}" if failed else "")]
+              f"{sum(s for *_, s in rows):.0f} s in tests, -j {opts.jobs}, "
+              f"{'no turbo' if opts.turbo == 1 else 'turbo'}" + (f"; failed: {' '.join(failed)}" if failed else "")]
     print("\n" + "\n".join(table))
     REPORT.write_text("\n".join(table) + "\n")
     TIMES.write_text(json.dumps({**before, **{n: round(sec, 1) for n, _, sec in rows}}, indent=0, sort_keys=True))
