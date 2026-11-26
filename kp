@@ -25,6 +25,7 @@ view)  ready; exec "$PY" -I "$ROOT/tools/kpemu.py" qemu view "$@" ;;
 run)   ready; exec "$PY" -I "$ROOT/tools/kpemu.py" qemu run "$@" ;;
 app)   ready; exec "$PY" -I "$ROOT/tools/kp_app.py" "$@" ;;
 usb)   [ -x "$PY" ] || { echo "run ./kp setup" >&2; exit 1; }; exec "$PY" -I "$ROOT/tools/kp_usb.py" "$@" ;;
+studio) exec cargo run --release --manifest-path "$ROOT/studio/server/Cargo.toml" -- "$@" ;;
 card)  [ -x "$PY" ] || { echo "run ./kp setup" >&2; exit 1; }; exec "$PY" -I "$ROOT/tools/zeroflash_sd.py" "$@" ;;
 test)
     ready
@@ -51,6 +52,8 @@ test)
                            make a zero-flash SD card for the REAL camera (--enable-script-mode: the one-time unlock card)
 ./kp usb info|ls|get|put|sync|logs|fwlog|do|key|dial|shell|setting|peek|poke|screen|remote|...
                            full control of the REAL camera over USB (PTP): auto-connects with AGENT.KPHB
+./kp studio [--demo] [--port N]
+                           KP Studio web app for the REAL camera over USB: http://127.0.0.1:8732/ (--demo: no camera)
 ./kp test [NAME]           run tests/test_*NAME*.py (logs in ext/)
 ./kp build                 rebuild QEMU after changes in qemu/
 EOF

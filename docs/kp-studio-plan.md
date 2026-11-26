@@ -147,6 +147,13 @@ Currently `./kp usb screen` issues 4 separate PTP transactions totaling ~3.3 MB/
 3. Add `./kp studio` shortcut in `./kp`.
 4. Verify with `cargo test`, `--demo` mode, and live on the real KP (measure end-to-end glass-to-glass FPS and input latency).
 
+**Run** (server done 2026-11-26, `studio/server`):
+- `./kp studio --demo`: no camera; http://127.0.0.1:8732/ with frames from `ext/kp_live_{fnear,focused,ffar,status}.png` (gray gradients if missing), simulated focus, dials, AF and `live`/`menu` modes.
+- `./kp studio`: the real KP on USB (`25fb:017f`, agent running). It reconnects on its own after unplug; if `gvfsd-gphoto2` holds the camera, `State.error` and every 503 carry the `gio mount -u gphoto2://...` line to run. `--port N` changes the port; it listens on 127.0.0.1 only.
+- `cargo test --manifest-path studio/server/Cargo.toml`: container framing, guards, setting bounds and journal line, KFRM pack/parse, RLE, OSD splice, demo frames, and an HTTP smoke test against `--demo`.
+- Frames: `KPHB_FRAME` when the agent reports `proto_ver >= 2`, else the same KFRM built from `KPHB_INFO` + `KPHB_PEEK` (raw OSD, ~3.3 MB per frame, slow). Every `/ws/feed` client gets an OSD body the first time it sees its hash, so dropping stale frames never loses an OSD.
+- Safety, host side (`src/ptp.rs`): only 12 PTP ops (no FormatStore, SetDevicePropValue, Pentax vendor ops, POKE or FS_WRITE); agent lines without control characters, shell denylist, no raw `setting set`; settings ID < 0x2F8, value <= 0xFF, old value appended to `ext/settings-journal.tsv` before the change (`./kp usb setting undo` reads it); delete/mkdir paths pass the `C:\` + `FWDC*` guard. `ptp::Transport` carries the PTP container stream, so a QEMU hostlink socket (`--emu`) can replace USB later.
+
 ### Stage 3 — Pro Live View Assists + Real Exposure & Focus Engine
 1. Wire real camera telemetry into the `Studio` right inspector:
    - Decode live exposure fields (shutter, aperture, ISO, EV, mode, battery) from `GetAllCondition` (`0x900F`) and/or `SettingDataService` (`setting get`).

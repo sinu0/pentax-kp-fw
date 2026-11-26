@@ -26,9 +26,9 @@ Errors: HTTP 4xx/5xx with `{"ok": false, "error": "text"}`. Without a camera eve
 ```json
 {"connected": true, "demo": false, "usb": "25fb:017f", "fps": 31.5, "frame_ms": 21,
  "gui_mode": 1, "gui_mode_name": "StatusScreen", "uptime_ms": 81548,
- "sd_total": 67860000000, "sd_free": 66790000000, "battery": null, "board": 15, "log_seq": 133}
+ "sd_total": 67860000000, "sd_free": 66790000000, "battery": null, "board": 15, "log_seq": 133, "error": null}
 ```
-Fields the server cannot fill are `null` (`battery` is `null` until its source is decoded).
+Fields the server cannot fill are `null` (`battery` is `null` until its source is decoded). `error` says why there is no camera (for example the `gio mount -u gphoto2://...` line when gvfs holds it) or why the agent does not answer; `null` when all is well.
 
 ## WebSocket `/ws/feed` (binary, server -> client)
 

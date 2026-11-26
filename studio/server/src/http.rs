@@ -1,0 +1,355 @@
+//! HTTP + WebSocket API of docs/kp-studio-api.md, and the static files of studio/web/.
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+
+use axum::body::Bytes;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Query, State};
+use axum::http::{StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tokio::sync::broadcast::error::RecvError;
+
+use crate::ptp::{Error, Result};
+use crate::worker::Hub;
+
+struct App {
+    hub: Arc<Hub>,
+    root: PathBuf,
+}
+type S = State<Arc<App>>;
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        let code = match self {
+            Error::Refused(_) => StatusCode::BAD_REQUEST,
+            Error::NoCamera(_) => StatusCode::SERVICE_UNAVAILABLE,
+            Error::Ptp(_) | Error::Usb(_) => StatusCode::BAD_GATEWAY,
+        };
+        (code, Json(json!({"ok": false, "error": self.to_string()}))).into_response()
+    }
+}
+
+fn not_found() -> Response {
+    (StatusCode::NOT_FOUND, Json(json!({"ok": false, "error": "not found"}))).into_response()
+}
+
+pub fn router(hub: Arc<Hub>, root: PathBuf) -> Router {
+    Router::new()
+        .route("/api/state", get(state))
+        .route("/api/cmd", post(cmd))
+        .route("/api/key", post(key))
+        .route("/api/dial", post(dial))
+        .route("/api/focus", post(focus))
+        .route("/api/af", post(af))
+        .route("/api/shoot", post(shoot))
+        .route("/api/ls", get(ls))
+        .route("/api/file", get(file))
+        .route("/api/setting", get(setting_get).post(setting_set))
+        .route("/body.jpg", get(body_jpg))
+        .route("/ws/feed", get(feed))
+        .route("/ws/events", get(events))
+        .fallback(static_file)
+        .with_state(Arc::new(App { hub, root }))
+}
+
+fn body<T: DeserializeOwned>(b: &[u8]) -> Result<T> {
+    serde_json::from_slice(b).map_err(|e| Error::Refused(format!("bad request body: {e}")))
+}
+
+fn ok() -> Json<Value> {
+    Json(json!({"ok": true}))
+}
+
+/// Agent command lines that must all answer `ok`/`rc` (`<cmd> err ...` is an error).
+async fn agent(app: &App, lines: Vec<String>) -> Result<Json<Value>> {
+    let out = app.hub.run(move |c| c.cmd(&lines)).await?;
+    if out.lines().any(|l| l.split(' ').nth(1) == Some("err")) {
+        return Err(Error::Ptp(format!("camera: {}", out.trim())));
+    }
+    Ok(ok())
+}
+
+async fn state(State(app): S) -> Json<Value> {
+    Json(json!(*app.hub.state.borrow()))
+}
+
+async fn cmd(State(app): S, b: Bytes) -> Result<Json<Value>> {
+    #[derive(Deserialize)]
+    struct B {
+        lines: Vec<String>,
+    }
+    let B { lines } = body(&b)?;
+    let out = app.hub.run(move |c| c.cmd(&lines)).await?;
+    Ok(Json(json!({"ok": true, "out": out})))
+}
+
+async fn key(State(app): S, b: Bytes) -> Result<Json<Value>> {
+    #[derive(Deserialize)]
+    struct B {
+        key: String,
+        ms: Option<u32>,
+    }
+    let B { key, ms } = body(&b)?;
+    let ms = ms.unwrap_or(120);
+    if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric()) || ms > 10_000 {
+        return Err(Error::Refused("key: a key name and ms <= 10000".into()));
+    }
+    agent(&app, vec![format!("press {key} {ms}")]).await
+}
+
+async fn dial(State(app): S, b: Bytes) -> Result<Json<Value>> {
+    #[derive(Deserialize)]
+    struct B {
+        dial: String,
+        val: i32,
+    }
+    let B { dial, val } = body(&b)?;
+    if !["fd", "rd", "md", "sfd"].contains(&dial.as_str()) {
+        return Err(Error::Refused("dial: fd, rd, md or sfd".into()));
+    }
+    agent(&app, vec![format!("dial {dial} {val}")]).await
+}
+
+async fn focus(State(app): S, b: Bytes) -> Result<Json<Value>> {
+    #[derive(Deserialize)]
+    struct B {
+        steps: i32,
+    }
+    let B { steps } = body(&b)?;
+    agent(&app, vec![format!("shell camctl_drivefocus {steps}")]).await
+}
+
+async fn af(State(app): S, b: Bytes) -> Result<Json<Value>> {
+    #[derive(Deserialize)]
+    struct B {
+        on: bool,
+    }
+    let B { on } = body(&b)?;
+    agent(&app, vec![format!("{} sws", if on { "hold" } else { "release" })]).await
+}
+
+async fn shoot(State(app): S) -> Result<Json<Value>> {
+    let lines = ["hold sws", "sleep 400", "hold swr", "sleep 150", "release swr", "release sws"];
+    agent(&app, lines.map(String::from).to_vec()).await
+}
+
+fn param(q: &HashMap<String, String>, k: &str) -> Result<String> {
+    q.get(k).cloned().ok_or_else(|| Error::Refused(format!("missing ?{k}=")))
+}
+
+async fn ls(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<Json<Value>> {
+    let path = param(&q, "path")?;
+    let entries = app.hub.run(move |c| c.ls(&path)).await?;
+    Ok(Json(json!({"ok": true, "entries": entries})))
+}
+
+async fn file(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<Response> {
+    let path = param(&q, "path")?;
+    let data = app.hub.run(move |c| c.read_file(&path)).await?;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], data).into_response())
+}
+
+fn parse_id(s: &str) -> Result<u32> {
+    let s = s.trim();
+    let v = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        Some(h) => u32::from_str_radix(h, 16),
+        None => s.parse(),
+    };
+    v.map_err(|_| Error::Refused(format!("bad setting id {s:?}")))
+}
+
+async fn setting_get(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<Json<Value>> {
+    let id = parse_id(&param(&q, "id")?)?;
+    let val = app.hub.run(move |c| c.setting_get(id)).await?;
+    Ok(Json(json!({"ok": true, "id": id, "val": val})))
+}
+
+async fn setting_set(State(app): S, b: Bytes) -> Result<Json<Value>> {
+    #[derive(Deserialize)]
+    struct B {
+        id: u32,
+        val: u32,
+    }
+    let B { id, val } = body(&b)?;
+    let old = app.hub.run(move |c| c.setting_set(id, val)).await?;
+    Ok(Json(json!({"ok": true, "old": old})))
+}
+
+async fn send_file(path: PathBuf) -> Response {
+    let mime = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "css" => "text/css",
+        "js" | "mjs" => "text/javascript",
+        "json" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "woff2" => "font/woff2",
+        _ => "application/octet-stream",
+    };
+    match tokio::fs::read(&path).await {
+        Ok(b) => ([(header::CONTENT_TYPE, mime)], b).into_response(),
+        Err(_) => not_found(),
+    }
+}
+
+async fn body_jpg(State(app): S) -> Response {
+    send_file(app.root.join("emu/soc/kp_rear.jpg")).await
+}
+
+async fn static_file(State(app): S, uri: Uri) -> Response {
+    let p = uri.path().trim_start_matches('/');
+    let p = if p.is_empty() { "index.html" } else { p };
+    if p.split('/').any(|c| c.is_empty() || c.starts_with('.')) {
+        return not_found();
+    }
+    send_file(app.root.join("studio/web").join(p)).await
+}
+
+async fn feed(State(app): S, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |sock| feed_loop(sock, app))
+}
+
+/// Latest frame only (the watch channel drops stale ones while a send is in flight).
+async fn feed_loop(mut sock: WebSocket, app: Arc<App>) {
+    let hub = &app.hub;
+    let mut rx = hub.frames.subscribe();
+    rx.mark_changed();
+    hub.paused.store(false, Relaxed);
+    let mut sent = [None, None];
+    loop {
+        tokio::select! {
+            r = rx.changed() => {
+                if r.is_err() {
+                    break;
+                }
+                let f = rx.borrow_and_update().clone();
+                if let Some(f) = f {
+                    if sock.send(Message::Binary(f.message(&mut sent).into())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            m = sock.recv() => match m {
+                Some(Ok(Message::Text(t))) => {
+                    let v: Value = serde_json::from_str(&t).unwrap_or_default();
+                    if let Some(f) = v["flags"].as_u64() {
+                        hub.flags.store(f as u32 & 0xF, Relaxed);
+                        sent = [None, None];
+                    }
+                    if let Some(p) = v["pause"].as_bool() {
+                        hub.paused.store(p, Relaxed);
+                    }
+                }
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                _ => {}
+            }
+        }
+    }
+}
+
+async fn events(State(app): S, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |sock| events_loop(sock, app))
+}
+
+async fn events_loop(mut sock: WebSocket, app: Arc<App>) {
+    let mut st = app.hub.state.subscribe();
+    st.mark_changed();
+    let mut logs = app.hub.logs.subscribe();
+    loop {
+        let msg = tokio::select! {
+            r = st.changed() => {
+                if r.is_err() {
+                    break;
+                }
+                let mut v = json!(*st.borrow_and_update());
+                v["type"] = "state".into();
+                v
+            }
+            l = logs.recv() => match l {
+                Ok((seq, text)) => json!({"type": "log", "seq": seq, "text": text}),
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => break,
+            },
+            m = sock.recv() => match m {
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                _ => continue,
+            }
+        };
+        if sock.send(Message::Text(msg.to_string().into())).await.is_err() {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn req(addr: std::net::SocketAddr, method: &str, path: &str, body: &str) -> (u16, String) {
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let r = format!(
+            "{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(r.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).await.unwrap();
+        let out = String::from_utf8_lossy(&out).into_owned();
+        let code = out[9..12].parse().unwrap();
+        (code, out.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("").into())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn demo_smoke() {
+        let root = PathBuf::from(crate::ROOT);
+        let (hub, jobs) = Hub::new(true);
+        let (h, r) = (hub.clone(), root.clone());
+        std::thread::spawn(move || {
+            crate::worker::run(h, jobs, move || Ok(Box::new(crate::demo::Demo::new(&r)) as Box<dyn crate::worker::Cam>))
+        });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l, router(hub, root)).await.unwrap() });
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+
+        let (c, b) = req(addr, "GET", "/api/state", "").await;
+        assert_eq!(c, 200);
+        let st: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!((st["connected"].as_bool(), st["demo"].as_bool()), (Some(true), Some(true)));
+        assert!(st["battery"].is_null() && st["gui_mode"] == 3);
+
+        assert_eq!(req(addr, "POST", "/api/key", r#"{"key":"menu","ms":10}"#).await.0, 200);
+        assert_eq!(req(addr, "POST", "/api/dial", r#"{"dial":"fd","val":-1}"#).await.0, 200);
+        assert_eq!(req(addr, "POST", "/api/dial", r#"{"dial":"td","val":1}"#).await.0, 400);
+        assert_eq!(req(addr, "POST", "/api/focus", r#"{"steps":200}"#).await.0, 200);
+        assert_eq!(req(addr, "POST", "/api/af", r#"{"on":true}"#).await.0, 200);
+        let (c, b) = req(addr, "POST", "/api/cmd", r#"{"lines":["press live 0"]}"#).await;
+        assert_eq!((c, b.contains("press ok live")), (200, true));
+        let (c, b) = req(addr, "POST", "/api/cmd", r#"{"lines":["shell MED_NFformat"]}"#).await;
+        assert_eq!((c, b.contains(r#""ok":false"#)), (400, true));
+        assert_eq!(req(addr, "POST", "/api/cmd", r#"{"lines":["setting set 0x2c3 1"]}"#).await.0, 400);
+        assert_eq!(req(addr, "POST", "/api/key", r#"{"key":"menu\r\nshell MED_RM"}"#).await.0, 400);
+
+        assert_eq!(req(addr, "POST", "/api/setting", r#"{"id":760,"val":1}"#).await.0, 400); // 0x2F8
+        assert_eq!(req(addr, "POST", "/api/setting", r#"{"id":707,"val":256}"#).await.0, 400);
+        let (c, b) = req(addr, "POST", "/api/setting", r#"{"id":707,"val":1}"#).await;
+        assert_eq!((c, b.as_str()), (200, r#"{"ok":true,"old":0}"#));
+        let (c, b) = req(addr, "GET", "/api/setting?id=0x2c3", "").await;
+        assert_eq!((c, serde_json::from_str::<Value>(&b).unwrap()), (200, json!({"ok": true, "id": 707, "val": 1})));
+
+        let (c, b) = req(addr, "GET", "/api/ls?path=C:%5CDCIM", "").await;
+        assert_eq!((c, b.contains("100PENTX")), (200, true));
+        assert_eq!(req(addr, "GET", "/api/file?path=C:%5Cnope", "").await.0, 502);
+        assert_eq!(req(addr, "GET", "/", "").await.0, 200);
+        assert_eq!(req(addr, "GET", "/../Cargo.toml", "").await.0, 404);
+    }
+}

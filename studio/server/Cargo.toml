@@ -1,0 +1,15 @@
+[package]
+name = "kp-studio"
+version = "0.1.0"
+edition = "2024"
+description = "KP Studio server: live view and control of a Pentax KP over USB PTP (docs/kp-studio-api.md)"
+publish = false
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+libc = "0.2"
+nusb = "0.2"
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "net", "sync", "time"] }

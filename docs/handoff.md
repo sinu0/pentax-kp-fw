@@ -275,3 +275,16 @@ Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0
 - [ ] Run the web UI against `studio/server --demo` and then the real KP (frame parse, OSD cache, input latency)
 - [ ] Contract: add battery % to `State`, a 3rd e-dial to `/api/dial`, and say whether `{"pause": false}` resumes the feed
 - [ ] Stage 3 in the shader: peaking colours and threshold, false colour, loupe, onion skin, split A|B, flip; exposure read-out in the inspector
+
+### KP Studio server (`studio/server`, Stage 2 of `docs/kp-studio-plan.md`)
+
+Rust (axum + nusb). `./kp studio --demo` runs without a camera, `./kp studio` with the KP; `cargo test --manifest-path studio/server/Cargo.toml`. "Run" in Stage 2 of the plan lists what it does.
+
+- [x] PTP over nusb behind a `Transport` trait, session, KPHB ops incl. `KPHB_FRAME`, host-side guards and the settings journal (`src/ptp.rs`)
+- [x] One USB worker: commands ahead of frame polls, 1 s status, logs, reconnect, gvfs hint (`src/worker.rs`)
+- [x] API v1 of `docs/kp-studio-api.md` except the `file` event, `/ws/feed` with drop-stale and per-client OSD splice (`src/http.rs`, `src/frame.rs`)
+- [x] `--demo` from `ext/kp_live_*.png` and `./kp studio`; checked with the web client's `kfrm.js` over `/ws/feed` (30 fps, OSD sent once, pause)
+- [ ] Live test on the KP: `./kp studio`, feed on the proto v1 agent (INFO+PEEK) and on proto v2, unplug/replug, gvfs message, key/dial/focus latency while streaming
+- [ ] Fill `State.battery` once its source is decoded
+- [ ] Stage 4: `file` event on `/ws/events` after a shot
+- [ ] Add `--emu SOCKET` with a `UnixTransport` once the QEMU hostlink device exists
