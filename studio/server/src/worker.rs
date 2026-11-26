@@ -207,9 +207,18 @@ impl Hub {
     }
 }
 
-/// `State.lv` from a KFRM header: the LV size it carries and whether the agent halved it.
+/// `State.lv` from a KFRM header: the LV size it carries and whether the agent halved or JPEG-compressed it.
 pub fn lv_name(hdr: &[u32; 12]) -> Option<String> {
-    (hdr[5] != 0).then(|| format!("{}x{}{}", hdr[4] & 0xFFFF, hdr[4] >> 16, if hdr[1] & 0x80 != 0 { " half" } else { "" }))
+    (hdr[5] != 0).then(|| {
+        let tag = if hdr[1] & 0x100 != 0 {
+            " jpeg"
+        } else if hdr[1] & 0x80 != 0 {
+            " half"
+        } else {
+            ""
+        };
+        format!("{}x{}{tag}", hdr[4] & 0xFFFF, hdr[4] >> 16)
+    })
 }
 
 pub fn mode_name(m: u32) -> String {

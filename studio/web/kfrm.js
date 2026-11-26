@@ -31,7 +31,7 @@ export function parseKfrm(buf) {
     const [w, ht] = dims(h(4));
     if (w % 2 || ht % 2 || lvLen !== (w * ht * 3) / 2) throw new Error(`KFRM: LV ${w}x${ht} does not match ${lvLen} B of NV12`);
     const d = take(lvLen, "LV");
-    f.lv = { w, h: ht, y: d.subarray(0, w * ht), uv: d.subarray(w * ht), half: !!(flags & 0x80) }; // 0x80: the agent halved it
+    f.lv = { w, h: ht, y: d.subarray(0, w * ht), uv: d.subarray(w * ht), half: !!(flags & 0x80), jpeg: !!(flags & 0x100) }; // 0x80: halved, 0x100: HW JPEG decoded on server
   }
   for (let i = 0; i < 2; i++) {
     const len = h(8 + 3 * i);
@@ -83,11 +83,11 @@ export function encodeRle(rgba) {
 }
 
 // Build a KFRM message the way the agent does. lv: {w, h, nv12}; osd[i]: {w, h, hash, active, data, rle} (data null = cache hit).
-export function buildKfrm({ ticks = 0, guiMode = 0, lv = null, osd = [] }) { // lv.half sets flags_out 0x80
+export function buildKfrm({ ticks = 0, guiMode = 0, lv = null, osd = [] }) { // lv.half sets 0x80, lv.jpeg sets 0x100
   const hdr = new Uint32Array(12);
   const parts = [];
   let flags = 0;
-  if (lv) { flags |= lv.half ? 0x81 : 0x01; hdr[4] = ((lv.h << 16) | lv.w) >>> 0; hdr[5] = lv.nv12.byteLength; parts.push(lv.nv12); }
+  if (lv) { flags |= 0x01 | (lv.half ? 0x80 : 0) | (lv.jpeg ? 0x100 : 0); hdr[4] = ((lv.h << 16) | lv.w) >>> 0; hdr[5] = lv.nv12.byteLength; parts.push(lv.nv12); }
   osd.forEach((o, i) => {
     if (!o) return;
     if (o.active) flags |= 0x20 << i;

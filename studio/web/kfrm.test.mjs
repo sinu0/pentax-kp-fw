@@ -45,11 +45,14 @@ test("KFRM parse: LV planes, raw OSD0, RLE OSD1 after an odd-length LV", () => {
   assert.deepEqual(f.osdHash, [7, 9]);
 });
 
-test("KFRM parse: half size LV (flags_out 0x80) is NV12 of the size lv_wh says", () => {
+test("KFRM parse: half size LV (flags_out 0x80) and HW JPEG LV (flags_out 0x100)", () => {
   const nv12 = Uint8Array.from({ length: 360 * 240 * 1.5 }, (_, i) => i & 0xff);
   const f = parseKfrm(buildKfrm({ lv: { w: 360, h: 240, nv12, half: true } }));
   assert.equal(f.flags & 0x81, 0x81);
-  assert.deepEqual([f.lv.w, f.lv.h, f.lv.half, f.lv.y.length, f.lv.uv.length], [360, 240, true, 86400, 43200]);
+  assert.deepEqual([f.lv.w, f.lv.h, f.lv.half, f.lv.jpeg, f.lv.y.length, f.lv.uv.length], [360, 240, true, false, 86400, 43200]);
+  const j = parseKfrm(buildKfrm({ lv: { w: 2, h: 2, nv12: new Uint8Array(6), jpeg: true } }));
+  assert.equal(j.flags & 0x101, 0x101);
+  assert.deepEqual([j.lv.half, j.lv.jpeg], [false, true]);
   assert.equal(parseKfrm(buildKfrm({ lv: { w: 2, h: 2, nv12: new Uint8Array(6) } })).lv.half, false);
 });
 

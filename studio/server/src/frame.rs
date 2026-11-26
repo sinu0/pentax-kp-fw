@@ -4,6 +4,52 @@ use std::sync::Arc;
 
 pub const MAGIC: u32 = 0x4D52464B; // "KFRM"
 pub const HDR: usize = 48;
+/// KPHB_FRAME flags_out bit 8: LV body from the camera is a hardware-encoded baseline JPEG.
+pub const LV_IS_JPEG: u32 = 0x100;
+
+/// Decode a baseline JPEG (from KPHB_FRAME flags 0x40 / flags_out 0x100) directly into
+/// packed NV12 (full-range YCbCr 4:2:0) so the WebGL2 renderer and GPU assist tools work unchanged.
+pub fn decode_jpeg_nv12(jpeg: &[u8]) -> Result<(usize, usize, Vec<u8>), String> {
+    use zune_jpeg::JpegDecoder;
+    use zune_jpeg::zune_core::bytestream::ZCursor;
+    use zune_jpeg::zune_core::colorspace::ColorSpace;
+    use zune_jpeg::zune_core::options::DecoderOptions;
+
+    let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::YCbCr);
+    let mut dec = JpegDecoder::new_with_options(ZCursor::new(jpeg), opts);
+    let ycbcr = dec.decode().map_err(|e| format!("KPHB_FRAME JPEG decode: {e:?}"))?;
+    let info = dec.info().ok_or_else(|| "KPHB_FRAME JPEG: missing header info".to_string())?;
+    let (src_w, src_h) = (info.width as usize, info.height as usize);
+    let (w, h) = (src_w & !1, src_h & !1);
+    if w == 0 || h == 0 || ycbcr.len() < src_w * src_h * 3 {
+        return Err(format!("KPHB_FRAME JPEG: unsupported dimensions {src_w}x{src_h}"));
+    }
+    let ylen = w * h;
+    let mut nv12 = vec![0u8; ylen + ylen / 2];
+    let (y_plane, uv_plane) = nv12.split_at_mut(ylen);
+    let row_stride = src_w * 3;
+    for y in 0..h {
+        let src_row = &ycbcr[y * row_stride..y * row_stride + w * 3];
+        let dst_row = &mut y_plane[y * w..(y + 1) * w];
+        for x in 0..w {
+            dst_row[x] = src_row[x * 3];
+        }
+    }
+    for y in (0..h).step_by(2) {
+        let r0 = &ycbcr[y * row_stride..y * row_stride + w * 3];
+        let r1 = &ycbcr[(y + 1) * row_stride..(y + 1) * row_stride + w * 3];
+        let uv_row = &mut uv_plane[(y / 2) * w..(y / 2 + 1) * w];
+        for x in (0..w).step_by(2) {
+            let i0 = x * 3;
+            let i1 = i0 + 3;
+            let cb = (r0[i0 + 1] as u16 + r0[i1 + 1] as u16 + r1[i0 + 1] as u16 + r1[i1 + 1] as u16 + 2) >> 2;
+            let cr = (r0[i0 + 2] as u16 + r0[i1 + 2] as u16 + r1[i0 + 2] as u16 + r1[i1 + 2] as u16 + 2) >> 2;
+            uv_row[x] = cb as u8;
+            uv_row[x + 1] = cr as u8;
+        }
+    }
+    Ok((w, h, nv12))
+}
 
 /// One OSD layer body as the camera (or the v1 builder) sent it.
 pub struct Osd {
@@ -114,15 +160,25 @@ pub fn strip(raw: &[u8], stride: usize, row: usize, rows: usize) -> Vec<u8> {
 
 impl Frame {
     /// From a KPHB_FRAME answer; a sent OSD body replaces the cached one.
+    /// If the camera sent HW-compressed JPEG LV (flags_out 0x100), decode to packed NV12 here
+    /// while keeping bit 0x100 set in `hdr[1]` so State.lv and the UI report HW JPEG mode.
     pub fn from_kfrm(b: &[u8], cache: &mut OsdCache) -> Result<Frame, String> {
-        let (hdr, [lv, o0, o1]) = parse(b)?;
+        let (mut hdr, [lv, o0, o1]) = parse(b)?;
+        let lv_buf = if hdr[1] & LV_IS_JPEG != 0 && !lv.is_empty() {
+            let (w, h, nv12) = decode_jpeg_nv12(lv)?;
+            hdr[4] = ((h as u32) << 16) | (w as u32);
+            hdr[5] = nv12.len() as u32;
+            nv12
+        } else {
+            lv.to_vec()
+        };
         for (i, body) in [o0, o1].into_iter().enumerate() {
             if hdr[1] & (2 << i) != 0 && !body.is_empty() {
                 let rle = hdr[1] & (8 << i) != 0;
                 cache[i] = Some(Arc::new(Osd { hash: hdr[7 + 3 * i], rle, data: body.to_vec() }));
             }
         }
-        Ok(Frame { hdr, lv: lv.to_vec(), osd: cache.clone() })
+        Ok(Frame { hdr, lv: lv_buf, osd: cache.clone() })
     }
 
     /// From raw layers (the v1 path and --demo): hash each OSD, RLE it when asked and smaller.
@@ -246,5 +302,26 @@ mod tests {
         let f2 = Frame::from_kfrm(&pack(&kh, &[], &[], &[]), &mut cache).unwrap();
         assert!(parse(&f2.message(&mut b)).unwrap().0[11] > 0);
         assert_eq!(parse(&f2.message(&mut b)).unwrap().0[11], 0);
+    }
+
+    #[test]
+    fn jpeg_kfrm_decode() {
+        // Minimal valid 16x16 baseline 4:2:0 JPEG (solid gray Y=128, Cb=128, Cr=128)
+        let jpg = std::fs::read(std::path::Path::new(crate::ROOT).join("emu/soc/kp_rear.jpg"));
+        if let Ok(jpg) = jpg {
+            let mut hdr = [0u32; 12];
+            (hdr[0], hdr[1], hdr[4]) = (MAGIC, 0x101, (480 << 16) | 720);
+            let raw = pack(&hdr, &jpg, &[], &[]);
+            let mut cache: OsdCache = [None, None];
+            let f = Frame::from_kfrm(&raw, &mut cache).unwrap();
+            let (w, h) = ((f.hdr[4] & 0xFFFF) as usize, (f.hdr[4] >> 16) as usize);
+            assert!(w > 0 && h > 0 && w % 2 == 0 && h % 2 == 0);
+            assert_eq!(f.hdr[1] & 0x101, 0x101);
+            assert_eq!(f.lv.len(), w * h * 3 / 2);
+            assert_eq!(f.hdr[5] as usize, f.lv.len());
+            // Corrupted JPEG with LV_IS_JPEG must return Err rather than panicking
+            let bad = pack(&hdr, &[0xFF, 0xD8, 0x00, 0x00], &[], &[]);
+            assert!(Frame::from_kfrm(&bad, &mut cache).is_err());
+        }
     }
 }

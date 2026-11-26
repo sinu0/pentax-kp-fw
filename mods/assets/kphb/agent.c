@@ -73,6 +73,12 @@
 #define FW_PL310_BASE       0xF8102000u
 #define FW_PL310_CLEAN_INV  0x403124A0u
 
+/* Hardware JPEG encoder service (JpegCodecPipeService, shared safely via REALOS Mailbox) */
+#define FW_GET_BACKEND_PIPE 0x403F1800u   /* GetBackendPipeline() -> *(ret + 0x18) = JpegCodecPipeService* */
+#define FW_MBOX_SEND        0x4072FDCCu   /* (pipe + 8, &msg, prio=2) */
+#define FW_MSG_INIT         0x40946FF8u   /* Message ctor: sets msg[0] vtable, zeroes msg[1..4] */
+#define JPEG_OP_ENCODE      0x00C00001u   /* single-frame rate-controlled HW JPEG encode */
+
 /* LCD registers (for KPHB_INFO screenshot metadata) */
 #define LCD_MAIN            0x200C4000u
 #define LCD_OSD0            0x200C6000u
@@ -648,6 +654,9 @@ static uint32_t osd0_regs(uint32_t *w, uint32_t *h, uint32_t *pitch) {
     return (MMIO32(LCD_OSD0 + 0x540u) & 1u) ? MMIO32(LCD_OSD0 + 0x440u) : 0u;
 }
 
+static uint32_t hw_jpeg_encode_lv(uint32_t ysa, uint32_t csa, uint32_t w, uint32_t h,
+                                  uint32_t pitch, uint8_t *dst, uint32_t dst_cap, uint32_t target_sz);
+
 static void run_line(char *line) {
     char *p = line;
     char *cmd = word(&p);
@@ -857,6 +866,31 @@ static void run_line(char *line) {
             out(" ms");
         } else {
             out("lv off");
+        }
+    } else if (streq(cmd, "jpegbench")) {
+        /* Benchmark hardware JPEG compression of the live LCD_MAIN NV12 plane (target KB optional, default 40 KB) */
+        uint32_t isz = MMIO32(LCD_MAIN + 0x204u), w = isz & 0xFFFFu, h = isz >> 16;
+        uint32_t ysa = MMIO32(LCD_MAIN + 0x210u), csa = MMIO32(LCD_MAIN + 0x220u), yhga = MMIO32(LCD_MAIN + 0x240u);
+        uint32_t target = (number(a1, &v) && v >= 8u && v <= 90u) ? (v * 1024u) : 40960u;
+        if ((MMIO32(LCD_MAIN + 0x100u) & 3u) == 3u && MMIO32(LCD_MAIN + 0x200u) == 4u && ysa && csa) {
+            uint32_t t0 = api->ticks_ms();
+            uint32_t jn = hw_jpeg_encode_lv(ysa, csa, w, h, yhga, (uint8_t *)0, 98304u, target);
+            uint32_t dt = api->ticks_ms() - t0;
+            if (jn) {
+                out("ok ");
+                out_dec(jn);
+                out(" B in ");
+                out_dec(dt);
+                out(" ms (");
+                out_dec(w);
+                out("x");
+                out_dec(h);
+                out(")");
+            } else {
+                out("err encode failed");
+            }
+        } else {
+            out("err lv off");
         }
     } else if (streq(cmd, "osdstat")) {
         /* What changes in the OSD by itself: per layer its registers, then the 16-row bands that differ 100 ms apart */
@@ -1592,6 +1626,109 @@ static int frame_osd(uint32_t *hdr, uint8_t *base, uint32_t *off, uint32_t cap, 
     return 1;
 }
 
+/* Hardware JPEG compression of the live LCD_MAIN NV12 buffer via stock JpegCodecPipeService
+ * (opcode 0x00C00001, serialized through JpegPipeSrv's REALOS Mailbox so it shares the M-7M
+ * JPEG codec cleanly with still capture, playback, and movie without touching GUI Mode 3). */
+#define JPG_BUF_ALLOC   0x20040u    /* 128 KiB + 64 B alignment slack */
+#define JPG_MAX_SIZE    98304u      /* 96 KiB hard ceiling */
+#define JPG_TARGET_SIZE 40960u      /* 40 KiB target (~13x smaller than 518 KB raw NV12) */
+
+static volatile uint32_t g_jpg_busy;
+static volatile uint32_t g_jpg_done;
+static volatile uint32_t g_jpg_seq;
+static uint8_t  *g_jpg_buf;         /* 64-byte aligned DMA output buffer in Pool 0 */
+static uint32_t  g_jpg_msg[6];      /* static lifetime: safe even if a job ever timed out */
+static uint32_t  g_jpg_cfg[12];     /* 48-byte 0x00C00001 encode request/result struct */
+
+static void jpg_on_done(void *self, uint32_t msg_id, uint32_t cookie) {
+    (void)self;
+    (void)msg_id;
+    if (cookie == g_jpg_seq) g_jpg_done = 1u;
+    g_jpg_busy = 0u;
+}
+
+static const uint32_t g_jpg_listener_vt[4] = { 0u, 0u, (uint32_t)jpg_on_done, 0u };
+static const uint32_t *g_jpg_listener = g_jpg_listener_vt;
+
+static uint32_t hw_jpeg_encode_lv(uint32_t ysa, uint32_t csa, uint32_t w, uint32_t h,
+                                  uint32_t pitch, uint8_t *dst, uint32_t dst_cap, uint32_t target_sz) {
+    if (g_jpg_busy || !ysa || !csa || w < 16u || h < 16u || w > 1024u || h > 768u
+        || (w & 15u) || (h & 15u) || pitch < w || pitch > 4096u || dst_cap < 4096u) {
+        return 0u;
+    }
+    uint32_t bp = ((uint32_t (*)(void))FW_GET_BACKEND_PIPE)();
+    if (!bp) return 0u;
+    uint32_t pipe = *(const volatile uint32_t *)(bp + 0x18u);
+    if (!pipe) return 0u;
+
+    if (!g_jpg_buf) {
+        void *raw = api->alloc(JPG_BUF_ALLOC);
+        if (!raw) return 0u;
+        g_jpg_buf = (uint8_t *)(((uint32_t)raw + 63u) & ~63u);
+    }
+
+    uint32_t max_sz = (dst_cap < JPG_MAX_SIZE) ? dst_cap : JPG_MAX_SIZE;
+    if (target_sz < 8192u) target_sz = 8192u;
+    if (target_sz > max_sz - 4096u) target_sz = max_sz - 4096u;
+
+    uint8_t *cfg = (uint8_t *)g_jpg_cfg;
+    mem_zero(g_jpg_cfg, sizeof(g_jpg_cfg));
+    g_jpg_cfg[0] = ysa;
+    g_jpg_cfg[1] = csa;
+    g_jpg_cfg[2] = 0u;
+    g_jpg_cfg[3] = (uint32_t)g_jpg_buf;
+    *(uint16_t *)(cfg + 0x10u) = (uint16_t)pitch;
+    *(uint16_t *)(cfg + 0x12u) = (uint16_t)w;
+    *(uint16_t *)(cfg + 0x14u) = (uint16_t)h;
+    *(uint16_t *)(cfg + 0x16u) = 4u;            /* restart/option, matches FUN_40600f18 */
+    g_jpg_cfg[6] = max_sz;
+    *(uint16_t *)(cfg + 0x1Eu) = 1u;            /* matches FUN_409b7144 local_42 */
+    cfg[0x22u] = 2u;                            /* sampling = 4:2:0 (NV12) */
+    g_jpg_cfg[9] = target_sz;
+    g_jpg_cfg[10] = 0u;                         /* OUT: encoded JPEG byte count */
+    cfg[0x2Cu] = 1u;                            /* eCacheFlush = 1 */
+
+    uint32_t seq = g_jpg_seq + 1u;
+    if (!seq) seq = 1u;
+    g_jpg_seq = seq;
+    g_jpg_done = 0u;
+    g_jpg_busy = 1u;
+
+    ((void (*)(void *))FW_MSG_INIT)(g_jpg_msg);
+    g_jpg_msg[1] = (uint32_t)&g_jpg_listener;
+    g_jpg_msg[2] = (uint32_t)g_jpg_cfg;
+    g_jpg_msg[3] = JPEG_OP_ENCODE;
+    g_jpg_msg[4] = seq;
+
+    /* Clean+invalidate output buffer before HW JPEG DMA writes DRAM */
+    cache_sync_range((uint32_t)g_jpg_buf, max_sz);
+    ((void (*)(uint32_t, void *, uint32_t))FW_MBOX_SEND)(pipe + 8u, g_jpg_msg, 2u);
+
+    uint32_t t0 = api->ticks_ms();
+    while (!g_jpg_done) {
+        if (api->ticks_ms() - t0 >= 500u) return 0u;
+        api->sleep_ms(1u);
+    }
+
+    uint32_t n = *(const volatile uint32_t *)&g_jpg_cfg[10];
+    if (n < 64u || n > max_sz || n > dst_cap) return 0u;
+
+    /* Invalidate L1+L2 so ARM CPU reads fresh DMA-written JPEG bytes from DRAM */
+    cache_sync_range((uint32_t)g_jpg_buf, n);
+    if (g_jpg_buf[0] != 0xFFu || g_jpg_buf[1] != 0xD8u) return 0u;
+
+    if (dst) {
+        if (!(((uint32_t)dst) & 3u)) {
+            uint32_t nw = n >> 2;
+            copy_words((uint32_t *)dst, (const uint32_t *)g_jpg_buf, nw);
+            if (n & 3u) mem_copy(dst + (nw << 2), g_jpg_buf + (nw << 2), n & 3u);
+        } else {
+            mem_copy(dst, g_jpg_buf, n);
+        }
+    }
+    return n;
+}
+
 static uint32_t frame_check(kphb_ptp_op_t *op) {
     uint32_t flags = op->params[0];
     uint32_t cap = (op->tbuf && op->tbuf[0] > 12u + 48u) ? (op->tbuf[0] - 12u) : 0u;
@@ -1610,25 +1747,35 @@ static uint32_t frame_check(kphb_ptp_op_t *op) {
     uint32_t ysa = MMIO32(LCD_MAIN + 0x210u), csa = MMIO32(LCD_MAIN + 0x220u), yhga = MMIO32(LCD_MAIN + 0x240u);
     if ((flags & 1u) && (MMIO32(LCD_MAIN + 0x100u) & 3u) == 3u && MMIO32(LCD_MAIN + 0x200u) == 4u
         && ysa && csa && w && h && w <= 1024u && h <= 768u && yhga >= w) {
-        int half = (flags & 0x20u) && !(w & 7u) && !(h & 3u) && !((ysa | csa | yhga) & 3u);
-        if (half) { w >>= 1; h >>= 1; }
-        uint32_t ylen = w * h, n = ylen + w * (h >> 1);
-        if (off + n > cap) {
-            ptp_set_resp(op, PTP_GENERAL_ERR, 0, 0, 0, 0);
-            return 0;
-        }
-        if (half) {
-            copy_half(base + off, ysa, w << 1, yhga, h, 0);
-            copy_half(base + off + ylen, csa, w << 1, yhga, h >> 1, 1);
-            hdr[1] |= 0x80u;
+        uint32_t jn = (flags & 0x40u)
+            ? hw_jpeg_encode_lv(ysa, csa, w, h, yhga, base + off, cap - off, JPG_TARGET_SIZE)
+            : 0u;
+        if (jn) {
+            hdr[1] |= 0x101u;   /* bit 0: has_lv, bit 8: LV body is HW-encoded JPEG */
+            hdr[4] = (h << 16) | w;
+            hdr[5] = jn;
+            off += jn;
         } else {
-            copy_plane(base + off, ysa, w, yhga, h);
-            copy_plane(base + off + ylen, csa, w, yhga, h >> 1);
+            int half = (flags & 0x20u) && !(w & 7u) && !(h & 3u) && !((ysa | csa | yhga) & 3u);
+            if (half) { w >>= 1; h >>= 1; }
+            uint32_t ylen = w * h, n = ylen + w * (h >> 1);
+            if (off + n > cap) {
+                ptp_set_resp(op, PTP_GENERAL_ERR, 0, 0, 0, 0);
+                return 0;
+            }
+            if (half) {
+                copy_half(base + off, ysa, w << 1, yhga, h, 0);
+                copy_half(base + off + ylen, csa, w << 1, yhga, h >> 1, 1);
+                hdr[1] |= 0x80u;
+            } else {
+                copy_plane(base + off, ysa, w, yhga, h);
+                copy_plane(base + off + ylen, csa, w, yhga, h >> 1);
+            }
+            hdr[1] |= 1u;
+            hdr[4] = (h << 16) | w;
+            hdr[5] = n;
+            off += n;
         }
-        hdr[1] |= 1u;
-        hdr[4] = (h << 16) | w;
-        hdr[5] = n;
-        off += n;
     }
     uint32_t ow = 0, oh = 0, op1 = 0;
     uint32_t o1sa = api->osd_get_fb(&ow, &oh, &op1);

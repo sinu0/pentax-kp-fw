@@ -644,15 +644,43 @@ def upscale2(w: int, h: int, rgba: bytes) -> bytes:
     return bytes(out)
 
 
-LV_HALF = 0x20  # KPHB_FRAME P1: LV at half size (agent flags_out 0x80, lv_wh the sent size); older agents send it whole
+LV_HALF = 0x20     # KPHB_FRAME P1: LV at half size (agent flags_out 0x80, lv_wh the sent size); older agents send it whole
+LV_JPEG = 0x40     # KPHB_FRAME P1: LV HW JPEG compressed via JpegCodecPipeService (agent flags_out 0x100)
+LV_IS_JPEG = 0x100
 
 
-def grab_screen_png(cam: Camera, layer: str = "composite", half: bool = False) -> tuple[int, int, bytes]:
+def decode_jpeg_rgba(jpeg: bytes) -> tuple[int, int, bytes]:
+    """Decode a baseline JPEG (from KPHB_FRAME flags_out 0x100) to (w, h, RGBA bytes)."""
+    try:
+        from PIL import Image
+        import io
+        im = Image.open(io.BytesIO(jpeg)).convert("RGBA")
+        return im.width, im.height, im.tobytes()
+    except ImportError:
+        import subprocess
+        # Read dimensions via SOF0/SOF2 marker, decode RGBA via ImageMagick
+        w = h = 0
+        at = 2
+        while at + 4 <= len(jpeg) and jpeg[at] == 0xFF:
+            m = jpeg[at + 1]
+            ln = (jpeg[at + 2] << 8) | jpeg[at + 3]
+            if 0xC0 <= m <= 0xCF and m not in (0xC4, 0xC8, 0xCC) and at + 9 <= len(jpeg):
+                h = (jpeg[at + 5] << 8) | jpeg[at + 6]
+                w = (jpeg[at + 7] << 8) | jpeg[at + 8]
+                break
+            at += 2 + ln
+        if not (w and h):
+            raise PtpError("KPHB_FRAME JPEG: no SOF frame header")
+        r = subprocess.run(["magick", "jpeg:-", "-depth", "8", "rgba:-"], input=jpeg, capture_output=True, check=True)
+        return w, h, r.stdout
+
+
+def grab_screen_png(cam: Camera, layer: str = "composite", half: bool = False, jpeg: bool = False) -> tuple[int, int, bytes]:
     """Capture LCD framebuffers via KPHB_FRAME (proto v2) or KPHB_INFO + KPHB_PEEK (v1); return (w, h, png)."""
     inf = cam.kphb_info()
     if inf is None:
         raise PtpError("screen capture requires AGENT.KPHB (KPHB_INFO 0x9F00)")
-    flags = {"osd1": 0x0C, "osd0": 0x0A, "lv": 0x01}.get(layer, 0x0F) | (LV_HALF if half else 0)
+    flags = {"osd1": 0x0C, "osd0": 0x0A, "lv": 0x01}.get(layer, 0x0F) | (LV_JPEG if jpeg else LV_HALF if half else 0)
     fr = cam.kphb_frame(flags) if inf["proto_ver"] >= 2 else None
 
     W, H = 720, 480
@@ -682,6 +710,8 @@ def grab_screen_png(cam: Camera, layer: str = "composite", half: bool = False) -
         if fr is not None:
             if fr["lv"] is None:
                 return None
+            if fr["flags"] & LV_IS_JPEG:
+                return decode_jpeg_rgba(fr["lv"])
             w, h = fr["lv_wh"] & 0xFFFF, fr["lv_wh"] >> 16
             yhga, y_raw, c_raw = w, fr["lv"], fr["lv"][w * h:]
         else:
@@ -905,7 +935,7 @@ def bench_feed(cam, seconds: float, flags: int):
     inf = cam.kphb_info()
     if not inf or inf["proto_ver"] < 2:
         raise PtpError("bench-feed needs an agent with KPHB_FRAME (proto v2); run ./kp usb sync and restart")
-    h0 = h1 = frames = nbytes = hits = asks = lv_wh = 0
+    h0 = h1 = frames = nbytes = hits = asks = lv_wh = lv_jpg = 0
     t0 = time.perf_counter()
     while time.perf_counter() - t0 < seconds:
         fr = cam.kphb_frame(flags, h0, h1, decode=False)  # transfer only: RLE decode is the client's cost
@@ -915,12 +945,15 @@ def bench_feed(cam, seconds: float, flags: int):
             if flags & (2 << i) and fr["flags"] & (0x20 << i):
                 asks += 1
                 hits += fr[f"{name}_len"] == 0
-        h0, h1, lv_wh = fr["osd0_hash"], fr["osd1_hash"], fr["lv_wh"] if fr["lv_len"] else lv_wh
+        if fr["lv_len"]:
+            lv_wh = fr["lv_wh"]
+            lv_jpg += bool(fr["flags"] & LV_IS_JPEG)
+        h0, h1 = fr["osd0_hash"], fr["osd1_hash"]
     dt = time.perf_counter() - t0
     print(f"flags {flags:#x}: {frames} frames in {dt:.1f} s = {frames / dt:.1f} FPS, {1000 * dt / frames:.1f} ms/frame, "
           f"{nbytes / dt / 1e6:.1f} MB/s, {nbytes / frames / 1024:.0f} KB/frame, OSD cache hits {hits}/{asks}"
           + (f" ({100 * hits / asks:.0f}%)" if asks else "")
-          + (f", LV {lv_wh & 0xFFFF}x{lv_wh >> 16}" if lv_wh else ""))
+          + (f", LV {lv_wh & 0xFFFF}x{lv_wh >> 16}{' HW-JPEG' if lv_jpg else ''}" if lv_wh else ""))
 
 
 def selftest():
@@ -1291,8 +1324,9 @@ def main():
                 sub.add_argument("out", type=Path)
                 sub.add_argument("--layer", choices=("composite", "osd1", "osd0", "lv"), default="composite")
                 sub.add_argument("--half", action="store_true", help="LV at half size (a quarter of the bytes)")
+                sub.add_argument("--jpeg", action="store_true", help="LV hardware JPEG compressed on camera (~40 KB)")
                 sa = sub.parse_args(a.args)
-                w, h, png = grab_screen_png(cam, sa.layer, sa.half)
+                w, h, png = grab_screen_png(cam, sa.layer, sa.half, sa.jpeg)
                 sa.out.write_bytes(png)
                 print(f"saved {sa.layer} {w}x{h} ({len(png)} bytes) -> {sa.out}")
 
@@ -1300,10 +1334,11 @@ def main():
                 sub = argparse.ArgumentParser(prog="kp usb bench-feed")
                 sub.add_argument("--seconds", type=float, default=5.0)
                 sub.add_argument("--flags", type=parse_hex_or_int, default=0x0F,
-                                 help="1 LV, 2 OSD0, 4 OSD1, 8 RLE, 0x20 LV half size (default 0xf)")
+                                 help="1 LV, 2 OSD0, 4 OSD1, 8 RLE, 0x20 LV half, 0x40 LV HW JPEG (default 0xf)")
                 sub.add_argument("--half", action="store_true", help="add 0x20: LV at half size")
+                sub.add_argument("--jpeg", action="store_true", help="add 0x40: LV hardware JPEG compressed")
                 sa = sub.parse_args(a.args)
-                bench_feed(cam, sa.seconds, sa.flags | (LV_HALF if sa.half else 0))
+                bench_feed(cam, sa.seconds, sa.flags | (LV_JPEG if sa.jpeg else 0) | (LV_HALF if sa.half else 0))
 
             elif a.cmd == "remote":
                 on = 1 if a.args[:1] == ["on"] else 0
