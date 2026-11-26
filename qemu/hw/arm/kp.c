@@ -10,10 +10,15 @@
  *   qemu-system-arm -M kp -kernel unpacked/main.bin -display none -monitor none \
  *       -serial stdio [-global kp-gpio.board-ver=4] [-global kp-pmon.wake=9]
  *
- * -serial is the debug UART (USIO channel 5).
+ * -serial is the debug UART (USIO channel 5). -M kp,turbo=K, or qom-set /machine turbo K at run time: guest time
+ * runs K times faster (every timer is on QEMU_CLOCK_VIRTUAL) and the CPUs do not, for tests that wait on firmware
+ * timeouts; with icount, K is rounded down to a power of two and multiplies the ns per instruction.
  */
 #include "qemu/osdep.h"
 #include "qemu/units.h"
+#include "exec/icount.h"
+#include "qapi/visitor.h"
+#include "system/cpu-timers.h"
 #include "chardev/char.h"
 #include "hw/arm/machines-qom.h"
 #include "hw/core/boards.h"
@@ -144,6 +149,40 @@ static void kp_set_boot_nand(Object *obj, bool value, Error **errp)
 static char *kp_sdcard;    /* -machine kp,sdcard=DIR: host directory served as drive C: (as `--set sdcard=DIR`) */
 static char *kp_photo;     /* -machine kp,photo=PICTURE: what a shot develops (default: the live-view frame, else logo:) */
 
+static uint32_t kp_turbo = 1;   /* -machine kp,turbo=K */
+static bool kp_ready;           /* the clocks are configured: a new turbo takes effect at once */
+
+static void kp_apply_turbo(void)
+{
+    if (icount_enabled()) {
+        icount_set_turbo(31 - __builtin_clz(kp_turbo));
+    } else {
+        cpu_set_clock_scale(kp_turbo);
+    }
+}
+
+static void kp_get_turbo(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    visit_type_uint32(v, name, &kp_turbo, errp);
+}
+
+static void kp_set_turbo(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    uint32_t k;
+
+    if (!visit_type_uint32(v, name, &k, errp)) {
+        return;
+    }
+    if (k < 1 || k > 1000) {
+        error_setg(errp, "turbo must be 1..1000");
+        return;
+    }
+    kp_turbo = k;
+    if (kp_ready) {
+        kp_apply_turbo();
+    }
+}
+
 static char *kp_get_sdcard(Object *obj, Error **errp)
 {
     return g_strdup(kp_sdcard);
@@ -173,6 +212,10 @@ static void kp_init(MachineState *machine)
     MemoryRegion *alias = g_new(MemoryRegion, 1);
     DeviceState *gic, *exiu, *dev, *gpio, *nandc;
 
+    kp_ready = true;
+    if (kp_turbo > 1) {
+        kp_apply_turbo();
+    }
     memory_region_init_ram(low, NULL, "kp.lowram", KP_LOW_RAM_SIZE, &error_fatal);
     memory_region_add_subregion(sysmem, KP_LOW_RAM_BASE, low);
     memory_region_add_subregion(sysmem, KP_RAM_BASE, machine->ram);
@@ -314,6 +357,7 @@ static void kp_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_bool(oc, "boot-nand", kp_get_boot_nand, kp_set_boot_nand);
     object_class_property_add_str(oc, "sdcard", kp_get_sdcard, kp_set_sdcard);
     object_class_property_add_str(oc, "photo", kp_get_photo, kp_set_photo);
+    object_class_property_add(oc, "turbo", "uint32", kp_get_turbo, kp_set_turbo, NULL, NULL);
 }
 
 static const TypeInfo kp_machine_type = {

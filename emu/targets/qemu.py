@@ -11,6 +11,7 @@ MTTCG (one host thread per core) is the default; --single runs `-accel tcg,threa
 """
 import argparse
 import bisect
+import contextlib
 import json
 import os
 import queue
@@ -126,11 +127,16 @@ class Session:
     """A running QEMU for the tests: `with Session(sdcard=..., photo=..., mode=...) as q`, then q.wait(regex, ms),
     q.press("swr"), q.hold("live"), q.run(ms), q.screendump(path), q.qom_set(path, prop, value). The UART and the
     stubs' stderr lines collect in q.log (host ms, text; stub lines start with `qemu: `). Time is host time
-    (MTTCG: guest time too; mode "icount" runs `-icount shift=0,sleep=off` with one thread, slower than real time)."""
+    (MTTCG: guest time too; mode "icount" runs `-icount shift=0,sleep=off` with one thread, slower than real time).
+    Turbo: q.run(ms, turbo=True) and q.wait(..., turbo=True) run guest time `turbo` times faster than host time
+    (qom-set /machine turbo; Session(turbo=K), default $KP_TURBO, else 1), so firmware timeouts pass K times sooner;
+    the CPUs are not faster, so only waits where the firmware idles may ask for it (a boot at K >= 8 trips the CC's
+    timeouts). With icount, K rounds down to a power of two (ns per instruction times K)."""
 
-    def __init__(self, sdcard=None, photo=None, mode="mttcg", root=ROOT / "unpacked", lens="none", args=()):
+    def __init__(self, sdcard=None, photo=None, mode="mttcg", root=ROOT / "unpacked", lens="none", args=(), turbo=None):
         self.sdcard, self.photo, self.mode, self.root, self.lens, self.args = sdcard, photo, mode, Path(root), lens, list(args)
         self.log, self.proc = [], None
+        self.turbo = int(os.environ.get("KP_TURBO", 1)) if turbo is None else turbo
         self.scale = 1 if mode == "mttcg" else 6  # host ms per guest ms, about (icount: 4 to 5, and magick runs on top)
 
     def __enter__(self):
@@ -176,19 +182,37 @@ class Session:
     def guest_ms(self):
         return self.qom_get("/machine/kp-keys", "guest-ms")
 
-    def run(self, ms):
+    @contextlib.contextmanager
+    def _turbo(self, on):
+        """Guest time `self.turbo` times faster inside the block (`on`), then real time again."""
+        if not on or self.turbo == 1 or self.proc.poll() is not None:
+            yield
+            return
+        self.qom_set("/machine", "turbo", self.turbo)
+        try:
+            yield
+        finally:
+            if self.proc.poll() is None:
+                self.qom_set("/machine", "turbo", 1)
+
+    def run(self, ms, turbo=False):
         """Let `ms` of guest time pass, collecting the log. The guest clock stands still while a stub works on the host
         (magick), so scripts that must keep the guest's order of events (a key release 300 ms after the press) use this,
-        not host time."""
-        end = self.guest_ms() + ms
-        deadline = time.monotonic() + ms * self.scale / 1000 + 60   # the host limit counts only what the stubs add
-        while self.guest_ms() < end and time.monotonic() < deadline:
-            self._drain(0.01)
+        not host time. turbo: see the class."""
+        with self._turbo(turbo):
+            end = self.guest_ms() + ms
+            deadline = time.monotonic() + ms * self.scale / 1000 + 60   # the host limit counts only what the stubs add
+            while self.guest_ms() < end and time.monotonic() < deadline:
+                self._drain(0.01)
 
-    def wait(self, pattern, ms=10_000, skip=0):
+    def wait(self, pattern, ms=10_000, skip=0, turbo=False):
         """Collect the log until a line (not a `qemu: ` one) after the first `skip` lines matches the regex; the match,
         or None after `ms` of guest time (see run). Guest time, not host time: a busy host (tests side by side, magick
         in a stub) slows the guest down, and a host-time limit then gave up while the guest was still on its way."""
+        with self._turbo(turbo):
+            return self._wait(pattern, ms, skip)
+
+    def _wait(self, pattern, ms, skip):
         regex, at = re.compile(pattern), skip
         end, deadline = self.guest_ms() + ms, time.monotonic() + ms * self.scale / 1000 + 60
         while True:

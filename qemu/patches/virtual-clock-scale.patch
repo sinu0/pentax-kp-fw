@@ -1,0 +1,124 @@
+diff --git a/accel/tcg/icount-common.c b/accel/tcg/icount-common.c
+index b1b6c00..2a3bbd2 100644
+--- a/accel/tcg/icount-common.c
++++ b/accel/tcg/icount-common.c
+@@ -207,6 +207,25 @@ static void icount_adjust(void)
+                          &timers_state.vm_clock_lock);
+ }
+ 
++void icount_set_turbo(int log2)
++{
++    static int base = -1;
++
++    seqlock_write_lock(&timers_state.vm_clock_seqlock,
++                       &timers_state.vm_clock_lock);
++    int64_t now = icount_get_locked();
++    if (base < 0) {
++        base = timers_state.icount_time_shift;
++    }
++    qatomic_set(&timers_state.icount_time_shift, MIN(base + log2, MAX_ICOUNT_SHIFT));
++    /* the clock goes on from where it is, as in icount_adjust */
++    qatomic_set(&timers_state.qemu_icount_bias,
++                now - (icount_get_raw_locked() << timers_state.icount_time_shift));
++    seqlock_write_unlock(&timers_state.vm_clock_seqlock,
++                         &timers_state.vm_clock_lock);
++    qemu_clock_notify(QEMU_CLOCK_VIRTUAL);
++}
++
+ static void icount_adjust_rt(void *opaque)
+ {
+     timer_mod(timers_state.icount_rt_timer,
+diff --git a/include/exec/icount.h b/include/exec/icount.h
+index 7a26b40..f6c3ece 100644
+--- a/include/exec/icount.h
++++ b/include/exec/icount.h
+@@ -67,6 +67,8 @@ bool icount_configure(QemuOpts *opts, Error **errp);
+ 
+ /* used by tcg vcpu thread to calc icount budget */
+ int64_t icount_round(int64_t count);
++/* Turbo with precise icount: 2^log2 times the configured ns per instruction from now on. BQL held. */
++void icount_set_turbo(int log2);
+ 
+ /* if the CPUs are idle, start accounting real time to virtual clock. */
+ void icount_start_warp_timer(void);
+diff --git a/include/system/cpu-timers.h b/include/system/cpu-timers.h
+index a1abed0..6291772 100644
+--- a/include/system/cpu-timers.h
++++ b/include/system/cpu-timers.h
+@@ -23,6 +23,9 @@ void cpu_timers_init(void);
+ void cpu_enable_ticks(void);
+ /* Caller must hold BQL */
+ void cpu_disable_ticks(void);
++/* Turbo (no icount): QEMU_CLOCK_VIRTUAL runs `scale` times faster than host time from now on. BQL held. */
++void cpu_set_clock_scale(int64_t scale);
++extern int64_t virtual_clock_scale;   /* 1, or the turbo */
+ 
+ /*
+  * return the time elapsed in VM between vm_start and vm_stop.
+diff --git a/system/cpu-timers.c b/system/cpu-timers.c
+index 9919b46..8496b64 100644
+--- a/system/cpu-timers.c
++++ b/system/cpu-timers.c
+@@ -77,7 +77,7 @@ int64_t cpu_get_clock_locked(void)
+ 
+     time = timers_state.cpu_clock_offset;
+     if (timers_state.cpu_ticks_enabled) {
+-        time += get_clock();
++        time += get_clock() * virtual_clock_scale;
+     }
+ 
+     return time;
+@@ -110,7 +110,7 @@ void cpu_enable_ticks(void)
+                        &timers_state.vm_clock_lock);
+     if (!timers_state.cpu_ticks_enabled) {
+         timers_state.cpu_ticks_offset -= cpu_get_host_ticks();
+-        timers_state.cpu_clock_offset -= get_clock();
++        timers_state.cpu_clock_offset -= get_clock() * virtual_clock_scale;
+         timers_state.cpu_ticks_enabled = 1;
+     }
+     seqlock_write_unlock(&timers_state.vm_clock_seqlock,
+@@ -135,6 +135,20 @@ void cpu_disable_ticks(void)
+                          &timers_state.vm_clock_lock);
+ }
+ 
++void cpu_set_clock_scale(int64_t scale)
++{
++    seqlock_write_lock(&timers_state.vm_clock_seqlock,
++                       &timers_state.vm_clock_lock);
++    if (timers_state.cpu_ticks_enabled) {
++        /* the clock goes on from where it is */
++        timers_state.cpu_clock_offset += get_clock() * (virtual_clock_scale - scale);
++    }
++    virtual_clock_scale = scale;
++    seqlock_write_unlock(&timers_state.vm_clock_seqlock,
++                         &timers_state.vm_clock_lock);
++    qemu_clock_notify(QEMU_CLOCK_VIRTUAL);
++}
++
+ static bool icount_state_needed(void *opaque)
+ {
+     return icount_enabled();
+diff --git a/util/qemu-timer.c b/util/qemu-timer.c
+index d93a020..915d631 100644
+--- a/util/qemu-timer.c
++++ b/util/qemu-timer.c
+@@ -211,6 +211,8 @@ bool qemu_clock_expired(QEMUClockType type)
+  * as we know the result is always positive.
+  */
+ 
++int64_t virtual_clock_scale = 1;
++
+ int64_t timerlist_deadline_ns(QEMUTimerList *timer_list)
+ {
+     int64_t delta;
+@@ -240,6 +242,10 @@ int64_t timerlist_deadline_ns(QEMUTimerList *timer_list)
+     if (delta <= 0) {
+         return 0;
+     }
++    if (timer_list->clock->type == QEMU_CLOCK_VIRTUAL) {
++        /* the caller sleeps in host time */
++        return DIV_ROUND_UP(delta, virtual_clock_scale);
++    }
+ 
+     return delta;
+ }
