@@ -89,9 +89,12 @@ impl Spec {
                 }
                 Ok(("stack".into(), frames))
             }
-            Spec::Pull { from, to, duration_s, .. } => {
+            Spec::Pull { from, to, duration_s, ref ease } => {
                 if from.abs() > 100_000 || to.abs() > 100_000 || !(0.0..=600.0).contains(&duration_s) {
                     return bad("pull: |from|, |to| <= 100000, duration_s 0..600");
+                }
+                if !matches!(ease.as_deref(), None | Some("linear" | "in" | "out" | "inout")) {
+                    return bad("pull: ease linear, in, out or inout");
                 }
                 Ok(("pull".into(), 1))
             }
@@ -276,7 +279,7 @@ impl Ctl {
         let mut jobs = self.jobs.lock().unwrap();
         if let Some(j) = jobs.iter_mut().find(|j| j.id == id) {
             f(j);
-            let _ = self.hub.events.send(json!({"type": "job", "id": j.id, "state": j.state, "done": j.done, "total": j.total, "msg": j.msg}));
+            let _ = self.hub.events.send(json!({"type": "job", "job_type": j.kind, "id": j.id, "state": j.state, "done": j.done, "total": j.total, "msg": j.msg}));
         }
     }
 
@@ -424,6 +427,7 @@ mod tests {
             r#"{"type": "stack", "frames": 0, "step": 40}"#,
             r#"{"type": "interval", "every_s": 0.1, "frames": 3}"#,
             r#"{"type": "pull", "from": 0, "to": 1, "duration_s": -1}"#,
+            r#"{"type": "pull", "from": 0, "to": 1, "duration_s": 1, "ease": "bounce"}"#,
         ] {
             assert!(serde_json::from_str::<Spec>(bad).unwrap().check().is_err(), "{bad}");
         }

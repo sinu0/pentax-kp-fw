@@ -110,17 +110,17 @@ pub fn tiff_preview(head: &[u8]) -> Option<(u64, u64)> {
     best
 }
 
-/// `GET /api/thumb`: the embedded JPEG of a DNG/PEF, a JPEG as it is; cached in the session folder.
+/// `GET /api/thumb`: the embedded JPEG of a DNG/PEF, a JPEG or PNG as it is; cached on disk.
 pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>) -> Result<Vec<u8>> {
     let name = base_name(path)?;
     let key = format!("{:08x}", crate::frame::hash(format!("{}|{size:?}", norm_cam_path(path)).as_bytes()));
-    let cache = root.join("ext/studio-session/thumbs").join(format!("{key}.jpg"));
+    let cache = root.join("ext/studio-session/thumbs").join(format!("{key}.img"));
     // shortcut: the thumb cache on disk is never trimmed; clear ext/studio-session/thumbs when it grows
     if let Ok(b) = tokio::fs::read(&cache).await {
         return Ok(b);
     }
     let up = name.to_uppercase();
-    let jpeg = if up.ends_with(".JPG") || up.ends_with(".JPEG") {
+    let jpeg = if up.ends_with(".JPG") || up.ends_with(".JPEG") || up.ends_with(".PNG") {
         read_all(hub, path).await?
     } else {
         let (head, _) = read(hub, path, 0, HEAD as u64).await?;
@@ -130,7 +130,7 @@ pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>) -> Res
         }
         read(hub, path, off, len).await?.0
     };
-    if !jpeg.starts_with(&[0xFF, 0xD8]) {
+    if !jpeg.starts_with(&[0xFF, 0xD8]) && !jpeg.starts_with(b"\x89PNG") {
         return Err(Error::Ptp(format!("{name}: the preview is not a JPEG")));
     }
     if let Some(d) = cache.parent() {
@@ -204,7 +204,9 @@ pub async fn gallery(hub: &Hub, root: &Path, folder: Option<String>) -> Result<V
         .into_iter()
         .map(|e| {
             let local = dir.join(&e.name).is_file().then(|| format!("session/{}", e.name));
-            json!({"path": format!("C:\\DCIM\\{folder}\\{}", e.name), "name": e.name, "size": e.size, "local": local})
+            let side: Value = std::fs::read(dir.join(format!("{}.json", e.name))).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            json!({"path": format!("C:\\DCIM\\{folder}\\{}", e.name), "name": e.name, "size": e.size, "local": local,
+                   "rating": side["rating"], "pick": side["pick"]})
         })
         .collect();
     Ok(json!({"ok": true, "folder": folder, "folders": folders, "files": files}))
@@ -222,16 +224,18 @@ pub const SYNC: [(&str, &str); 8] = [
     ("usbconn.kphb", "C:\\KPHB\\APPS\\USBCONN.KPHB"),
 ];
 
-/// `POST /api/sync`: each built file that differs on the card is written and read back.
-pub async fn sync(hub: &Arc<Hub>, root: &Path) -> Result<Vec<String>> {
+/// `POST /api/sync`: each built file that differs on the card is written and read back;
+/// (updated, same).
+pub async fn sync(hub: &Arc<Hub>, root: &Path) -> Result<(Vec<String>, Vec<String>)> {
     for d in ["C:\\KPHB", "C:\\KPHB\\APPS"] {
         let _ = hub.run(move |c| c.mkdir(d)).await; // exists already: an error, fine
     }
-    let mut updated = Vec::new();
+    let (mut updated, mut same) = (Vec::new(), Vec::new());
     for (src, dst) in SYNC {
         let Ok(data) = std::fs::read(root.join("mods/assets/kphb").join(src)) else { continue };
         let size = hub.run(move |c| c.stat(dst)).await?;
         if size == Some(data.len() as u64) && read_all(hub, dst).await? == data {
+            same.push(dst.to_string());
             continue;
         }
         let d = data.clone();
@@ -241,7 +245,7 @@ pub async fn sync(hub: &Arc<Hub>, root: &Path) -> Result<Vec<String>> {
         }
         updated.push(dst.to_string());
     }
-    Ok(updated)
+    Ok((updated, same))
 }
 
 #[cfg(test)]

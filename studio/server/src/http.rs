@@ -95,8 +95,23 @@ fn checked(out: String) -> Result<Json<Value>> {
 }
 
 async fn state(State(app): S) -> Json<Value> {
-    Json(json!(*app.hub.state.borrow()))
+    Json(state_json(&app, json!(*app.hub.state.borrow())))
 }
+
+/// `State` plus what the server itself tracks: focus position, tether, the running job.
+fn state_json(app: &App, mut v: Value) -> Value {
+    v["focus_pos"] = app.hub.focus_pos.load(Relaxed).into();
+    v["tether"] = json!({"on": app.ctl.tether.load(Relaxed), "auto_download": app.ctl.auto_download.load(Relaxed)});
+    v["job"] = json!(app.ctl.list().into_iter().find(|j| j.state == "running"));
+    v
+}
+
+/// The agent's `keys[]` table (mods/assets/kphb/agent.c): any other name is a 400 here, not a camera error.
+const KEYS: [&str; 34] = [
+    "ok", "left", "right", "up", "down", "info", "live", "afareasel", "afmode", "erase", "raw", "afmdsel", "lock", "movie",
+    "md", "flpop", "iso", "xvavset", "preview", "usb", "green", "afstart", "swr", "self", "sws", "menu", "main", "fd", "rd",
+    "sfd", "disp", "light", "gps", "door",
+];
 
 async fn cmd(State(app): S, b: Bytes) -> Result<Json<Value>> {
     #[derive(Deserialize)]
@@ -117,8 +132,8 @@ async fn key(State(app): S, b: Bytes) -> Result<Json<Value>> {
     }
     let B { key, ms, action } = body(&b)?;
     let ms = ms.unwrap_or(120);
-    if key.is_empty() || key.len() > 16 || !key.chars().all(|c| c.is_ascii_alphanumeric()) || ms > 10_000 {
-        return Err(Error::Refused("key: a key name and ms <= 10000".into()));
+    if !KEYS.contains(&key.as_str()) || ms > 10_000 {
+        return Err(Error::Refused(format!("key: one of {} and ms <= 10000", KEYS.join(", "))));
     }
     let down = match action.as_deref() {
         None | Some("press") => return agent(&app, vec![format!("press {key} {ms}")]).await,
@@ -182,8 +197,9 @@ async fn gallery(State(app): S, Query(q): Query<HashMap<String, String>>) -> Res
 
 async fn thumb(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<Response> {
     let size = q.get("size").and_then(|s| s.parse().ok());
-    let jpeg = files::thumb(&app.hub, &app.root, &param(&q, "path")?, size).await?;
-    Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "max-age=3600")], jpeg).into_response())
+    let img = files::thumb(&app.hub, &app.root, &param(&q, "path")?, size).await?;
+    let mime = if img.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" };
+    Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "max-age=3600")], img).into_response())
 }
 
 async fn download(State(app): S, b: Bytes) -> Result<Json<Value>> {
@@ -244,8 +260,8 @@ async fn jobs_cancel(State(app): S, UrlPath(id): UrlPath<u32>) -> Result<Json<Va
 }
 
 async fn sync(State(app): S) -> Result<Json<Value>> {
-    let updated = files::sync(&app.hub, &app.root).await?;
-    Ok(Json(json!({"ok": true, "updated": updated})))
+    let (updated, same) = files::sync(&app.hub, &app.root).await?;
+    Ok(Json(json!({"ok": true, "updated": updated, "same": same})))
 }
 
 fn param(q: &HashMap<String, String>, k: &str) -> Result<String> {
@@ -411,7 +427,8 @@ async fn events_loop(mut sock: WebSocket, app: Arc<App>) {
                 if r.is_err() {
                     break;
                 }
-                let mut v = json!(*st.borrow_and_update());
+                let s = json!(*st.borrow_and_update());
+                let mut v = state_json(&app, s);
                 v["type"] = "state".into();
                 v
             }
@@ -522,6 +539,11 @@ mod tests {
         let (c, b) = req(addr, "POST", "/api/sync", "{}").await;
         assert_eq!((c, b.contains("AGENT.KPHB") || !root.join("mods/assets/kphb/agent.kphb").exists()), (200, true), "{b}");
         assert!(req(addr, "POST", "/api/sync", "{}").await.1.contains(r#""updated":[]"#)); // the second time all is the same
+        assert_eq!(req(addr, "POST", "/api/key", r#"{"key":"lv"}"#).await.0, 400); // not in the agent's table
+        let st: Value = serde_json::from_str(&req(addr, "GET", "/api/state", "").await.1).unwrap();
+        assert!(st["focus_pos"].is_i64() && st["tether"]["on"] == false && st["job"].is_null(), "{st}");
+        let (c, b) = req(addr, "GET", "/api/thumb?path=C:%5CDCIM%5C100PENTX%5CKP_LIVE_STATUS.PNG", "").await;
+        assert!(c == 200 || !root.join("ext/kp_live_status.png").exists(), "{c} {b}");
         assert_eq!(req(addr, "POST", "/api/rate", r#"{"local":"session/../x","rating":3}"#).await.0, 400);
         assert_eq!(req(addr, "GET", "/session/..%2Fx", "").await.0, 404);
         assert_eq!(req(addr, "POST", "/api/tether", r#"{"on":false}"#).await.0, 200);

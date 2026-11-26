@@ -145,6 +145,7 @@ def main():
                     time.sleep(0.1)
             st = api.wait_state(lambda s: s["connected"] and s["gui_mode"] == 1, 30, "connected on the status screen")
             assert st["usb"] == "emu" and st["error"] is None and st["uptime_ms"] > 0, st
+            assert st["focus_pos"] == 0 and st["tether"] == {"on": False, "auto_download": False} and st["job"] is None, st
 
             # feed: valid frames, then the OSD cache
             feed = Ws(port, "/ws/feed")
@@ -214,6 +215,7 @@ def main():
                     break
                 time.sleep(0.2)
             assert jobs[-1]["state"] == "cancelled", jobs
+            assert api.state()["job"] is None and api.post("/api/key", {"key": "lv"})[0] == 400
             print(f"job: {jobs[-1]}")
             stop.set()
             feed.close()
