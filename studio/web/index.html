@@ -258,13 +258,25 @@
       </div>
     </section>
 
-    <!-- KP BODY (shell) -->
+    <!-- KP BODY -->
     <section id="view-body" class="view body" role="tabpanel" aria-labelledby="tab-body" hidden>
-      <div class="card body-card">
-        <h2 class="card-title">Interactive KP body</h2>
-        <img src="body.jpg" alt="Pentax KP rear body" onerror="this.hidden = true">
-        <p class="dim">Hotspots wired to keys and dials: Stage 6.</p>
+      <div class="body-stage">
+        <div id="kp-body" class="kp-body">
+          <img src="body.jpg" alt="" class="body-img" onerror="this.hidden = true">
+          <canvas id="lcd" class="lcd" width="720" height="480" aria-label="Camera LCD (live view)"></canvas>
+        </div>
       </div>
+      <aside class="card body-side" aria-labelledby="h-body">
+        <h2 id="h-body" class="card-title">KP body</h2>
+        <p class="dim small">Press and hold a button on the body (mouse, touch, or Space/Enter on a focused button). It is released when you let go, drag off, leave the window or close the tab.</p>
+        <p class="dim small">Dials: mouse wheel, drag sideways, click the left/right half, or the arrow keys.</p>
+        <dl class="body-state">
+          <dt>Held</dt><dd id="held">none</dd>
+          <dt>Mode dial</dt><dd id="md-val">—</dd>
+          <dt>Smart Function Dial</dt><dd id="sfd-val">—</dd>
+        </dl>
+        <label class="switch"><input type="checkbox" id="show-hs"> Show hotspots</label>
+      </aside>
     </section>
 
     <!-- DEV (log panel) -->

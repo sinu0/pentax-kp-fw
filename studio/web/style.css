@@ -233,9 +233,23 @@ select, input[type="number"], input[type="text"], textarea { padding: 5px 8px; b
 .jobs .st-failed, .jobs .st-cancelled { color: var(--dim); }
 .jobs .msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
 .jobs .progress { height: 10px; }
-.body { display: grid; place-items: center; padding: 12px; }
-.body-card { max-width: 900px; text-align: center; }
-.body-card img { max-width: 100%; max-height: 70vh; border-radius: 6px; }
+.body { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 8px; padding: 8px; }
+.body-stage { display: grid; place-items: center; min-height: 0; container-type: size; }
+.kp-body { position: relative; width: min(100cqw, 100cqh * 905 / 695); aspect-ratio: 905 / 695; border-radius: 10px; overflow: hidden; background: #2a2d33; user-select: none; -webkit-user-select: none; }
+.body-img { display: block; width: 100%; height: 100%; pointer-events: none; }
+.lcd { position: absolute; left: 15.8%; top: 48.92%; width: 46.08%; height: 39.86%; background: #000; pointer-events: none; }
+.hs { position: absolute; padding: 0; border: 2px solid transparent; background: transparent; color: #fff; font: 600 11px/1 var(--sans); text-shadow: 0 1px 3px #000; touch-action: none; }
+.hs.round { border-radius: 50%; }
+.hs.rect { border-radius: 8px; }
+.hs:hover:not(:disabled), .show-hs .hs { border-color: rgba(245, 158, 11, 0.8); background: var(--amber-bg); }
+.hs[aria-pressed="true"] { border-color: var(--amber); background: rgba(245, 158, 11, 0.35); }
+.hs .badge { display: none; padding: 1px 4px; border-radius: 3px; background: rgba(12, 14, 18, 0.8); }
+.show-hs .hs .badge, .hs.dialhs .badge { display: inline-block; }
+.hs.dialhs { cursor: ew-resize; }
+.body-side { display: flex; flex-direction: column; gap: 8px; overflow: auto; }
+.body-state { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 0; font-size: 13px; }
+.body-state dt { color: var(--dim); }
+.body-state dd { margin: 0; font-family: var(--mono); }
 .dev { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 8px; padding: 8px; }
 .log-card { display: flex; flex-direction: column; min-height: 0; }
 .log-card .chip { margin-left: 8px; text-transform: none; }
