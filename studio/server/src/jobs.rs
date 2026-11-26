@@ -1,0 +1,441 @@
+//! The shot (v2 "Shooting" rule), automation jobs (stack, pull, interval; one at a time,
+//! cancellable, keys always released) and tether (new card files found and downloaded).
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::files;
+use crate::ptp::{Error, Result};
+use crate::worker::Hub;
+
+/// GUI modes the camera rests in; anything else (0, 4 review, 7 wait, 259 capture) is mid-shot.
+const KNOWN_MODES: [u32; 6] = [1, 2, 3, 74, 190, 191];
+
+/// Half press, full press, release: what a finger does (400 ms for AF, 150 ms full press).
+const SHOT: [&str; 6] = ["hold sws", "sleep 400", "hold swr", "sleep 150", "release swr", "release sws"];
+
+/// Card files seen so far (path), so a shot or tether reports each new file once.
+#[derive(Default)]
+pub struct Seen {
+    files: Mutex<Option<HashSet<String>>>,
+}
+
+pub struct Ctl {
+    pub hub: Arc<Hub>,
+    pub root: PathBuf,
+    seen: Seen,
+    pub tether: AtomicBool,
+    pub auto_download: AtomicBool,
+    jobs: Mutex<Vec<JobInfo>>,
+    cancel: Mutex<Option<Arc<AtomicBool>>>,
+    next_id: AtomicU32,
+    /// One shot at a time (a job and a click must not interleave key sequences).
+    shot: tokio::sync::Mutex<()>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct JobInfo {
+    pub id: u32,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub state: &'static str,
+    pub done: u32,
+    pub total: u32,
+    pub msg: String,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Spec {
+    Stack {
+        frames: u32,
+        step: i32,
+        #[serde(default = "settle")]
+        settle_ms: u32,
+        #[serde(default, rename = "return")]
+        ret: bool,
+    },
+    Pull {
+        from: i32,
+        to: i32,
+        duration_s: f64,
+        #[serde(default)]
+        ease: Option<String>,
+    },
+    Interval {
+        every_s: f64,
+        frames: u32,
+        #[serde(default)]
+        bulb_s: Option<f64>,
+    },
+}
+
+fn settle() -> u32 {
+    300
+}
+
+impl Spec {
+    fn check(&self) -> Result<(String, u32)> {
+        let bad = |m: &str| Err(Error::Refused(m.into()));
+        match *self {
+            Spec::Stack { frames, step, settle_ms, .. } => {
+                if !(1..=500).contains(&frames) || step.unsigned_abs() > 5000 || settle_ms > 60_000 {
+                    return bad("stack: frames 1..500, |step| <= 5000, settle_ms <= 60000");
+                }
+                Ok(("stack".into(), frames))
+            }
+            Spec::Pull { from, to, duration_s, .. } => {
+                if from.abs() > 100_000 || to.abs() > 100_000 || !(0.0..=600.0).contains(&duration_s) {
+                    return bad("pull: |from|, |to| <= 100000, duration_s 0..600");
+                }
+                Ok(("pull".into(), 1))
+            }
+            Spec::Interval { every_s, frames, bulb_s } => {
+                let b = bulb_s.unwrap_or(0.0);
+                if !(1..=100_000).contains(&frames) || !(0.5..=86_400.0).contains(&every_s) || !(0.0..=3600.0).contains(&b) {
+                    return bad("interval: frames 1..100000, every_s 0.5..86400, bulb_s 0..3600");
+                }
+                Ok(("interval".into(), frames))
+            }
+        }
+    }
+}
+
+/// Focus pull easing over t in 0..1.
+pub fn ease(kind: Option<&str>, t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    match kind {
+        Some("inout") => t * t * (3.0 - 2.0 * t),
+        Some("in") => t * t,
+        Some("out") => t * (2.0 - t),
+        _ => t,
+    }
+}
+
+impl Ctl {
+    pub fn new(hub: Arc<Hub>, root: PathBuf) -> Arc<Ctl> {
+        Arc::new(Ctl {
+            hub,
+            root,
+            seen: Seen::default(),
+            tether: AtomicBool::new(false),
+            auto_download: AtomicBool::new(false),
+            jobs: Mutex::new(Vec::new()),
+            cancel: Mutex::new(None),
+            next_id: AtomicU32::new(1),
+            shot: tokio::sync::Mutex::new(()),
+        })
+    }
+
+    /// Card files of the newest folder (and that folder's name), as paths.
+    async fn card_files(&self) -> Result<Vec<(String, u64)>> {
+        let mut out = Vec::new();
+        // the newest two folders: a shot can open a new one
+        for f in files::folders(&self.hub).await?.into_iter().take(2) {
+            for e in files::files(&self.hub, &f).await? {
+                out.push((format!("C:\\DCIM\\{f}\\{}", e.name), e.size));
+            }
+        }
+        Ok(out)
+    }
+
+    /// New files since the last look; the first look only records what is there.
+    async fn new_files(&self) -> Result<Vec<(String, u64)>> {
+        let now = self.card_files().await?;
+        let mut seen = self.seen.files.lock().unwrap();
+        let first = seen.is_none();
+        let s = seen.get_or_insert_with(HashSet::new);
+        let new: Vec<_> = now.into_iter().filter(|(p, _)| s.insert(p.clone())).collect();
+        Ok(if first { Vec::new() } else { new })
+    }
+
+    /// The size once the camera stops writing: the same non-zero size twice, 400 ms apart (or 8 s).
+    async fn settled(&self, path: &str) -> Result<u64> {
+        let (end, mut last) = (Instant::now() + Duration::from_secs(8), None);
+        loop {
+            let p = path.to_string();
+            let size = self.hub.run(move |c| c.stat(&p)).await?.unwrap_or(0);
+            if size > 0 && last == Some(size) || Instant::now() > end {
+                return Ok(size);
+            }
+            last = Some(size);
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    }
+
+    /// A `file` event (once the file is written), and the download when tether auto-download is on.
+    async fn report(self: &Arc<Self>, path: &str, size: u64) {
+        let size = self.settled(path).await.unwrap_or(size);
+        let _ = self.hub.events.send(json!({"type": "file", "path": path, "size": size, "local": null}));
+        if self.tether.load(Relaxed) && self.auto_download.load(Relaxed) {
+            let (me, p) = (self.clone(), path.to_string());
+            tokio::spawn(async move {
+                match files::download(&me.hub, &me.root, &p).await {
+                    Ok(local) => {
+                        let _ = me.hub.events.send(json!({"type": "file", "path": p, "size": size, "local": local}));
+                    }
+                    Err(e) => eprintln!("kp-studio: tether download {p}: {e}"),
+                }
+            });
+        }
+    }
+
+    /// The shot: frame polling and the status tick stop before the shutter; the key sequence goes
+    /// as an async KPHB_CMD, so no PTP op stays open during the capture; polling resumes once the
+    /// camera is back on a known GUI mode (or after 5 s). The newest new file, or None.
+    pub async fn shoot(self: &Arc<Self>, bulb: Option<(f64, &AtomicBool)>) -> Result<Option<String>> {
+        let _one = self.shot.lock().await;
+        let hub = &self.hub;
+        if self.seen.files.lock().unwrap().is_none() {
+            self.new_files().await?; // what is on the card before the first shot
+        } else {
+            let _ = self.new_files().await?; // files from the camera's own button go to tether
+        }
+        hub.shooting.store(true, Relaxed);
+        let r = self.shot_keys(bulb).await;
+        // release whatever happened (the agent's sequence releases too; this covers a failed send)
+        if r.is_err() {
+            let _ = hub.run(|c| c.cmd(&["release swr".into(), "release sws".into()])).await;
+        }
+        hub.shooting.store(false, Relaxed);
+        r?;
+        // the file shows up once it is written; look a few times
+        let mut found = Vec::new();
+        for _ in 0..6 {
+            found = self.new_files().await?;
+            if !found.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        for (p, size) in &found {
+            self.report(p, *size).await;
+        }
+        Ok(found.iter().map(|f| f.0.clone()).max())
+    }
+
+    async fn shot_keys(&self, bulb: Option<(f64, &AtomicBool)>) -> Result<()> {
+        let hub = &self.hub;
+        let lines: Vec<String> = match bulb {
+            None => SHOT.map(String::from).to_vec(),
+            Some(_) => ["hold sws", "sleep 400", "hold swr"].map(String::from).to_vec(),
+        };
+        hub.run(move |c| c.cmd_async(&lines)).await?;
+        let wait_done = || async {
+            let end = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < end {
+                if hub.run(|c| c.cmd_poll()).await?.is_some() {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(Error::Ptp("the shutter keys did not finish in 5 s".into()))
+        };
+        wait_done().await?;
+        if let Some((secs, cancel)) = bulb {
+            let end = Instant::now() + Duration::from_secs_f64(secs);
+            while Instant::now() < end && !cancel.load(Relaxed) {
+                tokio::time::sleep(Duration::from_millis(100).min(end.saturating_duration_since(Instant::now()))).await;
+            }
+            hub.run(|c| c.cmd_async(&["release swr".into(), "release sws".into()])).await?;
+            wait_done().await?;
+        }
+        // back on a known GUI mode, twice in a row 200 ms apart, or 5 s
+        let (end, mut ok) = (Instant::now() + Duration::from_secs(5), 0);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        while Instant::now() < end && ok < 2 {
+            let m = hub.run(|c| c.gui_mode()).await;
+            ok = if m.as_ref().is_ok_and(|m| KNOWN_MODES.contains(m)) { ok + 1 } else { 0 };
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        Ok(())
+    }
+
+    pub async fn focus(&self, steps: i32) -> Result<()> {
+        if steps == 0 {
+            return Ok(());
+        }
+        let out = self.hub.run(move |c| c.cmd(&[format!("shell camctl_drivefocus {steps}")])).await?;
+        if out.contains(" err") {
+            return Err(Error::Ptp(format!("camera: {}", out.trim())));
+        }
+        self.hub.focus_pos.fetch_add(steps, Relaxed);
+        Ok(())
+    }
+
+    pub fn list(&self) -> Vec<JobInfo> {
+        self.jobs.lock().unwrap().clone()
+    }
+
+    fn update(&self, id: u32, f: impl FnOnce(&mut JobInfo)) {
+        let mut jobs = self.jobs.lock().unwrap();
+        if let Some(j) = jobs.iter_mut().find(|j| j.id == id) {
+            f(j);
+            let _ = self.hub.events.send(json!({"type": "job", "id": j.id, "state": j.state, "done": j.done, "total": j.total, "msg": j.msg}));
+        }
+    }
+
+    pub fn start(self: &Arc<Self>, spec: Spec) -> Result<u32> {
+        let (kind, total) = spec.check()?;
+        let mut cancel = self.cancel.lock().unwrap();
+        if cancel.is_some() {
+            return Err(Error::Conflict("a job is running".into()));
+        }
+        let id = self.next_id.fetch_add(1, Relaxed);
+        let flag = Arc::new(AtomicBool::new(false));
+        *cancel = Some(flag.clone());
+        {
+            let mut jobs = self.jobs.lock().unwrap();
+            jobs.push(JobInfo { id, kind, state: "running", done: 0, total, msg: String::new() });
+            let n = jobs.len();
+            jobs.drain(..n.saturating_sub(20)); // keep the last 20
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            let r = me.run_job(id, &spec, &flag).await;
+            // keys are always released, whatever the job did
+            let rel = me.hub.release_all(&["swr", "sws"]).await;
+            let (state, msg) = match (r, rel) {
+                (Ok(()), _) if flag.load(Relaxed) => ("cancelled", String::new()),
+                (Ok(()), Ok(())) => ("done", String::new()),
+                (Ok(()), Err(e)) => ("failed", format!("releasing keys: {e}")),
+                (Err(e), _) => ("failed", e.to_string()),
+            };
+            me.update(id, |j| (j.state, j.msg) = (state, msg));
+            *me.cancel.lock().unwrap() = None;
+        });
+        Ok(id)
+    }
+
+    pub fn cancel(&self, id: u32) -> Result<()> {
+        let running = self.jobs.lock().unwrap().iter().any(|j| j.id == id && j.state == "running");
+        if !running {
+            return Err(Error::Refused(format!("job {id} is not running")));
+        }
+        if let Some(f) = &*self.cancel.lock().unwrap() {
+            f.store(true, Relaxed);
+        }
+        Ok(())
+    }
+
+    async fn sleep(&self, d: Duration, cancel: &AtomicBool) {
+        let end = Instant::now() + d;
+        while !cancel.load(Relaxed) && Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(50).min(end.saturating_duration_since(Instant::now()))).await;
+        }
+    }
+
+    async fn run_job(self: &Arc<Self>, id: u32, spec: &Spec, cancel: &AtomicBool) -> Result<()> {
+        let done = |n: u32, msg: String| self.update(id, |j| (j.done, j.msg) = (n, msg));
+        match spec.clone() {
+            Spec::Stack { frames, step, settle_ms, ret } => {
+                let mut moved = 0;
+                for i in 0..frames {
+                    if cancel.load(Relaxed) {
+                        break;
+                    }
+                    let f = self.shoot(None).await?;
+                    done(i + 1, f.unwrap_or_else(|| "no new file".into()));
+                    if i + 1 < frames && !cancel.load(Relaxed) {
+                        self.focus(step).await?;
+                        moved += step;
+                        self.sleep(Duration::from_millis(settle_ms as u64), cancel).await;
+                    }
+                }
+                if ret {
+                    self.focus(-moved).await?;
+                }
+            }
+            Spec::Pull { from, to, duration_s, ease: kind } => {
+                let pos = self.hub.focus_pos.load(Relaxed);
+                self.focus(from - pos).await?;
+                let n = ((duration_s * 10.0) as i32).max(1);
+                let t0 = Instant::now();
+                for k in 1..=n {
+                    if cancel.load(Relaxed) {
+                        break;
+                    }
+                    let target = from + ((to - from) as f64 * ease(kind.as_deref(), k as f64 / n as f64)).round() as i32;
+                    self.focus(target - self.hub.focus_pos.load(Relaxed)).await?;
+                    let due = t0 + Duration::from_secs_f64(duration_s * k as f64 / n as f64);
+                    self.sleep(due.saturating_duration_since(Instant::now()), cancel).await;
+                }
+                done(1, format!("at {}", self.hub.focus_pos.load(Relaxed)));
+            }
+            Spec::Interval { every_s, frames, bulb_s } => {
+                for i in 0..frames {
+                    if cancel.load(Relaxed) {
+                        break;
+                    }
+                    let t0 = Instant::now();
+                    let f = self.shoot(bulb_s.filter(|b| *b > 0.0).map(|b| (b, cancel))).await?;
+                    done(i + 1, f.unwrap_or_else(|| "no new file".into()));
+                    if i + 1 < frames {
+                        self.sleep((t0 + Duration::from_secs_f64(every_s)).saturating_duration_since(Instant::now()), cancel).await;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Tether: every 2 s, while no shot runs and the camera rests on a known GUI mode, look for new
+    /// card files (the camera's own button) and report them.
+    pub async fn tether_loop(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let st = self.hub.state.borrow().clone();
+            let resting = st.connected && st.gui_mode.is_some_and(|m| KNOWN_MODES.contains(&m));
+            if !self.tether.load(Relaxed) || self.hub.shooting.load(Relaxed) || !resting {
+                continue;
+            }
+            let Ok(_no_shot) = self.shot.try_lock() else { continue };
+            match self.new_files().await {
+                Ok(new) => {
+                    for (p, size) in new {
+                        self.report(&p, size).await;
+                    }
+                }
+                Err(e) => eprintln!("kp-studio: tether: {e}"),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn job_specs() {
+        let s: Spec = serde_json::from_str(r#"{"type": "stack", "frames": 10, "step": 40, "settle_ms": 300, "return": true}"#).unwrap();
+        assert!(matches!(s, Spec::Stack { frames: 10, step: 40, settle_ms: 300, ret: true }));
+        assert_eq!(s.check().unwrap(), ("stack".into(), 10));
+        let p: Spec = serde_json::from_str(r#"{"type": "pull", "from": 0, "to": 800, "duration_s": 5, "ease": "inout"}"#).unwrap();
+        assert!(p.check().is_ok());
+        let i: Spec = serde_json::from_str(r#"{"type": "interval", "every_s": 10, "frames": 100, "bulb_s": null}"#).unwrap();
+        assert!(i.check().is_ok());
+        for bad in [
+            r#"{"type": "stack", "frames": 0, "step": 40}"#,
+            r#"{"type": "interval", "every_s": 0.1, "frames": 3}"#,
+            r#"{"type": "pull", "from": 0, "to": 1, "duration_s": -1}"#,
+        ] {
+            assert!(serde_json::from_str::<Spec>(bad).unwrap().check().is_err(), "{bad}");
+        }
+        assert!(serde_json::from_str::<Spec>(r#"{"type": "hdr"}"#).is_err());
+    }
+
+    #[test]
+    fn easing() {
+        for k in [None, Some("inout"), Some("in"), Some("out")] {
+            assert_eq!((ease(k, 0.0), ease(k, 1.0)), (0.0, 1.0));
+        }
+        assert_eq!(ease(Some("inout"), 0.5), 0.5);
+        assert!(ease(Some("inout"), 0.1) < 0.1);
+    }
+}

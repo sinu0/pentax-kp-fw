@@ -1,7 +1,8 @@
 //! The one thread that talks to the camera: commands first, then frame polling, a status tick
 //! once a second, and reconnect (hot-plug) whenever the link drops.
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
-use std::sync::{Arc, mpsc};
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -48,12 +49,24 @@ pub struct State {
 /// What the worker can do with a camera: the real one (ptp::Camera) or --demo.
 pub trait Cam: Send {
     fn cmd(&mut self, lines: &[String]) -> Result<String>;
+    /// KPHB_CMD with the async flag: the PTP op returns at once, the agent task runs the lines.
+    fn cmd_async(&mut self, lines: &[String]) -> Result<()>;
+    /// The output of the last async command once it is done.
+    fn cmd_poll(&mut self) -> Result<Option<String>>;
     fn ls(&mut self, path: &str) -> Result<Vec<Entry>>;
-    fn read_file(&mut self, path: &str) -> Result<Vec<u8>>;
+    /// Up to `len` (<= 1 MB) bytes at `off`, and the file's total size.
+    fn read_range(&mut self, path: &str, off: u64, len: usize) -> Result<(Vec<u8>, u64)>;
+    /// C:\ only, never FWDC* (the guard runs inside).
+    fn write_file(&mut self, path: &str, data: &[u8]) -> Result<()>;
+    fn mkdir(&mut self, path: &str) -> Result<()>;
+    /// Size if the file exists.
+    fn stat(&mut self, path: &str) -> Result<Option<u64>>;
     fn setting_get(&mut self, id: u32) -> Result<u8>;
     /// Bounds checked, old value journaled; returns the old value.
     fn setting_set(&mut self, id: u32, val: u32) -> Result<u8>;
     fn status(&mut self) -> Result<Telemetry>;
+    /// KPHB_INFO only (no storage ops): safe while the camera captures.
+    fn gui_mode(&mut self) -> Result<u32>;
     fn log(&mut self, since: u32) -> Result<(u32, String)>;
     fn frame(&mut self, flags: u32, cache: &mut OsdCache) -> Result<Frame>;
 }
@@ -69,10 +82,28 @@ pub struct Hub {
     pub frames: watch::Sender<Option<Arc<Frame>>>,
     pub state: watch::Sender<State>,
     pub logs: broadcast::Sender<(u32, String)>,
+    /// JSON events for /ws/events besides state and log (`file`, `job`).
+    pub events: broadcast::Sender<serde_json::Value>,
     /// KPHB_FRAME P1, set by /ws/feed clients.
     pub flags: AtomicU32,
     pub paused: AtomicBool,
+    /// A shot is on: no frame polling and no status tick (no LCD reads, no storage ops) until it ends.
+    pub shooting: AtomicBool,
+    /// ms since `t0` when the worker entered the camera call it is in, 0 when idle.
+    busy_since: AtomicU64,
+    t0: Instant,
+    /// Keys the server holds down (`hold`), released on the last client's disconnect, job end, shutdown.
+    pub held: Mutex<BTreeSet<String>>,
+    /// /ws/feed and /ws/events connections.
+    pub clients: AtomicUsize,
+    /// Focus position relative to the server start, summed from `camctl_drivefocus` steps.
+    pub focus_pos: AtomicI32,
 }
+
+/// A queued call older than this is answered 503 without touching the camera.
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(25);
+/// The camera is "not answering" when one call has run this long.
+const STUCK: Duration = Duration::from_secs(6);
 
 impl Hub {
     pub fn new(demo: bool, usb: &'static str) -> (Arc<Hub>, mpsc::Receiver<Job>) {
@@ -84,16 +115,33 @@ impl Hub {
             frames: watch::channel(None).0,
             state: watch::channel(State { demo, ..Default::default() }).0,
             logs: broadcast::channel(256).0,
+            events: broadcast::channel(256).0,
             flags: AtomicU32::new(15),
             paused: AtomicBool::new(false),
+            shooting: AtomicBool::new(false),
+            busy_since: AtomicU64::new(0),
+            t0: Instant::now(),
+            held: Mutex::new(BTreeSet::new()),
+            clients: AtomicUsize::new(0),
+            focus_pos: AtomicI32::new(0),
         };
         (Arc::new(hub), rx)
     }
 
-    /// Run `f` on the camera in the worker, ahead of the next frame poll.
+    /// Run `f` on the camera in the worker, ahead of the next frame poll. Answers 503 at once when
+    /// the camera is stuck in a call, and after CALL_TIMEOUT when the call does not come back; a
+    /// call that waited past its deadline in the queue is dropped, never run late.
     pub async fn run<T: Send + 'static>(&self, f: impl FnOnce(&mut dyn Cam) -> Result<T> + Send + 'static) -> Result<T> {
+        if let Some(d) = self.busy_for().filter(|d| *d > STUCK) {
+            return Err(Error::NoCamera(format!("camera not answering ({} s in one call)", d.as_secs())));
+        }
         let (tx, rx) = oneshot::channel();
+        let deadline = Instant::now() + CALL_TIMEOUT;
         let job: Job = Box::new(move |cam| {
+            if Instant::now() > deadline {
+                let _ = tx.send(Err(Error::NoCamera("camera call timed out in the queue".into())));
+                return false;
+            }
             let r = cam.and_then(f);
             let gone = matches!(r, Err(Error::Usb(_)));
             let _ = tx.send(r);
@@ -101,7 +149,46 @@ impl Hub {
         });
         let stopped = || Error::NoCamera("camera worker stopped".into());
         self.jobs.send(job).map_err(|_| stopped())?;
-        rx.await.map_err(|_| stopped())?
+        match tokio::time::timeout(CALL_TIMEOUT, rx).await {
+            Ok(r) => r.map_err(|_| stopped())?,
+            Err(_) => Err(Error::NoCamera(format!("camera did not answer in {} s", CALL_TIMEOUT.as_secs()))),
+        }
+    }
+
+    fn enter(&self) {
+        self.busy_since.store(self.t0.elapsed().as_millis() as u64 + 1, Relaxed);
+    }
+
+    fn leave(&self) {
+        self.busy_since.store(0, Relaxed);
+    }
+
+    fn busy_for(&self) -> Option<Duration> {
+        match self.busy_since.load(Relaxed) {
+            0 => None,
+            t => Some(self.t0.elapsed().saturating_sub(Duration::from_millis(t - 1))),
+        }
+    }
+
+    /// Hold (`down`) or release a key and keep `held` in step.
+    pub async fn key(&self, key: &str, down: bool) -> Result<String> {
+        let line = format!("{} {key}", if down { "hold" } else { "release" });
+        let out = self.run(move |c| c.cmd(&[line])).await?;
+        let mut held = self.held.lock().unwrap();
+        if down { held.insert(key.into()) } else { held.remove(key) };
+        Ok(out)
+    }
+
+    /// Release every key the server holds (and `extra`, e.g. the shutter keys of a job).
+    pub async fn release_all(&self, extra: &[&str]) -> Result<()> {
+        let mut keys: BTreeSet<String> = std::mem::take(&mut *self.held.lock().unwrap());
+        keys.extend(extra.iter().map(|k| k.to_string()));
+        if keys.is_empty() {
+            return Ok(());
+        }
+        // swr before sws, as a finger lifts
+        let lines: Vec<String> = keys.iter().filter(|k| *k == "swr").chain(keys.iter().filter(|k| *k != "swr")).map(|k| format!("release {k}")).collect();
+        self.run(move |c| c.cmd(&lines)).await.map(|_| ())
     }
 }
 
@@ -167,13 +254,20 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
     let (mut tick, mut next_tick) = (Instant::now(), Instant::now());
     loop {
         while let Ok(job) = jobs.try_recv() {
-            if job(Ok(&mut *cam)) {
+            hub.enter();
+            let gone = job(Ok(&mut *cam));
+            hub.leave();
+            if gone {
                 return lost();
             }
         }
         let now = Instant::now();
-        if now >= next_tick {
-            match cam.status() {
+        let shooting = hub.shooting.load(Relaxed);
+        if now >= next_tick && !shooting {
+            hub.enter();
+            let r = cam.status();
+            hub.leave();
+            match r {
                 Ok(t) => {
                     if hub.logs.receiver_count() > 0 && t.log_seq != log_seq {
                         match cam.log(log_seq) {
@@ -200,13 +294,16 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
             (frames, tick, next_tick) = (0, now, now + Duration::from_secs(1));
             hub.state.send_replace(st.clone());
         }
-        if hub.frames.receiver_count() > 0 && !hub.paused.load(Relaxed) {
+        if hub.frames.receiver_count() > 0 && !hub.paused.load(Relaxed) && !shooting {
             let flags = hub.flags.load(Relaxed);
             if flags != flags_seen {
                 (cache, flags_seen) = ([None, None], flags);
             }
             let t0 = Instant::now();
-            match cam.frame(flags, &mut cache) {
+            hub.enter();
+            let r = cam.frame(flags, &mut cache);
+            hub.leave();
+            match r {
                 Ok(f) => {
                     frames += 1;
                     st.frame_ms = Some(t0.elapsed().as_millis() as u32);
@@ -227,10 +324,14 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
             }
         }
         // idle (or a frame error): wait for a command, the status tick, or a feed client (100 ms)
-        let wait = next_tick.saturating_duration_since(Instant::now()).min(Duration::from_millis(100));
+        let wait = if shooting { Duration::from_millis(100) } else { next_tick.saturating_duration_since(Instant::now()) };
+        let wait = wait.min(Duration::from_millis(100));
         match jobs.recv_timeout(wait) {
             Ok(job) => {
-                if job(Ok(&mut *cam)) {
+                hub.enter();
+                let gone = job(Ok(&mut *cam));
+                hub.leave();
+                if gone {
                     return lost();
                 }
             }

@@ -1,7 +1,9 @@
 //! KP Studio server: http://127.0.0.1:8732/ for the Pentax KP over USB PTP (docs/kp-studio-api.md).
 mod demo;
+mod files;
 mod frame;
 mod http;
+mod jobs;
 mod ptp;
 mod worker;
 
@@ -49,5 +51,15 @@ async fn main() {
         std::process::exit(1)
     });
     eprintln!("kp-studio: http://127.0.0.1:{port}/{}", match usb { "demo" => "  (demo, no camera)", "emu" => "  (QEMU emulator link)", _ => "" });
-    axum::serve(listener, http::router(hub, root)).await.unwrap();
+    let ctl = jobs::Ctl::new(hub.clone(), root);
+    tokio::spawn(ctl.clone().tether_loop());
+    tokio::spawn(async move {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
+        tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
+        eprintln!("kp-studio: stopping; releasing held keys");
+        // a job's shutter keys too; bounded, so a dead camera does not keep the server up
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), hub.release_all(&["swr", "sws"])).await;
+        std::process::exit(0) // open WebSockets would keep a graceful shutdown waiting
+    });
+    axum::serve(listener, http::router(ctl)).await.unwrap();
 }

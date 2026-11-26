@@ -1,0 +1,330 @@
+//! Card files for Gallery & Tether (docs/kp-studio-api.md, v2): the gallery listing, previews of
+//! DNG/PEF from their TIFF IFDs, downloads into the session folder in chunks between frames,
+//! ratings, and /api/sync of the built KPHB files.
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+
+use crate::ptp::{Error, Result, norm_cam_path};
+use crate::worker::{Entry, Hub};
+
+/// One read per worker call, so the feed never stops for more than one chunk.
+const CHUNK: usize = 1 << 20;
+/// No card file the server reads is bigger (a KP DNG is ~33 MB).
+const MAX_FILE: u64 = 256 << 20;
+/// The IFDs of a KP DNG/PEF sit in the first 160 KB.
+const HEAD: usize = 256 << 10;
+
+/// `ext/studio-session/<date>/` (outside git).
+pub fn session_dir(root: &Path) -> PathBuf {
+    root.join("ext/studio-session").join(&crate::ptp::local_time()[..10])
+}
+
+/// A plain file name from the card or a client (no separators, no leading dot).
+pub fn safe_name(n: &str) -> Result<&str> {
+    let ok = !n.is_empty() && n.len() <= 64 && !n.starts_with('.') && n.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    ok.then_some(n).ok_or_else(|| Error::Refused(format!("bad file name {n:?}")))
+}
+
+/// `C:\DCIM\101_2611\IMGP4425.DNG` -> `IMGP4425.DNG`
+fn base_name(path: &str) -> Result<String> {
+    let p = norm_cam_path(path);
+    safe_name(p.rsplit('\\').next().unwrap_or("")).map(String::from)
+}
+
+/// `bytes` at `off` of a card file, read in CHUNK calls; and the file's total size.
+pub async fn read(hub: &Hub, path: &str, off: u64, len: u64) -> Result<(Vec<u8>, u64)> {
+    let mut out = Vec::new();
+    let mut total = u64::MAX;
+    while (out.len() as u64) < len && off + (out.len() as u64) < total {
+        let (p, at, n) = (path.to_string(), off + out.len() as u64, (len - out.len() as u64).min(CHUNK as u64) as usize);
+        let (chunk, t) = hub.run(move |c| c.read_range(&p, at, n)).await?;
+        if t > MAX_FILE {
+            return Err(Error::Refused(format!("{path}: {t} B is more than the server reads")));
+        }
+        total = t;
+        if chunk.is_empty() {
+            break;
+        }
+        out.extend(chunk);
+    }
+    out.truncate(len.min(out.len() as u64) as usize);
+    Ok((out, total))
+}
+
+pub async fn read_all(hub: &Hub, path: &str) -> Result<Vec<u8>> {
+    read(hub, path, 0, MAX_FILE).await.map(|r| r.0)
+}
+
+/// The largest JPEG preview in a TIFF (DNG, PEF) whose IFDs lie in `head`: (offset, length).
+/// JPEGInterchangeFormat pairs anywhere, and single-strip JPEG (compression 6/7) IFDs marked as a
+/// reduced-resolution image (NewSubFileType 1); the DNG raw is lossless JPEG too, with type 0.
+pub fn tiff_preview(head: &[u8]) -> Option<(u64, u64)> {
+    let le = match head.get(..4)? {
+        b"II*\0" => true,
+        b"MM\0*" => false,
+        _ => return None,
+    };
+    let u16_at = |o: usize| head.get(o..o + 2).map(|b| if le { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) });
+    let u32_at = |o: usize| head.get(o..o + 4).map(|b| {
+        let a = [b[0], b[1], b[2], b[3]];
+        if le { u32::from_le_bytes(a) } else { u32::from_be_bytes(a) }
+    });
+    let mut todo = vec![u32_at(4)? as usize];
+    let (mut seen, mut best) = (Vec::new(), None::<(u64, u64)>);
+    while let Some(off) = todo.pop() {
+        if off == 0 || seen.contains(&off) || seen.len() > 32 {
+            continue;
+        }
+        seen.push(off);
+        let Some(n) = u16_at(off) else { continue };
+        let (mut tag, mut jpeg) = (std::collections::HashMap::new(), (None, None));
+        for i in 0..n.min(512) as usize {
+            let e = off + 2 + 12 * i;
+            let (Some(t), Some(ty), Some(cnt)) = (u16_at(e), u16_at(e + 2), u32_at(e + 4)) else { break };
+            let v = if ty == 3 && cnt == 1 { u16_at(e + 8).map(u32::from) } else { u32_at(e + 8) };
+            let Some(v) = v else { break };
+            match t {
+                0x201 => jpeg.0 = Some(v),
+                0x202 => jpeg.1 = Some(v),
+                0x14A if cnt == 1 => todo.push(v as usize),
+                0x14A => (0..cnt.min(16) as usize).filter_map(|k| u32_at(v as usize + 4 * k)).for_each(|s| todo.push(s as usize)),
+                _ => {}
+            }
+            tag.insert(t, (cnt, v));
+        }
+        let strip = match (tag.get(&0x103), tag.get(&0xFE), tag.get(&0x111), tag.get(&0x117)) {
+            (Some((_, 6 | 7)), Some((_, 1)), Some((1, o)), Some((1, l))) => Some((*o, *l)),
+            _ => None,
+        };
+        for (o, l) in [jpeg.0.zip(jpeg.1), strip].into_iter().flatten() {
+            if l > 0 && best.is_none_or(|b| l as u64 > b.1) {
+                best = Some((o as u64, l as u64));
+            }
+        }
+        if let Some(next) = u32_at(off + 2 + 12 * n as usize) {
+            todo.push(next as usize);
+        }
+    }
+    best
+}
+
+/// `GET /api/thumb`: the embedded JPEG of a DNG/PEF, a JPEG as it is; cached in the session folder.
+pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>) -> Result<Vec<u8>> {
+    let name = base_name(path)?;
+    let key = format!("{:08x}", crate::frame::hash(format!("{}|{size:?}", norm_cam_path(path)).as_bytes()));
+    let cache = root.join("ext/studio-session/thumbs").join(format!("{key}.jpg"));
+    // shortcut: the thumb cache on disk is never trimmed; clear ext/studio-session/thumbs when it grows
+    if let Ok(b) = tokio::fs::read(&cache).await {
+        return Ok(b);
+    }
+    let up = name.to_uppercase();
+    let jpeg = if up.ends_with(".JPG") || up.ends_with(".JPEG") {
+        read_all(hub, path).await?
+    } else {
+        let (head, _) = read(hub, path, 0, HEAD as u64).await?;
+        let (off, len) = tiff_preview(&head).ok_or_else(|| Error::Ptp(format!("{name}: no embedded JPEG preview")))?;
+        if len > 32 << 20 {
+            return Err(Error::Ptp(format!("{name}: preview of {len} B is too big")));
+        }
+        read(hub, path, off, len).await?.0
+    };
+    if !jpeg.starts_with(&[0xFF, 0xD8]) {
+        return Err(Error::Ptp(format!("{name}: the preview is not a JPEG")));
+    }
+    if let Some(d) = cache.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(&cache, &jpeg);
+    Ok(jpeg)
+}
+
+/// `POST /api/download`: the file into the session folder; `session/<name>`.
+pub async fn download(hub: &Hub, root: &Path, path: &str) -> Result<String> {
+    let name = base_name(path)?;
+    let dir = session_dir(root);
+    let data = read_all(hub, path).await?;
+    let io = |e: std::io::Error| Error::Refused(format!("cannot write {}: {e}", dir.display()));
+    std::fs::create_dir_all(&dir).map_err(io)?;
+    let part = dir.join(format!("{name}.part"));
+    std::fs::write(&part, &data).map_err(io)?;
+    std::fs::rename(&part, dir.join(&name)).map_err(io)?;
+    Ok(format!("session/{name}"))
+}
+
+/// `session/<name>` -> the local file (it need not exist yet).
+pub fn local_path(root: &Path, local: &str) -> Result<PathBuf> {
+    let name = local.strip_prefix("session/").ok_or_else(|| Error::Refused(format!("not a session file: {local:?}")))?;
+    Ok(session_dir(root).join(safe_name(name)?))
+}
+
+/// `POST /api/rate`: `<file>.json` next to the downloaded file.
+pub fn rate(root: &Path, local: &str, rating: u8, pick: Option<bool>) -> Result<()> {
+    if rating > 5 {
+        return Err(Error::Refused("rating: 0..5".into()));
+    }
+    let f = local_path(root, local)?;
+    if !f.is_file() {
+        return Err(Error::Refused(format!("{local} is not downloaded")));
+    }
+    let side = f.with_file_name(format!("{}.json", f.file_name().unwrap().to_string_lossy()));
+    std::fs::write(&side, json!({"rating": rating, "pick": pick}).to_string())
+        .map_err(|e| Error::Refused(format!("cannot write {}: {e}", side.display())))
+}
+
+/// DCIM folders, newest (highest number) first; none on a card without DCIM yet.
+pub async fn folders(hub: &Hub) -> Result<Vec<String>> {
+    let ls = match hub.run(|c| c.ls("C:\\DCIM")).await {
+        Err(Error::Ptp(_)) => Vec::new(),
+        r => r?,
+    };
+    let mut f: Vec<String> = ls.into_iter().filter(|e| e.dir && !e.name.starts_with('.')).map(|e| e.name).collect();
+    f.sort_by(|a, b| b.cmp(a));
+    Ok(f)
+}
+
+/// Picture files of a folder, newest first (shortcut: by name, the camera numbers them in order).
+pub async fn files(hub: &Hub, folder: &str) -> Result<Vec<Entry>> {
+    let p = format!("C:\\DCIM\\{}", safe_name(folder)?);
+    let mut f: Vec<Entry> = hub.run(move |c| c.ls(&p)).await?.into_iter().filter(|e| !e.dir).collect();
+    f.sort_by(|a, b| b.name.cmp(&a.name));
+    Ok(f)
+}
+
+pub async fn gallery(hub: &Hub, root: &Path, folder: Option<String>) -> Result<Value> {
+    let folders = folders(hub).await?;
+    let Some(folder) = folder.or_else(|| folders.first().cloned()) else {
+        return Ok(json!({"ok": true, "folders": [], "files": []}));
+    };
+    let folder = folder.rsplit('\\').next().unwrap_or("").to_string();
+    let dir = session_dir(root);
+    let files: Vec<Value> = files(hub, &folder)
+        .await?
+        .into_iter()
+        .map(|e| {
+            let local = dir.join(&e.name).is_file().then(|| format!("session/{}", e.name));
+            json!({"path": format!("C:\\DCIM\\{folder}\\{}", e.name), "name": e.name, "size": e.size, "local": local})
+        })
+        .collect();
+    Ok(json!({"ok": true, "folder": folder, "folders": folders, "files": files}))
+}
+
+/// What `./kp usb sync` copies (tools/kp_usb.py SYNC).
+pub const SYNC: [(&str, &str); 8] = [
+    ("loader_ram.bin", "C:\\KPHB\\LOADER.BIN"),
+    ("menu.kphb", "C:\\KPHB\\MENU.KPHB"),
+    ("agent.kphb", "C:\\KPHB\\AGENT.KPHB"),
+    ("patcher.kphb", "C:\\KPHB\\PATCHER.KPHB"),
+    ("hello.kphb", "C:\\KPHB\\APPS\\HELLO.KPHB"),
+    ("lvhist.kphb", "C:\\KPHB\\APPS\\LVHIST.KPHB"),
+    ("doom.kphb", "C:\\KPHB\\APPS\\DOOM.KPHB"),
+    ("usbconn.kphb", "C:\\KPHB\\APPS\\USBCONN.KPHB"),
+];
+
+/// `POST /api/sync`: each built file that differs on the card is written and read back.
+pub async fn sync(hub: &Arc<Hub>, root: &Path) -> Result<Vec<String>> {
+    for d in ["C:\\KPHB", "C:\\KPHB\\APPS"] {
+        let _ = hub.run(move |c| c.mkdir(d)).await; // exists already: an error, fine
+    }
+    let mut updated = Vec::new();
+    for (src, dst) in SYNC {
+        let Ok(data) = std::fs::read(root.join("mods/assets/kphb").join(src)) else { continue };
+        let size = hub.run(move |c| c.stat(dst)).await?;
+        if size == Some(data.len() as u64) && read_all(hub, dst).await? == data {
+            continue;
+        }
+        let d = data.clone();
+        hub.run(move |c| c.write_file(dst, &d)).await?;
+        if read_all(hub, dst).await? != data {
+            return Err(Error::Ptp(format!("{dst}: read-back differs")));
+        }
+        updated.push(dst.to_string());
+    }
+    Ok(updated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tiff(entries: &[(u16, u16, u32, u32)], next: u32) -> Vec<u8> {
+        let mut b = b"II*\0\x08\0\0\0".to_vec();
+        b.extend((entries.len() as u16).to_le_bytes());
+        for &(t, ty, c, v) in entries {
+            b.extend(t.to_le_bytes());
+            b.extend(ty.to_le_bytes());
+            b.extend(c.to_le_bytes());
+            b.extend(v.to_le_bytes());
+        }
+        b.extend(next.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn preview_from_ifds() {
+        // PEF style: JPEGInterchangeFormat pairs, the biggest wins
+        let mut b = tiff(&[(0x201, 4, 1, 1000), (0x202, 4, 1, 50)], 26 + 12);
+        b.truncate(26 + 12);
+        b.extend(2u16.to_le_bytes());
+        for (t, v) in [(0x201u16, 5000u32), (0x202, 300)] {
+            b.extend(t.to_le_bytes());
+            b.extend(4u16.to_le_bytes());
+            b.extend(1u32.to_le_bytes());
+            b.extend(v.to_le_bytes());
+        }
+        b.extend(0u32.to_le_bytes());
+        assert_eq!(tiff_preview(&b), Some((5000, 300)));
+        // DNG style: lossless-JPEG raw (type 0) is skipped, the type-1 strip is the preview
+        let raw = tiff(&[(0xFE, 4, 1, 0), (0x103, 3, 1, 7), (0x111, 4, 1, 9000), (0x117, 4, 1, 90000)], 0);
+        assert_eq!(tiff_preview(&raw), None);
+        let prev = tiff(&[(0xFE, 4, 1, 1), (0x103, 3, 1, 7), (0x111, 4, 1, 9000), (0x117, 4, 1, 900)], 0);
+        assert_eq!(tiff_preview(&prev), Some((9000, 900)));
+        assert_eq!(tiff_preview(b"\xff\xd8\xff\xe1"), None);
+    }
+
+    #[test]
+    fn preview_parser_survives_garbage() {
+        let mut x = 0x2545F491u32;
+        let mut rnd = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        for i in 0..3000 {
+            let n = (rnd() % 600) as usize;
+            let mut b: Vec<u8> = (0..n).map(|_| (rnd() % if i % 2 == 0 { 256 } else { 16 }) as u8).collect();
+            if b.len() >= 8 {
+                b[..4].copy_from_slice(if i % 3 == 0 { b"MM\0*" } else { b"II*\0" });
+                b[4..8].copy_from_slice(&((rnd() % 64) as u32).to_le_bytes());
+            }
+            let _ = tiff_preview(&b);
+        }
+    }
+
+    /// The real KP samples when they are there (ext/samples, outside git).
+    #[test]
+    fn preview_of_kp_samples() {
+        for (f, want) in [("IMGP0237.PEF", (29276768, 3027951)), ("IMGP0236.DNG", (29683168, 2972279))] {
+            let p = PathBuf::from(crate::ROOT).join("ext/samples").join(f);
+            let Ok(b) = std::fs::read(&p) else { continue };
+            let got = tiff_preview(&b[..HEAD]).unwrap();
+            assert_eq!(got, want, "{f}");
+            assert_eq!(&b[got.0 as usize..][..2], &[0xFF, 0xD8]);
+        }
+    }
+
+    #[test]
+    fn names_and_local_paths() {
+        assert_eq!(base_name("C:\\DCIM\\101_2611\\IMGP4425.DNG").unwrap(), "IMGP4425.DNG");
+        for bad in ["..", ".x", "a/b", "a\\b", "", "x y"] {
+            assert!(safe_name(bad).is_err(), "{bad}");
+        }
+        let root = Path::new("/r");
+        assert!(local_path(root, "session/IMGP1.JPG").unwrap().ends_with("IMGP1.JPG"));
+        for bad in ["session/../x", "x/IMGP1.JPG", "session/a/b"] {
+            assert!(local_path(root, bad).is_err(), "{bad}");
+        }
+    }
+}

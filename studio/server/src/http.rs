@@ -6,22 +6,25 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, State};
+use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::files;
+use crate::jobs::{Ctl, Spec};
 use crate::ptp::{Error, Result};
 use crate::worker::Hub;
 
 struct App {
     hub: Arc<Hub>,
     root: PathBuf,
+    ctl: Arc<Ctl>,
 }
 type S = State<Arc<App>>;
 
@@ -30,6 +33,7 @@ impl IntoResponse for Error {
         let code = match self {
             Error::Refused(_) => StatusCode::BAD_REQUEST,
             Error::NoCamera(_) => StatusCode::SERVICE_UNAVAILABLE,
+            Error::Conflict(_) => StatusCode::CONFLICT,
             Error::Ptp(_) | Error::Usb(_) => StatusCode::BAD_GATEWAY,
         };
         (code, Json(json!({"ok": false, "error": self.to_string()}))).into_response()
@@ -40,7 +44,8 @@ fn not_found() -> Response {
     (StatusCode::NOT_FOUND, Json(json!({"ok": false, "error": "not found"}))).into_response()
 }
 
-pub fn router(hub: Arc<Hub>, root: PathBuf) -> Router {
+pub fn router(ctl: Arc<Ctl>) -> Router {
+    let (hub, root) = (ctl.hub.clone(), ctl.root.clone());
     Router::new()
         .route("/api/state", get(state))
         .route("/api/cmd", post(cmd))
@@ -52,11 +57,21 @@ pub fn router(hub: Arc<Hub>, root: PathBuf) -> Router {
         .route("/api/ls", get(ls))
         .route("/api/file", get(file))
         .route("/api/setting", get(setting_get).post(setting_set))
+        .route("/api/exposure", get(exposure))
+        .route("/api/gallery", get(gallery))
+        .route("/api/thumb", get(thumb))
+        .route("/api/download", post(download))
+        .route("/api/rate", post(rate))
+        .route("/api/tether", post(tether))
+        .route("/api/jobs", get(jobs_list).post(jobs_start))
+        .route("/api/jobs/{id}", delete(jobs_cancel))
+        .route("/api/sync", post(sync))
+        .route("/session/{name}", get(session_file))
         .route("/body.jpg", get(body_jpg))
         .route("/ws/feed", get(feed))
         .route("/ws/events", get(events))
         .fallback(static_file)
-        .with_state(Arc::new(App { hub, root }))
+        .with_state(Arc::new(App { hub, root, ctl }))
 }
 
 fn body<T: DeserializeOwned>(b: &[u8]) -> Result<T> {
@@ -69,7 +84,10 @@ fn ok() -> Json<Value> {
 
 /// Agent command lines that must all answer `ok`/`rc` (`<cmd> err ...` is an error).
 async fn agent(app: &App, lines: Vec<String>) -> Result<Json<Value>> {
-    let out = app.hub.run(move |c| c.cmd(&lines)).await?;
+    checked(app.hub.run(move |c| c.cmd(&lines)).await?)
+}
+
+fn checked(out: String) -> Result<Json<Value>> {
     if out.lines().any(|l| l.split(' ').nth(1) == Some("err")) {
         return Err(Error::Ptp(format!("camera: {}", out.trim())));
     }
@@ -95,13 +113,20 @@ async fn key(State(app): S, b: Bytes) -> Result<Json<Value>> {
     struct B {
         key: String,
         ms: Option<u32>,
+        action: Option<String>,
     }
-    let B { key, ms } = body(&b)?;
+    let B { key, ms, action } = body(&b)?;
     let ms = ms.unwrap_or(120);
-    if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric()) || ms > 10_000 {
+    if key.is_empty() || key.len() > 16 || !key.chars().all(|c| c.is_ascii_alphanumeric()) || ms > 10_000 {
         return Err(Error::Refused("key: a key name and ms <= 10000".into()));
     }
-    agent(&app, vec![format!("press {key} {ms}")]).await
+    let down = match action.as_deref() {
+        None | Some("press") => return agent(&app, vec![format!("press {key} {ms}")]).await,
+        Some("down") => true,
+        Some("up") => false,
+        Some(a) => return Err(Error::Refused(format!("key: action down, up or press, not {a:?}"))),
+    };
+    checked(app.hub.key(&key, down).await?)
 }
 
 async fn dial(State(app): S, b: Bytes) -> Result<Json<Value>> {
@@ -123,7 +148,11 @@ async fn focus(State(app): S, b: Bytes) -> Result<Json<Value>> {
         steps: i32,
     }
     let B { steps } = body(&b)?;
-    agent(&app, vec![format!("shell camctl_drivefocus {steps}")]).await
+    if steps.unsigned_abs() > 100_000 {
+        return Err(Error::Refused("focus: |steps| <= 100000".into()));
+    }
+    app.ctl.focus(steps).await?;
+    Ok(Json(json!({"ok": true, "pos": app.hub.focus_pos.load(Relaxed)})))
 }
 
 async fn af(State(app): S, b: Bytes) -> Result<Json<Value>> {
@@ -132,12 +161,91 @@ async fn af(State(app): S, b: Bytes) -> Result<Json<Value>> {
         on: bool,
     }
     let B { on } = body(&b)?;
-    agent(&app, vec![format!("{} sws", if on { "hold" } else { "release" })]).await
+    checked(app.hub.key("sws", on).await?)
 }
 
 async fn shoot(State(app): S) -> Result<Json<Value>> {
-    let lines = ["hold sws", "sleep 400", "hold swr", "sleep 150", "release swr", "release sws"];
-    agent(&app, lines.map(String::from).to_vec()).await
+    let file = app.ctl.shoot(None).await?;
+    Ok(Json(json!({"ok": true, "file": file})))
+}
+
+/// Shutter, aperture, ISO, EV, mode: `null` until a source is verified (GetAllCondition 0x900F
+/// answers 0x2017 in QEMU, so its fields cannot be checked against the screen there).
+async fn exposure(State(app): S) -> Result<Json<Value>> {
+    app.hub.run(|c| c.gui_mode()).await?;
+    Ok(Json(json!({"ok": true, "mode": null, "shutter": null, "aperture": null, "iso": null, "ev": null, "battery": null})))
+}
+
+async fn gallery(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<Json<Value>> {
+    Ok(Json(files::gallery(&app.hub, &app.root, q.get("folder").cloned()).await?))
+}
+
+async fn thumb(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<Response> {
+    let size = q.get("size").and_then(|s| s.parse().ok());
+    let jpeg = files::thumb(&app.hub, &app.root, &param(&q, "path")?, size).await?;
+    Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "max-age=3600")], jpeg).into_response())
+}
+
+async fn download(State(app): S, b: Bytes) -> Result<Json<Value>> {
+    #[derive(Deserialize)]
+    struct B {
+        path: String,
+    }
+    let B { path } = body(&b)?;
+    let local = files::download(&app.hub, &app.root, &path).await?;
+    Ok(Json(json!({"ok": true, "local": local})))
+}
+
+async fn rate(State(app): S, b: Bytes) -> Result<Json<Value>> {
+    #[derive(Deserialize)]
+    struct B {
+        local: String,
+        rating: u8,
+        pick: Option<bool>,
+    }
+    let B { local, rating, pick } = body(&b)?;
+    files::rate(&app.root, &local, rating, pick)?;
+    Ok(ok())
+}
+
+async fn session_file(State(app): S, UrlPath(name): UrlPath<String>) -> Response {
+    match files::local_path(&app.root, &format!("session/{name}")) {
+        Ok(p) => send_file(p).await,
+        Err(_) => not_found(),
+    }
+}
+
+async fn tether(State(app): S, b: Bytes) -> Result<Json<Value>> {
+    #[derive(Deserialize)]
+    struct B {
+        on: bool,
+        #[serde(default)]
+        auto_download: bool,
+    }
+    let B { on, auto_download } = body(&b)?;
+    app.ctl.auto_download.store(auto_download, Relaxed);
+    app.ctl.tether.store(on, Relaxed);
+    Ok(Json(json!({"ok": true, "on": on, "auto_download": auto_download})))
+}
+
+async fn jobs_list(State(app): S) -> Json<Value> {
+    Json(json!({"ok": true, "jobs": app.ctl.list()}))
+}
+
+async fn jobs_start(State(app): S, b: Bytes) -> Result<Json<Value>> {
+    let spec: Spec = body(&b)?;
+    let id = app.ctl.start(spec)?;
+    Ok(Json(json!({"ok": true, "id": id})))
+}
+
+async fn jobs_cancel(State(app): S, UrlPath(id): UrlPath<u32>) -> Result<Json<Value>> {
+    app.ctl.cancel(id)?;
+    Ok(ok())
+}
+
+async fn sync(State(app): S) -> Result<Json<Value>> {
+    let updated = files::sync(&app.hub, &app.root).await?;
+    Ok(Json(json!({"ok": true, "updated": updated})))
 }
 
 fn param(q: &HashMap<String, String>, k: &str) -> Result<String> {
@@ -151,8 +259,7 @@ async fn ls(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<J
 }
 
 async fn file(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<Response> {
-    let path = param(&q, "path")?;
-    let data = app.hub.run(move |c| c.read_file(&path)).await?;
+    let data = files::read_all(&app.hub, &param(&q, "path")?).await?;
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], data).into_response())
 }
 
@@ -214,7 +321,33 @@ async fn static_file(State(app): S, uri: Uri) -> Response {
 }
 
 async fn feed(State(app): S, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |sock| feed_loop(sock, app))
+    ws.on_upgrade(move |sock| async move {
+        let _c = Client::new(&app);
+        feed_loop(sock, app.clone()).await
+    })
+}
+
+/// A connected /ws client; when the last one goes, the keys the server holds are released.
+struct Client(Arc<App>);
+
+impl Client {
+    fn new(app: &Arc<App>) -> Client {
+        app.hub.clients.fetch_add(1, Relaxed);
+        Client(app.clone())
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        if self.0.hub.clients.fetch_sub(1, Relaxed) == 1 && !self.0.hub.held.lock().unwrap().is_empty() {
+            let hub = self.0.hub.clone();
+            tokio::spawn(async move {
+                if let Err(e) = hub.release_all(&[]).await {
+                    eprintln!("kp-studio: releasing held keys: {e}");
+                }
+            });
+        }
+    }
 }
 
 /// Latest frame only (the watch channel drops stale ones while a send is in flight).
@@ -256,15 +389,24 @@ async fn feed_loop(mut sock: WebSocket, app: Arc<App>) {
 }
 
 async fn events(State(app): S, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |sock| events_loop(sock, app))
+    ws.on_upgrade(move |sock| async move {
+        let _c = Client::new(&app);
+        events_loop(sock, app.clone()).await
+    })
 }
 
 async fn events_loop(mut sock: WebSocket, app: Arc<App>) {
     let mut st = app.hub.state.subscribe();
     st.mark_changed();
     let mut logs = app.hub.logs.subscribe();
+    let mut evs = app.hub.events.subscribe();
     loop {
         let msg = tokio::select! {
+            e = evs.recv() => match e {
+                Ok(v) => v,
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => break,
+            },
             r = st.changed() => {
                 if r.is_err() {
                     break;
@@ -312,13 +454,14 @@ mod tests {
     async fn demo_smoke() {
         let root = PathBuf::from(crate::ROOT);
         let (hub, jobs) = Hub::new(true, "demo");
+        let ctl = Ctl::new(hub.clone(), root.clone());
         let (h, r) = (hub.clone(), root.clone());
         std::thread::spawn(move || {
             crate::worker::run(h, jobs, move || Ok(Box::new(crate::demo::Demo::new(&r)) as Box<dyn crate::worker::Cam>))
         });
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(l, router(hub, root)).await.unwrap() });
+        tokio::spawn(async move { axum::serve(l, router(ctl)).await.unwrap() });
         tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
 
         let (c, b) = req(addr, "GET", "/api/state", "").await;
@@ -350,6 +493,38 @@ mod tests {
         assert_eq!((c, b.contains("100PENTX")), (200, true));
         assert_eq!(req(addr, "GET", "/api/file?path=C:%5Cnope", "").await.0, 502);
         assert_eq!(req(addr, "GET", "/", "").await.0, 200);
+
+        // v2
+        let (c, b) = req(addr, "POST", "/api/shoot", "{}").await;
+        assert_eq!((c, b.contains(r#""ok":true"#), b.contains(r#""file":"#)), (200, true, true), "{b}");
+        assert_eq!(req(addr, "POST", "/api/key", r#"{"key":"sws","action":"down"}"#).await.0, 200);
+        assert!(hub.held.lock().unwrap().contains("sws"));
+        assert_eq!(req(addr, "POST", "/api/key", r#"{"key":"sws","action":"up"}"#).await.0, 200);
+        assert!(hub.held.lock().unwrap().is_empty());
+        assert_eq!(req(addr, "POST", "/api/key", r#"{"key":"sws","action":"wiggle"}"#).await.0, 400);
+        let (c, b) = req(addr, "GET", "/api/exposure", "").await;
+        assert_eq!((c, b.contains(r#""shutter":null"#)), (200, true));
+        let (c, b) = req(addr, "GET", "/api/gallery", "").await;
+        assert_eq!((c, b.contains(r#""folders":["100PENTX"]"#)), (200, true), "{b}");
+        let (c, b) = req(addr, "POST", "/api/jobs", r#"{"type":"interval","every_s":5,"frames":3}"#).await;
+        assert_eq!(c, 200, "{b}");
+        let id = serde_json::from_str::<Value>(&b).unwrap()["id"].as_u64().unwrap();
+        assert_eq!(req(addr, "POST", "/api/jobs", r#"{"type":"stack","frames":2,"step":10}"#).await.0, 409);
+        assert_eq!(req(addr, "DELETE", &format!("/api/jobs/{id}"), "").await.0, 200);
+        for _ in 0..50 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            if req(addr, "GET", "/api/jobs", "").await.1.contains("cancelled") {
+                break;
+            }
+        }
+        assert!(req(addr, "GET", "/api/jobs", "").await.1.contains(r#""state":"cancelled""#));
+        assert_eq!(req(addr, "POST", "/api/jobs", r#"{"type":"hdr"}"#).await.0, 400);
+        let (c, b) = req(addr, "POST", "/api/sync", "{}").await;
+        assert_eq!((c, b.contains("AGENT.KPHB") || !root.join("mods/assets/kphb/agent.kphb").exists()), (200, true), "{b}");
+        assert!(req(addr, "POST", "/api/sync", "{}").await.1.contains(r#""updated":[]"#)); // the second time all is the same
+        assert_eq!(req(addr, "POST", "/api/rate", r#"{"local":"session/../x","rating":3}"#).await.0, 400);
+        assert_eq!(req(addr, "GET", "/session/..%2Fx", "").await.0, 404);
+        assert_eq!(req(addr, "POST", "/api/tether", r#"{"on":false}"#).await.0, 200);
         assert_eq!(req(addr, "GET", "/../Cargo.toml", "").await.0, 404);
     }
 }

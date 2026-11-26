@@ -24,6 +24,9 @@ pub struct Demo {
     mode: u32,
     settings: Vec<u8>,
     log: Vec<String>,
+    async_out: Option<String>,
+    /// What /api/sync wrote (kept in memory: there is no card).
+    written: std::collections::HashMap<String, Vec<u8>>,
     t0: Instant,
     last: Instant,
 }
@@ -106,6 +109,8 @@ impl Demo {
             mode: 3,
             settings: vec![0; crate::ptp::SETTING_COUNT as usize],
             log: Vec::new(),
+            async_out: None,
+            written: Default::default(),
             t0: Instant::now(),
             last: Instant::now(),
         }
@@ -200,10 +205,43 @@ impl Cam for Demo {
         }
     }
 
-    fn read_file(&mut self, path: &str) -> Result<Vec<u8>> {
+    fn cmd_async(&mut self, lines: &[String]) -> Result<()> {
+        self.async_out = Some(self.cmd(lines)?);
+        Ok(())
+    }
+
+    fn cmd_poll(&mut self) -> Result<Option<String>> {
+        Ok(Some(self.async_out.take().unwrap_or_default()))
+    }
+
+    fn read_range(&mut self, path: &str, off: u64, len: usize) -> Result<(Vec<u8>, u64)> {
         let p = norm_cam_path(path).to_uppercase();
         let f = self.files.iter().find(|(n, _)| p == format!("{DIR}\\{n}"));
-        f.and_then(|(_, f)| std::fs::read(f).ok()).ok_or_else(|| Error::Ptp(format!("demo: no file {p}")))
+        let b = match self.written.get(&p) {
+            Some(b) => b.clone(),
+            None => f.and_then(|(_, f)| std::fs::read(f).ok()).ok_or_else(|| Error::Ptp(format!("demo: no file {p}")))?,
+        };
+        let at = (off as usize).min(b.len());
+        Ok((b[at..(at + len.min(1 << 20)).min(b.len())].to_vec(), b.len() as u64))
+    }
+
+    /// Guarded like the camera; kept in memory, since there is no card.
+    fn write_file(&mut self, path: &str, data: &[u8]) -> Result<()> {
+        let p = crate::ptp::check_write_path(path)?.to_uppercase();
+        self.written.insert(p, data.to_vec());
+        Ok(())
+    }
+
+    fn mkdir(&mut self, path: &str) -> Result<()> {
+        crate::ptp::check_write_path(path).map(|_| ())
+    }
+
+    fn stat(&mut self, path: &str) -> Result<Option<u64>> {
+        let p = norm_cam_path(path).to_uppercase();
+        if let Some(b) = self.written.get(&p) {
+            return Ok(Some(b.len() as u64));
+        }
+        Ok(self.files.iter().find(|(n, _)| p == format!("{DIR}\\{n}")).and_then(|(_, f)| f.metadata().ok()).map(|m| m.len()))
     }
 
     fn setting_get(&mut self, id: u32) -> Result<u8> {
@@ -226,6 +264,10 @@ impl Cam for Demo {
             sd_total: Some(67_860_000_000),
             sd_free: Some(66_790_000_000),
         })
+    }
+
+    fn gui_mode(&mut self) -> Result<u32> {
+        Ok(self.mode)
     }
 
     fn log(&mut self, since: u32) -> Result<(u32, String)> {

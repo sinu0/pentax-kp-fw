@@ -81,6 +81,9 @@ pub fn rle_decode(data: &[u8], npix: usize) -> Result<Vec<u8>, String> {
     let (mut out, mut i) = (Vec::with_capacity(npix * 4), 0);
     while i < w.len() {
         let n = (w[i] & 0x7FFF_FFFF) as usize;
+        if out.len() + 4 * n > npix * 4 {
+            return Err("RLE run past the layer".into());
+        }
         if w[i] & 0x8000_0000 != 0 {
             out.resize(out.len() + 4 * n, 0);
         } else {
@@ -187,6 +190,42 @@ mod tests {
         assert!(rle_encode(&[1; 16]).is_none()); // no transparency: not smaller
         assert!(rle_decode(&enc, 999).is_err());
         assert!(rle_decode(&[5, 0, 0, 0], 5).is_err());
+    }
+
+    /// Random and truncated KPHB_FRAME answers never panic, and whatever parses re-packs within bounds.
+    #[test]
+    fn fuzz_kfrm() {
+        let mut x = 0x9E3779B9u32;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        let mut hdr = [0u32; 12];
+        (hdr[0], hdr[1], hdr[7], hdr[10]) = (MAGIC, 0x7F, 5, 6);
+        let good = pack(&hdr, &[1; 30], &[2; 8], &[3; 12]);
+        for i in 0..20000 {
+            let mut b = if i % 2 == 0 { good.clone() } else { (0..rnd() % 200).map(|_| rnd() as u8).collect() };
+            if !b.is_empty() {
+                for _ in 0..rnd() % 4 {
+                    let at = rnd() as usize % b.len();
+                    b[at] = rnd() as u8;
+                }
+                if i % 5 == 0 {
+                    b.truncate(rnd() as usize % b.len());
+                }
+            }
+            if i % 7 == 0 && b.len() >= 4 {
+                b[..4].copy_from_slice(b"KFRM");
+            }
+            let mut cache: OsdCache = [None, None];
+            if let Ok(f) = Frame::from_kfrm(&b, &mut cache) {
+                let m = f.message(&mut [None, None]);
+                assert!(parse(&m).is_ok() && m.len() <= b.len() + HDR);
+            }
+            let _ = rle_decode(&b, (rnd() % 64) as usize);
+        }
     }
 
     #[test]

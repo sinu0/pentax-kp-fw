@@ -15,8 +15,10 @@ use crate::worker::{Cam, Entry, Telemetry};
 pub enum Error {
     /// Refused by a guard or a bad request (HTTP 400).
     Refused(String),
-    /// No camera connected (HTTP 503).
+    /// No camera connected, or it does not answer in time (HTTP 503).
     NoCamera(String),
+    /// Something else runs (a job): HTTP 409.
+    Conflict(String),
     /// The camera answered with an error (HTTP 502).
     Ptp(String),
     /// The link is gone or out of step; the worker reconnects (HTTP 502).
@@ -26,7 +28,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Error::Refused(m) | Error::NoCamera(m) | Error::Ptp(m) | Error::Usb(m) => f.write_str(m),
+            Error::Refused(m) | Error::NoCamera(m) | Error::Conflict(m) | Error::Ptp(m) | Error::Usb(m) => f.write_str(m),
         }
     }
 }
@@ -48,15 +50,16 @@ pub const KPHB_CMD_RES: u16 = 0x9F04;
 pub const KPHB_FS_LS: u16 = 0x9F05;
 pub const KPHB_FS_PATH: u16 = 0x9F06;
 pub const KPHB_FS_READ: u16 = 0x9F07;
+pub const KPHB_FS_WRITE: u16 = 0x9F08;
 pub const KPHB_LOG: u16 = 0x9F09;
 pub const KPHB_FRAME: u16 = 0x9F0A;
 
 /// The only ops the server sends: a subset of kp_usb.py's whitelist. Never FormatStore,
-/// SetDevicePropValue, PentaxShutdown, InvokeCameraTask, PtpGeneralCommand; no POKE or FS_WRITE
-/// either, since no endpoint needs them.
-pub const ALLOWED: [u16; 12] = [
+/// SetDevicePropValue, PentaxShutdown, InvokeCameraTask, PtpGeneralCommand or other Pentax vendor
+/// ops, no POKE; FS_WRITE only for /api/sync, behind the C:\ + FWDC* guard.
+pub const ALLOWED: [u16; 13] = [
     OPEN_SESSION, GET_STORAGE_IDS, GET_STORAGE_INFO, KPHB_INFO, KPHB_PEEK, KPHB_CMD, KPHB_CMD_RES,
-    KPHB_FS_LS, KPHB_FS_PATH, KPHB_FS_READ, KPHB_LOG, KPHB_FRAME,
+    KPHB_FS_LS, KPHB_FS_PATH, KPHB_FS_READ, KPHB_FS_WRITE, KPHB_LOG, KPHB_FRAME,
 ];
 
 pub fn container(kind: u16, code: u16, tid: u32, payload: &[u8]) -> Vec<u8> {
@@ -200,7 +203,10 @@ pub fn open_unix(path: &std::path::Path) -> Result<UnixTransport> {
 }
 
 fn sock_err(e: std::io::Error) -> Error {
-    Error::Usb(format!("emulator link: {e}"))
+    match e.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => Error::Usb("emulator link: the camera did not answer in time".into()),
+        _ => Error::Usb(format!("emulator link: {e}")),
+    }
 }
 
 impl Transport for UnixTransport {
@@ -264,8 +270,11 @@ pub struct Camera {
     sd: (Option<u64>, Option<u64>, Option<Instant>),
 }
 
-const T: Duration = Duration::from_secs(15);
-const T_LONG: Duration = Duration::from_secs(60);
+/// Per transfer: a camera that stops answering is dropped after this and the worker reconnects.
+const T: Duration = Duration::from_secs(5);
+/// KPHB_CMD waits on the camera side up to 15 s for the agent task (cmd_rx_first).
+const T_CMD: Duration = Duration::from_secs(20);
+const T_LONG: Duration = Duration::from_secs(20);
 
 impl Camera {
     /// Open the PTP session (an already open one is fine) and read the agent's protocol version.
@@ -301,6 +310,9 @@ impl Camera {
             let c = self.t.recv(timeout)?;
             let (kind, rc, _, body) = parse_container(&c)?;
             match kind {
+                DATA if data.len() + body.len() > MAX_CONTAINER => {
+                    return Err(Error::Usb(format!("op 0x{code:04x}: more than {MAX_CONTAINER} B of data")));
+                }
                 DATA => data.extend_from_slice(body),
                 RESP if rc == OK => return Ok((words(body), data)),
                 RESP => return Err(Error::Ptp(format!("op 0x{code:04x}: response 0x{rc:04x}"))),
@@ -330,7 +342,7 @@ impl Camera {
     /// KPHB_CMD + KPHB_CMD_RES without the line guard (callers check first).
     fn cmd_raw(&mut self, lines: &[String]) -> Result<String> {
         let payload = latin1(&(lines.join("\r\n") + "\r\n"))?;
-        let (rp, _) = self.call(KPHB_CMD, &[0], Some(&payload), Duration::from_secs(30))?;
+        let (rp, _) = self.call(KPHB_CMD, &[0], Some(&payload), T_CMD)?;
         if rp.first() == Some(&0xFFFF_FFFF) {
             // still running after the agent's 15 s: poll until it is done
             let end = Instant::now() + Duration::from_secs(30);
@@ -342,6 +354,10 @@ impl Camera {
                 }
             }
         }
+        self.cmd_output()
+    }
+
+    fn cmd_output(&mut self) -> Result<String> {
         let mut out = Vec::new();
         loop {
             let (rp, chunk) = self.call(KPHB_CMD_RES, &[out.len() as u32, 0x8000], None, T)?;
@@ -432,22 +448,59 @@ impl Cam for Camera {
         self.cmd_raw(lines)
     }
 
+    fn cmd_async(&mut self, lines: &[String]) -> Result<()> {
+        for l in lines {
+            check_cmd_line(l)?;
+        }
+        let payload = latin1(&(lines.join("\r\n") + "\r\n"))?;
+        match self.call(KPHB_CMD, &[1], Some(&payload), T) {
+            Err(Error::Ptp(m)) if m.ends_with("0x2019") => Err(Error::Conflict("the agent still runs a command".into())),
+            r => r.map(|_| ()),
+        }
+    }
+
+    fn cmd_poll(&mut self) -> Result<Option<String>> {
+        // P2 is the agent's g_rpc_state after the check: 1 pending, 2 running, 0 (or 3) done
+        let (rp, _) = self.call(KPHB_CMD_RES, &[0, 0], None, T)?;
+        if matches!(rp.get(1), Some(1 | 2)) {
+            return Ok(None);
+        }
+        self.cmd_output().map(Some)
+    }
+
     fn ls(&mut self, path: &str) -> Result<Vec<Entry>> {
         self.fs_path(path, 0)?;
-        let (_, d) = self.call(KPHB_FS_LS, &[], None, Duration::from_secs(30))?;
+        let (_, d) = self.call(KPHB_FS_LS, &[], None, T_LONG)?;
         Ok(parse_ls(&d))
     }
 
-    fn read_file(&mut self, path: &str) -> Result<Vec<u8>> {
+    fn read_range(&mut self, path: &str, off: u64, len: usize) -> Result<(Vec<u8>, u64)> {
         self.fs_path(path, 0)?;
-        let mut out = Vec::new();
-        loop {
-            let (rp, chunk) = self.call(KPHB_FS_READ, &[out.len() as u32, 0x40000], None, T_LONG)?;
-            out.extend_from_slice(&chunk);
-            if chunk.is_empty() || out.len() >= rp.first().copied().unwrap_or(0) as usize {
-                return Ok(out);
-            }
+        let off = u32::try_from(off).map_err(|_| Error::Refused("offset past 4 GB".into()))?;
+        let (rp, chunk) = self.call(KPHB_FS_READ, &[off, len.min(1 << 20) as u32], None, T_LONG)?;
+        Ok((chunk, rp.first().copied().unwrap_or(0) as u64))
+    }
+
+    fn write_file(&mut self, path: &str, data: &[u8]) -> Result<()> {
+        let cp = check_write_path(path)?;
+        self.fs_path(&cp, 0)?;
+        if data.is_empty() {
+            self.call(KPHB_FS_WRITE, &[0, 0], Some(&[]), T_LONG)?;
         }
+        // 60 KB: the agent's receive buffer is 64 KB
+        for (i, c) in data.chunks(60_000).enumerate() {
+            self.call(KPHB_FS_WRITE, &[(i > 0) as u32, (i * 60_000) as u32], Some(c), T_LONG)?;
+        }
+        Ok(())
+    }
+
+    fn mkdir(&mut self, path: &str) -> Result<()> {
+        self.fs_path(path, 2).map(|_| ())
+    }
+
+    fn stat(&mut self, path: &str) -> Result<Option<u64>> {
+        let rp = self.fs_path(path, 3)?;
+        Ok((rp.first().is_some_and(|&e| e != 0)).then(|| rp.get(1).copied().unwrap_or(0) as u64))
     }
 
     fn setting_get(&mut self, id: u32) -> Result<u8> {
@@ -476,6 +529,10 @@ impl Cam for Camera {
         self.proto = i.proto_ver;
         let (sd_total, sd_free) = self.sd()?;
         Ok(Telemetry { gui_mode: i.gui_mode, uptime_ms: i.ticks_ms, log_seq: i.log_seq, board: i.board_ver, sd_total, sd_free })
+    }
+
+    fn gui_mode(&mut self) -> Result<u32> {
+        Ok(self.info()?.gui_mode)
     }
 
     fn log(&mut self, since: u32) -> Result<(u32, String)> {
@@ -607,7 +664,7 @@ fn journal(path: &std::path::Path, id: u32, old: u8, val: u32) -> std::io::Resul
     f.write_all(journal_line(&local_time(), id, old, val).as_bytes())
 }
 
-fn local_time() -> String {
+pub fn local_time() -> String {
     // SAFETY: libc time/localtime_r/strftime on stack buffers of the sizes passed.
     unsafe {
         let t = libc::time(std::ptr::null_mut());
@@ -636,7 +693,7 @@ mod tests {
     #[test]
     fn only_whitelisted_ops() {
         // FormatStore, PentaxShutdown?, InvokeCameraTask?, PtpGeneralCommand?, SetDevicePropValue (as kp_usb selftest)
-        for bad in [0x100F, 0x9002, 0x900A, 0x97FF, 0x1016, 0x9F02, 0x9F08] {
+        for bad in [0x100F, 0x9002, 0x900A, 0x900F, 0x97FF, 0x1016, 0x9F02] {
             assert!(!ALLOWED.contains(&bad), "{bad:#x}");
         }
     }
@@ -677,6 +734,29 @@ mod tests {
         assert!(parse_setting_get("setting err").is_err());
         assert_eq!(journal_line("2026-11-26 15:37:47", 0x2c3, 0, 1), "2026-11-26 15:37:47\t0x2c3\t0\t1\n");
         assert_eq!(local_time().len(), 19);
+    }
+
+    /// Random camera answers never panic the parsers.
+    #[test]
+    fn fuzz_parsers() {
+        let mut x = 0x1234_5678u32;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        let alphabet = b"DF\t\n0123456789 .\xff\0";
+        for i in 0..20000 {
+            let n = (rnd() % 300) as usize;
+            let b: Vec<u8> = (0..n).map(|_| if i % 2 == 0 { alphabet[rnd() as usize % alphabet.len()] } else { rnd() as u8 }).collect();
+            let _ = parse_ls(&b);
+            let _ = parse_info(&b);
+            let _ = parse_container(&b);
+            let _ = parse_setting_get(&String::from_utf8_lossy(&b));
+            let _ = norm_cam_path(&String::from_utf8_lossy(&b));
+            let _ = check_cmd_line(&String::from_utf8_lossy(&b));
+        }
     }
 
     #[test]
