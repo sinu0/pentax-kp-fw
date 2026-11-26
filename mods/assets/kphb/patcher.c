@@ -567,6 +567,7 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
     api->printf("[PATCHER] done: ok=%u err=%u\n", ok_cnt, err_cnt);
 
     uint32_t lh = 0;
+    api->file_delete("C:\\KPHB\\PATCHER.LOG");  /* CREATE keeps the old tail when the new log is shorter */
     if (api->file_open("C:\\KPHB\\PATCHER.LOG", KPHB_O_CREATE, &lh)) {
         api->file_write(lh, lb.buf, lb.len);
         api->file_close(lh);

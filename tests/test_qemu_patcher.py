@@ -65,6 +65,8 @@ def main():
             "patch32=0x408E7524,0xFFFFFFFF,0x7FFFFFFF\r\n"
             "patch16=0x40AAA740,800,750\r\n"
         )
+        # a longer log from an earlier boot: its tail must not survive the rewrite
+        (sd / "KPHB/PATCHER.LOG").write_text("STALE\r\n" * 4000)
 
         with Session(sdcard=sd, root=unpacked, lens="kaf") as q:
             assert q.wait(r"\[PATCHER\] done: ok=24 err=0", 10_000), q.text()[-1500:]
@@ -99,6 +101,7 @@ def main():
 
         log_txt = (sd / "KPHB/PATCHER.LOG").read_text()
         assert "TOTAL ok=24 err=0" in log_txt, log_txt
+        assert "STALE" not in log_txt, log_txt[-200:]
         print("  ok  QEMU patcher.kphb applied all 21 runtime mods from MODS.INI (zero static patches!)")
         print("  ok  Verified live RAM words via QMP xp + clean boot to Mode 1 and MENU Mode 74")
 

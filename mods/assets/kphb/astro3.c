@@ -218,6 +218,7 @@ static void write_csv(const astro3_cal_t *c) {
         p = put_i(p, sy); p = put_s(p, "\r\n");
     }
     uint32_t h = 0;
+    api->file_delete("C:\\KPHB\\ASTRO3.CSV");
     if (api->file_open("C:\\KPHB\\ASTRO3.CSV", KPHB_O_CREATE, &h)) {
         api->file_write(h, csv, (uint32_t)(p - csv));
         api->file_close(h);
