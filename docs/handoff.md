@@ -285,6 +285,14 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [ ] Find where QEMU loses about 1 RX113 button press in 15 (disp: both switch messages reach the DC in `kp-stub-rx113.c`, the GUI does not react; MENU never lost); then drop `Session.press_until`
 - [ ] Find the DC Data Abort in the Log task under single-thread TCG (about 1 boot in 20): `strcmp(NULL, "OVF")` at 0x4074867c from `FUN_40741e30(entry+8)` in `FUN_407432d4`, a log entry with no task name; the icount runs of the suite can hit it
 - [ ] Test `usb_normal` and `eye_af_side` by behaviour, not only the patched words (needs AUTO_TEST_MODE and a cable plug in QEMU, and faces in live view)
+- [x] Speed up the suite with turbo: `-M kp,turbo=K` / `qom-set /machine turbo` runs guest time K times faster (`qemu/patches/virtual-clock-scale.patch`), `Session.run/wait(..., turbo=True)` for waits on firmware timers, `TURBO` in `tests/run.py` (power-off waits K=8, post-boot settle K=10); full suite -j 4 607 s -> ~430 s
+- [ ] Run `./kp test --no-turbo` before a merge and at least weekly (turbo starves the firmware a little and can hide or cause timing bugs)
+- [ ] Find the DC Data Abort in `tests/test_qemu_afhv.py` (2 runs in 8 at -j 4, DFAR 0x0430xxxx; same on QEMU without the turbo patch) and in `tests/test_qemu_launcher.py` (Mods tab, DFAR 0; once in the baseline run and once with turbo)
+- [ ] Find why `tests/test_qemu_focstack.py` gets 2 of 3 photos under -j 4 load (K=1 too; passes alone)
+- [ ] Find why `tests/test_qemu_shutter.py` once saw two captures from one QEMU-key shot (modes 259, 1, 259, 4, 1; with turbo, then 12 of 12 passed)
+- [ ] Make `tests/test_qemu_wake_liveview.py` wake with `press_until` (at K=1 it once did not boot again after `info`, likely the RX113 lost press)
+- [ ] Turbo the host-time waits of the kpemu/backend tests (`test_qemu_sdwriter`: 15 s hang check and 20 s no-boot check; `test_qemu_status`) via guest time
+- [ ] Turbo for the icount compute runs (capture/playback `run(1200/1500)` after a shot) if a log line can replace the fixed wait
 
 ### KP Studio web (`studio/web`, Stage 2 of `docs/kp-studio-plan.md`)
 
