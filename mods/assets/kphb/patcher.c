@@ -74,8 +74,10 @@ static uint32_t g_rw_base = RAM_RW_FALLBACK;
 #define AFA_MOVE_THR       0x40055824u  /* mov r3, #13      (AF.A move threshold) */
 #define ASTRO_OMEGA_LIT    0x400D07D0u  /* Orbit_calc omega: 7.27220468e-5 rad/s = 0x3898825a */
 #define RADIANT_MAT_VA     0x40B766D6u  /* Custom Image Radiant 3x3 Q2.13 ColorMatrix (9 x int16) */
+#define MUTED_MAT_VA       0x40B766A0u  /* Custom Image Muted 3x3 Q2.13 ColorMatrix (9 x int16) */
 #define CROP_43_W_VA       0x4050756Cu  /* movweq r3, #5312 (ImageResolutionTranslator 4:3 L width) */
 #define CROP_43_H_VA       0x40507570u  /* movweq r1, #3984 (ImageResolutionTranslator 4:3 L height) */
+#define MOVIE_INTERLACE_VA 0x408E71D0u  /* MovieService::IsInterlace: mov r0, #1 -> mov r0, #0 */
 #define USB_AUTOTEST_WRAP  0x404E66E8u  /* scheduler's AUTO_TEST_MODE check (4 callers: startup + USB order) */
 #define EYE_BOTH_STATUS    0x405CD638u  /* FUN_405cd5ec: movhi r1, #3 (EyeDetectStatus 3 = both eyes) */
 
@@ -486,6 +488,32 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
                 apply_patch32_logged(api, &lb, "crop_h", CROP_43_H_VA,
                                      arm_movw(1, 3984u, 0x0u), arm_movw(1, ch, 0x0u), &ok_cnt, &err_cnt);
             }
+        } else if (str_eq(key, "custom_image_mono")) {
+            /* K-3 III Monochrome B&W / Optical Filter 3x3 Q2.13 matrix into KP's Muted slot (0x40B766A0) */
+            static const int16_t OLD_MUT[9] = {6016, 1760, 416, 192, 7296, 704, -32, 1568, 6656};
+            static const struct { const char *name; int16_t r, g, b; } MONO_P[6] = {
+                {"std",    1742, 5859,  591},
+                {"hard",   3277, 4506,  409},
+                {"soft",   1024, 5120, 2048},
+                {"red",    6144, 1843,  205},
+                {"orange", 4915, 2867,  410},
+                {"yellow", 3686, 4096,  410},
+            };
+            int found = -1;
+            for (int i = 0; i < 6; i++) {
+                if (str_eq(val, MONO_P[i].name)) { found = i; break; }
+            }
+            if (found >= 0) {
+                int16_t row[3] = {MONO_P[found].r, MONO_P[found].g, MONO_P[found].b};
+                for (uint32_t i = 0u; i < 9u; i++) {
+                    apply_patch16_logged(api, &lb, "cim_mono", MUTED_MAT_VA + i * 2u,
+                                         (uint16_t)OLD_MUT[i], (uint16_t)row[i % 3u], &ok_cnt, &err_cnt);
+                }
+            }
+        } else if (str_eq(key, "movie_progressive") && parse_u32(val, &num, (const char **)0) && num != 0u) {
+            /* Disable forced 1080i50/60 interlace in MovieService::IsInterlace (0x408E71D0) */
+            apply_patch32_logged(api, &lb, "mov_prog", MOVIE_INTERLACE_VA, 0xE3A00001u, 0xE3A00000u,
+                                 &ok_cnt, &err_cnt);
         } else if (str_eq(key, "eye_af_side") && parse_u32(val, &num, (const char **)0)) {
             if (num == 1u || num == 2u) {   /* status 1 = right eye only, 2 = left eye only (docs/features.md 6) */
                 apply_patch32_logged(api, &lb, "eye_af_side", EYE_BOTH_STATUS, 0x83A01003u, 0x83A01000u | num,

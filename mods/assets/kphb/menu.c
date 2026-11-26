@@ -67,6 +67,7 @@ typedef struct {
 static const char *const EYE_CHOICES[]    = {"right", "left"};
 static const char *const BANNER_CHOICES[] = {".", "none"};
 static const char *const CIM_CHOICES[]    = {"satobi", "harubeni", "katen", "kyushu", "fuyuno", "gold"};
+static const char *const MONO_CHOICES[]   = {"std", "hard", "soft", "red", "orange", "yellow"};
 static const char *const AFC_CHOICES[]    = {"1:sticky", "2:calm", "3:stock", "4:fast", "5:snappy"};
 static const char *const CROP_CHOICES[]   = {"1.3x", "1.7x"};
 
@@ -83,7 +84,9 @@ static const mod_def_t MODS[] = {
     {"afc_sensitivity",     "AF.C Sensitivity",   1,    5,  1,    5, AFC_CHOICES, 0},     /* K-3 III 5-level AF.C */
     {"astrotracer_speed_pct","AstroTracer %",    25,  100, 25,   50, 0, 0},               /* 50 = Type 2 half-speed */
     {"custom_image_radiant","Radiant -> KF",      0,    5,  1,    0, CIM_CHOICES, 1},     /* 6 KF v1.33 looks */
+    {"custom_image_mono",   "Muted -> Mono",      0,    5,  1,    1, MONO_CHOICES, 1},    /* K-3 III Mono / filters */
     {"crop_43_mode",        "Crop 4:3 ->",        0,    1,  1,    1, CROP_CHOICES, 1},    /* K-3 III 1.3x / 1.7x */
+    {"movie_progressive",   "Movie 1080p60",      1,    1,  1,    1, 0, 0},               /* disable 1080i interlace */
     {"usb_normal",          "USB as stock",       1,    1,  1,    1, 0, 0},               /* MSC/PTP instead of "PC DEBUG" */
     {"debug_banner",        "DebugMode label",    0,    1,  1,    0, BANNER_CHOICES, 1},  /* text value */
 };
