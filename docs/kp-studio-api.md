@@ -11,7 +11,7 @@ The contract between `studio/server` (Rust, axum, `127.0.0.1:8732`) and `studio/
 | `GET /api/state` | | `State` JSON (below) |
 | `POST /api/cmd` | `{"lines": ["press menu", "sleep 300"]}` | `{"ok": true, "out": "..."}`: agent commands over `KPHB_CMD` (0x9F03/0x9F04) |
 | `POST /api/key` | `{"key": "menu", "ms": 120}` | `{"ok": true}`: press = `hold`, wait `ms`, `release` |
-| `POST /api/dial` | `{"dial": "fd", "val": 1}` | `{"ok": true}`: `fd`/`rd` +-N, `md`/`sfd` position (the agent knows only these four; the 3rd e-dial's key ID is not decoded yet) |
+| `POST /api/dial` | `{"dial": "fd", "val": 1}` | `{"ok": true}`: `fd`/`rd` +-N, `md`/`sfd` position (the agent knows only these four. The 3rd e-dial is switch id 0x2e, a count in switch-block byte 10 like fd/rd (table 0x40AA74E0), but the CC shell has no `SW_` command for it (only `SW_fd`, `SW_rd`, `SW_md`, `SW_sfd` near 0x400d4f74) and the DC's key-emulate name switch `FUN_4037486c` has no name for 0x2e, so the stock key emulation cannot turn it) |
 | `POST /api/focus` | `{"steps": 200}` | `{"ok": true}`: `shell camctl_drivefocus <steps>` |
 | `POST /api/af` | `{"on": true}` | `{"ok": true}`: `hold sws` / `release sws` |
 | `POST /api/shoot` | `{}` | `{"ok": true}`: `hold sws`, `hold swr`, release both |
