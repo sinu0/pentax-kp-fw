@@ -1,0 +1,96 @@
+// node --test studio/web/
+import test from "node:test";
+import assert from "node:assert/strict";
+import { sharpness, rgbaToGray, histNv12, histRgba, validateJob, jobSeconds, jobBytes, fmtDuration, fmtBytes, EASE, parentPath, joinPath, FALSE_COLOR, SHOT_S, BYTES_PER_SHOT } from "./logic.js";
+
+const W = 32, H = 32;
+const checker = (cell) => Uint8Array.from({ length: W * H }, (_, i) => (((i % W) / cell | 0) + ((i / W | 0) / cell | 0)) % 2 ? 230 : 20);
+const boxBlur = (g) => g.map((v, i) => { // 3x3 mean, edges kept
+  const x = i % W, y = (i / W) | 0;
+  if (!x || !y || x === W - 1 || y === H - 1) return v;
+  let s = 0;
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) s += g[i + dy * W + dx];
+  return s / 9;
+});
+
+test("sharpness: flat is 0, detail beats its blur, ROI limits the area", () => {
+  assert.equal(sharpness(new Uint8Array(W * H).fill(90), W, H), 0);
+  const sharp = checker(4), soft = boxBlur(boxBlur(sharp));
+  assert.ok(sharpness(sharp, W, H) > 2 * sharpness(soft, W, H));
+  const half = new Uint8Array(W * H).fill(50);
+  half.set(sharp.subarray(0, W * 16)); // detail only in the top half
+  assert.equal(sharpness(half, W, H, [0, 20, W, H]), 0);
+  assert.ok(sharpness(half, W, H, [0, 0, W, 14]) > 0);
+});
+
+test("rgbaToGray uses BT.601 weights", () => {
+  assert.deepEqual([...rgbaToGray(Uint8Array.from([255, 0, 0, 255, 0, 255, 0, 255, 255, 255, 255, 255]))], [76, 149, 255]);
+});
+
+test("histNv12: grey and saturated pixels land in the right bins", () => {
+  const y = new Uint8Array(4).fill(200), uv = Uint8Array.from([128, 128]); // 2x2 neutral 200
+  const h = histNv12(y, uv, 2, 2, 1);
+  assert.equal(h.n, 4);
+  assert.equal(h.r[50], 4); assert.equal(h.g[50], 4); assert.equal(h.b[50], 4);
+  assert.equal(h.hi, 4);
+  const red = histNv12(new Uint8Array(4).fill(76), Uint8Array.from([85, 255]), 2, 2, 2); // ~pure red, one sample
+  assert.equal(red.n, 1);
+  assert.ok(red.r[63] === 1 && red.g[0] === 1 && red.b[0] === 1, "clamped to 0..255");
+});
+
+test("histRgba counts shadows, mids, highlights", () => {
+  const h = histRgba(Uint8Array.from([0, 0, 0, 255, 128, 128, 128, 255, 255, 255, 255, 255]));
+  assert.deepEqual([h.lo, h.mid, h.hi, h.n], [1, 1, 1, 3]);
+});
+
+test("validateJob accepts the contract examples and refuses bad input", () => {
+  assert.equal(validateJob({ type: "stack", frames: 10, step: 40, settle_ms: 300, return: true }), null);
+  assert.equal(validateJob({ type: "pull", from: 0, to: 800, duration_s: 5, ease: "inout" }), null);
+  assert.equal(validateJob({ type: "interval", every_s: 10, frames: 100, bulb_s: null }), null);
+  assert.match(validateJob({ type: "stack", frames: 1, step: 40, settle_ms: 300 }), /Frames/);
+  assert.match(validateJob({ type: "stack", frames: 5, step: 0, settle_ms: 300 }), /step/);
+  assert.match(validateJob({ type: "stack", frames: 5.5, step: 10, settle_ms: 300 }), /Frames/);
+  assert.match(validateJob({ type: "pull", from: 10, to: 10, duration_s: 5 }), /same/);
+  assert.match(validateJob({ type: "pull", from: 0, to: 10, duration_s: NaN }), /Duration/);
+  assert.match(validateJob({ type: "interval", every_s: 30, frames: 10, bulb_s: 30 }), /bulb/);
+  assert.equal(validateJob({ type: "interval", every_s: 35, frames: 10, bulb_s: 30 }), null);
+  assert.match(validateJob({ type: "hdr" }), /Unknown/);
+});
+
+test("job time and space estimates", () => {
+  assert.equal(jobSeconds({ type: "stack", frames: 10, settle_ms: 500 }), 10 * (SHOT_S + 0.5));
+  assert.equal(jobSeconds({ type: "pull", duration_s: 3.5 }), 3.5);
+  assert.equal(jobSeconds({ type: "interval", every_s: 5, frames: 120, bulb_s: null }), 119 * 5 + SHOT_S);
+  assert.equal(jobSeconds({ type: "interval", every_s: 60, frames: 3, bulb_s: 45 }), 165);
+  assert.equal(jobBytes({ type: "interval", frames: 100 }), 100 * BYTES_PER_SHOT);
+  assert.equal(jobBytes({ type: "pull", from: 0, to: 1 }), 0);
+});
+
+test("formatting", () => {
+  assert.equal(fmtDuration(600), "10m 00s");
+  assert.equal(fmtDuration(42.4), "42s");
+  assert.equal(fmtDuration(3 * 3600 + 5 * 60 + 9), "3h 05m");
+  assert.equal(fmtBytes(3.1e9), "3.1 GB");
+  assert.equal(fmtBytes(28.6e6), "29 MB");
+  assert.equal(fmtBytes(null), "—");
+});
+
+test("easing ends at 0 and 1, inout is symmetric", () => {
+  for (const f of Object.values(EASE)) { assert.equal(f(0), 0); assert.equal(f(1), 1); }
+  assert.equal(EASE.inout(0.5), 0.5);
+  assert.ok(Math.abs(EASE.inout(0.2) + EASE.inout(0.8) - 1) < 1e-12);
+});
+
+test("camera paths", () => {
+  assert.equal(parentPath("C:\\DCIM\\101_2611\\IMGP4425.DNG"), "C:\\DCIM\\101_2611");
+  assert.equal(parentPath("C:\\DCIM"), "C:\\");
+  assert.equal(parentPath("C:\\DCIM\\"), "C:\\");
+  assert.equal(joinPath("C:\\", "DCIM"), "C:\\DCIM");
+  assert.equal(joinPath("C:\\DCIM", "X.JPG"), "C:\\DCIM\\X.JPG");
+});
+
+test("false colour bands are ordered and end open", () => {
+  const tops = FALSE_COLOR.map((b) => b[0]);
+  assert.deepEqual(tops, [...tops].sort((a, b) => a - b));
+  assert.equal(tops.at(-1), Infinity);
+});

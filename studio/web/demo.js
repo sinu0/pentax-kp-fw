@@ -1,6 +1,8 @@
-// `?demo`: a client-side stand-in for the server. It builds real KFRM messages (NV12 + OSD, hash cache, RLE)
-// from a generated test pattern, so the UI runs the same parse/RLE/WebGL path without a server or camera.
+// `?demo`: a client-side stand-in for the server (docs/kp-studio-api.md v1 + v2). It builds real KFRM messages
+// (NV12 + OSD, hash cache, RLE) from a generated test pattern, so the UI runs the same parse/RLE/WebGL path without a
+// server or camera, and answers every API call: exposure, shots, gallery with generated thumbnails, jobs, files, logs.
 import { buildKfrm, encodeRle } from "./kfrm.js";
+import { EASE, joinPath } from "./logic.js";
 
 const W = 720, H = 480;
 const canvas2d = (w = W, h = H) => Object.assign(document.createElement("canvas"), { width: w, height: h }).getContext("2d", { willReadFrequently: true });
@@ -39,11 +41,11 @@ function toNv12(rgba) { // full-range BT.601, the inverse of the shader
   return y;
 }
 
-function osd1Pixels(clock) {
+function osd1Pixels(exposure) {
   const c = canvas2d();
   c.fillStyle = "rgba(0,0,0,0.55)"; c.fillRect(0, H - 40, W, 40);
   c.fillStyle = "#fff"; c.font = "20px sans-serif";
-  c.fillText(`Av   1/125   F2.8   ISO 400   ±0.0      DEMO ${clock}`, 16, H - 13);
+  c.fillText(`${exposure}   ISO 400   ±0.0      DEMO ${new Date().toLocaleTimeString()}`, 16, H - 13);
   c.strokeStyle = "#fff"; c.lineWidth = 2; c.strokeRect(W / 2 - 40, H / 2 - 30, 80, 60); // AF frame
   return new Uint8Array(c.getImageData(0, 0, W, H).data.buffer);
 }
@@ -55,14 +57,22 @@ function osd0Pixels() {
   return new Uint8Array(c.getImageData(0, 0, W, H).data.buffer);
 }
 
+const SHUTTERS = ["1/4000", "1/2000", "1/1000", "1/500", "1/250", "1/125", "1/60", "1/30", "1/15", "1/8", "1/4", "1/2", "1\"", "2\"", "4\""];
+const APERTURES = ["F2.8", "F3.5", "F4.0", "F4.5", "F5.6", "F6.3", "F8.0", "F11", "F16", "F22"];
+const MODES = { 1: "P", 5: "Sv", 7: "Tv", 6: "Av", 14: "TAv", 15: "M", 12: "B", 3: "AUTO", 2: "U1", 10: "U2", 11: "U3", 9: "U4", 8: "U5" };
+const DENY = /^(MED_(NF|MW|MRW|MINIT|DEL|FW|FP|RM|COPY|UTEST|DMTEST)|SYS_(WRITE|VENDOR|CC|CRASH))|^\S*(FORMAT|FWUP|NAND|EEPROM|FLASH)/i;
+const LOGS = ["GuiApp: mode 3 LiveView", "AF: contrast scan done", "SettingDataService: sync", "ExtComApp: PTP op 0x9F0A", "lens: drive done", "FS: free clusters updated"];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 export function createDemo({ onFrame, onEvent }) {
   const pattern = drawPattern();
   const lvCtx = canvas2d();
-  let focus = 0, nv12 = null, flags = 15, paused = false, seq = 0, shots = 411;
+  let focus = 0, nv12 = null, flags = 15, paused = false, shooting = false, seq = 0, shots = 4424;
   const sent = [0, 0], t0 = performance.now();
   const osd0 = { pixels: osd0Pixels(), hash: 0x0d0d0d0d };
   let osd1 = { pixels: null, hash: 0 };
-  let frames = 0, buildMs = 0, fps = 0;
+  let frames = 0, buildMs = 0, fps = 0, sdFree = 24.8e9;
+  const exp = { md: 6, tv: 6, av: 0, iso: "400", ev: "0.0" };
 
   const renderLv = () => { // defocus = blur, so AF and the focus buttons visibly move the peaking
     lvCtx.filter = `blur(${Math.min(12, Math.abs(focus) / 60)}px)`;
@@ -78,9 +88,9 @@ export function createDemo({ onFrame, onEvent }) {
   };
 
   const tick = () => {
-    if (paused) return;
+    if (paused || shooting) return;
     const t = performance.now(), sec = Math.floor((t - t0) / 1000);
-    if (osd1.hash !== sec + 1) osd1 = { pixels: osd1Pixels(new Date().toLocaleTimeString()), hash: sec + 1 };
+    if (osd1.hash !== sec + 1) osd1 = { pixels: osd1Pixels(`${MODES[exp.md]} ${SHUTTERS[exp.tv]} ${APERTURES[exp.av]}`), hash: sec + 1 };
     let lv = null;
     if (flags & 1) { // moving square so frames visibly flow
       const y = nv12.slice(), x0 = Math.floor((t / 5) % (W - 24));
@@ -101,28 +111,167 @@ export function createDemo({ onFrame, onEvent }) {
 
   const state = () => ({
     connected: true, demo: true, usb: null, fps, frame_ms: Math.round(buildMs), gui_mode: 3, gui_mode_name: "LiveView",
-    uptime_ms: Math.round(performance.now() - t0), sd_total: 64e9, sd_free: 24.8e9, board: 15, log_seq: seq,
+    uptime_ms: Math.round(performance.now() - t0), sd_total: 64e9, sd_free: sdFree, battery: null, board: 15, log_seq: seq, error: null,
   });
   setInterval(() => { fps = frames; frames = 0; onEvent({ type: "state", ...state() }); }, 1000);
   const log = (text) => onEvent({ type: "log", seq: ++seq, text: `demo: ${text}` });
+  setInterval(() => onEvent({ type: "log", seq: ++seq, text: LOGS[seq % LOGS.length] }), 2500);
 
+  // ---- card: two DCIM folders, newest first; blur stands for how far off focus the shot was ----
+  const folders = ["C:\\DCIM\\101_2611", "C:\\DCIM\\100_2511"];
+  const gallery = { [folders[0]]: [], [folders[1]]: [] };
+  const mkFile = (folder, n, ext, blur) => {
+    const name = `IMGP${String(n).padStart(4, "0")}.${ext}`;
+    return { path: joinPath(folder, name), name, size: ext === "DNG" ? 28.6e6 + n * 1e4 : 9.2e6, local: null, blur };
+  };
+  [7, 4, 1.5, 0, 0.8, 3, 6].forEach((b, i) => gallery[folders[0]].unshift(mkFile(folders[0], 4418 + i, "DNG", b)));
+  [0, 2, 0.5].forEach((b, i) => gallery[folders[1]].unshift(mkFile(folders[1], 4301 + i, "JPG", b)));
+  const findFile = (path) => Object.values(gallery).flat().find((f) => f.path === path);
+  const thumbs = new Map();
+  const thumbUrl = (path) => {
+    if (!thumbs.has(path)) {
+      const f = findFile(path), c = canvas2d(480, 320);
+      c.filter = `blur(${(f?.blur ?? 0) * 0.66}px)`;
+      c.drawImage(pattern, 0, 0, 480, 320);
+      c.filter = "none";
+      c.fillStyle = "rgba(0,0,0,0.6)"; c.fillRect(0, 290, 480, 30);
+      c.fillStyle = "#e6e8ee"; c.font = "16px sans-serif"; c.fillText(`${f?.name ?? path} · demo preview`, 10, 311);
+      thumbs.set(path, c.canvas.toDataURL("image/jpeg", 0.9));
+    }
+    return thumbs.get(path);
+  };
+  let tether = { on: false, auto_download: false };
+  function newShot() {
+    const folder = folders[0], f = mkFile(folder, ++shots, "DNG", Math.abs(focus) / 60);
+    gallery[folder].unshift(f);
+    sdFree -= f.size;
+    if (tether.on) setTimeout(() => {
+      if (tether.auto_download) f.local = `session/${f.name}`;
+      onEvent({ type: "file", path: f.path, size: f.size, local: f.local });
+    }, 300);
+    return f;
+  }
+
+  // ---- jobs: one at a time, progress events ----
+  const jobs = [], timers = new Map();
+  let jobSeq = 0;
+  function startJob(spec) {
+    const job = { id: ++jobSeq, type: spec.type, state: "running", done: 0, total: spec.type === "pull" ? 20 : spec.frames, msg: "" };
+    const start = focus;
+    jobs.unshift(job);
+    const ev = () => onEvent({ ...job, type: "job", job_type: job.type });
+    const every = spec.type === "stack" ? 700 + spec.settle_ms : spec.type === "pull" ? (spec.duration_s * 1000) / 20 : Math.min(1000, spec.every_s * 1000);
+    timers.set(job.id, setInterval(() => {
+      job.done++;
+      if (spec.type === "stack") { focus += spec.step; renderLv(); job.msg = `${newShot().name} at focus ${focus}`; }
+      else if (spec.type === "pull") { focus = Math.round(spec.from + (spec.to - spec.from) * (EASE[spec.ease] || EASE.linear)(job.done / job.total)); renderLv(); job.msg = `focus ${focus}`; }
+      else job.msg = `${newShot().name}${spec.every_s > 1 ? " (demo runs 1 frame/s)" : ""}`;
+      if (job.done >= job.total) {
+        clearInterval(timers.get(job.id));
+        job.state = "done";
+        if (spec.type === "stack" && spec.return) { focus = start; renderLv(); job.msg += ", focus returned"; }
+      }
+      ev();
+    }, every));
+    ev();
+    return job;
+  }
+
+  // ---- file systems for the Dev browser ----
+  const FS = {
+    "C:\\": [["DCIM", 1], ["KPHB", 1], ["MISC", 1]],
+    "C:\\DCIM": folders.map((f) => [f.split("\\").pop(), 1]),
+    "C:\\KPHB": [["APPS", 1], ["AGENT.KPHB", 0, 16620], ["AGENT.LOG", 0, 4210]],
+    "C:\\KPHB\\APPS": [["HELLO.KPHB", 0, 2048], ["LVHIST.KPHB", 0, 6144], ["DOOM.KPHB", 0, 412000], ["USBCONN.KPHB", 0, 3072]],
+    "C:\\MISC": [],
+    "A:\\": [["SYSTEM", 1], ["ERRLOG.TXT", 0, 1834]],
+    "A:\\SYSTEM": [["SETTING.BIN", 0, 760]],
+    "E:\\": [["FONT", 1], ["LANG.BIN", 0, 98304]],
+    "E:\\FONT": [["JP16.FNT", 0, 524288]],
+  };
+  const ls = (path) => {
+    if (gallery[path]) return gallery[path].map((f) => ({ name: f.name, dir: false, size: f.size }));
+    const e = FS[path];
+    return e && e.map(([name, dir, size = 0]) => ({ name, dir: !!dir, size }));
+  };
+
+  const ok = (x = {}) => ({ ok: true, ...x });
+  const fail = (error, status = 400) => ({ ok: false, status, error: `demo: ${error}` });
   return {
     feed(msg) {
       if ("flags" in msg) { flags = msg.flags; sent[0] = sent[1] = 0; }
       if ("pause" in msg) paused = !!msg.pause;
     },
-    async api(path, body = {}) {
-      if (path === "/api/state") return state();
-      if (path === "/api/focus") {
-        if (Math.abs(focus + body.steps) > 1500) return { ok: false, error: "demo: focus end stop (±1500 steps)" };
-        focus += body.steps; renderLv();
-      } else if (path === "/api/af" && body.on) setTimeout(() => { focus = 0; renderLv(); log("AF locked"); }, 300);
-      else if (path === "/api/shoot") {
-        const p = `C:\\DCIM\\100_PENT\\IMGP${String(++shots).padStart(4, "0")}.JPG`;
-        setTimeout(() => onEvent({ type: "file", path: p, size: 8123456 }), 400);
+    thumbUrl,
+    localUrl: (local) => thumbUrl(Object.values(gallery).flat().find((f) => f.local === local)?.path ?? local),
+    camFileUrl: (path) => (findFile(path) ? thumbUrl(path) : URL.createObjectURL(new Blob([`demo contents of ${path}\n`]))),
+    async api(path, body = {}, method) {
+      const [route, qs] = path.split("?"), query = new URLSearchParams(qs);
+      if (route !== "/api/exposure" && route !== "/api/gallery") log(`${method || ""} ${path} ${JSON.stringify(body ?? {})}`);
+      switch (route) {
+        case "/api/state": return state();
+        case "/api/exposure": return ok({ mode: MODES[exp.md] ?? null, shutter: SHUTTERS[exp.tv], aperture: APERTURES[exp.av], iso: exp.iso, ev: exp.ev, battery: null });
+        case "/api/focus":
+          if (Math.abs(focus + body.steps) > 1500) return fail("focus end stop (±1500 steps)");
+          focus += body.steps; renderLv(); return ok();
+        case "/api/af":
+          if (body.on) setTimeout(() => { focus = 0; renderLv(); log("AF locked"); }, 300);
+          return ok();
+        case "/api/dial":
+          if (body.dial === "fd") exp.tv = Math.max(0, Math.min(SHUTTERS.length - 1, exp.tv + body.val));
+          else if (body.dial === "rd") exp.av = Math.max(0, Math.min(APERTURES.length - 1, exp.av + body.val));
+          else if (body.dial === "md") { if (!MODES[body.val]) return fail(`no mode dial position ${body.val}`); exp.md = body.val; }
+          else if (body.dial !== "sfd") return fail("dial: fd, rd, md or sfd");
+          return ok();
+        case "/api/key": return body.key ? ok() : fail("key: a key name");
+        case "/api/shoot": {
+          shooting = true; // the server pauses frame polling around the shot
+          await sleep(900);
+          shooting = false;
+          return ok({ file: newShot().path });
+        }
+        case "/api/gallery": {
+          const folder = query.get("folder") || folders[0];
+          if (!gallery[folder]) return fail(`no folder ${folder}`, 404);
+          return ok({ folders, files: gallery[folder].map(({ blur, ...f }) => f) });
+        }
+        case "/api/download": {
+          const f = findFile(body.path);
+          if (!f) return fail(`no file ${body.path}`, 404);
+          await sleep(400);
+          f.local = `session/${f.name}`;
+          return ok({ local: f.local });
+        }
+        case "/api/rate": return body.local ? ok() : fail("rate: local is required");
+        case "/api/tether": tether = { on: !!body.on, auto_download: !!body.auto_download }; return ok();
+        case "/api/jobs":
+          if (method !== "POST" && !body?.type) return ok({ jobs: jobs.map((j) => ({ ...j })) });
+          if (jobs.some((j) => j.state === "running")) return fail("a job is already running", 409);
+          if (!["stack", "pull", "interval"].includes(body.type)) return fail(`job type ${body.type}`);
+          return ok({ id: startJob(body).id });
+        case "/api/ls": {
+          const e = ls(query.get("path"));
+          return e ? ok({ entries: e }) : fail(`no such folder ${query.get("path")}`, 404);
+        }
+        case "/api/sync": await sleep(600); return ok({ files: ["C:\\KPHB\\AGENT.KPHB", "C:\\KPHB\\APPS\\LVHIST.KPHB"] });
+        case "/api/cmd": {
+          const out = [];
+          for (const line of body.lines || []) {
+            const [cmd, ...rest] = line.trim().split(/\s+/), arg = rest.join(" ");
+            if (cmd === "shell" && DENY.test(arg)) return fail(`shell refused: "${arg}" is on the denylist`, 403);
+            out.push(cmd === "shell" ? `[demo shell] ${arg}: ok` : cmd === "spawn" || cmd === "run" ? "rc 0" : `ok ${line}`);
+          }
+          return ok({ out: out.join("\n") });
+        }
       }
-      log(`${path} ${JSON.stringify(body)}`);
-      return { ok: true };
+      const jm = route.match(/^\/api\/jobs\/(\d+)$/);
+      if (jm && method === "DELETE") {
+        const j = jobs.find((x) => x.id === Number(jm[1]));
+        if (!j) return fail("no such job", 404);
+        if (j.state === "running") { clearInterval(timers.get(j.id)); Object.assign(j, { state: "cancelled", msg: "cancelled, keys released" }); onEvent({ ...j, type: "job", job_type: j.type }); }
+        return ok();
+      }
+      return fail(`${route} is not in the demo`, 404);
     },
   };
 }

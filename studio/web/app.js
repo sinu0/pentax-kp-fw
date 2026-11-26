@@ -1,58 +1,25 @@
-// KP Studio web client: docs/kp-studio-api.md (v1). `?demo` swaps the server for demo.js.
+// KP Studio web client: docs/kp-studio-api.md (v1 + v2). `?demo` swaps the server for demo.js.
+// This file: boot, top bar, WebSockets, frames, and the Studio tab. The other tabs live in their own modules.
 import { parseKfrm, KFRM_HDR } from "./kfrm.js";
 import { createRenderer } from "./gl.js";
 import { createDemo } from "./demo.js";
+import { $, $$, el, S, on, emit, log, showError, api, thumbUrl, files, addFiles, ratings, stars, loadImage, beacon, renderers, drawHist } from "./core.js";
+import { sharpness, histNv12, validateJob, FALSE_COLOR } from "./logic.js";
+import "./gallery.js";
+import "./auto.js";
+import "./body.js";
+import "./dev.js";
 
-const $ = (s) => document.querySelector(s);
-const $$ = (s) => document.querySelectorAll(s);
 const FEED_FLAGS = { lvosd: 15, clean: 1, osd: 14 }; // KPHB_FRAME P1: LV 1, OSD0 2, OSD1 4, RLE 8
-const view = { layer: "lvosd", peak: false, zebra: false, tab: "studio" };
-let demo = null, feed = null, renderer = null;
-
-// ---- log, errors ----
-const logEl = $("#log");
-function log(text, cls = "ui") {
-  const d = document.createElement("div");
-  d.className = cls;
-  d.textContent = `${new Date().toLocaleTimeString()}  ${text}`;
-  const atEnd = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 4;
-  logEl.append(d);
-  while (logEl.childElementCount > 1000) logEl.firstChild.remove();
-  if (atEnd) logEl.scrollTop = logEl.scrollHeight;
-}
-let toastTimer = 0;
-function showError(msg) {
-  log(msg, "err");
-  const t = $("#toast");
-  t.textContent = msg;
-  t.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, 6000);
-}
-$("#log-clear").onclick = () => logEl.replaceChildren();
-
-// ---- HTTP API: returns the JSON answer, or null after showing the error ----
-async function api(path, body) {
-  try {
-    let j;
-    if (demo) j = await demo.api(path, body);
-    else {
-      const r = await fetch(path, body === undefined ? undefined
-        : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      j = await r.json().catch(() => ({}));
-      if (!r.ok || j.ok === false) j = { ok: false, error: j.error || `HTTP ${r.status} ${r.statusText}` };
-    }
-    if (j.ok === false) throw new Error(j.error || "failed");
-    return j;
-  } catch (e) {
-    showError(`${path}: ${e.message}`);
-    return null;
-  }
-}
+const FEED_TABS = ["studio", "body"]; // tabs that show the live view; the feed pauses elsewhere
+// Studio live view: view is what gl.js draws (layer, tools, loupe, reference mode).
+const view = { layer: "lvosd", peak: false, zebra: false, falseColor: false, flip: false, refMode: 0, split: 0.5, zoom: 1, center: [0.5, 0.5] };
+let feed = null, renderer = null;
 
 // ---- top bar ----
 const fmt = (x, digits, unit) => (x == null ? "—" : `${x.toFixed(digits)}${unit}`);
 function setState(s) {
+  S.state = s;
   const pill = $("#conn");
   if (!s) {
     pill.dataset.state = "down";
@@ -61,36 +28,32 @@ function setState(s) {
   }
   pill.dataset.state = s.connected ? "live" : "off";
   $("#conn-text").textContent = s.connected
-    ? `${s.demo ? "DEMO" : "USB PTP"}${s.usb ? ` ${s.usb}` : ""} · ${fmt(s.fps, 1, " FPS")} · ${fmt(s.frame_ms, 0, " ms")}`
+    ? `${s.demo ? "DEMO" : s.usb === "emu" ? "QEMU" : "USB PTP"}${s.usb && s.usb !== "emu" ? ` ${s.usb}` : ""} · ${fmt(s.fps, 1, " FPS")} · ${fmt(s.frame_ms, 0, " ms")}`
     : "No camera";
-  pill.title = `GUI mode ${s.gui_mode ?? "—"} ${s.gui_mode_name ?? ""} · board ${s.board ?? "—"} · uptime ${fmt(s.uptime_ms && s.uptime_ms / 1000, 0, " s")}`;
+  pill.title = [s.error, `GUI mode ${s.gui_mode ?? "—"} ${s.gui_mode_name ?? ""} · board ${s.board ?? "—"} · uptime ${fmt(s.uptime_ms && s.uptime_ms / 1000, 0, " s")}`].filter(Boolean).join("\n");
   $("#sd").textContent = s.sd_free == null ? "—" : `${(s.sd_free / 1e9).toFixed(1)} GB`;
+  setBattery();
+}
+function setBattery() {
+  const b = S.state?.battery ?? S.exposure?.battery;
+  $("#battery").textContent = b == null ? "—" : typeof b === "number" ? `${b}%` : b;
 }
 
-function onEvent(e) {
-  if (e.type === "state") setState(e);
-  else if (e.type === "log") log(e.text, "cam");
-  else if (e.type === "file") addFile(e);
-}
-
-function addFile(e) {
-  log(`new file ${e.path} (${(e.size / 1e6).toFixed(1)} MB)`, "cam");
-  const li = document.createElement("li");
-  const name = e.path.split("\\").pop();
-  li.innerHTML = `<div class="thumb"></div><span></span>`;
-  li.firstChild.textContent = name.split(".").pop();
-  li.lastChild.textContent = name;
-  li.title = e.path;
-  $("#filmstrip").append(li);
-  li.scrollIntoView({ inline: "end", block: "nearest" });
-}
+on("state", setState);
+on("log", (e) => log(e.text, "cam"));
+on("file", (e) => {
+  log(`new file ${e.path} (${((e.size || 0) / 1e6).toFixed(1)} MB)${e.local ? ` -> ${e.local}` : ""}`, "cam");
+  addFiles([{ path: e.path, size: e.size, local: e.local }]);
+  filmAdd(e.path, true);
+});
+on("job", (e) => log(`job ${e.id} ${e.state} ${e.done}/${e.total}${e.msg ? ` ${e.msg}` : ""}`, "cam"));
 
 // ---- WebSockets (reconnect every 2 s) ----
 const wsUrl = (p) => `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${p}`;
 function connectEvents() {
   const ws = new WebSocket(wsUrl("/ws/events"));
   ws.onmessage = (m) => {
-    try { onEvent(JSON.parse(m.data)); } catch (err) { showError(`/ws/events: ${err.message}`); }
+    try { emit(JSON.parse(m.data)); } catch (err) { showError(`/ws/events: ${err.message}`); }
   };
   ws.onclose = () => { setState(null); setTimeout(connectEvents, 2000); };
 }
@@ -102,17 +65,17 @@ function connectFeed() {
   feed.onclose = () => { feed = null; setTimeout(connectFeed, 2000); };
 }
 function feedSend(msg) {
-  if (demo) demo.feed(msg);
+  if (S.demo) S.demo.feed(msg);
   else if (feed?.readyState === WebSocket.OPEN) feed.send(JSON.stringify(msg));
 }
 function sendFeedCtl() {
-  feedSend({ flags: FEED_FLAGS[view.layer] });
-  feedSend({ pause: view.tab !== "studio" || document.hidden }); // no USB frame polling while nobody looks
+  feedSend({ flags: S.tab === "body" ? FEED_FLAGS.lvosd : FEED_FLAGS[view.layer] });
+  feedSend({ pause: !FEED_TABS.includes(S.tab) || document.hidden }); // no USB frame polling while nobody looks
 }
 document.addEventListener("visibilitychange", sendFeedCtl);
 
 // ---- frames ----
-const tel = { frames: 0, bytes: 0, hits: 0, t0: performance.now(), lastErr: "", n: 0 };
+const tel = { frames: 0, bytes: 0, hits: 0, t0: performance.now(), lastErr: "", n: 0, sharp: null };
 function onFrame(buf) {
   let f;
   try { f = parseKfrm(buf); } catch (e) {
@@ -120,9 +83,17 @@ function onFrame(buf) {
     return;
   }
   tel.lastErr = "";
-  renderer?.frame(f);
-  draw();
-  if (f.lv && ++tel.n % 4 === 0) drawHist(f.lv.y);
+  for (const r of renderers) { r.r.frame(f); if (r.tab === S.tab) r.r.draw(r.view()); }
+  if (f.lv && S.tab === "studio" && ++tel.n % 4 === 0) {
+    const { w, h, y, uv } = f.lv;
+    tel.sharp = sharpness(y, w, h, [w / 3 | 0, h / 3 | 0, (2 * w) / 3 | 0, (2 * h) / 3 | 0]); // centre third
+    const hist = histNv12(y, uv, w, h);
+    drawHist($("#hist"), hist);
+    const pct = (x) => `${((100 * x) / hist.n).toFixed(0)}%`;
+    $("#h-lo").textContent = pct(hist.lo);
+    $("#h-mid").textContent = pct(hist.mid);
+    $("#h-hi").textContent = pct(hist.hi);
+  }
   tel.frames++;
   tel.bytes += f.bytes;
   if (!f.osd[0] && !f.osd[1] && (f.osdActive[0] || f.osdActive[1])) tel.hits++;
@@ -132,34 +103,16 @@ function onFrame(buf) {
     $("#telemetry").textContent = [
       f.lv ? `${f.lv.w}x${f.lv.h} NV12` : "no LV",
       osdBytes ? `OSD ${(osdBytes / 1024).toFixed(0)} KB` : view.layer === "clean" ? "OSD not polled" : `OSD cache HIT ${Math.round((100 * tel.hits) / tel.frames)}%`,
+      tel.sharp == null ? null : `Sharpness ${tel.sharp.toFixed(1)}`,
       `${(tel.frames / dt).toFixed(1)} fps`,
       `${(tel.bytes / dt / 1e6).toFixed(1)} MB/s`,
-    ].join(" · ");
+    ].filter(Boolean).join(" · ");
     Object.assign(tel, { frames: 0, bytes: 0, hits: 0, t0: now });
   }
 }
-function draw() { renderer?.draw(view); }
+const draw = () => { if (S.tab === "studio") renderer?.draw(view); };
 
-const histCtx = $("#hist").getContext("2d");
-function drawHist(y) {
-  const bins = new Uint32Array(64);
-  let n = 0, lo = 0, hi = 0;
-  for (let i = 0; i < y.length; i += 7, n++) {
-    const v = y[i];
-    bins[v >> 2]++;
-    if (v < 64) lo++; else if (v >= 192) hi++;
-  }
-  const { width: W, height: H } = histCtx.canvas, max = Math.max(...bins);
-  histCtx.clearRect(0, 0, W, H);
-  histCtx.fillStyle = "rgba(205, 212, 226, 0.55)";
-  bins.forEach((b, i) => { const h = (b / max) * (H - 2); histCtx.fillRect(i * 4, H - h, 4, h); });
-  const pct = (x) => `${((100 * x) / n).toFixed(0)}%`;
-  $("#h-lo").textContent = pct(lo);
-  $("#h-mid").textContent = pct(n - lo - hi);
-  $("#h-hi").textContent = pct(hi);
-}
-
-// ---- controls ----
+// ---- Studio: layer and GPU tools ----
 for (const b of $$("[data-layer]")) b.onclick = () => {
   view.layer = b.dataset.layer;
   for (const x of $$("[data-layer]")) x.setAttribute("aria-pressed", x === b);
@@ -168,59 +121,246 @@ for (const b of $$("[data-layer]")) b.onclick = () => {
 };
 const toggle = (id, fn) => {
   const b = $(id);
-  b.onclick = () => { const on = b.getAttribute("aria-pressed") !== "true"; b.setAttribute("aria-pressed", on); fn(on); };
+  b.onclick = () => { const on = b.getAttribute("aria-pressed") !== "true"; if (fn(on) !== false) b.setAttribute("aria-pressed", on); };
 };
 toggle("#t-peak", (on) => { view.peak = on; draw(); });
 toggle("#t-zebra", (on) => { view.zebra = on; draw(); });
+toggle("#t-false", (on) => { view.falseColor = on; $("#ire-legend").hidden = !on; draw(); });
 toggle("#t-grid", (on) => $("#screen").classList.toggle("grid", on));
+toggle("#t-flip", (on) => { view.flip = on; draw(); });
+$("#ire-legend").append(...FALSE_COLOR.filter((b) => b[1]).map(([, c, label]) =>
+  el("li", {}, el("i", { style: `background: rgb(${c.map((x) => Math.round(x * 255))})` }), label)));
 
-for (const b of $$("[data-key]")) b.onclick = () => api("/api/key", { key: b.dataset.key, ms: 120 });
-for (const b of $$("[data-dial]")) b.onclick = () => api("/api/dial", { dial: b.dataset.dial, val: Number(b.dataset.val) });
+// Loupe: 1x -> 2x -> 4x -> 1x; clicking the picture centres the loupe there (or moves the A|B divider at 1x).
+const loupeBtn = $("#t-loupe");
+loupeBtn.onclick = () => {
+  view.zoom = view.zoom >= 4 ? 1 : view.zoom * 2;
+  if (view.zoom === 1) view.center = [0.5, 0.5];
+  else view.center = view.center.map((c) => Math.min(1 - 0.5 / view.zoom, Math.max(0.5 / view.zoom, c)));
+  loupeBtn.setAttribute("aria-pressed", view.zoom > 1);
+  $("#loupe-x").textContent = view.zoom > 1 ? `${view.zoom}×` : "";
+  $("#screen").classList.toggle("zoomed", view.zoom > 1);
+  draw();
+};
+$("#lv").onclick = (e) => {
+  const r = e.currentTarget.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+  if (view.zoom > 1) {
+    const lim = (c) => Math.min(1 - 0.5 / view.zoom, Math.max(0.5 / view.zoom, c));
+    view.center = [lim(view.center[0] + ((view.flip ? 1 - x : x) - 0.5) / view.zoom), lim(view.center[1] + (y - 0.5) / view.zoom)];
+  } else if (view.refMode === 2) view.split = x;
+  draw();
+};
 
-let focusPos = 0; // relative steps sent since the page loaded
+// Reference image for onion skin and split A|B: a filmstrip item, or "Send as onion-skin" in Gallery.
+let refPath = null;
+async function setRef(path, mode) {
+  const img = await loadImage(thumbUrl(path));
+  if (!img) return showError(`Reference image ${path} did not load`);
+  refPath = path;
+  renderer?.setRef(img);
+  $("#ref-name").textContent = files.get(path)?.name || path;
+  for (const [p, it] of filmItems) it.b.setAttribute("aria-pressed", p === path);
+  if (mode) setRefMode(mode);
+  else draw();
+}
+function setRefMode(mode) {
+  view.refMode = mode;
+  $("#t-onion").setAttribute("aria-pressed", mode === 1);
+  $("#t-split").setAttribute("aria-pressed", mode === 2);
+  $("#screen").classList.toggle("split", mode === 2);
+  $("#ref-badge").hidden = !mode;
+  draw();
+}
+for (const [id, mode] of [["#t-onion", 1], ["#t-split", 2]]) $(id).onclick = () => {
+  if (view.refMode === mode) return setRefMode(0);
+  if (refPath) return setRefMode(mode);
+  const last = [...filmItems.keys()].pop();
+  if (!last) return showError("No reference image yet: take a shot, or pick one in Gallery & Tether");
+  setRef(last, mode);
+};
+on("onion", (e) => setRef(e.path, 1));
+
+// ---- Studio: filmstrip ----
+const strip = $("#filmstrip"), filmItems = new Map(); // path -> {li, b, st}
+function filmAdd(path, scroll) {
+  if (filmItems.has(path)) return;
+  const f = files.get(path) || { name: path.split("\\").pop() };
+  const img = el("img", { loading: "lazy", alt: "", src: thumbUrl(path) });
+  img.onerror = () => { img.hidden = true; };
+  const st = el("span", { className: "stars" });
+  const b = el("button", { type: "button", className: "film-item", title: `${path}\nClick: use as onion-skin / A|B reference` },
+    el("div", { className: "thumb" }, el("span", { className: "ext", textContent: f.name.split(".").pop() }), img, st),
+    el("span", { className: "name", textContent: f.name }));
+  b.setAttribute("aria-pressed", path === refPath);
+  b.onclick = () => setRef(path);
+  const li = el("li", {}, b);
+  strip.append(li);
+  filmItems.set(path, { li, b, st });
+  showStars(path);
+  while (filmItems.size > 200) { const [p, it] = filmItems.entries().next().value; it.li.remove(); filmItems.delete(p); }
+  if (scroll) li.scrollIntoView({ inline: "end", block: "nearest" });
+}
+function showStars(path) {
+  const it = filmItems.get(path), r = ratings.get(path);
+  if (!it) return;
+  it.st.textContent = r ? `${r.pick === true ? "✓ " : r.pick === false ? "✕ " : ""}${stars(r.rating)}` : "";
+  it.st.setAttribute("aria-label", r ? `${r.rating} stars` : "");
+}
+on("rated", (e) => showStars(e.path));
+
+// ---- Studio: exposure read-out (polled while the live view is visible) ----
+const dash = (x) => x ?? "—";
+function setExposure(e) {
+  S.exposure = e;
+  $("#exp-mode").textContent = dash(e?.mode);
+  $("#exp-shutter").textContent = dash(e?.shutter);
+  $("#exp-aperture").textContent = dash(e?.aperture);
+  $("#exp-iso").textContent = dash(e?.iso);
+  $("#exp-ev").textContent = dash(e?.ev);
+  setBattery();
+  emit({ type: "exposure", ...e });
+}
+async function pollExposure() {
+  if (!document.hidden && FEED_TABS.includes(S.tab)) setExposure(await api("/api/exposure", undefined, { quiet: true }));
+  setTimeout(pollExposure, 1000);
+}
+
+// ---- Studio: keys, dials, focus engine, shutter ----
+for (const b of $$("#view-studio [data-key]")) b.onclick = () => api("/api/key", { key: b.dataset.key, ms: 120 });
+for (const b of $$("#view-studio [data-dial]")) b.onclick = () => api("/api/dial", { dial: b.dataset.dial, val: Number(b.dataset.val) });
+
+// Focus position is counted here (relative steps since the page loaded); the API has no absolute position.
+let focusPos = 0, focusA = null, focusB = null, pullJob = null;
+const railPct = (p) => `${50 + Math.max(-50, Math.min(50, p / 40))}%`; // rail spans ±2000 steps
+function showFocus() {
+  $("#focus-pos").textContent = focusPos > 0 ? `+${focusPos}` : focusPos;
+  $("#focus-cursor").style.left = railPct(focusPos);
+  for (const [id, p] of [["#mark-a", focusA], ["#mark-b", focusB]]) {
+    $(id).hidden = p == null;
+    $(id).style.left = railPct(p ?? 0);
+    $(id).title = p == null ? "" : `${id.at(-1).toUpperCase()} = ${p}`;
+  }
+  const lo = Math.min(focusA ?? 0, focusB ?? 0), hi = Math.max(focusA ?? 0, focusB ?? 0);
+  $("#focus-span").hidden = focusA == null || focusB == null;
+  $("#focus-span").style.left = railPct(lo);
+  $("#focus-span").style.width = `calc(${railPct(hi)} - ${railPct(lo)})`;
+  $("#pull").disabled = focusA == null || focusB == null || focusA === focusB || !!pullJob;
+  emit({ type: "focusab", a: focusA, b: focusB });
+}
 for (const b of $$("[data-focus]")) b.onclick = async () => {
   const steps = Number(b.dataset.focus);
   if (!(await api("/api/focus", { steps }))) return;
   focusPos += steps;
-  $("#focus-pos").textContent = focusPos > 0 ? `+${focusPos}` : focusPos;
-  $("#focus-cursor").style.left = `${50 + Math.max(-50, Math.min(50, focusPos / 40))}%`; // rail spans ±2000 steps
+  showFocus();
 };
+$("#set-a").onclick = () => { focusA = focusPos; showFocus(); };
+$("#set-b").onclick = () => { focusB = focusPos; showFocus(); };
+$("#pull").onclick = async () => {
+  const job = { type: "pull", from: focusA, to: focusB, duration_s: Number($("#pull-duration")?.value) || 5, ease: $("#pull-ease")?.value || "inout" };
+  const err = validateJob(job);
+  if (err) return showError(`Pull A→B: ${err}`);
+  const j = await api("/api/jobs", job);
+  if (!j) return;
+  pullJob = { id: j.id ?? null, to: focusB };
+  showFocus();
+};
+on("job", (e) => {
+  if (!pullJob || (pullJob.id != null && e.id !== pullJob.id) || e.state === "running") return;
+  if (e.state === "done") focusPos = pullJob.to;
+  pullJob = null;
+  showFocus();
+});
+
 let afOn = false;
-for (const b of $$("[data-af]")) b.onclick = async () => {
-  if (!(await api("/api/af", { on: !afOn }))) return;
-  afOn = !afOn;
-  for (const x of $$("[data-af]")) x.setAttribute("aria-pressed", afOn);
-};
-$("#shoot").onclick = async () => {
-  if (!(await api("/api/shoot", {}))) return;
-  afOn = false; // the server releases sws with swr
-  for (const x of $$("[data-af]")) x.setAttribute("aria-pressed", false);
+const setAf = (v) => { afOn = v; for (const x of $$("[data-af]")) x.setAttribute("aria-pressed", v); };
+for (const b of $$("[data-af]")) b.onclick = async () => { if (await api("/api/af", { on: !afOn })) setAf(!afOn); };
+
+const shootBtn = $("#shoot");
+shootBtn.onclick = async () => {
+  if (shootBtn.disabled) return;
+  shootBtn.disabled = true;
+  shootBtn.setAttribute("aria-busy", "true");
+  $("#shoot-label").textContent = "SHOOTING…";
+  $("#screen").classList.add("shooting");
+  const t0 = performance.now();
+  const j = await api("/api/shoot", {}); // the server pauses the feed until the camera is back
+  shootBtn.disabled = false;
+  shootBtn.removeAttribute("aria-busy");
+  $("#shoot-label").textContent = "SHUTTER";
+  $("#screen").classList.remove("shooting");
+  if (!j) return;
+  setAf(false); // the server releases sws with swr
   const fl = $("#flash");
   fl.classList.add("on");
   requestAnimationFrame(() => requestAnimationFrame(() => fl.classList.remove("on")));
+  const s = ((performance.now() - t0) / 1000).toFixed(1);
+  if (!j.file) return showError(`Shot done in ${s} s, but no new file appeared (AF did not lock, card full, ...)`);
+  log(`shot ${j.file} in ${s} s`);
+  addFiles([{ path: j.file }]);
+  filmAdd(j.file, true);
 };
 
-for (const t of $$("[role=tab]")) t.onclick = () => {
-  for (const x of $$("[role=tab]")) {
+// ---- Studio: keyboard shortcuts (shown as <kbd> on the controls) ----
+const KEYS = {
+  1: '[data-layer="lvosd"]', 2: '[data-layer="clean"]', 3: '[data-layer="osd"]',
+  p: "#t-peak", z: "#t-zebra", f: "#t-false", g: "#t-grid", l: "#t-loupe", o: "#t-onion", b: "#t-split", h: "#t-flip",
+  a: "#af-main", s: "#shoot", ",": '[data-focus="-25"]', ".": '[data-focus="25"]', "[": '[data-focus="-100"]', "]": '[data-focus="100"]',
+};
+addEventListener("keydown", (e) => {
+  if (S.tab !== "studio" || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
+  const b = KEYS[e.key.toLowerCase()] && $(KEYS[e.key.toLowerCase()]);
+  if (!b || b.disabled) return;
+  e.preventDefault();
+  b.click();
+});
+
+// ---- tabs ----
+const tabs = [...$$("[role=tab]")];
+function showTab(t) {
+  for (const x of tabs) {
     x.setAttribute("aria-selected", x === t);
+    x.tabIndex = x === t ? 0 : -1;
     document.getElementById(x.getAttribute("aria-controls")).hidden = x !== t;
   }
-  view.tab = t.id.slice(4);
+  S.tab = t.id.slice(4);
   sendFeedCtl();
-};
-addEventListener("pagehide", () => { // do not leave the shutter half-pressed when the tab closes
-  if (afOn && !demo) fetch("/api/af", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: '{"on":false}' });
-});
+  emit({ type: "tab", tab: S.tab });
+}
+for (const t of tabs) {
+  t.onclick = () => showTab(t);
+  t.onkeydown = (e) => { // arrow keys move between tabs (ARIA tabs pattern)
+    const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (!d) return;
+    const n = tabs[(tabs.indexOf(t) + d + tabs.length) % tabs.length];
+    n.focus();
+    showTab(n);
+  };
+}
+on("showtab", (e) => showTab($(`#tab-${e.tab}`)));
+addEventListener("pagehide", () => { if (afOn) beacon("/api/af", { on: false }); }); // no half-pressed shutter after the tab closes
 $("#fullscreen").onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
 
 // ---- start ----
-try { renderer = createRenderer($("#lv")); } catch (e) { showError(`Live view: ${e.message}`); }
+try {
+  renderer = createRenderer($("#lv"));
+  renderers.push({ r: renderer, tab: "studio", view: () => view });
+} catch (e) { showError(`Live view: ${e.message}`); }
 if (new URLSearchParams(location.search).has("demo")) {
-  demo = createDemo({ onFrame, onEvent });
+  S.demo = createDemo({ onFrame, onEvent: emit });
   log("demo mode: frames and API answers come from demo.js, no server or camera");
   sendFeedCtl();
 } else {
-  fetch("/api/state").then((r) => r.json()).then(setState, () => setState(null));
+  api("/api/state", undefined, { quiet: true }).then(setState);
   connectEvents();
   connectFeed();
 }
+emit({ type: "tab", tab: S.tab });
+showFocus();
+pollExposure();
+api("/api/gallery", undefined, { quiet: true }).then((g) => { // the newest folder fills the filmstrip
+  if (!g) return;
+  const recent = g.files.slice(0, 30).reverse();
+  addFiles(recent);
+  for (const f of recent) filmAdd(f.path);
+});

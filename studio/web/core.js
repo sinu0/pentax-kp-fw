@@ -1,0 +1,156 @@
+// Shared by all tabs: DOM helpers, API calls (docs/kp-studio-api.md), log + toast, an event bus, camera files and ratings.
+import { parentPath } from "./logic.js";
+
+export const $ = (s, root = document) => root.querySelector(s);
+export const $$ = (s, root = document) => root.querySelectorAll(s);
+export const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+
+// S.demo: the demo.js stand-in or null; S.state: last State; S.tab: "studio" | "gallery" | "auto" | "body" | "dev".
+export const S = { demo: null, state: null, tab: "studio" };
+
+// Events: server events from /ws/events ({type: "state" | "log" | "file" | "job"}) plus UI ones ("tab", "files", "onion", "tether").
+const bus = {};
+export const on = (type, fn) => (bus[type] ||= []).push(fn);
+export const emit = (e) => { for (const fn of bus[e.type] || []) fn(e); };
+
+// ---- log (Dev tab), filter and pause ----
+const logEl = $("#log");
+let logFilter = "", logPaused = false, logHeld = [];
+const logMatch = (d) => !logFilter || d.textContent.toLowerCase().includes(logFilter);
+function logAppend(d) {
+  d.hidden = !logMatch(d);
+  const atEnd = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 4;
+  logEl.append(d);
+  while (logEl.childElementCount > 2000) logEl.firstChild.remove();
+  if (atEnd) logEl.scrollTop = logEl.scrollHeight;
+}
+export function log(text, cls = "ui") {
+  const d = el("div", { className: cls, textContent: `${new Date().toLocaleTimeString()}  ${text}` });
+  if (!logPaused) return logAppend(d);
+  logHeld.push(d);
+  if (logHeld.length > 2000) logHeld.shift();
+}
+export function setLogFilter(f) {
+  logFilter = f.trim().toLowerCase();
+  for (const d of logEl.children) d.hidden = !logMatch(d);
+}
+export function setLogPaused(p) {
+  logPaused = p;
+  if (!p) { logHeld.forEach(logAppend); logHeld = []; }
+  return logHeld.length;
+}
+export const clearLog = () => { logEl.replaceChildren(); logHeld = []; };
+
+let toastTimer = 0;
+export function showError(msg) {
+  log(msg, "err");
+  const t = $("#toast");
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 6000);
+}
+
+// ---- HTTP API ----
+// apiRaw never throws: the JSON answer, or {ok: false, error, status} for HTTP errors, refusals and network failures.
+export async function apiRaw(path, body, method) {
+  try {
+    if (S.demo) return await S.demo.api(path, body, method);
+    const init = method || body !== undefined ? { method: method || "POST" } : undefined;
+    if (body !== undefined) Object.assign(init, { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const r = await fetch(path, init);
+    const j = await r.json().catch(() => ({}));
+    return !r.ok || j.ok === false ? { ...j, ok: false, status: r.status, error: j.error || `HTTP ${r.status} ${r.statusText}` } : j;
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+// The answer, or null after showing the error (quiet: no toast, for polling).
+export async function api(path, body, { method, quiet } = {}) {
+  const j = await apiRaw(path, body, method);
+  if (j.ok !== false) return j;
+  if (!quiet) showError(`${method || (body === undefined ? "GET" : "POST")} ${path.split("?")[0]}: ${j.error || "failed"}`);
+  return null;
+}
+const q = (path) => encodeURIComponent(path);
+export const thumbUrl = (path) => (S.demo ? S.demo.thumbUrl(path) : `/api/thumb?path=${q(path)}`);
+export const camFileUrl = (path) => (S.demo ? S.demo.camFileUrl(path) : `/api/file?path=${q(path)}`);
+export const localUrl = (local) => (S.demo ? S.demo.localUrl(local) : `/${local.split("/").map(q).join("/")}`);
+
+// ---- camera files (gallery, filmstrip) and their ratings ----
+export const files = new Map(); // path -> {path, name, size, local, folder}
+export const ratings = new Map(); // path -> {rating: 0..5, pick: true | false | null}
+export function addFiles(list) {
+  const added = [];
+  for (const f of list) {
+    const old = files.get(f.path);
+    const name = f.name || f.path.split("\\").pop();
+    files.set(f.path, { ...old, ...f, name, local: f.local ?? old?.local ?? null, folder: parentPath(f.path) });
+    if (!old) added.push(f.path);
+  }
+  emit({ type: "files", added, paths: list.map((f) => f.path) });
+}
+
+export async function download(path) {
+  const f = files.get(path);
+  if (f?.local) return f.local;
+  const j = await api("/api/download", { path });
+  if (!j) return null;
+  addFiles([{ path, local: j.local }]);
+  return j.local;
+}
+
+// The sidecar lives next to the downloaded file, so rating downloads first.
+export async function rate(path, patch) {
+  const local = await download(path);
+  if (!local) return false;
+  const r = { rating: 0, pick: null, ...ratings.get(path), ...patch };
+  if (!(await api("/api/rate", { local, rating: r.rating, pick: r.pick }))) return false;
+  ratings.set(path, r);
+  emit({ type: "rated", path });
+  return true;
+}
+export const stars = (n) => "★".repeat(n) + "☆".repeat(5 - n);
+
+// Load an image (thumbnail or session file) for canvas work; resolves to the <img> or null.
+export const loadImage = (src) => new Promise((res) => {
+  const img = new Image();
+  img.onload = () => res(img);
+  img.onerror = () => res(null);
+  img.src = src;
+});
+
+// Gray pixels of an image scaled to `w` wide, for sharpness scores that compare across sizes.
+export function imagePixels(img, w = 640) {
+  const h = Math.max(1, Math.round((img.naturalHeight / img.naturalWidth) * w));
+  const c = Object.assign(document.createElement("canvas"), { width: w, height: h }).getContext("2d", { willReadFrequently: true });
+  c.drawImage(img, 0, 0, w, h);
+  return { w, h, rgba: c.getImageData(0, 0, w, h).data };
+}
+
+// Releases keys/AF with a request that survives page unload.
+export function beacon(path, body) {
+  if (S.demo) return S.demo.api(path, body);
+  fetch(path, { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => {});
+}
+
+// Live-view renderers: {r: gl.js renderer, tab, view: () => draw options}. Every frame goes to all; the visible one draws.
+export const renderers = [];
+
+// RGB histogram (logic.js histNv12/histRgba) as three translucent areas.
+export function drawHist(canvas, h) {
+  const c = canvas.getContext("2d"), { width: W, height: H } = canvas;
+  c.clearRect(0, 0, W, H);
+  let max = 1;
+  for (const k of "rgb") for (const v of h[k]) if (v > max) max = v;
+  c.globalCompositeOperation = "lighter";
+  for (const [k, col] of [["r", "rgba(220, 70, 70, 0.55)"], ["g", "rgba(70, 200, 100, 0.5)"], ["b", "rgba(80, 120, 245, 0.6)"]]) {
+    c.fillStyle = col;
+    c.beginPath();
+    c.moveTo(0, H);
+    h[k].forEach((v, i) => c.lineTo(((i + 0.5) * W) / 64, H - (v / max) * (H - 2)));
+    c.lineTo(W, H);
+    c.fill();
+  }
+  c.globalCompositeOperation = "source-over";
+}

@@ -1,0 +1,123 @@
+// Pure helpers shared by the tabs and the node tests (logic.test.mjs): no DOM here.
+
+// False colour bands, IRE = full-range luma * 100 / 255. color null = show the luma in grey.
+export const FALSE_COLOR = [
+  [3, [0.55, 0.2, 0.75], "< 3 black clip"],
+  [10, [0.15, 0.35, 0.95], "3–10"],
+  [40, null, ""],
+  [48, [0.2, 0.75, 0.3], "40–48 mid grey"],
+  [55, null, ""],
+  [65, [0.95, 0.55, 0.7], "55–65 skin"],
+  [90, null, ""],
+  [97, [0.95, 0.85, 0.2], "90–97"],
+  [Infinity, [0.95, 0.15, 0.1], "> 97 clip"],
+];
+
+// RMS of the 4-neighbour Laplacian over gray (Uint8 w*h), inside roi [x0, y0, x1, y1]. Higher = sharper.
+export function sharpness(gray, w, h, roi = [0, 0, w, h]) {
+  const [x0, y0, x1, y1] = [Math.max(1, roi[0]), Math.max(1, roi[1]), Math.min(w - 1, roi[2]), Math.min(h - 1, roi[3])];
+  let sum = 0, n = 0;
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0, i = y * w + x0; x < x1; x++, i++) {
+      const l = 4 * gray[i] - gray[i - 1] - gray[i + 1] - gray[i - w] - gray[i + w];
+      sum += l * l;
+      n++;
+    }
+  }
+  return n ? Math.sqrt(sum / n) : 0;
+}
+
+export function rgbaToGray(rgba) {
+  const g = new Uint8Array(rgba.length / 4);
+  for (let i = 0, p = 0; i < g.length; i++, p += 4) g[i] = 0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2];
+  return g;
+}
+
+// 64-bin R, G, B histograms and the luma share in shadows (< 64), midtones, highlights (>= 192).
+function histAcc() {
+  const h = { r: new Uint32Array(64), g: new Uint32Array(64), b: new Uint32Array(64), lo: 0, mid: 0, hi: 0, n: 0 };
+  h.add = (R, G, B) => {
+    R = R < 0 ? 0 : R > 255 ? 255 : R; G = G < 0 ? 0 : G > 255 ? 255 : G; B = B < 0 ? 0 : B > 255 ? 255 : B;
+    h.r[R >> 2]++; h.g[G >> 2]++; h.b[B >> 2]++;
+    const y = 0.299 * R + 0.587 * G + 0.114 * B;
+    if (y < 64) h.lo++; else if (y >= 192) h.hi++; else h.mid++;
+    h.n++;
+  };
+  return h;
+}
+
+// NV12 planes (full-range BT.601, as the shader), every `step` pixels in x and y.
+export function histNv12(y, uv, w, h, step = 4) {
+  const acc = histAcc();
+  for (let r = 0; r < h; r += step) {
+    for (let x = 0; x < w; x += step) {
+      const Y = y[r * w + x], c = (r >> 1) * w + (x & ~1), cb = uv[c] - 128, cr = uv[c + 1] - 128;
+      acc.add(Y + 1.402 * cr | 0, Y - 0.344 * cb - 0.714 * cr | 0, Y + 1.772 * cb | 0);
+    }
+  }
+  return acc;
+}
+
+export function histRgba(rgba, step = 1) {
+  const acc = histAcc();
+  for (let p = 0; p < rgba.length; p += 4 * step) acc.add(rgba[p], rgba[p + 1], rgba[p + 2]);
+  return acc;
+}
+
+// Automation jobs (docs/kp-studio-api.md "Automation"). shortcut: SHOT_S and BYTES_PER_SHOT are guesses
+// (shutter + feed resume, a KP DNG); measure them on the camera and update.
+export const SHOT_S = 1.5;
+export const BYTES_PER_SHOT = 28e6;
+
+// Error text for an invalid job, or null.
+export function validateJob(j) {
+  const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
+  if (j.type === "stack") {
+    if (!int(j.frames, 2, 500)) return "Frames: 2 to 500";
+    if (!int(j.step, -2000, 2000) || j.step === 0) return "Focus step: -2000 to 2000, not 0";
+    if (!int(j.settle_ms, 0, 10000)) return "Settle: 0 to 10000 ms";
+  } else if (j.type === "pull") {
+    if (!int(j.from, -5000, 5000) || !int(j.to, -5000, 5000)) return "A and B: -5000 to 5000 steps";
+    if (j.from === j.to) return "A and B are the same position";
+    if (!(j.duration_s >= 0.5 && j.duration_s <= 120)) return "Duration: 0.5 to 120 s";
+  } else if (j.type === "interval") {
+    if (!int(j.frames, 1, 9999)) return "Frames: 1 to 9999";
+    if (!(j.every_s >= 1 && j.every_s <= 86400)) return "Interval: 1 s to 24 h";
+    if (j.bulb_s != null) {
+      if (!(j.bulb_s >= 1 && j.bulb_s <= 3600)) return "Bulb: 1 to 3600 s";
+      if (j.bulb_s + SHOT_S > j.every_s) return `Interval must be at least bulb + ${SHOT_S} s`;
+    }
+  } else return `Unknown job type ${j.type}`;
+  return null;
+}
+
+// Estimated run time in seconds.
+export function jobSeconds(j) {
+  if (j.type === "stack") return j.frames * (SHOT_S + j.settle_ms / 1000);
+  if (j.type === "pull") return j.duration_s;
+  if (j.type === "interval") return (j.frames - 1) * j.every_s + (j.bulb_s ?? SHOT_S);
+  return 0;
+}
+
+export const jobBytes = (j) => (j.type === "pull" ? 0 : j.frames * BYTES_PER_SHOT);
+
+export function fmtDuration(s) {
+  s = Math.round(s);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = String(s % 60).padStart(2, "0");
+  return h ? `${h}h ${String(m).padStart(2, "0")}m` : m ? `${m}m ${r}s` : `${s % 60}s`;
+}
+
+export const fmtBytes = (b) => (b == null ? "—" : b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${(b / 1e6).toFixed(b >= 1e7 ? 0 : 1)} MB`);
+
+// Focus pull easing: t in 0..1 -> 0..1.
+export const EASE = {
+  linear: (t) => t,
+  inout: (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2),
+};
+
+// Parent folder of a camera path: "C:\\DCIM\\101\\A.JPG" -> "C:\\DCIM\\101", "C:\\DCIM" -> "C:\\".
+export function parentPath(p) {
+  const i = p.replace(/\\+$/, "").lastIndexOf("\\");
+  return i <= 2 ? p.slice(0, 3) : p.slice(0, i);
+}
+export const joinPath = (dir, name) => (dir.endsWith("\\") ? dir + name : `${dir}\\${name}`);
