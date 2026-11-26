@@ -3,6 +3,7 @@
 
 Usage: pfw.py unpack FW OUTDIR | pfw.py pack OUTDIR NEWFW [BASEFW]   (pfw.py FW OUTDIR = unpack)
        pfw.py sdwriter OUTDIR [FW]    SD Writer card files SDRAM.PAR, NAND.PAR, DATA.BIN (PAR values are PLACEHOLDERS)
+       pfw.py verify CARD [FW]        check a card's files against its SHA256SUMS.txt (and DATA.BIN against FW)
   BASEFW: the original file; its main LZ blocks are reused where the output did not change
 
 Format (same family as K-S1/K-S2, decoder ported from pfwtool by Tao Wang, GPL-2.0).
@@ -49,6 +50,7 @@ All other header bytes are zero. Unknown fields are copied from the original hea
 sub-CPU image (unpacked): u32 +0x80 = project, project magic at +0x70/+0x10000/+0x1ffc0,
 sum of BE u32 words == 0 via fix-up word +0x7c (skipped if 0xffffffff)                U
 """
+import hashlib
 import struct
 import sys
 from array import array
@@ -421,11 +423,44 @@ def sdwriter_files(fw: bytes) -> dict:
     return {"SDRAM.PAR": par(sdram, 36), "NAND.PAR": par(nand, 33), "DATA.BIN": fw[CODE_START:CODE_START + STREAM_SLOT] + sram}
 
 
-def sdwriter(fw: Path, outdir: Path):
+CARD_FILES = ("SDRAM.PAR", "NAND.PAR", "DATA.BIN")
+
+
+def write_card(outdir: Path, files: dict) -> list:
+    """Write the card files and SHA256SUMS.txt (`sha256sum -c` format): the SD Writer checks nothing (docs/sdwriter.md)."""
     outdir.mkdir(parents=True, exist_ok=True)
-    for name, blob in sdwriter_files(fw.read_bytes()).items():
+    sums = []
+    for name, blob in files.items():
         (outdir / name).write_bytes(blob)
-        print(f"{name}: {len(blob)} bytes")
+        sums.append(f"{hashlib.sha256(blob).hexdigest()}  {name}")
+    (outdir / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n")
+    return sums
+
+
+def verify_card(card: Path, fw: bytes | None = None) -> list:
+    """Problems with an SD Writer card (empty list = good): every file against SHA256SUMS.txt and, with `fw`,
+    the sdram code of DATA.BIN against that update file's boot stream. Run it on the card itself after copying."""
+    sums_file = card / "SHA256SUMS.txt"
+    if not sums_file.is_file():
+        return ["no SHA256SUMS.txt"]
+    want = dict(reversed(line.split(None, 1)) for line in sums_file.read_text().splitlines() if line.strip())
+    bad = [f"{n}: not in SHA256SUMS.txt" for n in CARD_FILES if n not in want]
+    for name, digest in want.items():
+        f = card / name
+        if not f.is_file():
+            bad.append(f"{name}: missing")
+        elif hashlib.sha256(f.read_bytes()).hexdigest() != digest:
+            bad.append(f"{name}: sha256 differs")
+    if fw is not None and (card / "DATA.BIN").is_file():
+        check(fw)
+        if (card / "DATA.BIN").read_bytes()[:STREAM_SLOT] != fw[CODE_START:CODE_START + STREAM_SLOT]:
+            bad.append("DATA.BIN: sdram code is not the boot stream of the update file")
+    return bad
+
+
+def sdwriter(fw: Path, outdir: Path):
+    for line in write_card(outdir, sdwriter_files(fw.read_bytes())):
+        print(line)
     print("SDRAM.PAR and NAND.PAR hold placeholder values and DATA.BIN a placeholder sram code: for the emulator only")
 
 
@@ -437,5 +472,9 @@ if __name__ == "__main__":
         print(f"main blocks: {used} reused from the original, {encoded} encoded")
     elif args[:1] == ["sdwriter"]:
         sdwriter(Path(args[2] if len(args) > 2 else Path(__file__).resolve().parent.parent / "download/fwdc232b.bin"), Path(args[1]))
+    elif args[:1] == ["verify"]:
+        bad = verify_card(Path(args[1]), Path(args[2]).read_bytes() if len(args) > 2 else None)
+        print("\n".join(bad) or "card ok")
+        sys.exit(1 if bad else 0)
     else:
         unpack(Path(args[-2]), Path(args[-1]))  # "unpack FW OUTDIR" or legacy "FW OUTDIR"

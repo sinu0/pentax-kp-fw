@@ -204,20 +204,11 @@ def build_recovery(b0_info: dict, sram_blob: bytes, fw_path: Path, out_dir: Path
     nand_par = fmt_par(nand_vals)
     data_bin = stream + sram_blob
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    files = {
-        "SDRAM.PAR": sdram_par,
-        "NAND.PAR": nand_par,
-        "DATA.BIN": data_bin,
-    }
-    sums = []
-    for name, content in files.items():
-        (out_dir / name).write_bytes(content)
-        sums.append(f"{sha256_bytes(content)}  {name}  ({len(content)} bytes)")
-    (out_dir / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n")
+    sums = pfw.write_card(out_dir, {"SDRAM.PAR": sdram_par, "NAND.PAR": nand_par, "DATA.BIN": data_bin})
     print(f"\nRecovery card files written to {out_dir}:")
     for s in sums:
         print(" ", s)
+    print(f"After copying to the card: tools/pfw.py verify CARD {fw_path}")
 
 
 def main(argv: list[str] | None = None) -> int:

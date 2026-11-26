@@ -278,7 +278,7 @@ With a card it is different. After one error, the flow goes on. The harness run 
 ## What the models stand for, and what they do not
 
 - The card and NAND models exist so the SD Writer, and a boot from what it wrote, can be tested. They prove the file formats and the block layout, not the camera's timing, ECC or card compatibility.
-- Stage 1 acceptance (d), "a damaged `DATA.BIN` is refused", cannot come from the SD Writer: it has no check. Only our own builder or test can refuse it. `tools/pfw.py sdwriter` builds the file from a checked update file (`check()` runs first).
+- Stage 1 acceptance (d), "a damaged `DATA.BIN` is refused", cannot come from the SD Writer: it has no check. Only our own builder or test can refuse it. `tools/pfw.py sdwriter` builds the file from a checked update file (`check()` runs first) and writes `SHA256SUMS.txt`; `tools/pfw.py verify CARD [FW]` checks the files on the card against it and, with `FW`, the sdram code of `DATA.BIN` against that update file's boot stream (exit 1 on any problem; `sha256sum -c SHA256SUMS.txt` works too).
 - Not modelled: SD writes, card commands beyond the list above, NAND ECC and timing registers (stored, no effect), program-only-clears-bits, interrupts of both blocks.
 
 ## Open questions
@@ -308,4 +308,4 @@ Comparing our decoded KP `SDRAM.PAR` (36 words) and `NAND.PAR` (33 lines) agains
 .venv/bin/python -I tools/analyze_dump.py /path/to/DUMP --build-recovery /path/to/RECOVERY_CARD
 ```
 
-This extracts the camera's real 36 `SDRAM.PAR` words and 28 `NAND.PAR` header words from `FUJITSU!` block 0 page 0, pairs them with the verified stock fw 1.31 16 MiB stream + dumped SRAM code, refuses placeholder `0xdead00NN` values by default, and writes `SHA256SUMS.txt` so the recovery card can be hash-checked before use (defending against the SD Writer's lack of checksums).
+This extracts the camera's real 36 `SDRAM.PAR` words and 28 `NAND.PAR` header words from `FUJITSU!` block 0 page 0, pairs them with the verified stock fw 1.31 16 MiB stream + dumped SRAM code, refuses placeholder `0xdead00NN` values by default, and writes `SHA256SUMS.txt` so the recovery card can be hash-checked before use (defending against the SD Writer's lack of checksums): after copying, run `tools/pfw.py verify CARD download/fwdc232b.bin` on the card itself.

@@ -75,6 +75,17 @@ def main():
         # Check recorded sha256 matches DATA.BIN
         want_sha = hashlib.sha256(data_bin).hexdigest()
         assert want_sha in (rec_ok / "SHA256SUMS.txt").read_text()
+        # the host check the SD Writer lacks: good card, one flipped byte, a stream from another update file
+        assert pfw.verify_card(rec_ok, fw_bytes) == [], pfw.verify_card(rec_ok, fw_bytes)
+        assert subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS.txt"], cwd=rec_ok).returncode == 0
+        d = bytearray(data_bin); d[0x1000] ^= 0xFF
+        (rec_ok / "DATA.BIN").write_bytes(d)
+        assert pfw.verify_card(rec_ok) == ["DATA.BIN: sha256 differs"], pfw.verify_card(rec_ok)
+        pfw.write_card(rec_ok, {"DATA.BIN": bytes(d), "SDRAM.PAR": b"", "NAND.PAR": b""})
+        assert pfw.verify_card(rec_ok, fw_bytes) == ["DATA.BIN: sdram code is not the boot stream of the update file"]
+        r_v = subprocess.run([sys.executable, "-I", str(ROOT / "tools/pfw.py"), "verify", str(rec_ok), str(fw_path)],
+                             capture_output=True, text=True)
+        assert r_v.returncode == 1 and "boot stream" in r_v.stdout, r_v.stdout
 
         # 3. With non-placeholder PAR words, must succeed WITHOUT --allow-placeholder
         real_sdram = [0x1000 + i for i in range(36)]
