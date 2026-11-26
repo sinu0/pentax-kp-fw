@@ -287,6 +287,8 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
     let (mut flags_seen, mut log_seq, mut frames, mut wire_bytes, mut frame_err) = (u32::MAX, 0u32, 0u32, 0u64, String::new());
     let (mut tick, mut next_tick, mut next_exp) = (Instant::now(), Instant::now(), Instant::now());
     let mut last_exp = Exposure::default();
+    let mut last_exp_push = Instant::now() - Duration::from_secs(1);
+    let mut last_frame_exp = Instant::now() - Duration::from_secs(10);
     loop {
         while let Ok(job) = jobs.try_recv() {
             hub.enter();
@@ -298,6 +300,7 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
         }
         let now = Instant::now();
         let shooting = hub.shooting.load(Relaxed);
+        let streaming_exp = now.duration_since(last_frame_exp) < Duration::from_secs(1);
         if now >= next_tick && !shooting {
             hub.enter();
             let r = cam.status();
@@ -319,19 +322,22 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
                     st.gui_mode_name = Some(mode_name(t.gui_mode));
                     (st.gui_mode, st.uptime_ms, st.log_seq, st.board) = (Some(t.gui_mode), Some(t.uptime_ms), Some(t.log_seq), Some(t.board));
                     (st.sd_total, st.sd_free, st.error) = (t.sd_total, t.sd_free, None);
-                    let e = match cam.exposure() {
-                        Ok(e) => e,
-                        Err(e @ Error::Usb(_)) => return Err(e),
-                        Err(_) => Exposure::default(),
-                    };
-                    st.battery = e.battery.clone();
-                    if e != last_exp {
-                        last_exp = e.clone();
-                        let mut ev = serde_json::to_value(&e).unwrap();
-                        ev["type"] = "exposure".into();
-                        let _ = hub.events.send(ev);
+                    // Skip the 14-peek cam.exposure() whenever KPHB_FRAME is already piggybacking it at 60 Hz!
+                    if !streaming_exp {
+                        let e = match cam.exposure() {
+                            Ok(e) => e,
+                            Err(e @ Error::Usb(_)) => return Err(e),
+                            Err(_) => Exposure::default(),
+                        };
+                        st.battery = e.battery.clone();
+                        if e != last_exp {
+                            last_exp = e.clone();
+                            let mut ev = serde_json::to_value(&e).unwrap();
+                            ev["type"] = "exposure".into();
+                            let _ = hub.events.send(ev);
+                        }
+                        *hub.exposure.lock().unwrap() = e;
                     }
-                    *hub.exposure.lock().unwrap() = e;
                     next_exp = now + Duration::from_millis(250);
                 }
                 Err(e @ Error::Usb(_)) => return Err(e),
@@ -345,7 +351,8 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
             (frames, wire_bytes, tick, next_tick) = (0, 0, now, now + Duration::from_secs(1));
             hub.state.send_replace(st.clone());
         }
-        if now >= next_exp && !shooting && hub.events.receiver_count() > 0 && st.gui_mode == Some(3) {
+        // Fallback exposure poll only when KPHB_FRAME is NOT piggybacking the 28-byte trailer (older agents / idle)
+        if !streaming_exp && now >= next_exp && !shooting && hub.events.receiver_count() > 0 && st.gui_mode == Some(3) {
             hub.enter();
             let r = cam.exposure();
             hub.leave();
@@ -379,6 +386,21 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
                     wire_bytes += f.wire_bytes as u64;
                     st.frame_ms = Some(t0.elapsed().as_millis() as u32);
                     st.lv_usb_kb = (f.wire_lv_bytes > 0).then(|| ((f.wire_lv_bytes + 512) / 1024) as u32);
+                    if let Some(e) = &f.exposure {
+                        last_frame_exp = Instant::now();
+                        st.battery = e.battery.clone();
+                        if *e != last_exp {
+                            *hub.exposure.lock().unwrap() = e.clone();
+                            // Push silky-smooth level/HUD updates up to ~25 Hz without flooding WS
+                            if last_frame_exp.duration_since(last_exp_push) >= Duration::from_millis(40) {
+                                last_exp = e.clone();
+                                last_exp_push = last_frame_exp;
+                                let mut ev = serde_json::to_value(e).unwrap();
+                                ev["type"] = "exposure".into();
+                                let _ = hub.events.send(ev);
+                            }
+                        }
+                    }
                     let lv = lv_name(&f.hdr);
                     if st.gui_mode.is_some_and(|m| m != f.hdr[3]) || st.lv != lv {
                         (st.gui_mode, st.gui_mode_name, st.lv) = (Some(f.hdr[3]), Some(mode_name(f.hdr[3])), lv);

@@ -84,27 +84,29 @@
               <span class="hud-pill hud-af" id="hud-af" hidden>AF</span>
               <span class="hud-pill hud-batt" id="hud-batt">—</span>
             </div>
-            <svg id="hud-level" class="hud-level" viewBox="-150 -70 300 140" hidden>
-              <!-- Horizontal Roll scale -->
-              <line x1="-110" y1="0" x2="-36" y2="0" class="lvl-ref"/>
-              <line x1="36" y1="0" x2="110" y2="0" class="lvl-ref"/>
-              <line x1="-110" y1="-5" x2="-110" y2="5" class="lvl-tick"/>
-              <line x1="110" y1="-5" x2="110" y2="5" class="lvl-tick"/>
-              <g id="hud-roll">
-                <line x1="-88" y1="0" x2="-22" y2="0" class="lvl-bar"/>
-                <line x1="22" y1="0" x2="88" y2="0" class="lvl-bar"/>
-                <circle cx="0" cy="0" r="3.5" class="lvl-dot"/>
-              </g>
-              <!-- Vertical Pitch gauge (Pentax KP right-side pitch bar) -->
-              <g transform="translate(132, 0)">
-                <line x1="0" y1="-44" x2="0" y2="44" class="lvl-ref"/>
-                <line x1="-6" y1="0" x2="6" y2="0" class="lvl-tick"/>
-                <line x1="-4" y1="-22" x2="4" y2="-22" class="lvl-tick"/>
-                <line x1="-4" y1="22" x2="4" y2="22" class="lvl-tick"/>
-                <g id="hud-pitch"><rect x="-7" y="-2.5" width="14" height="5" rx="2" class="lvl-pitch"/></g>
-              </g>
-              <text id="hud-deg" x="0" y="56" text-anchor="middle" class="lvl-txt">R 0° · P 0°</text>
-            </svg>
+            <div id="hud-level" class="hud-level" hidden>
+              <svg viewBox="-150 -70 300 140" width="100%" height="100%">
+                <!-- Horizontal Roll scale -->
+                <line x1="-110" y1="0" x2="-36" y2="0" class="lvl-ref"/>
+                <line x1="36" y1="0" x2="110" y2="0" class="lvl-ref"/>
+                <line x1="-110" y1="-5" x2="-110" y2="5" class="lvl-tick"/>
+                <line x1="110" y1="-5" x2="110" y2="5" class="lvl-tick"/>
+                <g id="hud-roll">
+                  <line x1="-88" y1="0" x2="-22" y2="0" class="lvl-bar"/>
+                  <line x1="22" y1="0" x2="88" y2="0" class="lvl-bar"/>
+                  <circle cx="0" cy="0" r="3.5" class="lvl-dot"/>
+                </g>
+                <!-- Vertical Pitch gauge (Pentax KP right-side pitch bar) -->
+                <g transform="translate(132, 0)">
+                  <line x1="0" y1="-44" x2="0" y2="44" class="lvl-ref"/>
+                  <line x1="-6" y1="0" x2="6" y2="0" class="lvl-tick"/>
+                  <line x1="-4" y1="-22" x2="4" y2="-22" class="lvl-tick"/>
+                  <line x1="-4" y1="22" x2="4" y2="22" class="lvl-tick"/>
+                  <g id="hud-pitch"><rect x="-7" y="-2.5" width="14" height="5" rx="2" class="lvl-pitch"/></g>
+                </g>
+                <text id="hud-deg" x="0" y="56" text-anchor="middle" class="lvl-txt">R 0° · P 0°</text>
+              </svg>
+            </div>
             <div class="hud-meta mono">
               <span class="hud-chip" id="hud-ci" title="Custom Image (Color Profile)" hidden>—</span>
               <span class="hud-chip" id="hud-wb" title="White Balance" hidden>—</span>

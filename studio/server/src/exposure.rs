@@ -119,6 +119,56 @@ pub fn read(mut peek: impl FnMut(u32, usize) -> Result<Vec<u8>>) -> Result<Raw> 
     Ok(Raw { ae, mode, batt, horiz, sr, settings })
 }
 
+/// Compact 28-byte exposure/level/HUD trailer piggybacked on KPHB_FRAME (flags 0x80 -> flags_out 0x200).
+pub const PACKED_LEN: usize = 28;
+
+/// Decode the 28-byte KPHB_FRAME trailer written by agent.c's `frame_pack_exp()` into `Exposure`.
+pub fn decode_packed(b: &[u8]) -> Option<Exposure> {
+    if b.len() < PACKED_LEN {
+        return None;
+    }
+    let mask = b[0];
+    if mask == 0 {
+        return None;
+    }
+    let ae = (mask & 1 != 0).then(|| {
+        let mut v = vec![0u8; 0x15];
+        v[0x10..0x15].copy_from_slice(&b[1..6]);
+        v
+    });
+    let mode = (mask & 2 != 0).then(|| {
+        let mut v = vec![0u8; 0x15];
+        v[0x00] = b[6];
+        v[0x12] = b[7];
+        v[0x02] = b[8];
+        v[0x04] = b[9];
+        v[0x0c] = b[10];
+        v[0x13] = b[11];
+        v[0x14] = b[12];
+        v
+    });
+    let batt = (mask & 4 != 0).then(|| b[13..15].to_vec());
+    let horiz = (mask & 8 != 0).then(|| b[15..18].to_vec());
+    let sr = (mask & 16 != 0).then(|| {
+        let mut v = vec![0u8; 6];
+        v[5] = b[18];
+        v
+    });
+    let settings = (mask & 32 != 0).then(|| {
+        let mut v = vec![0u8; SETTING_PEEK_LEN];
+        v[0x32] = b[19];
+        v[0x69] = b[20];
+        v[0x8f] = b[21];
+        v[0xd2] = b[22];
+        v[0xd3] = b[23];
+        v[0xd6] = b[24];
+        v[0xd7] = b[25];
+        v[0xe6] = b[26];
+        v
+    });
+    Some(Raw { ae, mode, batt, horiz, sr, settings }.decode(None))
+}
+
 impl Raw {
     /// Whether ISO AUTO depends on setting 0x69 AND we could not peek it from SettingDataService directly.
     pub fn needs_iso_setting(&self) -> bool {

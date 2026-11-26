@@ -601,7 +601,8 @@ impl Cam for Camera {
             1 => self.frame_v1(flags, cache),
             _ => {
                 let h = |i: usize| cache[i].as_ref().map_or(0, |o| o.hash);
-                let (_, d) = self.call(KPHB_FRAME, &[flags, h(0), h(1)], None, T)?;
+                // Request bit 0x80 asks newer agents to piggyback the 28-byte exposure/level/HUD trailer (zero extra USB RTT).
+                let (_, d) = self.call(KPHB_FRAME, &[flags | 0x80, h(0), h(1)], None, T)?;
                 Frame::from_kfrm(&d, cache).map_err(Error::Ptp)
             }
         }

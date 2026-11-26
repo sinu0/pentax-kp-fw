@@ -6,6 +6,8 @@ pub const MAGIC: u32 = 0x4D52464B; // "KFRM"
 pub const HDR: usize = 48;
 /// KPHB_FRAME flags_out bit 8: LV body from the camera is a hardware-encoded baseline JPEG.
 pub const LV_IS_JPEG: u32 = 0x100;
+/// KPHB_FRAME flags_out bit 9: 28-byte exposure/level/HUD trailer follows OSD1 (stripped before WS broadcast).
+pub const HAS_EXP: u32 = 0x200;
 
 /// Decode a baseline JPEG (from KPHB_FRAME flags 0x40 / flags_out 0x100) directly into
 /// packed NV12 (full-range YCbCr 4:2:0) so the WebGL2 renderer and GPU assist tools work unchanged.
@@ -71,6 +73,8 @@ pub struct Frame {
     /// Wire bytes of the LV payload from the camera (compressed JPEG size when LV_IS_JPEG is set).
     pub wire_lv_bytes: usize,
     pub osd: OsdCache,
+    /// Optional exposure/level/HUD snapshot piggybacked by KPHB_FRAME (flags_out 0x200).
+    pub exposure: Option<crate::exposure::Exposure>,
 }
 
 pub fn pack(hdr: &[u32; 12], lv: &[u8], osd0: &[u8], osd1: &[u8]) -> Vec<u8> {
@@ -168,8 +172,15 @@ impl Frame {
     /// while keeping bit 0x100 set in `hdr[1]` so State.lv and the UI report HW JPEG mode.
     pub fn from_kfrm(b: &[u8], cache: &mut OsdCache) -> Result<Frame, String> {
         let (mut hdr, [lv, o0, o1]) = parse(b)?;
+        let trailer_off = HDR + lv.len() + o0.len() + o1.len();
+        let exposure = if hdr[1] & HAS_EXP != 0 && trailer_off + crate::exposure::PACKED_LEN <= b.len() {
+            hdr[1] &= !HAS_EXP; // keep browser KFRM header clean & backwards-compatible
+            crate::exposure::decode_packed(&b[trailer_off..trailer_off + crate::exposure::PACKED_LEN])
+        } else {
+            None
+        };
         let wire_lv_bytes = lv.len();
-        let wire_bytes = HDR + lv.len() + o0.len() + o1.len();
+        let wire_bytes = trailer_off + if exposure.is_some() { crate::exposure::PACKED_LEN } else { 0 };
         let lv_buf = if hdr[1] & LV_IS_JPEG != 0 && !lv.is_empty() {
             let (w, h, nv12) = decode_jpeg_nv12(lv)?;
             hdr[4] = ((h as u32) << 16) | (w as u32);
@@ -184,7 +195,7 @@ impl Frame {
                 cache[i] = Some(Arc::new(Osd { hash: hdr[7 + 3 * i], rle, data: body.to_vec() }));
             }
         }
-        Ok(Frame { hdr, lv: lv_buf, wire_bytes, wire_lv_bytes, osd: cache.clone() })
+        Ok(Frame { hdr, lv: lv_buf, wire_bytes, wire_lv_bytes, osd: cache.clone(), exposure })
     }
 
     /// From raw layers (the v1 path and --demo): hash each OSD, RLE it when asked and smaller.
@@ -204,7 +215,7 @@ impl Frame {
         }
         let wire_lv_bytes = lv.len();
         let wire_bytes = HDR + wire_lv_bytes + wire_osd;
-        Frame { hdr, lv, wire_bytes, wire_lv_bytes, osd: cache.clone() }
+        Frame { hdr, lv, wire_bytes, wire_lv_bytes, osd: cache.clone(), exposure: None }
     }
 
     /// The KFRM message for one client: an active OSD body goes out when the client has not had
@@ -314,6 +325,31 @@ mod tests {
         let f2 = Frame::from_kfrm(&pack(&kh, &[], &[], &[]), &mut cache).unwrap();
         assert!(parse(&f2.message(&mut b)).unwrap().0[11] > 0);
         assert_eq!(parse(&f2.message(&mut b)).unwrap().0[11], 0);
+    }
+
+    #[test]
+    fn exp_trailer_roundtrip() {
+        let mut hdr = [0u32; 12];
+        (hdr[0], hdr[1]) = (MAGIC, HAS_EXP);
+        let mut raw = pack(&hdr, &[], &[], &[]);
+        // mask = all 6 services (0x3f), Av 1/125 F8.0 ISO AUTO 200 EV 0.0, 66%, roll=-3 pitch=+2, SR ON, Auto/AWB/RAW DNG/Select/AF.S/Single/Multi
+        let mut tr = [0u8; crate::exposure::PACKED_LEN];
+        tr[0] = 0x3f;
+        tr[1..6].copy_from_slice(&[124, 116, 40, 64, 0]);
+        tr[6..13].copy_from_slice(&[5, 6, 0, 1, 0, 0, 0]);
+        tr[13..15].copy_from_slice(&[0xf2, 0x41]);
+        tr[15..18].copy_from_slice(&[1, 0xfd, 2]);
+        tr[18] = 0x80;
+        tr[19..27].copy_from_slice(&[0, 1, 4, 1, 0, 0, 1, 12]);
+        raw.extend_from_slice(&tr);
+        let mut cache: OsdCache = [None, None];
+        let f = Frame::from_kfrm(&raw, &mut cache).unwrap();
+        assert_eq!(f.hdr[1] & HAS_EXP, 0); // stripped before WS broadcast
+        let e = f.exposure.expect("decoded exposure");
+        assert_eq!((e.mode.as_deref(), e.shutter.as_deref(), e.aperture.as_deref(), e.iso.as_deref()), (Some("Av"), Some("1/125"), Some("F8.0"), Some("AUTO 200")));
+        assert_eq!((e.orient, e.roll, e.pitch, e.sr), (Some(1), Some(-3), Some(2), Some(true)));
+        assert_eq!((e.custom_image.as_deref(), e.wb.as_deref(), e.format.as_deref(), e.af_mode.as_deref(), e.af_area.as_deref(), e.drive.as_deref(), e.metering.as_deref()),
+                   (Some("Auto"), Some("AWB"), Some("RAW DNG"), Some("AF.S"), Some("Select"), Some("Single"), Some("Multi")));
     }
 
     #[test]

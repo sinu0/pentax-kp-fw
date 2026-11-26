@@ -73,7 +73,7 @@
 #define FW_PL310_BASE       0xF8102000u
 #define FW_PL310_CLEAN_INV  0x403124A0u
 
-/* Hardware JPEG encoder service (JpegCodecPipeService, shared safely via REALOS Mailbox) */
+/* Hardware JPEG encoder service (JpegCodecPipeService / JpegCodecService) */
 #define FW_GET_BACKEND_PIPE 0x403F1800u   /* GetBackendPipeline() -> *(ret + 0x18) = JpegCodecPipeService* */
 #define FW_MBOX_SEND        0x4072FDCCu   /* (pipe + 8, &msg, prio=2) */
 #define FW_MSG_INIT         0x40946FF8u   /* Message ctor: sets msg[0] vtable, zeroes msg[1..4] */
@@ -81,7 +81,18 @@
 #define FW_EFLG_SET         0x40741084u   /* bool EventFlag::Set(eflg, set_ptn) */
 #define FW_EFLG_CLEAR       0x407410ECu   /* bool EventFlag::Clear(eflg, clr_ptn) */
 #define FW_EFLG_WAIT_OR     0x40741154u   /* bool EventFlag::WaitOr_2(eflg, wait_ptn, *flgptn, timeout_ms) */
-#define JPEG_OP_ENCODE      0x00C00001u   /* single-frame rate-controlled HW JPEG encode */
+#define FW_JCS_ENCODE       0x40508AC4u   /* JpegCodecService::EncodeProcess(jcs, listener, cfg) — 1-pass mutex-locked */
+#define FW_JCS_FINISH       0x405092D8u   /* JpegCodecService stop + mutex unlock */
+#define JPEG_OP_ENCODE      0x00C00001u   /* fallback 3-pass rate-controlled HW JPEG encode */
+
+/* CameraInformationServiceFactory (for zero-overhead 28-byte telemetry piggyback in KPHB_FRAME) */
+#define FW_CAM_INFO_REG     0x41049D84u
+#define FW_CAM_INFO_VT      0x40E2AF58u
+#define FW_VT_MODE          0x40E1CBD0u
+#define FW_VT_AE            0x40E167B4u
+#define FW_VT_BATT          0x40E2A464u
+#define FW_VT_HORIZ         0x40E2BA0Cu
+#define FW_VT_SR            0x40E2C224u
 
 /* LCD registers (for KPHB_INFO screenshot metadata) */
 #define LCD_MAIN            0x200C4000u
@@ -1683,18 +1694,23 @@ static int frame_osd(uint32_t *hdr, uint8_t *base, uint32_t *off, uint32_t cap, 
  * Uses eCacheFlush=2 (matching stock Remote LV FUN_409c8b98: skips full L1 svc #10),
  * range-only PL310+L1 invalidation (zero full-cache flushes), and EventFlag instant wakeup. */
 #define JPG_BUF_ALLOC   0x20040u    /* 128 KiB + 64 B alignment slack */
-#define JPG_MAX_SIZE    122880u     /* 120 KiB ceiling (matches stock GetMaxRemoteLiveViewSize: avoids retry passes) */
-#define JPG_TARGET_SIZE 30720u      /* 30 KiB target (matches stock Remote LV 0x7800: ~17x smaller than 518 KB NV12) */
+#define JPG_MAX_SIZE    122880u     /* 120 KiB ceiling (matches stock GetMaxRemoteLiveViewSize) */
+#define JPG_TARGET_SIZE 38912u      /* ~38 KiB target for closed-loop 1-pass adaptive Q */
 
 static volatile uint32_t g_jpg_busy;
 static volatile uint32_t g_jpg_off;     /* set on the first timeout: the KP's codec did not answer, raw LV from then on */
+static volatile uint32_t g_jcs_off;     /* set if direct 1-pass JpegCodecService ever fails: fall back to 0x00C00001 */
 static volatile uint32_t g_jpg_done;
 static volatile uint32_t g_jpg_seq;
-static uint8_t  *g_jpg_buf;         /* 64-byte aligned DMA output buffer in Pool 0 */
-static uint32_t  g_jpg_eflg[4];     /* stock EventFlag object for zero-latency completion wakeup */
+static volatile uint32_t g_jcs_done;
+static volatile uint32_t g_jcs_len;
+static uint32_t g_jpg_q = 720u;         /* closed-loop 1-pass Q (100..900), updated gently between frames */
+static uint8_t  *g_jpg_buf;             /* 64-byte aligned DMA output buffer in Pool 0 */
+static uint32_t  g_jpg_eflg[4];         /* stock EventFlag object for zero-latency completion wakeup */
 static int       g_jpg_eflg_ok;
-static uint32_t  g_jpg_msg[6];      /* static lifetime: safe even if a job ever timed out */
-static uint32_t  g_jpg_cfg[12];     /* 48-byte 0x00C00001 encode request/result struct */
+static uint32_t  g_jpg_msg[6];          /* static lifetime: safe even if a job ever timed out */
+static uint32_t  g_jpg_cfg[12];         /* 48-byte 0x00C00001 encode request/result struct */
+static uint32_t  g_jcs_cfg[11];         /* 44-byte JpegCodecService::EncodeProcess struct */
 
 static void jpg_on_done(void *self, uint32_t msg_id, uint32_t cookie) {
     (void)self;
@@ -1704,8 +1720,67 @@ static void jpg_on_done(void *self, uint32_t msg_id, uint32_t cookie) {
     if (g_jpg_eflg_ok) ((uint32_t (*)(void *, uint32_t))FW_EFLG_SET)(g_jpg_eflg, 1u);
 }
 
+static uint32_t jcs_on_done(void *self, uint32_t msg_id, uint32_t arg) {
+    (void)self;
+    g_jcs_len = (msg_id == 0x00E00001u) ? arg : 0u;
+    g_jcs_done = 1u;
+    if (g_jpg_eflg_ok) ((uint32_t (*)(void *, uint32_t))FW_EFLG_SET)(g_jpg_eflg, 1u);
+    return 0u;
+}
+
 static const uint32_t g_jpg_listener_vt[4] = { 0u, 0u, (uint32_t)jpg_on_done, 0u };
 static const uint32_t *g_jpg_listener = g_jpg_listener_vt;
+static const uint32_t g_jcs_listener_vt[4] = { 0u, 0u, (uint32_t)jcs_on_done, 0u };
+static const uint32_t *g_jcs_listener = g_jcs_listener_vt;
+
+/* Direct 1-pass hardware JPEG via JpegCodecService::EncodeProcess (0x40508AC4):
+ * mutex-serialized with stock still/playback/movie via jcs+0x20, skips the 2 extra
+ * probe passes and the low-priority JpegPipeSrv mailbox hop (~1-2 ms instead of 5-16 ms). */
+static uint32_t hw_jpeg_encode_1pass(uint32_t jcs, uint32_t ysa, uint32_t csa, uint32_t w, uint32_t h,
+                                     uint32_t pitch, uint32_t max_sz, uint32_t target_sz) {
+    if (!jcs || g_jcs_off || !g_jpg_eflg_ok) return 0u;
+    uint8_t *cfg = (uint8_t *)g_jcs_cfg;
+    mem_zero(g_jcs_cfg, sizeof(g_jcs_cfg));
+    g_jcs_cfg[0] = ysa;
+    g_jcs_cfg[1] = csa;
+    g_jcs_cfg[2] = 0u;
+    g_jcs_cfg[3] = (uint32_t)g_jpg_buf;
+    *(uint16_t *)(cfg + 0x10u) = (uint16_t)pitch;
+    *(uint16_t *)(cfg + 0x12u) = (uint16_t)w;
+    *(uint16_t *)(cfg + 0x14u) = (uint16_t)h;
+    *(uint16_t *)(cfg + 0x16u) = 4u;
+    g_jcs_cfg[6] = max_sz;
+    g_jcs_cfg[8] = g_jpg_q;
+    cfg[0x24u] = 0u;    /* real encode, not probe */
+    cfg[0x25u] = 0u;    /* full resolution */
+    cfg[0x26u] = 2u;    /* 4:2:0 NV12 */
+    cfg[0x27u] = 0u;
+    cfg[0x28u] = 2u;    /* eCacheFlush = 2: skip full L1 svc #10 */
+
+    g_jcs_done = 0u;
+    g_jcs_len = 0u;
+    ((uint32_t (*)(void *, uint32_t))FW_EFLG_CLEAR)(g_jpg_eflg, 1u);
+    ((uint32_t (*)(uint32_t, const void *, void *))FW_JCS_ENCODE)(jcs, &g_jcs_listener, g_jcs_cfg);
+
+    uint32_t ptn = 0u;
+    ((uint32_t (*)(void *, uint32_t, uint32_t *, int))FW_EFLG_WAIT_OR)(g_jpg_eflg, 1u, &ptn, 200);
+    ((void (*)(uint32_t))FW_JCS_FINISH)(jcs);
+
+    if (!g_jcs_done) {
+        g_jcs_off = 1u;
+        api->printf("[AGENT] HW JPEG 1-pass timeout, falling back to mailbox\n");
+        return 0u;
+    }
+    uint32_t n = g_jcs_len;
+    /* Closed-loop adaptive Q for the next frame (zero retries on the current frame!) */
+    if (n == 0u || n > max_sz) {
+        g_jpg_q = (g_jpg_q > 260u) ? (g_jpg_q - 160u) : 100u;
+        return 0u;
+    }
+    if (n > target_sz + 16384u && g_jpg_q > 200u) g_jpg_q -= 45u;
+    else if (n < target_sz - 10240u && g_jpg_q < 880u) g_jpg_q += 25u;
+    return n;
+}
 
 static uint32_t hw_jpeg_encode_lv(uint32_t ysa, uint32_t csa, uint32_t w, uint32_t h,
                                   uint32_t pitch, uint8_t *dst, uint32_t dst_cap, uint32_t target_sz) {
@@ -1735,62 +1810,68 @@ static uint32_t hw_jpeg_encode_lv(uint32_t ysa, uint32_t csa, uint32_t w, uint32
     if (target_sz < 8192u) target_sz = 8192u;
     if (target_sz > max_sz - 4096u) target_sz = max_sz - 4096u;
 
-    uint8_t *cfg = (uint8_t *)g_jpg_cfg;
-    mem_zero(g_jpg_cfg, sizeof(g_jpg_cfg));
-    g_jpg_cfg[0] = ysa;
-    g_jpg_cfg[1] = csa;
-    g_jpg_cfg[2] = 0u;
-    g_jpg_cfg[3] = (uint32_t)g_jpg_buf;
-    *(uint16_t *)(cfg + 0x10u) = (uint16_t)pitch;
-    *(uint16_t *)(cfg + 0x12u) = (uint16_t)w;
-    *(uint16_t *)(cfg + 0x14u) = (uint16_t)h;
-    *(uint16_t *)(cfg + 0x16u) = 4u;            /* restart/option, matches FUN_40600f18 */
-    g_jpg_cfg[6] = max_sz;
-    *(uint16_t *)(cfg + 0x1Eu) = 1u;            /* matches FUN_409b7144 local_42 */
-    cfg[0x22u] = 2u;                            /* sampling = 4:2:0 (NV12) */
-    g_jpg_cfg[9] = target_sz;
-    g_jpg_cfg[10] = 0u;                         /* OUT: encoded JPEG byte count */
-    cfg[0x2Cu] = 2u;                            /* eCacheFlush = 2 (same as Remote LV FUN_409c8b98: skips svc #10!) */
+    /* Fast path: direct 1-pass JpegCodecService encode (~1-2 ms, zero retries).
+     * Falls back to 3-pass 0x00C00001 mailbox if jcs is unavailable or frame overflowed. */
+    uint32_t jcs = *(const volatile uint32_t *)(pipe + 0x54u);
+    uint32_t n = hw_jpeg_encode_1pass(jcs, ysa, csa, w, h, pitch, max_sz, target_sz);
+    if (!n) {
+        uint8_t *cfg = (uint8_t *)g_jpg_cfg;
+        mem_zero(g_jpg_cfg, sizeof(g_jpg_cfg));
+        g_jpg_cfg[0] = ysa;
+        g_jpg_cfg[1] = csa;
+        g_jpg_cfg[2] = 0u;
+        g_jpg_cfg[3] = (uint32_t)g_jpg_buf;
+        *(uint16_t *)(cfg + 0x10u) = (uint16_t)pitch;
+        *(uint16_t *)(cfg + 0x12u) = (uint16_t)w;
+        *(uint16_t *)(cfg + 0x14u) = (uint16_t)h;
+        *(uint16_t *)(cfg + 0x16u) = 4u;        /* restart/option, matches FUN_40600f18 */
+        g_jpg_cfg[6] = max_sz;
+        *(uint16_t *)(cfg + 0x1Eu) = 1u;        /* matches FUN_409b7144 local_42 */
+        cfg[0x22u] = 2u;                        /* sampling = 4:2:0 (NV12) */
+        g_jpg_cfg[9] = target_sz;
+        g_jpg_cfg[10] = 0u;                     /* OUT: encoded JPEG byte count */
+        cfg[0x2Cu] = 2u;                        /* eCacheFlush = 2 (skips svc #10) */
 
-    uint32_t seq = g_jpg_seq + 1u;
-    if (!seq) seq = 1u;
-    g_jpg_seq = seq;
-    g_jpg_done = 0u;
-    g_jpg_busy = 1u;
-    if (g_jpg_eflg_ok) ((uint32_t (*)(void *, uint32_t))FW_EFLG_CLEAR)(g_jpg_eflg, 1u);
+        uint32_t seq = g_jpg_seq + 1u;
+        if (!seq) seq = 1u;
+        g_jpg_seq = seq;
+        g_jpg_done = 0u;
+        g_jpg_busy = 1u;
+        if (g_jpg_eflg_ok) ((uint32_t (*)(void *, uint32_t))FW_EFLG_CLEAR)(g_jpg_eflg, 1u);
 
-    ((void (*)(void *))FW_MSG_INIT)(g_jpg_msg);
-    g_jpg_msg[1] = (uint32_t)&g_jpg_listener;
-    g_jpg_msg[2] = (uint32_t)g_jpg_cfg;
-    g_jpg_msg[3] = JPEG_OP_ENCODE;
-    g_jpg_msg[4] = seq;
+        ((void (*)(void *))FW_MSG_INIT)(g_jpg_msg);
+        g_jpg_msg[1] = (uint32_t)&g_jpg_listener;
+        g_jpg_msg[2] = (uint32_t)g_jpg_cfg;
+        g_jpg_msg[3] = JPEG_OP_ENCODE;
+        g_jpg_msg[4] = seq;
 
-    ((void (*)(uint32_t, void *, uint32_t))FW_MBOX_SEND)(pipe + 8u, g_jpg_msg, 2u);
+        ((void (*)(uint32_t, void *, uint32_t))FW_MBOX_SEND)(pipe + 8u, g_jpg_msg, 2u);
 
-    if (g_jpg_eflg_ok) {
-        uint32_t ptn = 0u;
-        ((uint32_t (*)(void *, uint32_t, uint32_t *, int))FW_EFLG_WAIT_OR)(g_jpg_eflg, 1u, &ptn, 500);
-        if (!g_jpg_done) {
-            g_jpg_off = 1u;
-            api->printf("[AGENT] HW JPEG: no answer in 500 ms, JPEG off until reboot\n");
-            return 0u;
-        }
-    } else {
-        uint32_t t0 = api->ticks_ms();
-        while (!g_jpg_done) {
-            if (api->ticks_ms() - t0 >= 500u) {
+        if (g_jpg_eflg_ok) {
+            uint32_t ptn = 0u;
+            ((uint32_t (*)(void *, uint32_t, uint32_t *, int))FW_EFLG_WAIT_OR)(g_jpg_eflg, 1u, &ptn, 500);
+            if (!g_jpg_done) {
                 g_jpg_off = 1u;
                 api->printf("[AGENT] HW JPEG: no answer in 500 ms, JPEG off until reboot\n");
                 return 0u;
             }
-            api->sleep_ms(1u);
+        } else {
+            uint32_t t0 = api->ticks_ms();
+            while (!g_jpg_done) {
+                if (api->ticks_ms() - t0 >= 500u) {
+                    g_jpg_off = 1u;
+                    api->printf("[AGENT] HW JPEG: no answer in 500 ms, JPEG off until reboot\n");
+                    return 0u;
+                }
+                api->sleep_ms(1u);
+            }
         }
+        n = *(const volatile uint32_t *)&g_jpg_cfg[10];
     }
 
-    uint32_t n = *(const volatile uint32_t *)&g_jpg_cfg[10];
     if (n < 64u || n > max_sz || n > dst_cap) return 0u;
 
-    /* Range-only L1+PL310 invalidation on just the encoded JPEG bytes (~30 KB) */
+    /* Range-only L1+PL310 invalidation on just the encoded JPEG bytes (~35 KB) */
     cache_inv_dma_range((uint32_t)g_jpg_buf, n);
     if (g_jpg_buf[0] != 0xFFu || g_jpg_buf[1] != 0xD8u) return 0u;
 
@@ -1804,6 +1885,79 @@ static uint32_t hw_jpeg_encode_lv(uint32_t ysa, uint32_t csa, uint32_t w, uint32
         }
     }
     return n;
+}
+
+static inline int ram_ptr_ok(uint32_t a) {
+    return a >= 0x40000000u && a < 0x80000000u && !(a & 3u);
+}
+
+static const uint8_t *info_svc_buf(uint32_t reg, uint32_t slot, uint32_t vt, uint32_t bufs_off) {
+    uint32_t svc = *(const volatile uint32_t *)(reg + slot);
+    if (!ram_ptr_ok(svc)) return 0;
+    if (*(const volatile uint32_t *)svc != vt) return 0;
+    uint32_t idx = *(const volatile uint32_t *)(svc + bufs_off + 8u);
+    uint32_t sel = (idx & 0x8000u) ? (~idx & 1u) : (idx & 1u);
+    uint32_t buf = *(const volatile uint32_t *)(svc + bufs_off + (sel << 2));
+    if (!ram_ptr_ok(buf)) return 0;
+    return (const uint8_t *)(buf + 4u);
+}
+
+/* Pack 28-byte live exposure/level/HUD snapshot directly from RAM (~2 us, zero extra USB RTT). */
+static int frame_pack_exp(uint8_t out[28]) {
+    mem_zero(out, 28u);
+    if (*(const volatile uint32_t *)FW_CAM_INFO_REG != FW_CAM_INFO_VT) return 0;
+    uint8_t mask = 0u;
+    const uint8_t *ae = info_svc_buf(FW_CAM_INFO_REG, 0x14u, FW_VT_AE, 0x0Cu);
+    if (ae) {
+        mask |= 1u;
+        for (int i = 0; i < 5; i++) out[1 + i] = ae[0x10 + i];
+    }
+    const uint8_t *md = info_svc_buf(FW_CAM_INFO_REG, 0x10u, FW_VT_MODE, 0x0Cu);
+    if (md) {
+        mask |= 2u;
+        out[6] = md[0x00];
+        out[7] = md[0x12];
+        out[8] = md[0x02];
+        out[9] = md[0x04];
+        out[10] = md[0x0C];
+        out[11] = md[0x13];
+        out[12] = md[0x14];
+    }
+    const uint8_t *bt = info_svc_buf(FW_CAM_INFO_REG, 0x1Cu, FW_VT_BATT, 4u);
+    if (bt) {
+        mask |= 4u;
+        out[13] = bt[0];
+        out[14] = bt[1];
+    }
+    const uint8_t *hz = info_svc_buf(FW_CAM_INFO_REG, 0x20u, FW_VT_HORIZ, 8u);
+    if (hz) {
+        mask |= 8u;
+        out[15] = hz[0];
+        out[16] = hz[1];
+        out[17] = hz[2];
+    }
+    const uint8_t *sr = info_svc_buf(FW_CAM_INFO_REG, 0x48u, FW_VT_SR, 8u);
+    if (sr) {
+        mask |= 16u;
+        out[18] = sr[5];
+    }
+    uint32_t ssvc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
+    if (ram_ptr_ok(ssvc)) {
+        uint32_t um = *(const volatile uint8_t *)(ssvc + 0x58E0u);
+        if (um > 5u) um = 0u;
+        const uint8_t *st = (const uint8_t *)(ssvc + 0x18u + um * 0x70Eu + 0x97Au);
+        mask |= 32u;
+        out[19] = st[0x32];
+        out[20] = st[0x69];
+        out[21] = st[0x8F];
+        out[22] = st[0xD2];
+        out[23] = st[0xD3];
+        out[24] = st[0xD6];
+        out[25] = st[0xD7];
+        out[26] = st[0xE6];
+    }
+    out[0] = mask;
+    return mask != 0u;
 }
 
 static uint32_t g_last_lv_ysa;
@@ -1827,13 +1981,12 @@ static uint32_t frame_check(kphb_ptp_op_t *op) {
     if ((flags & 1u) && (MMIO32(LCD_MAIN + 0x100u) & 3u) == 3u && MMIO32(LCD_MAIN + 0x200u) == 4u
         && ysa && csa && w && h && w <= 1024u && h <= 768u && yhga >= w) {
         if (flags & 0x40u) {
-            /* Lock tightly to the 3-buffer LV ring flip (M_YSA0 flips every ~16.6 ms at 60 Hz).
-             * Short busy-poll avoids REALOS dly_tsk(1) tick overshoot so we hit the flip within
-             * <0.1 ms and encode with ~30 ms margin before ISP reuses the buffer (zero tearing). */
+            /* Yielding VSYNC wait (sleep_ms(1), max 16 ms) locks onto the 3-buffer LV ring flip
+             * without burning CPU0 and starving ISP/AE/AF/accelerometer tasks while panning. */
             if (g_last_lv_ysa && ysa == g_last_lv_ysa) {
                 uint32_t wt0 = api->ticks_ms();
-                while (MMIO32(LCD_MAIN + 0x210u) == g_last_lv_ysa && (api->ticks_ms() - wt0) < 17u) {
-                    for (volatile uint32_t sp = 0; sp < 800u; sp++) {}
+                while (MMIO32(LCD_MAIN + 0x210u) == g_last_lv_ysa && (api->ticks_ms() - wt0) < 16u) {
+                    api->sleep_ms(1u);
                 }
             }
             /* Read (ysa, csa) atomically so luma and chroma always belong to the same buffer */
@@ -1884,6 +2037,10 @@ static uint32_t frame_check(kphb_ptp_op_t *op) {
         || !frame_osd(hdr, base, &off, cap, 1u, flags, op->params[2], o1sa, ow, oh, op1)) {
         ptp_set_resp(op, PTP_GENERAL_ERR, 0, 0, 0, 0);
         return 0;
+    }
+    if ((flags & 0x80u) && off + 28u <= cap && frame_pack_exp(base + off)) {
+        hdr[1] |= 0x200u;
+        off += 28u;
     }
     mem_copy(base, hdr, sizeof(hdr));
     op->payload_len = off;
