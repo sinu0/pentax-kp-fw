@@ -15,7 +15,7 @@ const LV_HALF = 0x20; // KPHB_FRAME P1: LV at half size (lv_wh says the size; ag
 const LV_JPEG = 0x40; // KPHB_FRAME P1: LV hardware JPEG compressed on camera (server decodes to 720x480 NV12)
 const FEED_TABS = ["studio", "body"]; // tabs that show the live view; the feed pauses elsewhere
 // Studio live view: default to Studio HUD + HW JPEG (60 FPS clean LV in Mode 3, native OSD auto-enabled in Menu/Playback).
-const view = { layer: "hud", half: false, jpeg: true, peak: false, zebra: false, falseColor: false, flip: false, refMode: 0, split: 0.5, zoom: 1, center: [0.5, 0.5] };
+const view = { layer: "hud", half: false, jpeg: true, level: true, peak: false, zebra: false, falseColor: false, flip: false, refMode: 0, split: 0.5, zoom: 1, center: [0.5, 0.5] };
 let feed = null, renderer = null, lastHudInLv = null;
 
 // ---- top bar ----
@@ -159,6 +159,7 @@ toggle("#t-peak", (on) => { view.peak = on; draw(); });
 toggle("#t-zebra", (on) => { view.zebra = on; draw(); });
 toggle("#t-false", (on) => { view.falseColor = on; $("#ire-legend").hidden = !on; draw(); });
 toggle("#t-grid", (on) => $("#screen").classList.toggle("grid", on));
+toggle("#t-level", (on) => { view.level = on; updateHud(); });
 toggle("#t-flip", (on) => { view.flip = on; draw(); });
 $("#ire-legend").append(...FALSE_COLOR.filter((b) => b[1]).map(([, c, label]) =>
   el("li", {}, el("i", { style: `background: rgb(${c.map((x) => Math.round(x * 255))})` }), label)));
@@ -258,16 +259,27 @@ function updateHud(lvActive) {
   const b = S.state?.battery ?? e.battery;
   $("#hud-batt").textContent = b == null ? "—" : typeof b === "number" ? `${b}%` : b;
   const lvl = $("#hud-level");
-  if (e.roll != null || e.pitch != null) {
+  if (view.level && (e.roll != null || e.pitch != null)) {
     const roll = e.roll ?? 0, pitch = e.pitch ?? 0;
     lvl.hidden = false;
     lvl.classList.toggle("ok", Math.abs(roll) <= 1 && Math.abs(pitch) <= 1);
     $("#hud-roll").setAttribute("transform", `rotate(${Math.max(-45, Math.min(45, roll))})`);
-    $("#hud-pitch").setAttribute("transform", `translate(0, ${Math.max(-30, Math.min(30, pitch * 2.5))})`);
-    $("#hud-deg").textContent = `${roll > 0 ? "+" : ""}${roll}°`;
+    $("#hud-pitch").setAttribute("transform", `translate(0, ${Math.max(-38, Math.min(38, pitch * 2.5))})`);
+    $("#hud-deg").textContent = `R ${roll > 0 ? "+" : ""}${roll}° · P ${pitch > 0 ? "+" : ""}${pitch}°`;
   } else {
     lvl.hidden = true;
   }
+  const chip = (id, val) => { const el = $(id); el.hidden = !val; if (val) el.textContent = val; };
+  chip("#hud-ci", e.custom_image);
+  chip("#hud-wb", e.wb);
+  chip("#hud-fmt", e.format);
+  const oTag = e.orient === 3 ? "V-R" : e.orient === 4 ? "V-L" : e.orient === 2 ? "180°" : e.orient === 1 ? "H" : "";
+  chip("#hud-aspect", [e.aspect, oTag].filter(Boolean).join(" "));
+  chip("#hud-drive", e.drive);
+  chip("#hud-meter", e.metering);
+  const srEl = $("#hud-sr");
+  srEl.hidden = e.sr == null;
+  if (e.sr != null) { srEl.textContent = e.sr ? "SR ON" : "SR OFF"; srEl.classList.toggle("on", !!e.sr); }
 }
 function setExposure(e, fromEvent = false) {
   if (!e) return;
@@ -459,7 +471,7 @@ shootBtn.onclick = async () => {
 // ---- Studio: keyboard shortcuts (shown as <kbd> on the controls) ----
 const KEYS = {
   1: '[data-layer="hud"]', 2: '[data-layer="lvosd"]', 3: '[data-layer="clean"]', 4: '[data-layer="osd"]', 5: "#t-half", 6: "#t-jpeg",
-  p: "#t-peak", z: "#t-zebra", f: "#t-false", g: "#t-grid", l: "#t-loupe", o: "#t-onion", b: "#t-split", h: "#t-flip",
+  p: "#t-peak", z: "#t-zebra", f: "#t-false", g: "#t-grid", e: "#t-level", l: "#t-loupe", o: "#t-onion", b: "#t-split", h: "#t-flip",
   a: "#af-main", s: "#shoot", ",": '[data-focus="-25"]', ".": '[data-focus="25"]', "[": '[data-focus="-100"]', "]": '[data-focus="100"]',
 };
 addEventListener("keydown", (e) => {

@@ -9,6 +9,15 @@ use crate::ptp::Result;
 /// +0x14 AeInformationService, +0x1c BatteryCheckInformationService, +0x20 AutoHorizontalInformationService.
 const REGISTRY: u32 = 0x4104_9d84;
 const REGISTRY_VT: u32 = 0x40e2_af58;
+/// SettingDataServiceFactory: *(+4) = SettingDataService*; +0x58e0 = active user_mode (0..5),
+/// +0x18 + user_mode * 0x70e + 0x44a = u16 CustomImage, +0x97a + id = u8 user setting (0..0x1ad).
+const SETTING_FACTORY: u32 = 0x4105_c808;
+const SETTING_UM_OFF: u32 = 0x58e0;
+const SETTING_BLOCK_OFF: u32 = 0x18;
+const SETTING_UM_STRIDE: u32 = 0x70e;
+const SETTING_CI_OFF: u32 = 0x44a;
+const SETTING_ID_OFF: usize = 0x97a - 0x44a; // 0x530 inside our peeked slice
+const SETTING_PEEK_LEN: usize = SETTING_ID_OFF + 0x1ae; // 0x6de bytes: CustomImage + all user settings 0..0x1ad
 /// (offset in the registry, vtable, offset of the two buffer pointers in the service, data bytes)
 const MODE: (u32, u32, usize, usize) = (0x10, 0x40e1_cbd0, 0xc, 0x28);
 const AE: (u32, u32, usize, usize) = (0x14, 0x40e1_67b4, 0xc, 0x40);
@@ -36,6 +45,14 @@ pub struct Exposure {
     /// Electronic level roll and pitch (signed degrees from AutoHorizontalInformationService ids 3 & 4).
     pub roll: Option<i8>,
     pub pitch: Option<i8>,
+    /// Camera HUD settings read directly from SettingDataService in one fast KPHB_PEEK (zero KPHB_CMD sleep).
+    pub custom_image: Option<String>,
+    pub wb: Option<String>,
+    pub metering: Option<String>,
+    pub drive: Option<String>,
+    pub format: Option<String>,
+    pub aspect: Option<String>,
+    pub sr: Option<bool>,
 }
 
 /// The current data of each service, None when its pointer or vtable is not the expected one.
@@ -45,6 +62,8 @@ pub struct Raw {
     pub mode: Option<Vec<u8>>,
     pub batt: Option<Vec<u8>>,
     pub horiz: Option<Vec<u8>>,
+    /// Slice from SettingDataService active user-mode block starting at +0x44a (CustomImage u16 + user settings 0..0x1ad).
+    pub settings: Option<Vec<u8>>,
 }
 
 fn ram(a: u32) -> bool {
@@ -75,18 +94,41 @@ pub fn read(mut peek: impl FnMut(u32, usize) -> Result<Vec<u8>>) -> Result<Raw> 
         }
         Ok(Some(peek(buf + 4, len)?).filter(|d| d.len() == len))
     };
-    Ok(Raw { ae: service(AE)?, mode: service(MODE)?, batt: service(BATT)?, horiz: service(HORIZ)? })
+    let (ae, mode, batt, horiz) = (service(AE)?, service(MODE)?, service(BATT)?, service(HORIZ)?);
+    // Also read active user-mode SettingDataService block in one fast KPHB_PEEK (eliminates 100 ms KPHB_CMD for ISO AUTO!)
+    let settings = (|| -> Result<Option<Vec<u8>>> {
+        let sf = match peek(SETTING_FACTORY + 4, 4) {
+            Ok(b) => b,
+            Err(_) => return Ok(None),
+        };
+        let svc = word(&sf, 0);
+        if !ram(svc) {
+            return Ok(None);
+        }
+        let um_b = match peek(svc + SETTING_UM_OFF, 1) {
+            Ok(b) if !b.is_empty() => b[0] as u32,
+            _ => return Ok(None),
+        };
+        let um = if um_b <= 5 { um_b } else { 0 };
+        let addr = svc + SETTING_BLOCK_OFF + um * SETTING_UM_STRIDE + SETTING_CI_OFF;
+        Ok(peek(addr, SETTING_PEEK_LEN).ok().filter(|d| d.len() == SETTING_PEEK_LEN))
+    })()?;
+    Ok(Raw { ae, mode, batt, horiz, settings })
 }
 
 impl Raw {
+    /// Whether ISO AUTO depends on setting 0x69 AND we could not peek it from SettingDataService directly.
+    pub fn needs_iso_setting(&self) -> bool {
+        self.settings.is_none() && self.ae.is_some() && self.prog().is_some_and(|p| iso_auto(p, None).is_none())
+    }
+
     /// ModeInformationService id 0: the exposure program the camera runs.
     fn prog(&self) -> Option<u8> {
         self.mode.as_ref().map(|m| m[0])
     }
 
-    /// Whether ISO AUTO depends on setting 0x69 (else the program decides it alone).
-    pub fn needs_iso_setting(&self) -> bool {
-        self.ae.is_some() && self.prog().is_some_and(|p| iso_auto(p, None).is_none())
+    fn setting(&self, id: usize) -> Option<u8> {
+        self.settings.as_ref().and_then(|s| s.get(SETTING_ID_OFF + id).copied())
     }
 
     pub fn decode(&self, iso_setting: Option<u8>) -> Exposure {
@@ -98,6 +140,21 @@ impl Raw {
                 e.pitch = Some(h[2] as i8);
             }
         }
+        if let Some(s) = &self.settings {
+            let ci = u16::from_le_bytes([s[0], s[1]]);
+            e.custom_image = custom_image(ci).map(Into::into);
+            e.wb = self.setting(0x32).and_then(white_balance).map(Into::into);
+            e.metering = self.setting(0x8f).and_then(metering).map(Into::into);
+            e.drive = self.setting(0xe6).and_then(drive_mode).map(Into::into);
+            e.aspect = self.setting(0xd9).and_then(aspect_ratio).map(Into::into);
+            e.sr = self.setting(0x18c).map(|v| v == 1);
+            if let (Some(fmt), Some(raw_fmt), Some(sz), Some(q)) =
+                (self.setting(0xd2), self.setting(0xd7), self.setting(0xd3), self.setting(0xd6))
+            {
+                e.format = file_format(fmt, raw_fmt, sz, q);
+            }
+        }
+        let iso_s = iso_setting.or_else(|| self.setting(ISO_AUTO_SETTING as usize));
         let (Some(a), Some(m)) = (&self.ae, &self.mode) else { return e };
         let prog = m[0];
         // AeInformationService ids 2..6: bytes 0x10 Tv, 0x11 Av, 0x12 Sv, 0x13 + 0x14 Xv
@@ -105,10 +162,102 @@ impl Raw {
         e.shutter = if matches!(prog, 9 | 12) { Some("Bulb".into()) } else { nearest(TV, a[0x10]).map(Into::into) };
         // 10, 11, 12: Av, M, B without an A-position lens (the LCD shows "F--")
         e.aperture = if matches!(prog, 10..=12) { None } else { nearest(AV, a[0x11]).map(|f| format!("F{f}")) };
-        e.iso = iso_auto(prog, iso_setting).and_then(|auto| iso(a[0x12], auto));
+        e.iso = iso_auto(prog, iso_s).and_then(|auto| iso(a[0x12], auto));
         e.ev = ev(a[0x13].wrapping_add(a[0x14]));
         e
     }
+}
+
+pub fn custom_image(v: u16) -> Option<&'static str> {
+    Some(match v {
+        0 => "Natural",
+        1 => "Bright",
+        2 => "Portrait",
+        3 => "Landscape",
+        4 => "Vibrant",
+        5 => "Muted",
+        6 => "Flat",
+        7 => "Bleach",
+        8 => "Radiant",
+        9 => "Cross",
+        10 => "Reversal",
+        11 => "Mono",
+        12 => "Auto",
+        _ => return None,
+    })
+}
+
+pub fn white_balance(v: u8) -> Option<&'static str> {
+    Some(match v {
+        0 => "AWB",
+        1 => "Daylight",
+        2 => "Shade",
+        3 => "Cloudy",
+        4 => "Fl D",
+        5 => "Fl N",
+        6 => "Fl W",
+        7 => "Fl L",
+        9 => "Tungsten",
+        10 => "CTE",
+        11 => "Manual 1",
+        12 => "Manual 2",
+        13 => "Manual 3",
+        14 => "Color K",
+        15 => "Flash",
+        16 | 17 => "Multi-AWB",
+        _ => return None,
+    })
+}
+
+pub fn metering(v: u8) -> Option<&'static str> {
+    Some(match v {
+        0 => "Multi",
+        1 => "Center",
+        2 => "Spot",
+        3 => "Highlight",
+        _ => return None,
+    })
+}
+
+pub fn drive_mode(v: u8) -> Option<&'static str> {
+    Some(match v {
+        0 => "Single",
+        1 => "Cont H",
+        2 => "Cont M",
+        3 => "Cont L",
+        4 => "Timer 12s",
+        5 => "Timer 2s",
+        6 => "Remote",
+        7 => "Rem 3s",
+        8 => "Rem Cont",
+        9 => "Bracket",
+        10 => "MLU",
+        11 => "Multi-Exp",
+        12 => "Interval",
+        _ => return None,
+    })
+}
+
+pub fn aspect_ratio(v: u8) -> Option<&'static str> {
+    Some(match v {
+        0 => "3:2",
+        1 => "16:9",
+        2 => "1:1",
+        3 => "4:3",
+        _ => return None,
+    })
+}
+
+pub fn file_format(fmt: u8, raw_fmt: u8, sz: u8, q: u8) -> Option<String> {
+    let raw = if raw_fmt == 1 { "DNG" } else { "PEF" };
+    let size = match sz { 0 => "L", 1 => "M", 2 => "S", 3 => "XS", _ => "" };
+    let stars = match q { 0 => "★★★", 1 => "★★", 2 => "★", _ => "" };
+    Some(match fmt {
+        0 => format!("JPEG {size}{stars}"),
+        1 => format!("RAW {raw}"),
+        2 => format!("RAW+ {raw}"),
+        _ => return None,
+    })
 }
 
 /// The table entry within 2/8 EV of `code` (the program line gives any 1/8 step; the LCD shows the nominal one).
@@ -218,6 +367,15 @@ mod tests {
         assert_eq!(battery(&[0xf2, 0x51]), Some(100.into()));
         assert_eq!(battery(&[0x03, 0x16]), Some(50.into()));
         assert_eq!(battery(&[0xf2, 0x11]), None);
+        assert_eq!(custom_image(1), Some("Bright"));
+        assert_eq!(custom_image(11), Some("Mono"));
+        assert_eq!(white_balance(0), Some("AWB"));
+        assert_eq!(white_balance(16), Some("Multi-AWB"));
+        assert_eq!(metering(0), Some("Multi"));
+        assert_eq!(drive_mode(1), Some("Cont H"));
+        assert_eq!(aspect_ratio(0), Some("3:2"));
+        assert_eq!(file_format(2, 1, 0, 0).as_deref(), Some("RAW+ DNG"));
+        assert_eq!(file_format(0, 0, 0, 0).as_deref(), Some("JPEG L★★★"));
     }
 
     /// RAM of a fake camera: the registry, the services and their buffers, as QEMU had them.

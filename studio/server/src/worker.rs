@@ -332,7 +332,7 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
                         let _ = hub.events.send(ev);
                     }
                     *hub.exposure.lock().unwrap() = e;
-                    next_exp = now + Duration::from_millis(200);
+                    next_exp = now + Duration::from_millis(250);
                 }
                 Err(e @ Error::Usb(_)) => return Err(e),
                 Err(e) => {
@@ -362,7 +362,7 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
                 Err(e @ Error::Usb(_)) => return Err(e),
                 Err(_) => {}
             }
-            next_exp = now + Duration::from_millis(200);
+            next_exp = now + Duration::from_millis(250);
         }
         if hub.frames.receiver_count() > 0 && !hub.paused.load(Relaxed) && !shooting {
             let flags = hub.flags.load(Relaxed);

@@ -1827,13 +1827,13 @@ static uint32_t frame_check(kphb_ptp_op_t *op) {
     if ((flags & 1u) && (MMIO32(LCD_MAIN + 0x100u) & 3u) == 3u && MMIO32(LCD_MAIN + 0x200u) == 4u
         && ysa && csa && w && h && w <= 1024u && h <= 768u && yhga >= w) {
         if (flags & 0x40u) {
-            /* Lock to the 3-buffer LV ring flip (M_YSA0 changes every ~16.6 ms at 60 Hz):
-             * encoding right after a flip guarantees ~33 ms before the ISP reuses that buffer
-             * (eliminates tearing, duplicate frames, and Y/UV buffer mismatch). */
+            /* Lock tightly to the 3-buffer LV ring flip (M_YSA0 flips every ~16.6 ms at 60 Hz).
+             * Short busy-poll avoids REALOS dly_tsk(1) tick overshoot so we hit the flip within
+             * <0.1 ms and encode with ~30 ms margin before ISP reuses the buffer (zero tearing). */
             if (g_last_lv_ysa && ysa == g_last_lv_ysa) {
                 uint32_t wt0 = api->ticks_ms();
-                while (MMIO32(LCD_MAIN + 0x210u) == g_last_lv_ysa && (api->ticks_ms() - wt0) < 22u) {
-                    api->sleep_ms(1u);
+                while (MMIO32(LCD_MAIN + 0x210u) == g_last_lv_ysa && (api->ticks_ms() - wt0) < 17u) {
+                    for (volatile uint32_t sp = 0; sp < 800u; sp++) {}
                 }
             }
             /* Read (ysa, csa) atomically so luma and chroma always belong to the same buffer */

@@ -60,6 +60,7 @@
           <button class="tool" id="t-zebra" aria-pressed="false" aria-keyshortcuts="Z"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 7 7 1M1 12 12 1M4 15 15 4M9 15l6-6"/></svg>Zebra<kbd>Z</kbd></button>
           <button class="tool" id="t-false" aria-pressed="false" aria-keyshortcuts="F" title="False colour (IRE)"><span class="ico-txt" aria-hidden="true">IRE</span>IRE<kbd>F</kbd></button>
           <button class="tool" id="t-grid" aria-pressed="false" aria-keyshortcuts="G"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13"/><path d="M6 1.5v13M10 1.5v13M1.5 6h13M1.5 10h13"/></svg>Grid<kbd>G</kbd></button>
+          <button class="tool" id="t-level" aria-pressed="true" aria-keyshortcuts="E" title="2-axis electronic level (roll &amp; pitch from KP accelerometer)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8h4m5 0h4M8 3v2.5M8 10.5V13"/><circle cx="8" cy="8" r="1.5"/></svg>Level<kbd>E</kbd></button>
         </div>
         <div class="group" role="group" aria-labelledby="g-viewtools">
           <div id="g-viewtools" class="group-label">View</div>
@@ -83,15 +84,36 @@
               <span class="hud-pill hud-af" id="hud-af" hidden>AF</span>
               <span class="hud-pill hud-batt" id="hud-batt">—</span>
             </div>
-            <svg id="hud-level" class="hud-level" viewBox="-120 -60 240 120" hidden>
-              <line x1="-88" y1="0" x2="-34" y2="0" class="lvl-ref"/>
-              <line x1="34" y1="0" x2="88" y2="0" class="lvl-ref"/>
-              <line x1="0" y1="-34" x2="0" y2="-16" class="lvl-ref"/>
-              <line x1="0" y1="16" x2="0" y2="34" class="lvl-ref"/>
-              <g id="hud-roll"><line x1="-64" y1="0" x2="-18" y2="0" class="lvl-bar"/><line x1="18" y1="0" x2="64" y2="0" class="lvl-bar"/><circle cx="0" cy="0" r="3" class="lvl-dot"/></g>
-              <g id="hud-pitch"><line x1="-10" y1="0" x2="10" y2="0" class="lvl-pitch"/></g>
-              <text id="hud-deg" x="0" y="50" text-anchor="middle" class="lvl-txt">0°</text>
+            <svg id="hud-level" class="hud-level" viewBox="-150 -70 300 140" hidden>
+              <!-- Horizontal Roll scale -->
+              <line x1="-110" y1="0" x2="-36" y2="0" class="lvl-ref"/>
+              <line x1="36" y1="0" x2="110" y2="0" class="lvl-ref"/>
+              <line x1="-110" y1="-5" x2="-110" y2="5" class="lvl-tick"/>
+              <line x1="110" y1="-5" x2="110" y2="5" class="lvl-tick"/>
+              <g id="hud-roll">
+                <line x1="-88" y1="0" x2="-22" y2="0" class="lvl-bar"/>
+                <line x1="22" y1="0" x2="88" y2="0" class="lvl-bar"/>
+                <circle cx="0" cy="0" r="3.5" class="lvl-dot"/>
+              </g>
+              <!-- Vertical Pitch gauge (Pentax KP right-side pitch bar) -->
+              <g transform="translate(132, 0)">
+                <line x1="0" y1="-44" x2="0" y2="44" class="lvl-ref"/>
+                <line x1="-6" y1="0" x2="6" y2="0" class="lvl-tick"/>
+                <line x1="-4" y1="-22" x2="4" y2="-22" class="lvl-tick"/>
+                <line x1="-4" y1="22" x2="4" y2="22" class="lvl-tick"/>
+                <g id="hud-pitch"><rect x="-7" y="-2.5" width="14" height="5" rx="2" class="lvl-pitch"/></g>
+              </g>
+              <text id="hud-deg" x="0" y="56" text-anchor="middle" class="lvl-txt">R 0° · P 0°</text>
             </svg>
+            <div class="hud-meta mono">
+              <span class="hud-chip" id="hud-ci" title="Custom Image (Color Profile)" hidden>—</span>
+              <span class="hud-chip" id="hud-wb" title="White Balance" hidden>—</span>
+              <span class="hud-chip" id="hud-fmt" title="File Format" hidden>—</span>
+              <span class="hud-chip" id="hud-aspect" title="Aspect Ratio &amp; Orientation" hidden>—</span>
+              <span class="hud-chip" id="hud-drive" title="Drive Mode" hidden>—</span>
+              <span class="hud-chip" id="hud-meter" title="AE Metering" hidden>—</span>
+              <span class="hud-chip" id="hud-sr" title="Shake Reduction" hidden>SR</span>
+            </div>
           </div>
           <div class="grid-overlay" aria-hidden="true"></div>
           <div id="flash" class="flash" aria-hidden="true"></div>

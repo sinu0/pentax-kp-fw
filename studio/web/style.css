@@ -80,15 +80,19 @@ main { min-height: 0; }
 .hud-amber { border-color: rgba(245, 158, 11, 0.7); color: var(--amber); }
 .hud-af { border-color: var(--green); background: rgba(34, 197, 94, 0.22); color: var(--green); font-weight: 700; }
 .hud-batt { margin-left: auto; color: var(--dim); }
-.hud-level { position: absolute; left: 50%; top: 50%; width: 34%; max-width: 260px; transform: translate(-50%, -50%); opacity: 0.78; }
-.hud-level .lvl-ref { stroke: rgba(255, 255, 255, 0.28); stroke-width: 1.5; }
-.hud-level .lvl-bar { stroke: var(--amber); stroke-width: 2.5; stroke-linecap: round; transition: transform 0.12s linear; }
-.hud-level .lvl-pitch { stroke: var(--amber); stroke-width: 2; stroke-linecap: round; }
+.hud-level { position: absolute; left: 50%; top: 50%; width: 42%; max-width: 310px; transform: translate(-50%, -50%); opacity: 0.85; }
+.hud-level .lvl-ref { stroke: rgba(255, 255, 255, 0.3); stroke-width: 1.5; }
+.hud-level .lvl-tick { stroke: rgba(255, 255, 255, 0.45); stroke-width: 1.5; }
+.hud-level .lvl-bar { stroke: var(--amber); stroke-width: 3; stroke-linecap: round; }
+.hud-level .lvl-pitch { fill: var(--amber); }
 .hud-level .lvl-dot { fill: var(--amber); }
-.hud-level .lvl-txt { fill: rgba(230, 233, 240, 0.8); font: 11px var(--mono); }
-.hud-level.ok .lvl-bar, .hud-level.ok .lvl-pitch { stroke: var(--green); }
-.hud-level.ok .lvl-dot { fill: var(--green); }
+.hud-level .lvl-txt { fill: rgba(230, 233, 240, 0.88); font: 11px var(--mono); text-shadow: 0 1px 3px #000; }
+.hud-level.ok .lvl-bar { stroke: var(--green); }
+.hud-level.ok .lvl-pitch, .hud-level.ok .lvl-dot { fill: var(--green); }
 .hud-level.ok .lvl-txt { fill: var(--green); }
+.hud-meta { position: absolute; left: 12px; right: 12px; bottom: 48px; display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; }
+.hud-chip { padding: 2px 8px; border: 1px solid rgba(58, 68, 90, 0.65); border-radius: 5px; background: rgba(12, 14, 18, 0.68); color: var(--text); font-size: 12px; text-shadow: 0 1px 2px #000; }
+.hud-chip.on { border-color: rgba(34, 197, 94, 0.65); color: var(--green); }
 .telemetry { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); padding: 5px 12px; border: 1px solid var(--line-hi); border-radius: 7px; background: rgba(12, 14, 18, 0.82); font-size: 14px; white-space: nowrap; }
 .flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; transition: opacity 0.25s; }
 .flash.on { opacity: 0.5; transition: none; }
