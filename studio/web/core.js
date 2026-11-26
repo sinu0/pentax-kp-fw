@@ -72,6 +72,9 @@ export async function api(path, body, { method, quiet } = {}) {
   if (!quiet) showError(`${method || (body === undefined ? "GET" : "POST")} ${path.split("?")[0]}: ${j.error || "failed"}`);
   return null;
 }
+// One ordered queue for /api/key: an "up" never overtakes its "down", and arrow presses go one at a time.
+let keyChain = Promise.resolve();
+export const sendKey = (body) => (keyChain = keyChain.then(() => api("/api/key", body)));
 const q = (path) => encodeURIComponent(path);
 export const thumbUrl = (path) => (S.demo ? S.demo.thumbUrl(path) : `/api/thumb?path=${q(path)}`);
 export const camFileUrl = (path) => (S.demo ? S.demo.camFileUrl(path) : `/api/file?path=${q(path)}`);

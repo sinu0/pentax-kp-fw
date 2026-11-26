@@ -124,3 +124,23 @@ export function parentPath(p) {
   return i <= 2 ? p.slice(0, 3) : p.slice(0, i);
 }
 export const joinPath = (dir, name) => (dir.endsWith("\\") ? dir + name : `${dir}\\${name}`);
+
+// Mode dial for /api/dial md: label as /api/exposure names the mode, SW_md index (docs/usb-live.md "Keys, levers
+// and dials"; not the 4-bit dial code). Body order. AUTO = 0 ("Green"): QEMU turns index 0 into dial code 9, not 3.
+export const MD_MODES = [["P", 1], ["Sv", 2], ["Tv", 3], ["Av", 4], ["TAv", 5], ["M", 6], ["B", 7], ["AUTO", 0],
+  ["U1", 9], ["U2", 10], ["U3", 11], ["U4", 12], ["U5", 13]];
+// Position in MD_MODES of an /api/exposure mode string, or -1.
+export const mdPosition = (mode) => MD_MODES.findIndex(([m]) => m === mode);
+
+// Composition adjustment (GUI mode 12): one arrow press per step. shortcut: the step size per press and the range are
+// not measured, and which way an arrow moves the picture is not checked; calibrate on the KP (its OSD shows "↑1 ←16").
+export const FRAMING_STEPS_PER_PX = 1 / 20; // presses per live-view pixel (720 px wide frame)
+export const FRAMING_MAX_STEPS = 32; // per axis and gesture, so one wild drag cannot queue hundreds of presses
+// An offset in live-view pixels (x right, y down) -> the arrow keys to press, x first.
+export function framingKeys(dx, dy) {
+  const n = (d) => Math.min(FRAMING_MAX_STEPS, Math.round(Math.abs(d) * FRAMING_STEPS_PER_PX));
+  return [...Array(n(dx)).fill(dx < 0 ? "left" : "right"), ...Array(n(dy)).fill(dy < 0 ? "up" : "down")];
+}
+// Net offset in steps (x right, y down) as the camera's OSD writes it: "↑1 ←16", "0" when centred.
+export const fmtFraming = (x, y) => [y && `${y < 0 ? "↑" : "↓"}${Math.abs(y)}`, x && `${x < 0 ? "←" : "→"}${Math.abs(x)}`].filter(Boolean).join(" ") || "0";
+export const FRAMING_STEP = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] };

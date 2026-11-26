@@ -96,3 +96,26 @@ test("false colour bands are ordered and end open", () => {
   assert.deepEqual(tops, [...tops].sort((a, b) => a - b));
   assert.equal(tops.at(-1), Infinity);
 });
+
+import { MD_MODES, mdPosition, framingKeys, fmtFraming, FRAMING_STEPS_PER_PX, FRAMING_MAX_STEPS } from "./logic.js";
+
+test("mode dial: SW_md indexes, and /api/exposure modes map back", () => {
+  const idx = Object.fromEntries(MD_MODES);
+  assert.deepEqual([idx.P, idx.Sv, idx.Tv, idx.Av, idx.TAv, idx.M, idx.B, idx.AUTO, idx.U1, idx.U5], [1, 2, 3, 4, 5, 6, 7, 0, 9, 13]);
+  assert.equal(new Set(MD_MODES.map(([, i]) => i)).size, MD_MODES.length);
+  for (const [m, i] of MD_MODES) assert.equal(MD_MODES[mdPosition(m)][1], i);
+  assert.equal(mdPosition("Bulb"), -1);
+  assert.equal(mdPosition(null), -1);
+});
+
+test("framing: offset -> arrow presses, rounded, capped, x first", () => {
+  const px = 1 / FRAMING_STEPS_PER_PX;
+  assert.deepEqual(framingKeys(0, 0), []);
+  assert.deepEqual(framingKeys(px * 0.4, -px * 0.4), []); // under half a step
+  assert.deepEqual(framingKeys(2 * px, -px), ["right", "right", "up"]);
+  assert.deepEqual(framingKeys(-px, 3 * px), ["left", "down", "down", "down"]);
+  assert.equal(framingKeys(1e6, -1e6).length, 2 * FRAMING_MAX_STEPS);
+  assert.equal(fmtFraming(0, 0), "0");
+  assert.equal(fmtFraming(-16, -1), "↑1 ←16");
+  assert.equal(fmtFraming(2, 3), "↓3 →2");
+});

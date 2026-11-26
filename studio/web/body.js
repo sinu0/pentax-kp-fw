@@ -1,6 +1,7 @@
 // KP Body tab: the rear body photo with the 17 hotspots of emu/soc/viewer.py, press-and-hold keys over
 // POST /api/key {"action": "down"|"up"}, dials by wheel/drag/click/arrows, and a live LCD on the same WebGL renderer.
-import { $, el, on, api, beacon, renderers, showError } from "./core.js";
+import { $, el, on, api, sendKey, beacon, renderers, showError } from "./core.js";
+import { MD_MODES, mdPosition } from "./logic.js";
 import { createRenderer } from "./gl.js";
 
 // emu/soc/viewer.py HOTSPOTS on kp_rear.jpg (905x695), in %: left, top, width, height, shape, kind, target, title.
@@ -28,13 +29,12 @@ const KEYS = {
   "Live view": ["live"], Release: ["sws", "swr"], Erase: ["erase"], "AF/AE-L": ["afstart"], Green: ["green"], Playback: ["disp"],
   Up: ["up"], Left: ["left"], OK: ["ok"], Right: ["right"], Down: ["down"], INFO: ["info"], MENU: ["menu"],
 };
-// Mode dial order on the body (emu/soc/devices/cc_keys.py DIAL_POSITIONS): name, position code for /api/dial md.
-const MODES = [["P", 1], ["Sv", 5], ["Tv", 7], ["Av", 6], ["TAv", 14], ["M", 15], ["B", 12], ["AUTO", 3], ["U1", 2], ["U2", 10], ["U3", 11], ["U4", 9], ["U5", 8]];
+// Smart Function Dial: /api/dial sfd takes the function number (SW_sfd), not a dial position.
+const SFD = ["Nop", "Wi-Fi", "Crop", "SR", "Grid", "HDR", "Bracket", "Continuous", "ISO", "Xv"];
 
-// ---- keys: one ordered queue so an "up" never overtakes its "down" ----
+// ---- keys: core.js sendKey keeps them in order ----
 const held = new Map(); // hotspot label -> {keys, b}
-let queue = Promise.resolve();
-const send = (key, action) => { queue = queue.then(() => api("/api/key", { key, action })); };
+const send = (key, action) => sendKey({ key, action });
 const showHeld = () => { $("#held").textContent = held.size ? [...held.keys()].join(", ") : "none"; };
 function press(label, b, keys) {
   if (held.has(label)) return;
@@ -78,20 +78,20 @@ function keyHotspot(b, label) {
 // ---- dials: wheel, drag (24 px per detent), click on the left/right half, arrow keys ----
 const dialState = { md: null, sfd: null };
 function showDials() {
-  $("#md-val").textContent = dialState.md == null ? "—" : MODES[dialState.md][0];
-  $("#sfd-val").textContent = dialState.sfd ?? "—";
+  $("#md-val").textContent = dialState.md == null ? "—" : MD_MODES[dialState.md][0];
+  $("#sfd-val").textContent = dialState.sfd == null ? "—" : SFD[dialState.sfd];
   for (const [k, badge] of Object.entries(dialBadges)) badge.textContent = k === "md" ? $("#md-val").textContent : `SFD ${$("#sfd-val").textContent}`;
 }
 const dialBadges = {};
 function turn(target, d) {
   if (target === "rd") return api("/api/dial", { dial: "rd", val: d });
   if (target === "md") {
-    const i = ((dialState.md ?? 0) + d + MODES.length) % MODES.length;
+    const i = ((dialState.md ?? 0) + d + MD_MODES.length) % MD_MODES.length;
     dialState.md = i;
     showDials();
-    return api("/api/dial", { dial: "md", val: MODES[i][1] });
+    return api("/api/dial", { dial: "md", val: MD_MODES[i][1] });
   }
-  dialState.sfd = ((dialState.sfd ?? 0) + d + 8) % 8;
+  dialState.sfd = ((dialState.sfd ?? 0) + d + SFD.length) % SFD.length;
   showDials();
   return api("/api/dial", { dial: "sfd", val: dialState.sfd });
 }
@@ -116,7 +116,7 @@ function dialHotspot(b, target) {
   };
 }
 on("exposure", (e) => { // seed the mode dial from the camera's exposure mode
-  const i = MODES.findIndex(([m]) => m === e.mode);
+  const i = mdPosition(e.mode);
   if (i >= 0 && i !== dialState.md) { dialState.md = i; showDials(); }
 });
 

@@ -274,7 +274,7 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 
 ### KP Studio web (`studio/web`, Stage 2 of `docs/kp-studio-plan.md`)
 
-Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0.1:8787/?demo runs the whole UI on `demo.js` (KFRM feed plus every v2 call); `node --test studio/web/` checks the KFRM parser, RLE codec and the pure logic in `logic.js` (sharpness, histograms, job validation and estimates, easing, paths). `app.js` = boot + Studio, one module per other tab (`gallery.js`, `auto.js`, `body.js`, `dev.js`), shared helpers in `core.js`.
+Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0.1:8787/?demo runs the whole UI on `demo.js` (KFRM feed plus every v2 call); `node --test studio/web/*.test.mjs` (Node 24 no longer takes the folder) checks the KFRM parser, RLE codec and the pure logic in `logic.js` (sharpness, histograms, job validation and estimates, easing, paths). `app.js` = boot + Studio, one module per other tab (`gallery.js`, `auto.js`, `body.js`, `dev.js`), shared helpers in `core.js`.
 
 - [x] Restyle the web UI after `docs/mockups/studio-main.jpg`: one top bar on all 5 tabs, amber/green accents only; Gallery, Automation, KP Body, Dev are shells
 - [x] WebGL2 live view from `/ws/feed`: KFRM parser + OSD RLE decoder (`kfrm.js`), NV12 -> RGB shader, LV+OSD / Clean / OSD only, last OSD kept on a cache hit, peaking and zebra (`gl.js`)
@@ -319,8 +319,13 @@ Rust (axum + nusb). `./kp studio --demo` runs without a camera, `./kp studio` wi
 - [x] KP: the key fix works (two Studio shots from the status screen, `IMGP4427.DNG`/`IMGP4428.DNG`, 259 -> 4 -> 1 in ~2.3 s, MENU by agent and by hand after)
 - [x] Find what `live` (id 6) is: a position of the still / LV / movie lever (a level), as `movie` (id 13); composition adjust (setting 0x98) opens mode 12 first (`docs/usb-live.md`, "Keys, levers and dials")
 - [ ] Check on the KP: `./kp usb do "hold live"` -> 12 (adjust on) -> OK -> 3 stays; `release live` -> 1; then the physical lever works
-- [ ] Studio: LV and Movie as `hold`/`release` of `live`/`movie` (not `press`), and keep the camera awake in LV (auto power-off ends LV after 60 s in QEMU)
-- [ ] Studio: `body.js` `MODES` sends 4-bit dial codes; `dial md` takes `SW_md` indexes (1 P, 2 Sv, 3 Tv, 4 Av, 5 TAv, 6 M, 7 B, 0 Green, 9..13 U1..U5)
+- [x] Studio: LV and Movie as `hold`/`release` of `live`/`movie` (not `press`), and keep the camera awake in LV (auto power-off ends LV after 60 s in QEMU); done as exclusive toggles that follow `State.held`; auto power-off is not defeated (owner): the toggle goes off with a note
+- [x] Studio: `body.js` `MODES` sends 4-bit dial codes; `dial md` takes `SW_md` indexes (1 P, 2 Sv, 3 Tv, 4 Av, 5 TAv, 6 M, 7 B, 0 Green, 9..13 U1..U5); now `logic.js` `MD_MODES`, the dial follows `/api/exposure`; sfd sends function numbers 0..9
+- [x] Studio: composition adjustment overlay in GUI mode 12 (click/drag/arrow keys -> one arrow press each through the ordered key queue, Confirm = OK, Cancel = MENU, no auto confirm); `State.held`; `?demo&compose&apo=S` models it; `tests/test_studio_emu.py` checks live held 10 s and `dial md 4` -> Av
+- [ ] Check on the KP: Studio LV toggle with composition adjust on -> overlay; measure the step per arrow press, the range and which way an arrow moves the picture; set `FRAMING_STEPS_PER_PX`/`FRAMING_MAX_STEPS` in `studio/web/logic.js`
+- [ ] Check on the KP which GUI mode is reported during composition adjustment (QEMU says 0 after 12), and that the Studio LV toggle does not switch off there
+- [ ] Check on the KP: auto power-off with Studio LV held -> the toggle goes off with the note, and LV on again works
+- [ ] Check `dial md 0` (Green/AUTO) on the KP: QEMU turns index 0 into dial code 9 (U4), not AUTO's 3
 - [ ] Check on the KP: `dial md 4` -> Av, then turning the physical mode dial takes over (log `dial 0x0e: physical dial moved`); same for `dial sfd 5`
 - [ ] Check on the KP: `./kp usb do framebench` (OSD1 / LV Y reads, words vs bursts) and `bench-feed` (flags 0x6, 0x1, 0xf) with the burst + phase-hash agent; record in `docs/usb-live.md`
 - [ ] Check on the KP after a shot: `./kp usb do osdstat` on the status screen, to find the layer and rows that make KPHB_FRAME resend ~500 KB every frame

@@ -3,8 +3,8 @@
 import { parseKfrm, KFRM_HDR } from "./kfrm.js";
 import { createRenderer } from "./gl.js";
 import { createDemo } from "./demo.js";
-import { $, $$, el, S, on, emit, log, showError, api, thumbUrl, files, addFiles, ratings, stars, loadImage, beacon, renderers, drawHist } from "./core.js";
-import { sharpness, histNv12, validateJob, FALSE_COLOR } from "./logic.js";
+import { $, $$, el, S, on, emit, log, showError, api, sendKey, thumbUrl, files, addFiles, ratings, stars, loadImage, beacon, renderers, drawHist } from "./core.js";
+import { sharpness, histNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP } from "./logic.js";
 import "./gallery.js";
 import "./auto.js";
 import "./body.js";
@@ -228,6 +228,100 @@ async function pollExposure() {
 for (const b of $$("#view-studio [data-key]")) b.onclick = () => api("/api/key", { key: b.dataset.key, ms: 120 });
 for (const b of $$("#view-studio [data-dial]")) b.onclick = () => api("/api/dial", { dial: b.dataset.dial, val: Number(b.dataset.val) });
 
+// ---- Studio: the still / live view / movie lever ----
+// Agent keys `live` and `movie` are lever positions (levels): held = the lever stands there, released = the physical
+// lever counts again (docs/usb-live.md "Keys, levers and dials"). So LV and Movie are toggles that hold the key.
+const LEVER = { live: $("#t-lv"), movie: $("#t-movie") };
+let lever = null, leverT = 0, leverLv = false, leverBusy = 0; // leverLv: GUI mode 3 seen since the lever went on
+function leverNote(text) {
+  $("#lever-note").textContent = text;
+  $("#lever-note").hidden = !text;
+  if (text) log(text);
+}
+function showLever(k) {
+  if (k !== lever) [lever, leverT, leverLv] = [k, performance.now(), false];
+  for (const [key, b] of Object.entries(LEVER)) b.setAttribute("aria-pressed", lever === key);
+}
+function setLever(k) {
+  const old = lever;
+  if (k === old) return;
+  showLever(k);
+  leverBusy++;
+  let done = old && sendKey({ key: old, action: "up" }); // one lever: switching releases the other position first
+  if (k) done = sendKey({ key: k, action: "down" });
+  done.then((j) => {
+    leverBusy--;
+    if (!j && k && lever === k) showLever(null); // the hold failed: the toggle must not claim it
+  });
+}
+for (const [k, b] of Object.entries(LEVER)) b.onclick = () => { leverNote(""); setLever(lever === k ? null : k); };
+on("state", (s) => {
+  if (!s.connected) return;
+  if (!leverBusy && Array.isArray(s.held)) showLever(s.held.includes("live") ? "live" : s.held.includes("movie") ? "movie" : null);
+  const m = s.gui_mode, name = lever === "movie" ? "Movie" : "LV";
+  if (!lever || m == null) return;
+  if (m === 3) leverLv = true;
+  // Auto power-off ends a held live view; a key then wakes the camera to mode 1, and only a new lever edge brings LV
+  // back. Not defeated on purpose: the toggle goes off and says so. (Mode 0 before LV is QEMU's mode 12 quirk.)
+  else if (leverLv && (m === 0 || m === 1)) { setLever(null); leverNote(`Camera went to sleep (auto power-off); turn ${name} on again`); }
+  else if (!leverLv && m === 1 && performance.now() - leverT > 8000) { setLever(null); leverNote(`${name} did not start (camera on the status screen); turn ${name} on again`); }
+});
+
+// ---- Studio: composition adjustment (GUI mode 12, setting 0x98): arrows move the framing, OK confirms, MENU cancels ----
+// No automatic confirm: the overlay stays until the user picks OK or MENU (or the camera leaves mode 12).
+const framing = { on: false, x: 0, y: 0, hideUntil: 0 };
+const showFraming = () => { $("#framing-sent").textContent = fmtFraming(framing.x, framing.y); };
+function framingPress(keys) {
+  for (const k of keys) {
+    framing.x += FRAMING_STEP[k][0];
+    framing.y += FRAMING_STEP[k][1];
+    sendKey({ key: k, ms: 120 });
+  }
+  showFraming();
+}
+function framingEnd(key) {
+  sendKey({ key, ms: 120 });
+  if (key === "menu") Object.assign(framing, { x: 0, y: 0 });
+  framing.hideUntil = performance.now() + 2000; // the next state may still say 12 before the camera took the key
+  $("#framing").hidden = true;
+}
+on("state", (s) => {
+  const on12 = s.connected && s.gui_mode === 12;
+  if (on12 && !framing.on) Object.assign(framing, { x: 0, y: 0 });
+  framing.on = on12;
+  $("#framing").hidden = !on12 || performance.now() < framing.hideUntil;
+  showFraming();
+});
+for (const b of $$("[data-framing]")) b.onclick = () => framingPress([b.dataset.framing]);
+$("#framing-ok").onclick = () => framingEnd("ok");
+$("#framing-cancel").onclick = () => framingEnd("menu");
+const pad = $("#framing-pad");
+let padFrom = null;
+pad.onpointerdown = (e) => {
+  if (e.button !== 0) return;
+  pad.setPointerCapture(e.pointerId);
+  padFrom = [e.clientX, e.clientY];
+};
+pad.onpointercancel = () => { padFrom = null; };
+pad.onpointerup = (e) => { // a drag moves by its length, a click by its offset from the picture centre
+  if (!padFrom) return;
+  const r = pad.getBoundingClientRect(), k = $("#lv").width / r.width / view.zoom; // CSS px -> live-view px
+  let dx = e.clientX - padFrom[0], dy = e.clientY - padFrom[1];
+  if (Math.hypot(dx, dy) < 5) [dx, dy] = [e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2];
+  padFrom = null;
+  framingPress(framingKeys((view.flip ? -dx : dx) * k, dy * k));
+};
+addEventListener("keydown", (e) => {
+  if ($("#framing").hidden || S.tab !== "studio" || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  if (e.target.closest?.("input, textarea, select, [contenteditable], [role=tab]")) return;
+  const k = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" }[e.key];
+  if (k) framingPress([k]);
+  else if (e.key === "Enter") framingEnd("ok");
+  else if (e.key === "Escape") framingEnd("menu");
+  else return;
+  e.preventDefault(); // also keeps Enter from clicking the focused button
+});
+
 // Focus position is counted here (relative steps since the page loaded); the API has no absolute position.
 let focusPos = 0, focusA = null, focusB = null, pullJob = null;
 const railPct = (p) => `${50 + Math.max(-50, Math.min(50, p / 40))}%`; // rail spans ±2000 steps
@@ -337,7 +431,10 @@ for (const t of tabs) {
   };
 }
 on("showtab", (e) => showTab($(`#tab-${e.tab}`)));
-addEventListener("pagehide", () => { if (afOn) beacon("/api/af", { on: false }); }); // no half-pressed shutter after the tab closes
+addEventListener("pagehide", () => { // no half-pressed shutter or held lever after the tab closes
+  if (afOn) beacon("/api/af", { on: false });
+  if (lever) beacon("/api/key", { key: lever, action: "up" });
+});
 $("#fullscreen").onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
 
 // ---- start ----

@@ -140,7 +140,22 @@ kbd { margin-left: auto; padding: 0 4px; border: 1px solid var(--line-hi); borde
 @keyframes busy { to { background-position: 34px 0; } }
 .shutter:active { filter: brightness(0.9); }
 .btn-af { width: 60px; border: 1px solid var(--line-hi); border-radius: 6px; background: var(--card-2); font-size: 16px; }
-.keys { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px; margin-top: 8px; }
+.keys { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; margin-top: 8px; }
+.lever { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-top: 8px; }
+.lever button { height: 32px; border: 1px solid var(--line); border-radius: 6px; background: var(--card-2); font-size: 13px; }
+.lever button[aria-pressed="true"] { border-color: var(--green); background: var(--green-bg); color: var(--green); }
+.lever-note { color: var(--amber); }
+/* Composition adjustment (GUI mode 12) over the live view */
+.framing { position: absolute; inset: 0; }
+.framing-pad { position: absolute; inset: 0; cursor: crosshair; touch-action: none; outline: 2px dashed var(--amber); outline-offset: -2px; }
+.framing-box { position: absolute; right: 10px; top: 10px; width: 300px; padding: 10px 12px; border: 1px solid var(--amber); border-radius: 8px; background: rgba(12, 14, 18, 0.95); }
+.framing-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 8px; color: var(--amber); }
+.framing-box .small { margin: 6px 0; }
+.framing-pad-keys { display: grid; grid-template: ". u ." 30px "l . r" 30px ". d ." 30px / 36px 36px 36px; gap: 3px; justify-content: center; }
+.framing-pad-keys button { border: 1px solid var(--line-hi); border-radius: 6px; background: var(--card-2); }
+.framing-pad-keys button:hover { border-color: var(--amber); color: var(--amber); }
+.framing-actions { display: flex; gap: 6px; margin-top: 8px; }
+.framing-actions button { flex: 1; display: flex; align-items: center; justify-content: center; gap: 4px; padding: 0 8px; }
 .green-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--green); }
 .switch { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--dim); font-size: 13px; }
 .switch input { accent-color: var(--green); }

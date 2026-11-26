@@ -1,6 +1,8 @@
 """KP Studio server against AGENT.KPHB in QEMU over the emulator link (`--emu`, docs/kp-studio-api.md v2):
 - /api/state connected on the status screen; /ws/feed sends valid KFRM frames, and a later frame has 0 OSD bytes (the
   per-client OSD cache); /api/key menu -> GUI mode 74 and back to 1; /api/ls C:\\KPHB.
+- the lever: /api/key live down -> live view (mode 3; composition adjust is off in QEMU), still 3 after 10 s, in
+  State.held; live up -> 1. /api/dial md 4 (SW_md index) -> /api/exposure mode "Av"; md 255 gives the dial back.
 - /api/shoot: the feed pauses while the shot runs, the answer names the new DCIM file, which is on the card; it is in
   /api/gallery, /api/thumb is a JPEG, /api/download saves it in the session folder.
 - a job (focus pull) starts, a second one is refused (409), cancel ends it as `cancelled` with no key held.
@@ -170,6 +172,29 @@ def main():
             api.wait_state(lambda s: s["gui_mode"] == 74, 10, "menu")
             api.post("/api/key", {"key": "menu", "ms": 120})
             api.wait_state(lambda s: s["gui_mode"] == 1, 10, "back to the status screen")
+
+            # the lever: `live` held = live view as long as it is held; released -> the physical lever (still) again
+            assert api.post("/api/key", {"key": "live", "action": "down"}) == (200, {"ok": True})
+            st = api.wait_state(lambda s: s["gui_mode"] == 3, 15, "live view while live is held")
+            assert st["held"] == ["live"], st
+            t = time.time()
+            while time.time() - t < 10:
+                st = api.state()
+                assert st["gui_mode"] == 3, f"live view ended after {time.time() - t:.1f} s with live held: {st}"
+                time.sleep(0.5)
+            assert api.post("/api/key", {"key": "live", "action": "up"}) == (200, {"ok": True})
+            st = api.wait_state(lambda s: s["gui_mode"] == 1, 15, "status screen after live is released")
+            assert st["held"] == [], st
+            print("lever: live held -> mode 3 for 10 s, released -> 1")
+
+            # mode dial: /api/dial md takes the SW_md index (4 = Av), not the 4-bit dial code (6)
+            assert api.post("/api/dial", {"dial": "md", "val": 4}) == (200, {"ok": True})
+            end = time.time() + 10
+            while (exp := api.get("/api/exposure")[1])["mode"] != "Av" and time.time() < end:
+                time.sleep(0.3)
+            assert exp["mode"] == "Av", exp
+            assert api.post("/api/dial", {"dial": "md", "val": 255})[0] == 200   # end the emulation: the dial is QEMU's again
+            print(f"mode dial: md 4 -> {exp}")
 
             code, ls = api.get("/api/ls?path=" + urllib.parse.quote("C:\\KPHB"))
             assert code == 200 and "AGENT.KPHB" in {e["name"] for e in ls["entries"]}, ls

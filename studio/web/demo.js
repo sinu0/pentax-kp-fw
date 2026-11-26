@@ -1,8 +1,10 @@
 // `?demo`: a client-side stand-in for the server (docs/kp-studio-api.md v1 + v2). It builds real KFRM messages
 // (NV12 + OSD, hash cache, RLE) from a generated test pattern, so the UI runs the same parse/RLE/WebGL path without a
 // server or camera, and answers every API call: exposure, shots, gallery with generated thumbnails, jobs, files, logs.
+// The lever: `live`/`movie` held -> live view (mode 3), or composition adjustment (mode 12) first with `?demo&compose`
+// (setting 0x98 on); arrows move the framing, OK confirms, MENU cancels; auto power-off after 60 s of LV (`&apo=S`).
 import { buildKfrm, encodeRle } from "./kfrm.js";
-import { EASE, joinPath } from "./logic.js";
+import { EASE, joinPath, MD_MODES, FRAMING_STEP, fmtFraming } from "./logic.js";
 
 const W = 720, H = 480;
 const canvas2d = (w = W, h = H) => Object.assign(document.createElement("canvas"), { width: w, height: h }).getContext("2d", { willReadFrequently: true });
@@ -59,7 +61,10 @@ function osd0Pixels() {
 
 const SHUTTERS = ["1/4000", "1/2000", "1/1000", "1/500", "1/250", "1/125", "1/60", "1/30", "1/15", "1/8", "1/4", "1/2", "1\"", "2\"", "4\""];
 const APERTURES = ["F2.8", "F3.5", "F4.0", "F4.5", "F5.6", "F6.3", "F8.0", "F11", "F16", "F22"];
-const MODES = { 1: "P", 5: "Sv", 7: "Tv", 6: "Av", 14: "TAv", 15: "M", 12: "B", 3: "AUTO", 2: "U1", 10: "U2", 11: "U3", 9: "U4", 8: "U5" };
+const MODES = Object.fromEntries(MD_MODES.map(([m, i]) => [i, m])); // SW_md index -> mode, as /api/dial md takes it
+const GUI = { 0: "Mode_0", 1: "StatusScreen", 2: "ShootingGuide", 3: "LiveView", 12: "FramingAdjust" };
+const params = new URLSearchParams(location.search);
+const COMPOSE = params.has("compose"), APO_S = Number(params.get("apo")) || 60;
 const DENY = /^(MED_(NF|MW|MRW|MINIT|DEL|FW|FP|RM|COPY|UTEST|DMTEST)|SYS_(WRITE|VENDOR|CC|CRASH))|^\S*(FORMAT|FWUP|NAND|EEPROM|FLASH)/i;
 const LOGS = ["GuiApp: mode 3 LiveView", "AF: contrast scan done", "SettingDataService: sync", "ExtComApp: PTP op 0x9F0A", "lens: drive done", "FS: free clusters updated"];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -72,11 +77,14 @@ export function createDemo({ onFrame, onEvent }) {
   const osd0 = { pixels: osd0Pixels(), hash: 0x0d0d0d0d };
   let osd1 = { pixels: null, hash: 0 };
   let frames = 0, buildMs = 0, fps = 0, sdFree = 24.8e9;
-  const exp = { md: 6, tv: 6, av: 0, iso: "400", ev: "0.0" };
+  const exp = { md: 4, tv: 6, av: 0, iso: "400", ev: "0.0" };
+  let mode = 1, lvSince = 0, fr = [0, 0], fr0 = [0, 0]; // GUI mode, LV start (auto power-off), framing offset in steps
+  const held = new Set();
 
   const renderLv = () => { // defocus = blur, so AF and the focus buttons visibly move the peaking
     lvCtx.filter = `blur(${Math.min(12, Math.abs(focus) / 60)}px)`;
-    lvCtx.drawImage(pattern, 0, 0);
+    lvCtx.clearRect(0, 0, W, H);
+    lvCtx.drawImage(pattern, fr[0] * 4, fr[1] * 4); // the framing offset moves the picture
     nv12 = toNv12(lvCtx.getImageData(0, 0, W, H).data);
   };
   renderLv();
@@ -90,9 +98,10 @@ export function createDemo({ onFrame, onEvent }) {
   const tick = () => {
     if (paused || shooting) return;
     const t = performance.now(), sec = Math.floor((t - t0) / 1000);
-    if (osd1.hash !== sec + 1) osd1 = { pixels: osd1Pixels(`${MODES[exp.md]} ${SHUTTERS[exp.tv]} ${APERTURES[exp.av]}`), hash: sec + 1 };
+    const text = `${GUI[mode] ?? mode}${mode === 12 ? ` ${fmtFraming(fr[0], fr[1])}` : ""}  ${MODES[exp.md]} ${SHUTTERS[exp.tv]} ${APERTURES[exp.av]}`;
+    if (osd1.sec !== sec || osd1.text !== text) osd1 = { pixels: osd1Pixels(text), hash: osd1.hash + 1, sec, text };
     let lv = null;
-    if (flags & 1) { // moving square so frames visibly flow
+    if (flags & 1 && mode !== 0) { // asleep: no live view // moving square so frames visibly flow
       const y = nv12.slice(), x0 = Math.floor((t / 5) % (W - 24));
       for (let r = 150; r < 174; r++) y.fill(235, r * W + x0, r * W + x0 + 24);
       lv = { w: W, h: H, nv12: y };
@@ -102,7 +111,7 @@ export function createDemo({ onFrame, onEvent }) {
       if (want) sent[i] = o.hash;
       return { w: W, h: H, hash: o.hash, active: true, ...(want ? osdBody(o.pixels, i === 1 && flags & 8) : { data: null }) };
     };
-    const buf = buildKfrm({ ticks: t - t0, guiMode: 3, lv, osd: [layer(0, osd0), layer(1, osd1)] });
+    const buf = buildKfrm({ ticks: t - t0, guiMode: mode, lv, osd: [layer(0, osd0), layer(1, osd1)] });
     buildMs = performance.now() - t;
     frames++;
     onFrame(buf);
@@ -110,10 +119,30 @@ export function createDemo({ onFrame, onEvent }) {
   setInterval(tick, 33);
 
   const state = () => ({
-    connected: true, demo: true, usb: null, fps, frame_ms: Math.round(buildMs), gui_mode: 3, gui_mode_name: "LiveView",
+    connected: true, demo: true, usb: null, fps, frame_ms: Math.round(buildMs), gui_mode: mode, gui_mode_name: GUI[mode] ?? `Mode_${mode}`, held: [...held],
     uptime_ms: Math.round(performance.now() - t0), sd_total: 64e9, sd_free: sdFree, battery: null, board: 15, log_seq: seq, error: null,
   });
-  setInterval(() => { fps = frames; frames = 0; onEvent({ type: "state", ...state() }); }, 1000);
+  const setMode = (m) => {
+    if (m === 3 && mode !== 3) lvSince = performance.now();
+    if (m === 12) fr0 = [...fr];
+    mode = m;
+    onEvent({ type: "state", ...state() });
+  };
+  setInterval(() => {
+    if (mode === 3 && performance.now() - lvSince > APO_S * 1000) { mode = 0; log("auto power-off (New Mode Id 0)"); }
+    fps = frames; frames = 0; onEvent({ type: "state", ...state() });
+  }, 1000);
+  // /api/key as the camera takes it (docs/usb-live.md "Keys, levers and dials")
+  function key({ key: k, action }) {
+    if (action === "down") held.add(k);
+    else if (action === "up") held.delete(k);
+    if (mode === 0) setMode(1); // a key wakes the camera to the status screen, not LV
+    else if (k === "live" || k === "movie") setMode(action !== "down" ? 1 : k === "live" && COMPOSE ? 12 : 3); // press = a flick
+    else if (mode === 12 && action !== "up") {
+      if (FRAMING_STEP[k]) { fr = fr.map((v, i) => Math.max(-32, Math.min(32, v + FRAMING_STEP[k][i]))); renderLv(); }
+      else if (k === "ok" || k === "menu") { if (k === "menu") { fr = fr0; renderLv(); } setMode(3); }
+    }
+  }
   const log = (text) => onEvent({ type: "log", seq: ++seq, text: `demo: ${text}` });
   setInterval(() => onEvent({ type: "log", seq: ++seq, text: LOGS[seq % LOGS.length] }), 2500);
 
@@ -223,7 +252,10 @@ export function createDemo({ onFrame, onEvent }) {
           else if (body.dial === "md") { if (!MODES[body.val]) return fail(`no mode dial position ${body.val}`); exp.md = body.val; }
           else if (body.dial !== "sfd") return fail("dial: fd, rd, md or sfd");
           return ok();
-        case "/api/key": return body.key ? ok() : fail("key: a key name");
+        case "/api/key":
+          if (!body.key) return fail("key: a key name");
+          key(body);
+          return ok();
         case "/api/shoot": {
           shooting = true; // the server pauses frame polling around the shot
           await sleep(900);

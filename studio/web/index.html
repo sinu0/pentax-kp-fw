@@ -76,6 +76,23 @@
           <div id="ref-badge" class="ref-badge" hidden>Reference: <span id="ref-name">—</span></div>
           <div class="shot-overlay" role="status"><span>Shooting · feed paused until the camera is back</span><div class="bar"></div></div>
           <div id="telemetry" class="telemetry">Waiting for frames…</div>
+          <div id="framing" class="framing" role="group" aria-labelledby="framing-title" hidden>
+            <div id="framing-pad" class="framing-pad" title="Click: move by the offset from the centre. Drag: move by the drag."></div>
+            <div class="framing-box">
+              <div class="framing-head"><b id="framing-title">Composition adjustment</b> <span class="dim">sent <span id="framing-sent" class="mono">0</span></span></div>
+              <p class="small dim">Click or drag on the picture, or the arrow keys; Enter confirms, Esc cancels. The camera shows the offset on its screen.</p>
+              <div class="framing-pad-keys" role="group" aria-label="Move the framing one step">
+                <button data-framing="up" aria-label="Up one step" style="grid-area: u">↑</button>
+                <button data-framing="left" aria-label="Left one step" style="grid-area: l">←</button>
+                <button data-framing="right" aria-label="Right one step" style="grid-area: r">→</button>
+                <button data-framing="down" aria-label="Down one step" style="grid-area: d">↓</button>
+              </div>
+              <div class="framing-actions">
+                <button id="framing-ok" class="btn-go" aria-keyshortcuts="Enter">Confirm (OK)</button>
+                <button id="framing-cancel" class="btn-sec" aria-keyshortcuts="Escape">Cancel (MENU)</button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -128,8 +145,13 @@
             <button id="shoot" class="shutter" aria-keyshortcuts="S"><span id="shoot-label">SHUTTER</span></button>
             <button class="btn-af" data-af aria-pressed="false" title="Half-press (hold sws)">AF</button>
           </div>
+          <div class="lever" role="group" aria-label="Lever: still, live view, movie">
+            <button id="t-lv" aria-pressed="false" title="Hold the lever at live view until you switch it off">LV</button>
+            <button id="t-movie" aria-pressed="false" title="Hold the lever at movie until you switch it off">Movie</button>
+          </div>
+          <p id="lever-note" class="hint lever-note" role="status" hidden></p>
           <div class="keys" role="group" aria-label="Camera keys">
-            <button data-key="live" title="Live view">LV</button><button data-key="menu">MENU</button><button data-key="info">INFO</button>
+            <button data-key="menu">MENU</button><button data-key="info">INFO</button>
             <button data-key="green" aria-label="Green button"><span class="green-dot" aria-hidden="true"></span></button><button data-key="disp" title="Playback">PLAY</button><button data-key="ok">OK</button>
           </div>
           <label class="switch"><input type="checkbox" class="tether-auto"> Tether: auto-download new files</label>
