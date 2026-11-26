@@ -1,0 +1,411 @@
+/*
+ * Graduated ND Filter Shooting / 2-Shot Software Gradient Blender
+ * (backported from Pentax K-3 Mark III v2.10 / K-1 Mark II v2.40 `GradNdCommonProcess`).
+ *
+ * Interactive KPHB app launched from the Launcher Apps tab.
+ * Blends two bracketed exposures on SD card (C:\KPHB\GRADND\SHOT1.DNG + SHOT2.DNG
+ * [uncompressed 16-bit Bayer DNG, preserving original DNG IFD/EXIF/ColorMatrix],
+ * or C:\KPHB\GRADND\SHOT1.PPM + SHOT2.PPM [24-bit RGB P6]) across a configurable
+ * tilted horizon with smoothstep (Hermite) transition alpha:
+ *   - Horizon Y:   10%..90% (step 5%)
+ *   - Transition:  Hard (10%) / Medium (25%) / Soft (50%)
+ *   - Tilt Angle:  -30..+30 deg (step 5 deg)
+ *   - Mode:        Normal (top=Shot1, bot=Shot2) / Reverse (top=Shot2, bot=Shot1)
+ *
+ * Writes blended output to C:\KPHB\GRADND\OUT.DNG (or OUT.PPM).
+ */
+#include <stdint.h>
+#include "kphb_api.h"
+#include "font8x16.h"
+
+#define W KPHB_LCD_W
+#define H KPHB_LCD_H
+
+#define C_BG   0xFF141820u
+#define C_BAR  0xFF284058u
+#define C_SEL  0xFF30A8F0u
+#define C_TEXT 0xFFF0F0F0u
+#define C_DIM  0xFF98A4B4u
+#define C_OK   0xFF60E878u
+#define C_WARN 0xFFF0D050u
+#define C_DARK 0xFF101010u
+
+/* Q8 sin/cos LUT for 0..30 deg in 5-deg steps (index 0..6) */
+static const int32_t SIN_Q8[7] = {0, 22, 44, 66, 88, 108, 128};
+static const int32_t COS_Q8[7] = {256, 255, 252, 247, 241, 232, 222};
+
+static const uint32_t TRANS_PCT[3] = {10u, 25u, 50u};
+static const char *const TRANS_LBL[3] = {"Hard (10%)", "Medium (25%)", "Soft (50%)"};
+
+static const kphb_api_t *api;
+static uint32_t *fb;
+static char status[72];
+
+static uint32_t udiv(uint32_t n, uint32_t d) {
+    if (!d) return 0u;
+    uint32_t q = 0u, r = 0u;
+    for (int i = 31; i >= 0; i--) {
+        r = (r << 1) | ((n >> i) & 1u);
+        if (r >= d) { r -= d; q |= 1u << i; }
+    }
+    return q;
+}
+
+static int32_t sdiv(int32_t n, int32_t d) {
+    if (!d) return 0;
+    int neg = 0;
+    uint32_t un = n < 0 ? (neg ^= 1, (uint32_t)(-n)) : (uint32_t)n;
+    uint32_t ud = d < 0 ? (neg ^= 1, (uint32_t)(-d)) : (uint32_t)d;
+    int32_t q = (int32_t)udiv(un, ud);
+    return neg ? -q : q;
+}
+
+static void fill(int x, int y, int w, int h, uint32_t c) {
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    for (int j = y; j < y + h && j < (int)H; j++)
+        for (int i = x; i < x + w && i < (int)W; i++) fb[j * (int)W + i] = c;
+}
+
+static int text(int x, int y, const char *s, uint32_t c, int sc) {
+    for (; *s && x + 8 * sc <= (int)W; s++, x += 8 * sc) {
+        unsigned ch = (unsigned char)*s;
+        if (ch < 32u || ch > 126u) ch = '?';
+        const unsigned char *g = g_font8x16[ch - 32u];
+        for (int r = 0; r < 16; r++)
+            for (int b = 0; b < 8; b++)
+                if (g[r] & (0x80u >> b)) fill(x + b * sc, y + r * sc, sc, sc, c);
+    }
+    return x;
+}
+
+static char *put_s(char *p, const char *s) { while (*s) *p++ = *s++; *p = 0; return p; }
+static char *put_u(char *p, uint32_t v) {
+    char tmp[12]; int n = 0;
+    do { uint32_t q = udiv(v, 10u); tmp[n++] = (char)('0' + (v - q * 10u)); v = q; } while (v);
+    while (n) *p++ = tmp[--n];
+    *p = 0; return p;
+}
+static char *put_i(char *p, int32_t v) {
+    if (v < 0) { *p++ = '-'; v = -v; }
+    return put_u(p, (uint32_t)v);
+}
+
+/* Compute smoothstep alpha in [0..256]: 0 = 100% Shot1 (sky), 256 = 100% Shot2 (ground) */
+static uint32_t grad_alpha(int32_t x, int32_t y, int32_t img_w, int32_t img_h,
+                           uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_deg, int reverse) {
+    int idx = (tilt_deg < 0 ? -tilt_deg : tilt_deg) / 5;
+    if (idx > 6) idx = 6;
+    int32_t sin_a = tilt_deg < 0 ? -SIN_Q8[idx] : SIN_Q8[idx];
+    int32_t cos_a = COS_Q8[idx];
+    int32_t hy = sdiv(img_h * (int32_t)horiz_pct, 100);
+    int32_t half_w = sdiv(img_h * (int32_t)TRANS_PCT[trans_idx], 200);
+    if (half_w < 1) half_w = 1;
+
+    /* Signed perpendicular distance to tilted horizon in Q8 pixels */
+    int32_t d_q8 = (x - (img_w >> 1)) * sin_a + (y - hy) * cos_a;
+    int32_t hw_q8 = half_w << 8;
+    uint32_t a;
+    if (d_q8 <= -hw_q8) {
+        a = 0u;
+    } else if (d_q8 >= hw_q8) {
+        a = 256u;
+    } else {
+        uint32_t t = udiv((uint32_t)(d_q8 + hw_q8) * 256u, (uint32_t)(hw_q8 << 1));
+        /* Hermite smoothstep: t*t*(3 - 2*t) in Q8 */
+        a = (t * t * (768u - (t << 1))) >> 16;
+        if (a > 256u) a = 256u;
+    }
+    return reverse ? (256u - a) : a;
+}
+
+static uint16_t rd16(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
+static uint32_t rd32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* Parse minimal little-endian TIFF/DNG IFD0 (or first SubIFD) for uncompressed 16-bit strip */
+typedef struct {
+    uint32_t w, h, bpp, comp, strip_off, strip_bytes;
+} dng_info_t;
+
+static int parse_ifd(const uint8_t *buf, uint32_t sz, uint32_t off, dng_info_t *info, uint32_t *subifd) {
+    if (off + 2u > sz) return 0;
+    uint16_t cnt = rd16(buf + off);
+    if (off + 2u + (uint32_t)cnt * 12u > sz) return 0;
+    for (uint16_t i = 0; i < cnt; i++) {
+        const uint8_t *e = buf + off + 2u + (uint32_t)i * 12u;
+        uint16_t tag = rd16(e), typ = rd16(e + 2);
+        uint32_t val = (typ == 3u) ? rd16(e + 8) : rd32(e + 8);
+        if (tag == 256u) info->w = val;
+        else if (tag == 257u) info->h = val;
+        else if (tag == 258u) info->bpp = val;
+        else if (tag == 259u) info->comp = val;
+        else if (tag == 273u) info->strip_off = val;
+        else if (tag == 279u) info->strip_bytes = val;
+        else if (tag == 330u && subifd) *subifd = val;
+    }
+    return 1;
+}
+
+static int parse_dng(const uint8_t *buf, uint32_t sz, dng_info_t *out) {
+    if (sz < 16u || buf[0] != 'I' || buf[1] != 'I' || rd16(buf + 2) != 42u) return 0;
+    out->w = out->h = out->bpp = out->comp = out->strip_off = out->strip_bytes = 0u;
+    uint32_t subifd = 0u;
+    if (!parse_ifd(buf, sz, rd32(buf + 4), out, &subifd)) return 0;
+    if (subifd && (out->bpp != 16u || out->w == 0u)) {
+        dng_info_t sub;
+        sub.w = sub.h = sub.bpp = sub.comp = sub.strip_off = sub.strip_bytes = 0u;
+        if (parse_ifd(buf, sz, subifd, &sub, 0) && sub.w && sub.h) *out = sub;
+    }
+    if (!out->w || !out->h || out->bpp != 16u || (out->comp != 1u && out->comp != 0u)) return 0;
+    uint32_t need = out->w * out->h * 2u;
+    if (out->strip_off + need > sz) return 0;
+    return 1;
+}
+
+/* Parse binary P6 PPM header ("P6\nW H\n255\n") */
+static int parse_ppm(const uint8_t *buf, uint32_t sz, uint32_t *w, uint32_t *h, uint32_t *hdr_len) {
+    if (sz < 11u || buf[0] != 'P' || buf[1] != '6') return 0;
+    uint32_t p = 2u;
+    uint32_t vals[3];
+    vals[0] = vals[1] = vals[2] = 0u;
+    for (int k = 0; k < 3; k++) {
+        while (p < sz && (buf[p] == ' ' || buf[p] == '\t' || buf[p] == '\r' || buf[p] == '\n' || buf[p] == '#')) {
+            if (buf[p] == '#') { while (p < sz && buf[p] != '\n') p++; }
+            else p++;
+        }
+        if (p >= sz || buf[p] < '0' || buf[p] > '9') return 0;
+        uint32_t v = 0u;
+        while (p < sz && buf[p] >= '0' && buf[p] <= '9') { v = v * 10u + (uint32_t)(buf[p++] - '0'); }
+        vals[k] = v;
+    }
+    if (p >= sz) return 0;
+    p++; /* single whitespace after maxval */
+    if (!vals[0] || !vals[1] || vals[2] != 255u) return 0;
+    if (p + vals[0] * vals[1] * 3u > sz) return 0;
+    *w = vals[0]; *h = vals[1]; *hdr_len = p;
+    return 1;
+}
+
+static uint8_t *load_file(const char *path, uint32_t *out_sz) {
+    uint32_t h = 0, sz = 0;
+    if (!api->file_open(path, KPHB_O_RDONLY, &h)) return 0;
+    if (!api->file_size(h, &sz) || sz == 0u || sz > 64u * 1024u * 1024u) { api->file_close(h); return 0; }
+    uint8_t *buf = (uint8_t *)api->alloc(sz);
+    if (!buf) { api->file_close(h); return 0; }
+    int ok = api->file_read(h, buf, sz);
+    api->file_close(h);
+    if (!ok) { api->free(buf); return 0; }
+    *out_sz = sz;
+    return buf;
+}
+
+static int run_blend(uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_deg, int reverse) {
+    uint32_t sz1 = 0, sz2 = 0;
+    int is_dng = 0;
+    uint8_t *b1 = load_file("C:\\KPHB\\GRADND\\SHOT1.DNG", &sz1);
+    uint8_t *b2 = b1 ? load_file("C:\\KPHB\\GRADND\\SHOT2.DNG", &sz2) : 0;
+    if (b1 && b2) {
+        is_dng = 1;
+    } else {
+        if (b1) api->free(b1);
+        if (b2) api->free(b2);
+        b1 = load_file("C:\\KPHB\\GRADND\\SHOT1.PPM", &sz1);
+        b2 = b1 ? load_file("C:\\KPHB\\GRADND\\SHOT2.PPM", &sz2) : 0;
+        if (!b1 || !b2) {
+            if (b1) api->free(b1);
+            if (b2) api->free(b2);
+            put_s(status, "Need C:\\KPHB\\GRADND\\SHOT1+SHOT2 (.DNG or .PPM)");
+            api->printf("[GRADND] missing input pair\n");
+            return 0;
+        }
+    }
+
+    uint32_t img_w = 0, img_h = 0;
+    int ok = 0;
+    const char *out_path = is_dng ? "C:\\KPHB\\GRADND\\OUT.DNG" : "C:\\KPHB\\GRADND\\OUT.PPM";
+    if (is_dng) {
+        dng_info_t i1, i2;
+        if (parse_dng(b1, sz1, &i1) && parse_dng(b2, sz2, &i2) && i1.w == i2.w && i1.h == i2.h) {
+            img_w = i1.w; img_h = i1.h;
+            uint16_t *p1 = (uint16_t *)(b1 + i1.strip_off);
+            const uint16_t *p2 = (const uint16_t *)(b2 + i2.strip_off);
+            for (uint32_t y = 0; y < img_h; y++) {
+                for (uint32_t x = 0; x < img_w; x++) {
+                    uint32_t a = grad_alpha((int32_t)x, (int32_t)y, (int32_t)img_w, (int32_t)img_h,
+                                            horiz_pct, trans_idx, tilt_deg, reverse);
+                    uint32_t idx = y * img_w + x;
+                    p1[idx] = (uint16_t)(((uint32_t)p1[idx] * (256u - a) + (uint32_t)p2[idx] * a + 128u) >> 8);
+                }
+            }
+            ok = 1;
+        }
+    } else {
+        uint32_t w1, h1, o1, w2, h2, o2;
+        if (parse_ppm(b1, sz1, &w1, &h1, &o1) && parse_ppm(b2, sz2, &w2, &h2, &o2) && w1 == w2 && h1 == h2) {
+            img_w = w1; img_h = h1;
+            uint8_t *p1 = b1 + o1;
+            const uint8_t *p2 = b2 + o2;
+            for (uint32_t y = 0; y < img_h; y++) {
+                for (uint32_t x = 0; x < img_w; x++) {
+                    uint32_t a = grad_alpha((int32_t)x, (int32_t)y, (int32_t)img_w, (int32_t)img_h,
+                                            horiz_pct, trans_idx, tilt_deg, reverse);
+                    uint32_t ia = 256u - a;
+                    uint32_t off = (y * img_w + x) * 3u;
+                    p1[off + 0u] = (uint8_t)((p1[off + 0u] * ia + p2[off + 0u] * a + 128u) >> 8);
+                    p1[off + 1u] = (uint8_t)((p1[off + 1u] * ia + p2[off + 1u] * a + 128u) >> 8);
+                    p1[off + 2u] = (uint8_t)((p1[off + 2u] * ia + p2[off + 2u] * a + 128u) >> 8);
+                }
+            }
+            ok = 1;
+        }
+    }
+
+    if (ok) {
+        api->file_delete(out_path);
+        uint32_t oh = 0;
+        if (api->file_open(out_path, KPHB_O_CREATE, &oh)) {
+            ok = api->file_write(oh, b1, sz1);
+            api->file_close(oh);
+        } else {
+            ok = 0;
+        }
+    }
+
+    api->free(b1);
+    api->free(b2);
+    if (ok) {
+        char *p = put_s(status, "Saved "); p = put_s(p, out_path);
+        p = put_s(p, " ("); p = put_u(p, img_w); *p++ = 'x'; p = put_u(p, img_h); put_s(p, ")");
+        api->printf("[GRADND] blend done fmt=%s %ux%u horiz=%u trans=%u tilt=%d rev=%d out=%s\n",
+                    is_dng ? "DNG" : "PPM", img_w, img_h, horiz_pct, TRANS_PCT[trans_idx], tilt_deg, reverse, out_path);
+    } else {
+        put_s(status, "Blend failed (format/size mismatch or write error)");
+        api->printf("[GRADND] blend failed\n");
+    }
+    return ok;
+}
+
+static void draw(int sel, uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_deg, int reverse) {
+    fill(0, 0, W, H, C_BG);
+    fill(0, 0, W, 48, C_BAR);
+    text(16, 8, "Grad ND Shooting (2-Shot Blend)", C_TEXT, 2);
+
+    /* Right-side live gradient mask preview (240x160) */
+    int px = 452, py = 72, pw = 240, ph = 160;
+    for (int j = 0; j < ph; j++) {
+        for (int i = 0; i < pw; i++) {
+            uint32_t a = grad_alpha(i, j, pw, ph, horiz_pct, trans_idx, tilt_deg, reverse);
+            uint32_t v = 24u + ((a * 190u) >> 8);
+            uint32_t c = 0xFF000000u | (v << 16) | ((v * 3u >> 2) << 8) | (v >> 1);
+            if (a >= 120u && a <= 136u) c = 0xFF40D8FFu; /* horizon centerline */
+            fb[(py + j) * (int)W + (px + i)] = c;
+        }
+    }
+    text(px, py + ph + 8, "Gradient Mask Preview", C_DIM, 1);
+
+    /* Left-side parameter controls */
+    char line[48], *p;
+    for (int i = 0; i < 4; i++) {
+        int y = 72 + i * 54;
+        uint32_t bg = i == sel ? C_SEL : 0xFF222A38u;
+        uint32_t fg = i == sel ? C_DARK : C_TEXT;
+        fill(20, y, 408, 44, bg);
+        if (i == 0) {
+            p = put_s(line, "Horizon Y:  "); p = put_u(p, horiz_pct); put_s(p, " %");
+        } else if (i == 1) {
+            p = put_s(line, "Transition: "); put_s(p, TRANS_LBL[trans_idx]);
+        } else if (i == 2) {
+            p = put_s(line, "Tilt Angle: "); if (tilt_deg > 0) *p++ = '+'; p = put_i(p, tilt_deg); put_s(p, " deg");
+        } else {
+            p = put_s(line, "Direction:  "); put_s(p, reverse ? "Reverse" : "Normal");
+        }
+        text(32, y + 6, line, fg, 2);
+    }
+
+    text(20, 304, "Input: C:\\KPHB\\GRADND\\SHOT1 + SHOT2 (.DNG / .PPM)", C_DIM, 1);
+    text(20, 326, "Press OK to blend -> C:\\KPHB\\GRADND\\OUT (.DNG / .PPM)", C_OK, 1);
+    text(20, H - 56, status, C_WARN, 1);
+    text(20, H - 30, "UP/DOWN select   LEFT/RIGHT adjust   OK blend   ERASE/MENU back", C_DIM, 1);
+    api->dcache_clean(fb, W * H * 4u);
+    api->osd_set_fb((uint32_t)fb, W, H, KPHB_LCD_PITCH);
+}
+
+static void wait_release(void) {
+    static const uint8_t keys[] = {KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_LEFT, KPHB_KEY_RIGHT,
+                                   KPHB_KEY_OK, KPHB_KEY_ERASE, KPHB_KEY_MENU};
+    for (int t = 0; t < 150; t++) {
+        int any = 0;
+        for (uint32_t i = 0; i < sizeof(keys); i++)
+            if (api->key_is_down(keys[i])) any = 1;
+        if (!any) break;
+        api->sleep_ms(20);
+    }
+}
+
+__attribute__((section(".text.entry")))
+void app_main(const kphb_api_t *a) {
+    api = a;
+    fb = (uint32_t *)api->alloc(W * H * 4u);
+    if (!fb) api->exit_task();
+    uint32_t ow, oh, op, ofb = api->osd_get_fb(&ow, &oh, &op);
+
+    int sel = 0, reverse = 0;
+    uint32_t horiz_pct = 50u, trans_idx = 1u;
+    int32_t tilt_deg = 0;
+    put_s(status, "Ready (K-3 III / K-1 II Grad ND Software Composite)");
+    api->printf("[GRADND] open\n");
+    draw(sel, horiz_pct, trans_idx, tilt_deg, reverse);
+    wait_release();
+
+    static const uint8_t nav[5] = {KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_LEFT, KPHB_KEY_RIGHT, KPHB_KEY_OK};
+    uint8_t prev[5] = {1, 1, 1, 1, 1};
+    for (;;) {
+        if (api->key_is_down(KPHB_KEY_ERASE) || api->key_is_down(KPHB_KEY_MENU)) break;
+        int dirty = 0;
+        for (int k = 0; k < 5; k++) {
+            uint8_t d = (uint8_t)api->key_is_down(nav[k]);
+            if (d && !prev[k]) {
+                dirty = 1;
+                if (k == 0 && sel > 0) sel--;
+                else if (k == 1 && sel < 3) sel++;
+                else if (k == 2 || k == 3) {
+                    int dir = (k == 3) ? 1 : -1;
+                    if (sel == 0) {
+                        int v = (int)horiz_pct + dir * 5;
+                        if (v < 10) v = 10;
+                        if (v > 90) v = 90;
+                        horiz_pct = (uint32_t)v;
+                    } else if (sel == 1) {
+                        int v = (int)trans_idx + dir;
+                        if (v < 0) v = 0;
+                        if (v > 2) v = 2;
+                        trans_idx = (uint32_t)v;
+                    } else if (sel == 2) {
+                        tilt_deg += dir * 5;
+                        if (tilt_deg < -30) tilt_deg = -30;
+                        if (tilt_deg > 30) tilt_deg = 30;
+                    } else {
+                        reverse ^= 1;
+                    }
+                } else if (k == 4) {
+                    put_s(status, "Blending exposures...");
+                    draw(sel, horiz_pct, trans_idx, tilt_deg, reverse);
+                    run_blend(horiz_pct, trans_idx, tilt_deg, reverse);
+                    wait_release();
+                    prev[4] = 1;
+                }
+            }
+            prev[k] = d;
+        }
+        if (dirty) draw(sel, horiz_pct, trans_idx, tilt_deg, reverse);
+        api->sleep_ms(15);
+    }
+
+    api->osd_set_fb(ofb, ow, oh, op);
+    wait_release();
+    api->free(fb);
+    api->printf("[GRADND] close\n");
+    api->exit_task();
+}

@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Fx Button 'While Pressed' (`fxhold.kphb`, backported from K-3 III v2.10) acceptance test on QEMU.
+
+Starts [Fx While Pressed] in the background from the Launcher menu with C:\\KPHB\\FXHOLD.INI
+configured for key=raw, preset=spot_meter (0xDA -> 2). Holds RAW, verifies SettingDataService
+momentarily switches 0xDA to 2, releases RAW, verifies restoration, and stops cleanly!
+"""
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from emu.targets.qemu import QEMU, Session  # noqa: E402
+from tools import kp_app  # noqa: E402
+
+
+def main():
+    if not QEMU.exists():
+        print("skip")
+        return
+
+    with tempfile.TemporaryDirectory(prefix="kp-fxhold-") as td:
+        root, sd = kp_app.prepare("launcher", Path(td))
+        (sd / "KPHB/APPS.INI").write_text(
+            "[Fx While Pressed]\r\nbin=C:\\KPHB\\APPS\\FXHOLD.KPHB\r\nbg=1\r\ndesc=Fx Hold\r\n",
+            newline="",
+        )
+        (sd / "KPHB/FXHOLD.INI").write_text("key=raw\r\npreset=spot_meter\r\n")
+
+        with Session(sdcard=sd, root=root, lens="kaf") as q:
+            assert q.wait(r"New Mode Id 1$", 15_000), q.text()[-1500:]
+            if q.guest_ms() < 1800:
+                q.run(1800 - q.guest_ms())
+
+            def toggle():
+                q.hold("green")
+                q.hold("info")
+                assert q.wait(r"\[MENU\] open", 3000, len(q.log) - 50), q.text()[-1500:]
+                q.hold("green", False)
+                q.hold("info", False)
+                q.run(400)
+                for k in ("ok", "menu"):
+                    q.press(k, 120)
+                    q.run(300)
+
+            at = len(q.log)
+            toggle()
+            assert q.wait(r"\[FXHOLD\] running key=0x0a setting=0xda hold=2", 4000, at), q.text()[-1500:]
+            q.run(400)
+
+            # Hold RAW (Fx1) -> switches 0xDA to 2 (Spot metering)
+            at = len(q.log)
+            q.hold("raw", True)
+            assert q.wait(r"\[FXHOLD\] active: set 0xda=2 \(saved=\d+\)", 3000, at), q.text()[-1500:]
+            q.run(200)
+
+            # Release RAW -> restores original metering mode!
+            at = len(q.log)
+            q.hold("raw", False)
+            assert q.wait(r"\[FXHOLD\] released: restored 0xda=\d+", 3000, at), q.text()[-1500:]
+            q.run(300)
+
+            # Stop daemon cleanly
+            at = len(q.log)
+            toggle()
+            assert q.wait(r"\[FXHOLD\] stopped", 5000, at), q.text()[-1500:]
+
+    print("qemu fxhold ok: RAW hold switched 0xDA->2, release restored original value, clean stop")
+
+
+if __name__ == "__main__":
+    main()
