@@ -13,7 +13,7 @@ Read next:
 
 ## Resume here (updated 2026-11-25 evening: the QEMU emulator is the main tool)
 
-**Emulator now (decision #27, `docs/qemu-plan.md`).** QEMU 11.1.3 with our board and devices in C (`qemu/`, built by `tools/qemu/build.sh` into `ext/qemu`). Real time on 2 cores (MTTCG), deterministic with `-icount`. Works: boot, status screen (pixel-identical to Python), keys and dials, auto power-off and wake, SD card, capture, playback, live view from a camera/video/picture source, SD Writer + NAND + boot from NAND, AF.S to focus OK (Q7, `docs/af-loop-model.md`). All 43 tests pass (2026-11-25).
+**Emulator now (decision #27, `docs/qemu-plan.md`).** QEMU 11.1.3 with our board and devices in C (`qemu/`, built by `tools/qemu/build.sh` into `ext/qemu`). Real time on 2 cores (MTTCG), deterministic with `-icount`. Works: boot, status screen (pixel-identical to Python), keys and dials, auto power-off and wake, SD card, capture, playback, live view from a camera/video/picture source, SD Writer + NAND + boot from NAND, AF.S to focus OK (Q7, `docs/af-loop-model.md`). All 43 tests passed on 2026-11-25; on 2026-11-27 the full suite has 70 tests (47 on QEMU), see the Tests line below.
 - Run: `./kp setup` once, then `./kp view` (http://127.0.0.1:8765/), `./kp app doom`, `./kp test`; `./kp help` and `README.md`. Underneath: `tools/kpemu.py qemu view|run`, `tests/backend.py` (`KP_BACKEND=qemu`) runs scenario tests on QEMU.
 - Doom/homebrew: `./kp app doom` runs it zero-flash on the stock firmware (card from `tools/zeroflash_sd.py` in `ext/kp-app/doom/sd`, SCRIPT_EN_MODE forced on in RAM since QEMU has no CAMERA_MODE flash). **Zero-flash sideload works on the real KP (owner, 2026-11-26):** debug mode runs `C:\script\startup.ttl` and loads anything from the card without flashing; `./kp card SD_DIR --mode ...` makes the card.
 - AF sweep done (`docs/af-loop-model.md` section 8, `tools/af_sweep.py`, QOM `poke` on `/machine/kp-af`): gains are small (2–14 %) because ~90 % of the drive already runs at full power; the ceiling is the motor. Proposed MODS.INI lines (to check on the camera first: I-cache on the CC, overshoot, clutch, repeatability): `patch32=0x4006E97C,0xE30051F4,0xE3005064` (level 1 off 500→100 µs, best), `patch32=0x4006E9B4,0xE30053E8,0xE30051F4` + `patch32=0x4006EA04,0xE30057D0,0xE30053E8` (levels 2/3), optional `patch32=0x4006E3F8,0xE3500010,0xE3500008` (slow down at 12 pulses).
@@ -22,7 +22,7 @@ Read next:
 - Browser lag fixed (2026-11-25): Chrome paints a multipart part only when the next part's headers arrive, so a still picture showed up with the 1 s repeat (key to paint ~1100 ms). `/stream.mjpg` now sends the boundary and headers of the next part right after each JPEG: key to paint 83–149 ms. What is left is the firmware itself (key to new LCD frame 57–165 ms: the DC's switch scan every 85–130 ms; key to CC switch block 6–50 ms, what Doom polls); our path adds ~10 ms (run loop 10 ms sleep, ffmpeg ~5 ms).
 - Next: Q6 switch-over (QEMU as default), AF calibration against the real camera (R_max), contrast AF statistics in live view, smoother Doom (~20 fps ceiling now).
 - The Python/Unicorn emulator (`soc run`/`soc view`) stays as the reference.
-- Tests (2026-11-26): `./kp test quick` (boot, launcher, agent, hostlink, patcher, mods: ~20 s) before a card goes to the camera; `./kp test qemu` runs the QEMU suite (31 tests) 4 at a time in ~6 min (was ~15 min one by one); the table is in `ext/test-report.txt`. `tests/test_qemu_mods.py` boots every MODS.INI key on and off; screen checks cover the DebugMode label, the LV histogram box and the launcher menu. Known emulator issues the tests work around or show: RX113 buttons (disp) lose about 1 press in 15; single-thread TCG sometimes crashes the DC's Log task (open tasks below).
+- Tests (2026-11-26): `./kp test quick` (boot, launcher, agent, hostlink, patcher, mods: ~20 s) before a card goes to the camera; `./kp test qemu` runs the QEMU suite (47 tests on 2026-11-27) 4 at a time; `./kp test` runs all 70 in ~8 min. Under -j 4, `test_qemu_liveview` (frame drops), `test_qemu_shutter` (two captures) and `test_qemu_sdwriter_entry` (one of 128 boots never reaches mode 1) can fail from load alone: rerun them with `-j 1` before looking for a bug; the table is in `ext/test-report.txt`. `tests/test_qemu_mods.py` boots every MODS.INI key on and off; screen checks cover the DebugMode label, the LV histogram box and the launcher menu. Known emulator issues the tests work around or show: RX113 buttons (disp) lose about 1 press in 15; single-thread TCG sometimes crashes the DC's Log task (open tasks below).
 
 **State.** Branch `emu-level1`, all finished work committed. Level 2 runs the camera on 2 cores to the status screen, the menu and keys work, and `soc view` gives a live browser view. Ghidra pseudo-C for 51k functions is in `unpacked/decomp/` (regenerate: `docs/code-map.md`).
 
@@ -190,7 +190,8 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [x] Find what drives P9.1 (third SD Writer condition) on a production board (card door switch)
 - [x] Trace the RX113 boot handshake and its "SD BOOT mode" path (`docs/rx113-boot.md`: no SD-start strap, only a powered hold)
 - [x] Write a read-only dump mod (bootloader / NAND start to SD); flash only with the owner's OK (zero-flash `startup.ttl`, real camera dump in local `camera-backup/DUMP/`)
-- [ ] Find free RAM at run time (allocator pools, unused regions) and the RAM size
+- [x] Find free RAM at run time (allocator pools, unused regions) and the RAM size (`docs/stage4-stage6.md` free-RAM proof in QEMU; the real KP's L1 table maps 1 GB of DRAM, `docs/mmio.md`)
+- [ ] Measure the lowest IMAGE-pool address during movie recording in QEMU (the free-RAM proof covers live view and stills only; KPHB app slots are 0x48000000..0x49C00000)
 - [x] Write an SD-card code loader mod (load a binary into RAM, start it as a task); test in the emulator (`mods/assets/kphb/loader.c`, zero-flash)
 - [x] Live-view histogram overlay (`lvhist.kphb`, background app from the menu, OSD0 under the GUI; QEMU only)
 - [x] Check the histogram on the KP: works in photo live view (owner, 2026-11-26); movie live view drew nothing (the GUI keeps its own OSD0 buffer there) -> now drawn into that buffer
@@ -308,7 +309,7 @@ Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0
 - [x] Wire `/api/state` and `/ws/events` to the top bar, Dev log and filmstrip; keys, dials, AF, focus steps, shutter; `{"ok": false}` errors as a toast and in the log
 - [x] `?demo` feed (`demo.js`): real KFRM messages from a test pattern, OSD hash cache, raw OSD0 + RLE OSD1, defocus blur for peaking
 - [ ] Run the web UI against `studio/server --demo` and then the real KP (frame parse, OSD cache, input latency)
-- [ ] Contract: add battery % to `State`, a 3rd e-dial to `/api/dial`, and say whether `{"pause": false}` resumes the feed
+- [x] Contract: add battery % to `State`, a 3rd e-dial to `/api/dial`, and say whether `{"pause": false}` resumes the feed (battery and pause were already in `docs/kp-studio-api.md`; the 3rd e-dial has no CC `SW_` command, so it cannot be emulated: written down there)
 - [x] Stage 3 in the shader: peaking colours and threshold (`uPeakColor`, `uPeakThr`)
 - [x] Stage 3 Studio: false colour + IRE legend, loupe 2x/4x with click-pan, flip, onion skin and split A|B against a filmstrip/gallery image, exposure read-out from `/api/exposure`, RGB histogram, centre sharpness, focus Set A/B + Pull A->B job, keyboard shortcuts with `<kbd>` hints, shutter busy until `/api/shoot` answers and its file in the filmstrip
 - [x] Gallery & Tether: folders/files, lazy thumbnails, split compare A|B with amber divider and browser-side sharpness score, 1:1 loupe, pick/reject/stars via `/api/rate`, download/save, tether + auto-download, file events, send as onion-skin
@@ -316,7 +317,7 @@ Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0
 - [x] KP Body: 17 hotspots from `emu/soc/viewer.py`, press-and-hold via `/api/key` down/up (pointer capture; released on pointerup/cancel, blur, hidden tab, tab switch, keepalive on pagehide), dials by wheel/drag/click/arrows, live LCD on a second WebGL renderer
 - [x] Dev: log filter and pause, shell + raw agent lines with refusals shown, `C:\` `A:\` `E:\` browser with downloads, KPHB sync and spawn buttons
 - [x] `?demo` answers every v2 call; all five tabs clicked through in headless Chromium with no console errors, and against `kp-studio --demo`
-- [ ] Show the server's focus position once `State` carries it (the Studio counts steps since page load; pull/stack jobs move focus on the server)
+- [x] Show the server's focus position from `State.focus_pos` (and the `pos` answer of `/api/focus`) instead of counting steps since page load
 - [ ] Show ratings and EXIF (aperture, shutter, ISO, focus position) in Gallery once `/api/gallery` returns them
 - [x] Peaking colour/threshold controls, onion-skin opacity (under Peak and Onion while they are on)
 - [x] Keyboard rating in Gallery (1-5, 0, P, X)

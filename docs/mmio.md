@@ -34,7 +34,7 @@ Flat, virtual address = physical address.
 | 0x00fff000 +4 KB | nothing on the camera | stop page: return address of `Emu.call` |
 | 0x01000000 +1 MB | low RAM: L1 page table (0x01000000), vectors and trampolines (0x01004000..0x010045a4), exception stacks | RAM |
 | 0x0120fc00 +0x100 | zeroed by `shared_mem_init` (0x4031255c); use unknown | outside the mapped 1 MB: lazy zero page |
-| 0x40000000..0x80000000 | RAM, 1 GB | first 256 MB mapped |
+| 0x40000000..0x80000000 | RAM, 1 GB. **Real KP (L1 table in `camera-backup/DUMP/LOWRAM.BIN`, 2026-11-25 dump):** all of it mapped as sections VA = PA, normal cacheable (TEX 4/5), full access; code 0x40000000..0x40100000 and 0x40300000..0x41000000 read-only (AP 6); 0x41300000..0x41400000 (shared) uncached; 0x80000000..0xC0000000 mapped with no access (AP 0); 0xC0000000..0xD0000000 full access uncached. So the firmware expects 1 GB, as the IMAGE pool top 0x7FFA0000 and the CC heap near 0x7FFDC000 also say (`docs/stage4-stage6.md`) | first 256 MB mapped (level-1 Python model) |
 | 0x40000000 | "SD Writer" updater stub (`main.bin` +0) | loaded |
 | 0x40020000 | CC image, entry 0x40020000, runs on CPU1 | loaded, never run |
 | 0x40300000..0x41000000 | DC image code (read-only), entry 0x40300000 | loaded |
