@@ -30,14 +30,13 @@ static const kphb_api_t *api;
  * The firmware runs USB as its own application, ExtComApp (vtable 0x40e2bbd4, name at +0x38), which the scheduler
  * switches to only at power-on with a cable in (StartupMode USB); GuiApp is then off and the camera blocked. Its
  * session loop 0x40559fb4 (vt[14]: start 0x40559e68, then events until the cable goes) is called here on our own
- * task with the PTP order 0x18 at +0xc, so GuiApp keeps running. Traced on QEMU (2026-11-26, gdb on StartupMode USB). */
+ * task with the PTP order 0x17 at +0xc, so GuiApp keeps running. Traced on QEMU (2026-11-26, gdb on StartupMode USB). */
 #define FW_ACRE_TSK      0x40326ECCu
 #define FW_EXT_TSK       0x40316B74u
 #define EXTCOM_VTABLE    0x40e2bbd4u
 #define EXTCOM_SESSION   0x40559FB4u
-#define EXTCOM_ORDER_PTP 0x18u
+#define EXTCOM_ORDER_PTP 0x17u
 #define EXTCOM_NAME_LIT  0x40559d00u   /* "ExtComApp" */
-#define EXTCOM_CLASS_PTP 2u
 
 typedef struct { uint32_t tskatr, exinf, task, itskpri, stksz, stk; } t_ctsk_t;
 static uint32_t g_extcom;
@@ -52,13 +51,11 @@ static uint32_t find_extcom(void) {
 }
 
 static void usb_task(uint32_t exinf) {
+    /* the order picks the USB class: 0x40559e68 passes class 1 (MSC) for order 0x18 and 2 (PTP) for the others
+       (0x17, printer 0x19, auto test 0x1a = "PC DEBUG", which was PTP). KP 2026-11-26: order 0x18 came up as MSC.
+       Never MSC here: it would hand the card to the PC while the camera runs and writes it */
     *(volatile uint32_t *)(exinf + 0xCu) = EXTCOM_ORDER_PTP;
-    /* +0x92 = USB class from the Setup menu (1 MSC, 2 PTP; the printer order forces 2): the session follows it,
-       not the order (KP 2026-11-26: MSC came up with the menu on MSC). Force PTP: never hand the card to the PC
-       while the camera runs and writes it */
-    *(volatile uint8_t *)(exinf + 0x92u) = EXTCOM_CLASS_PTP;
-    api->printf("[AGENT] USB PTP session start (ExtComApp 0x%08x, class %u)\n", exinf,
-                *(volatile uint8_t *)(exinf + 0x92u));
+    api->printf("[AGENT] USB PTP session start (ExtComApp 0x%08x)\n", exinf);
     ((void (*)(uint32_t))EXTCOM_SESSION)(exinf);
     api->printf("[AGENT] USB PTP session ended\n");
     g_usb_state = 2;
