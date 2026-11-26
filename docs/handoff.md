@@ -22,6 +22,7 @@ Read next:
 - Browser lag fixed (2026-11-25): Chrome paints a multipart part only when the next part's headers arrive, so a still picture showed up with the 1 s repeat (key to paint ~1100 ms). `/stream.mjpg` now sends the boundary and headers of the next part right after each JPEG: key to paint 83–149 ms. What is left is the firmware itself (key to new LCD frame 57–165 ms: the DC's switch scan every 85–130 ms; key to CC switch block 6–50 ms, what Doom polls); our path adds ~10 ms (run loop 10 ms sleep, ffmpeg ~5 ms).
 - Next: Q6 switch-over (QEMU as default), AF calibration against the real camera (R_max), contrast AF statistics in live view, smoother Doom (~20 fps ceiling now).
 - The Python/Unicorn emulator (`soc run`/`soc view`) stays as the reference.
+- Tests (2026-11-26): `./kp test quick` (boot, launcher, agent, hostlink, patcher, mods: ~20 s) before a card goes to the camera; `./kp test qemu` runs the QEMU suite (31 tests) 4 at a time in ~6 min (was ~15 min one by one); the table is in `ext/test-report.txt`. `tests/test_qemu_mods.py` boots every MODS.INI key on and off; screen checks cover the DebugMode label, the LV histogram box and the launcher menu. Known emulator issues the tests work around or show: RX113 buttons (disp) lose about 1 press in 15; single-thread TCG sometimes crashes the DC's Log task (open tasks below).
 
 **State.** Branch `emu-level1`, all finished work committed. Level 2 runs the camera on 2 cores to the status screen, the menu and keys work, and `soc view` gives a live browser view. Ghidra pseudo-C for 51k functions is in `unpacked/decomp/` (regenerate: `docs/code-map.md`).
 
@@ -264,8 +265,12 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [ ] Save the camera's settings block so QEMU boots with the owner's settings (P mode, ISO, custom functions) to reproduce bugs
 - [ ] Add `./kp app --card DIR` (boot QEMU with an exact copy of the owner's SD card) and a check that prints PATCHER.LOG/SOUND.LOG side by side
 - [ ] Model audio in QEMU: start on 0x4055ee40, raise play IRQ 0x91 after bytes/192000 s, play through a QEMU audio backend (use `snap` for the IRQ number)
-- [ ] Add screenshot checks to the tests (histogram box, menu, banner pixels) so overlay changes are caught without the camera
-- [ ] Add a per-mod test: each MODS.INI key applied in QEMU, the patched words read back and the camera still reaches mode 1 / live view / a shot
+- [x] Add screenshot checks to the tests (histogram box, menu, banner pixels) so overlay changes are caught without the camera (`test_qemu_lvhist`, `test_qemu_launcher`, `test_qemu_mods`)
+- [x] Add a per-mod test: each MODS.INI key applied in QEMU, the patched words read back and the camera still reaches mode 1 / live view / a shot (`tests/test_qemu_mods.py`, on and off; zebra checked in the LCD alarm register YWTH)
+- [x] Make the QEMU suite fast and trustworthy: `tests/run.py` behind `./kp test` (parallel `-j`, `quick`, report table), guest-time `Session.wait`, DC lines split by a `[CT]` line joined again
+- [ ] Find where QEMU loses about 1 RX113 button press in 15 (disp: both switch messages reach the DC in `kp-stub-rx113.c`, the GUI does not react; MENU never lost); then drop `Session.press_until`
+- [ ] Find the DC Data Abort in the Log task under single-thread TCG (about 1 boot in 20): `strcmp(NULL, "OVF")` at 0x4074867c from `FUN_40741e30(entry+8)` in `FUN_407432d4`, a log entry with no task name; the icount runs of the suite can hit it
+- [ ] Test `usb_normal` and `eye_af_side` by behaviour, not only the patched words (needs AUTO_TEST_MODE and a cable plug in QEMU, and faces in live view)
 
 ### KP Studio web (`studio/web`, Stage 2 of `docs/kp-studio-plan.md`)
 
@@ -307,7 +312,10 @@ Rust (axum + nusb). `./kp studio --demo` runs without a camera, `./kp studio` wi
 - [x] v2: key down/up, gallery, thumb (DNG/PEF embedded JPEG), download, rate, tether, jobs (stack, pull, interval with bulb), sync
 - [x] `tests/test_studio_emu.py`: the server against QEMU, incl. hung and killed QEMU
 - [ ] Shoot with `./kp studio` on the KP, from live view and from the status screen; note file, uptime and GUI modes (the reboot of `7825f62`, `docs/usb-live.md`)
-- [ ] Find why a shot by agent keys leaves QEMU's GUI on mode 259 for ~30 s (QEMU keys: 259 -> 4 -> 1)
+- [x] Find why a shot by agent keys leaves the GUI on mode 259 (QEMU and the KP): the agent sent 1 for down and 0 for up and never ended the CC's key emulation, so `release swr` held P0.5 low for ever; now down 0, up 1 then end 0xFF (`docs/usb-live.md`, "Shutter over PTP"; `tests/test_qemu_shutter.py`)
+- [ ] Deploy the fixed `AGENT.KPHB`, shoot on the KP with `./kp studio --allow-shoot` (status screen, then live view); check mode 259 -> 4 -> 1, the file, and that the camera's own buttons work after
+- [ ] Remove the `--allow-shoot` (server) and `--force` (`./kp usb shoot`) gate once the KP shot is clean
+- [ ] End `dial md` emulation with 0xFF too: its record stays in force and masks the physical mode dial
 - [ ] Make LV capture write a file in QEMU (`dwBufferAddress` asserts on DspCore), so Studio shots from live view can be tested
 - [ ] Decode exposure (shutter, aperture, ISO, EV, mode) from a source checked against the screen; `/api/exposure` answers `null` until then
 - [ ] Trim the thumb cache (`ext/studio-session/thumbs`, never trimmed now)

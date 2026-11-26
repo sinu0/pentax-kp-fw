@@ -24,7 +24,7 @@ loaded from the SD card on a stock camera (zero-flash), and firmware mods. Nothi
 | `./kp run --until 'New Mode Id 1$'` | Boot without a viewer, for scripts (`--ms N`, `--screendump FILE.png`, `--lens`, `--dial`). |
 | `./kp card SD_DIR --mode doom` | Make an SD card for the **real camera** (`launcher [--mods]`, `dump`, `hello`, `patcher`, `doom`); see below. |
 | `./kp usb info\|ls\|get\|put\|logs\|do\|sync` | The **real camera** over the USB cable (camera menu: USB connection = PTP): copy files to and from its card, `sync` the built apps, read `KPHB/*.LOG`, and drive it through the test agent of launcher cards: `./kp usb do "press menu" "sleep 500" "press ok"` (keys go through the firmware's own key emulation; commands in `mods/assets/kphb/agent.c`). |
-| `./kp test [NAME]` | Run `tests/test_*NAME*.py`; logs go to `ext/<test>.log`. |
+| `./kp test [NAME\|quick] [-j N]` | Run `tests/test_*NAME*.py`, N at a time (default CPUs/6); logs go to `ext/<test>.log`, the table (test, result, seconds) to `ext/test-report.txt`. `quick`: boot, launcher, agent, hostlink, patcher and every MODS.INI mod on/off in ~20 s; `./kp test qemu`: the whole QEMU suite in ~5 min. |
 | `./kp build` | Rebuild QEMU (`./kp view` and friends also do it when `qemu/` changed). |
 
 The lower-level tools (`tools/kpemu.py`, `tools/pfw.py`, `tools/kpmod.py`, the Python emulator `kpemu.py soc ...`) are
