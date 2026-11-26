@@ -11,6 +11,7 @@
  * played, so we only reuse one after QUEUE_MAX newer ones were queued (2 spare buffers in the ring).
  */
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include "kphb_api.h"
 #include "doomtype.h"
@@ -28,6 +29,9 @@ extern const kphb_api_t *g_kphb_api;
 #define FW_AU_QUEUE    0x406E494Cu   /* (svc, &desc) */
 #define FW_AU_START    0x406E4ACCu   /* (svc, 1, 0): only from idle (+0x3d == 1) */
 #define FW_AU_STOP     0x406E4B80u   /* (svc) */
+#define FW_AU_OUTPUT   0x406E4DC4u   /* (svc): driver stereo flag + output on (FUN_405ef504 calls it for playback) */
+#define FW_DRV_VOLUME  0x4055F6BCu   /* (drv, 0..20): what AudioService's volume setter ends in; that setter
+                                        returns early when svc+0x114 is set (it logs "Debug Mode Return") */
 
 #define RATE       48000u
 #define FRAMES     1024u
@@ -62,6 +66,27 @@ static uint32_t head, queued;
 static channel_t ch[NCH];
 static boolean use_prefix;
 
+/* C:\KPHB\SOUND.LOG: the service's state at start, after 5 s and at exit, to see on the card why it is silent */
+static char logbuf[1536];
+static uint32_t loglen, done_bufs, starts, updates, logged_5s;
+
+static void slog_state(const char *when) {
+    if (!svc || loglen > sizeof(logbuf) - 200u) return;
+    volatile uint8_t *s = (volatile uint8_t *)svc;
+    loglen += (uint32_t)snprintf(logbuf + loglen, sizeof(logbuf) - loglen,
+        "%s t=%u state=%u 3f=%u 40=%u route=%u ac=%u ad=%u vol=%u dbg114=%u count=%u queued=%u done=%u starts=%u updates=%u\r\n",
+        when, g_kphb_api->ticks_ms(), s[0x3D], s[0x3F], s[0x40], s[0x41], s[0xAC], s[0xAD], s[0xB8], s[0x114],
+        *(volatile uint32_t *)(svc + 0x60u), queued, done_bufs, starts, updates);
+}
+
+static void slog_flush(void) {
+    uint32_t h = 0;
+    g_kphb_api->file_delete("C:\\KPHB\\SOUND.LOG");
+    if (!g_kphb_api->file_open("C:\\KPHB\\SOUND.LOG", KPHB_O_CREATE, &h)) return;
+    g_kphb_api->file_write(h, logbuf, loglen);
+    g_kphb_api->file_close(h);
+}
+
 #define FW(addr, type) ((type)(addr))
 
 static void set_params(channel_t *c, int vol, int sep) {
@@ -93,15 +118,26 @@ static boolean Init(boolean use_sfx_prefix) {
     FW(FW_AU_CLEAR, void (*)(uint32_t))(svc);
     int ok = FW(FW_AU_FORMAT, int (*)(uint32_t, au_fmt_t *))(svc, &fmt);
     FW(FW_AU_VOLUME, int (*)(uint32_t, uint32_t))(svc, VOLUME);
+    uint32_t drv = *(volatile uint32_t *)(svc + 0xC0u);
+    if (drv) {
+        FW(FW_DRV_VOLUME, void (*)(uint32_t, uint32_t))(drv, VOLUME);   /* also when the service skipped it */
+        FW(FW_AU_OUTPUT, void (*)(uint32_t))(svc);
+    }
     head = queued = 0;
     memset(ch, 0, sizeof(ch));
     g_kphb_api->printf("[DOOM] sound: AudioService 0x%08x format %d state %u\n", svc, ok,
                        *(volatile uint8_t *)(svc + 0x3Du));
+    loglen = (uint32_t)snprintf(logbuf, sizeof(logbuf), "svc=0x%08x drv=0x%08x format_ok=%d volume=%u\r\n",
+                                svc, drv, ok, VOLUME);
+    slog_state("init");
+    slog_flush();
     return true;
 }
 
 static void Shutdown(void) {
     if (!svc) return;
+    slog_state("exit");
+    slog_flush();
     FW(FW_AU_STOP, int (*)(uint32_t))(svc);
     g_kphb_api->sleep_ms(60);   /* let the DMA finish its buffer before Doom's memory goes */
     FW(FW_AU_CLEAR, void (*)(uint32_t))(svc);
@@ -149,7 +185,11 @@ static void mix(int16_t *out) {
 static void Update(void) {
     if (!svc) return;
     uint32_t fw = *(volatile uint32_t *)(svc + 0x60u);
-    if (fw < queued) queued = fw;   /* the firmware finished (or took) the oldest ones */
+    updates++;
+    if (fw < queued) {   /* the firmware finished (or took) the oldest ones */
+        done_bufs += queued - fw;
+        queued = fw;
+    }
     while (queued < QUEUE_MAX) {
         int16_t *b = bufs + head * FRAMES * 2u;
         mix(b);
@@ -164,6 +204,12 @@ static void Update(void) {
     }
     if (*(volatile uint8_t *)(svc + 0x3Du) == 1u) {   /* idle: start (again after a dry spell) */
         FW(FW_AU_START, int (*)(uint32_t, uint32_t, uint32_t))(svc, 1u, 0u);
+        starts++;
+    }
+    if (!logged_5s && g_kphb_api->ticks_ms() > 5000u && updates > 100u) {
+        logged_5s = 1;
+        slog_state("running");
+        slog_flush();
     }
 }
 
