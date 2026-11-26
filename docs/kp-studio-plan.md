@@ -1,6 +1,6 @@
 # KP Studio — Engineering Plan & Handoff for Implementation
 
-**Status (2026-11-26):** Live USB PTP full control is implemented and verified on the real Pentax KP (fw 1.31). The camera battery is currently charging. Start with **Stage 0** as soon as the owner reconnects the charged camera, then execute **Stages 1 -> 6** incrementally so the owner can inspect and test after every stage.
+**Status (2026-11-26, afternoon):** Live USB PTP full control is implemented and verified on the real Pentax KP (fw 1.31). Stage 0: the latest agent (setting bounds, FWDC guard, two-pass `fsls_scan`) is synced over PTP; power cycle and the `ls`/photo checks are pending. Stages 1 and 2 run in parallel (agent split below), against the API contract in `docs/kp-studio-api.md`.
 
 ---
 
@@ -37,7 +37,8 @@
 Every layer (`mods/assets/kphb/agent.c`, `tools/kp_usb.py`, and the new Rust backend `studio/server`) MUST enforce all of the following:
 - **RAM-only**: zero writes to NAND, flash, EEPROM, or lens CPU. Pulling the battery must always restore 100% stock camera behavior.
 - **PTP only while running**: never start MSC on a running camera.
-- **Filesystem write/delete allowlist**: allow writes/deletes **only** under `C:\KPHB\` and `C:\SCRIPT\`. Unconditionally refuse any `FWDC*` filename anywhere and any write/delete outside `C:\`.
+- **Filesystem (owner decision 2026-11-26: full card access)**: write/delete anywhere on `C:\` (DCIM included; the camera's own FS service does the write, so there is one writer). Unconditionally refuse any path with a component starting `FWDC` (also with a trailing separator) and any write/delete outside `C:\`.
+- **Settings**: `SettingDataService` has 0x2F8 one-byte settings and the firmware does no range check (`docs/usb-live.md`, "Settings"). Refuse ID >= 0x2F8 and value > 0xFF; read the old value first and journal it (same as `./kp usb setting set`). Settings persist across power cycles, so presets must be undoable.
 - **Shell denylist** (both camera-side in `shell_cmd_safe()` and host-side): refuse commands starting with `MED_NF`, `MED_MW`, `MED_MRW`, `MED_MINIT`, `MED_DEL`, `MED_FW`, `MED_FP`, `MED_RM`, `MED_COPY`, `MED_UTEST`, `MED_DMTEST`, `SYS_WRITE`, `SYS_VENDOR`, `SYS_CC`, `SYS_CRASH`, or whose first token contains `FORMAT`, `FWUP`, `NAND`, `EEPROM`, `FLASH`.
 - **`KPHB_POKE` bounds**: volatile DRAM (`0x40000000..0x7FFFFFFF`) only (plus opt-in LCD MMIO `0x200C0000..0x200CFFFF`). Never allow pokes to flash/PMU/GPIO/boot registers.
 
