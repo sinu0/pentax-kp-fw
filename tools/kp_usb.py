@@ -15,6 +15,8 @@ The camera: Setup menu, USB connection = PTP, cable in, camera on.
                                         its AGENT.OUT; commands: mods/assets/kphb/agent.c (press/hold/release KEY,
                                         sleep, run/spawn PATH, peek ADDR LEN, ping)
   ./kp usb sync                         copy the built apps (menu, agent, patcher, apps) to the card where they differ
+  ./kp usb remote on|off                Pentax remote (tether) mode: SetPentaxVendorMode P3=1|0, what Image Transmitter
+                                        sends first; in debug mode the camera sits on "PC DEBUG" until then
   ./kp usb selftest                     encode/decode checks, no camera needed
 """
 import argparse
@@ -265,7 +267,7 @@ def selftest():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["info", "ls", "get", "put", "logs", "do", "sync", "selftest"])
+    ap.add_argument("cmd", choices=["info", "ls", "get", "put", "logs", "do", "sync", "remote", "selftest"])
     ap.add_argument("args", nargs="*")
     a = ap.parse_args()
     if a.cmd == "selftest":
@@ -309,6 +311,13 @@ def main():
                 for path in sorted(p for p in tree if p.startswith("KPHB/") and p.endswith(".LOG")):
                     print(f"===== {path}")
                     print(cam.get(path, tree).decode("latin-1").rstrip())
+            elif a.cmd == "remote":
+                # PtpSetPentaxVendorMode::Execute 0x40a231c4: P3 = on/off, P4 = 2 special, P5 != 1 also sends
+                # camera command (0, 9, 2); internal remote-mode commands only, undone by off or unplugging
+                on = 1 if a.args[:1] == ["on"] else 0
+                cam.call("SetPentaxVendorMode", (0, 0, on, 0, 0))
+                di = parse_device_info(cam.call("GetDeviceInfo")[1])
+                print(f"remote {'on' if on else 'off'}; operations now:", " ".join(f"{o:04x}" for o in di["ops"]))
             elif a.cmd == "do":
                 print(agent_do(cam, a.args).rstrip())
             elif a.cmd == "sync":
