@@ -62,6 +62,24 @@ def object_info(storage, parent, name, size, fmt=0x3000):
             + pstr(name) + pstr("") + pstr("") + pstr(""))
 
 
+def parse_device_info(b):
+    """DeviceInfo dataset (PTP 1.0 5.5.1); the serial number is left out (private)"""
+    ver, vext, vver = struct.unpack_from("<HIH", b, 0)
+    vdesc, o = read_pstr(b, 8)
+    mode, = struct.unpack_from("<H", b, o)
+    o += 2
+    arrays = []
+    for _ in range(5):
+        n, = struct.unpack_from("<I", b, o)
+        arrays.append(list(struct.unpack_from(f"<{n}H", b, o + 4)))
+        o += 4 + 2 * n
+    manu, o = read_pstr(b, o)
+    model, o = read_pstr(b, o)
+    dver, o = read_pstr(b, o)
+    return {"vendor_ext": vext, "vendor_desc": vdesc, "mode": mode, "ops": arrays[0], "events": arrays[1],
+            "props": arrays[2], "model": model, "version": dver}
+
+
 def parse_object_info(b):
     storage, fmt, _, size = struct.unpack_from("<IHHI", b, 0)
     parent, = struct.unpack_from("<I", b, 38)
@@ -250,6 +268,11 @@ def main():
             if a.cmd == "info":
                 d = cam.dev
                 print(f"USB {d.idVendor:04x}:{d.idProduct:04x}", cam.usb.util.get_string(d, d.iProduct))
+                di = parse_device_info(cam.call("GetDeviceInfo")[1])
+                print(f"{di['model']} fw {di['version']}, vendor ext 0x{di['vendor_ext']:08x}")
+                print("operations:", " ".join(f"{o:04x}" for o in di["ops"]))
+                print("events:    ", " ".join(f"{o:04x}" for o in di["events"]))
+                print("properties:", " ".join(f"{o:04x}" for o in di["props"]))
                 for sid in cam.storages():
                     _, s = cam.call("GetStorageInfo", (sid,))
                     cap, free = struct.unpack_from("<QQ", s, 8)
