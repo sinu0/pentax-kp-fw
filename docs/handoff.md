@@ -244,7 +244,7 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [x] Agent: KPHB_FRAME `0x9F0A` (proto v2): LV NV12 + OSD0/OSD1 in one transfer with OSD hash cache and RLE; `kp_usb` `frame`, `screen` via KPHB_FRAME, `bench-feed`; QEMU test (`docs/usb-live.md`, "KPHB_FRAME")
 - [x] Emulator link: `kp-hostlink` mailbox in QEMU (0x3BFF0000, chardev `hostlink`), the agent serves the same PTP containers over it (QEMU marker + `C:\KPHB\HOSTLINK.ON`), `./kp usb --emu SOCKET`, `./kp emu-link`, `tests/test_qemu_hostlink.py` (`docs/usb-live.md`, "Emulator link")
 - [ ] Emulator link: multi-chunk data-in (stock `GetObject` larger than the 8 MB send buffer gets 0x2002 now)
-- [ ] KP Studio server: a unix-socket transport next to nusb, so the Rust server runs against `./kp emu-link`
+- [x] KP Studio server: a unix-socket transport next to nusb, so the Rust server runs against `./kp emu-link`
 - [ ] Stage 1: sync the proto v2 agent to the KP, power-cycle, run `./kp usb bench-feed` (flags 0x1, 0xf) and compare with stock `GetLiveViewFrameData` 0x9006; record the numbers in `docs/usb-live.md`
 - [ ] Check on the KP that OSD layers are cleared to `0x01000000` as in QEMU (else KPHB_FRAME RLE falls back to raw)
 - [ ] Agent: KPHB_POKE validates the whole range up front and stops all later chunks after a denied one (`poke_write_chunk`)
@@ -299,5 +299,16 @@ Rust (axum + nusb). `./kp studio --demo` runs without a camera, `./kp studio` wi
 - [x] `--demo` from `ext/kp_live_*.png` and `./kp studio`; checked with the web client's `kfrm.js` over `/ws/feed` (30 fps, OSD sent once, pause)
 - [ ] Live test on the KP: `./kp studio`, feed on the proto v1 agent (INFO+PEEK) and on proto v2, unplug/replug, gvfs message, key/dial/focus latency while streaming
 - [ ] Fill `State.battery` once its source is decoded
-- [ ] Stage 4: `file` event on `/ws/events` after a shot
-- [ ] Add `--emu SOCKET` with a `UnixTransport` once the QEMU hostlink device exists
+- [x] Stage 4: `file` event on `/ws/events` after a shot
+- [x] Add `--emu SOCKET` with a `UnixTransport` once the QEMU hostlink device exists
+- [x] `./kp studio --emu` starts `./kp emu-link` and the server
+- [x] Shot after the v2 rule: no polling around it, async keys, resume on a resting GUI mode (agent `ping`) or after 5 s, file once its size settles (`docs/usb-live.md`, "Shutter over PTP")
+- [x] Reliability: per-transfer timeouts, 503 at once on a stuck camera, held keys released (last client, job end, SIGINT/SIGTERM), fuzzed parsers, 16 MB data cap
+- [x] v2: key down/up, gallery, thumb (DNG/PEF embedded JPEG), download, rate, tether, jobs (stack, pull, interval with bulb), sync
+- [x] `tests/test_studio_emu.py`: the server against QEMU, incl. hung and killed QEMU
+- [ ] Shoot with `./kp studio` on the KP, from live view and from the status screen; note file, uptime and GUI modes (the reboot of `7825f62`, `docs/usb-live.md`)
+- [ ] Find why a shot by agent keys leaves QEMU's GUI on mode 259 for ~30 s (QEMU keys: 259 -> 4 -> 1)
+- [ ] Make LV capture write a file in QEMU (`dwBufferAddress` asserts on DspCore), so Studio shots from live view can be tested
+- [ ] Decode exposure (shutter, aperture, ISO, EV, mode) from a source checked against the screen; `/api/exposure` answers `null` until then
+- [ ] Trim the thumb cache (`ext/studio-session/thumbs`, never trimmed now)
+- [ ] Tether: the camera's own shots are found by listing DCIM every 2 s while the GUI rests; check on the KP that this listing never overlaps a card write

@@ -154,6 +154,14 @@ Currently `./kp usb screen` issues 4 separate PTP transactions totaling ~3.3 MB/
 - Frames: `KPHB_FRAME` when the agent reports `proto_ver >= 2`, else the same KFRM built from `KPHB_INFO` + `KPHB_PEEK` (raw OSD, ~3.3 MB per frame, slow). Every `/ws/feed` client gets an OSD body the first time it sees its hash, so dropping stale frames never loses an OSD.
 - Safety, host side (`src/ptp.rs`): only 12 PTP ops (no FormatStore, SetDevicePropValue, Pentax vendor ops, POKE or FS_WRITE); agent lines without control characters, shell denylist, no raw `setting set`; settings ID < 0x2F8, value <= 0xFF, old value appended to `ext/settings-journal.tsv` before the change (`./kp usb setting undo` reads it); delete/mkdir paths pass the `C:\` + `FWDC*` guard. `ptp::Transport` carries the PTP container stream, so a QEMU hostlink socket (`--emu`) can replace USB later.
 
+**Server v2** (2026-11-26, `studio/server`, API v2 of `docs/kp-studio-api.md`):
+- `--emu SOCKET` (`UnixTransport` over the QEMU hostlink). `./kp studio --emu` also starts `./kp emu-link`; its log goes to `ext/studio-emu-link.log`.
+- Shot after the v2 "Shooting" rule. Why, and what QEMU showed: `docs/usb-live.md`, "Shutter over PTP".
+- Jobs: stack, pull and interval with bulb (`src/jobs.rs`). Gallery, thumbs (embedded DNG/PEF JPEG), download, rate, tether, sync (`src/files.rs`). Key down/up, with held keys released on the last client disconnect, job end and SIGINT/SIGTERM.
+- Exposure answers `null` fields: GetAllCondition answers 0x2017 in QEMU, so none of its fields could be checked against the screen.
+- Timeouts: 5 s per transfer, 20 s for commands and reads. A camera stuck in a call gets 503 at once, and calls older than 25 s are dropped, never run late.
+- `tests/test_studio_emu.py` (~20 s) runs the server against QEMU: state, feed, keys, ls, shoot, gallery, thumb, download, rate, a job, a hung camera, and QEMU killed and restarted.
+
 ### Stage 3 — Pro Live View Assists + Real Exposure & Focus Engine
 1. Wire real camera telemetry into the `Studio` right inspector:
    - Decode live exposure fields (shutter, aperture, ISO, EV, mode, battery) from `GetAllCondition` (`0x900F`) and/or `SettingDataService` (`setting get`).

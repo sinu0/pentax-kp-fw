@@ -61,6 +61,44 @@ QEMU has no USB device controller, so the PTP tools reach the agent in QEMU thro
 - Dispatch: every op goes through the stock `PtpInstanceHolder` as on USB: data ops step by step as `ptptest` does (check, length, send, or the receive chunks of the op's buffer size), no-data ops (stock and Pentax vendor) through their own Execute with the session check passing. OpenSession/CloseSession are answered by the agent (no USB session behind them). All agent guards (FWDC*, shell denylist, peek/poke ranges, settings) apply unchanged.
 - QEMU numbers (`tests/test_qemu_hostlink.py`, live view on): KPHB_FRAME with RLE + hash cache ~330 FPS (518 KB/frame, LV only), with raw OSD every frame ~220 FPS (1.9 MB/frame, ~420 MB/s). Host and guest CPU are the limit, not the link.
 
+## Shutter over PTP: the reboot on the KP (2026-11-26, open)
+
+**What happened on the KP.** The KP Studio server of `7825f62` shot with one synchronous `KPHB_CMD` (`hold sws`, `sleep 400`, `hold swr`, `sleep 150`, `release swr`, `release sws`) and polled `KPHB_FRAME` between commands. The camera rebooted: USB "Fault", agent uptime reset, no file. The same keys through `./kp usb shoot` (no polling) did not crash, but the shutter did not fire either (AF did not lock). So no shot over PTP has been seen on the KP yet, and the cause is not known.
+
+**QEMU over the emulator link** (the agent, the stock PTP holder and the key path are the same as on the KP; status screen, `lens=kaf`; every shot waits until the camera is back on mode 1):
+| Shot | Polling | File | Reboot |
+|---|---|---|---|
+| sync `KPHB_CMD` | none | yes | no |
+| sync `KPHB_CMD` | `KPHB_FRAME` right after the command returns (~1000 frames in 4 s, modes 4, 0, 1, 259) | yes | no |
+| async `KPHB_CMD` (P1 bit 0) | `KPHB_FRAME` during the whole capture (~430 frames, modes 1, 0, 259; `lv_len` 0 in modes 0/259) | yes | no |
+- Agent uptime only grew, and there was no exception, abort or new assert. The only asserts were `LastCommand_StandbyExposure==false` and `0` on DspCore. They also come in a stock QEMU capture by QEMU keys with no agent, with the agent and no PTP, and with the PTP session up. All three give the same modes, 259 -> 4 -> 1, and the same file.
+- In live view (mode 3) QEMU writes no file in any of the three cases: the review mode comes and goes, but you get `LiveviewApertureControl Error 2` and `dwBufferAddress` asserts on DspCore. LV capture is not modelled well enough, so the Studio's usual case (a shot from live view) cannot be checked in QEMU.
+- After a shot by agent keys, QEMU's GUI goes 4 -> 1 -> 259 and stays on 259 for about 30 s. With QEMU's own keys it goes 259 -> 4 -> 1. Not explained; it could be a second release while the agent's emulated keys settle.
+- QEMU cannot test (b). The hostlink answers OpenSession itself and moves containers without mwusb or the USB device stack, so there is no interrupt endpoint and no real USB session.
+
+**Firmware reading** (`unpacked/decomp/`):
+- The stock PTP stack registers only four events, in `FUN_40a096d4`: 0x4003 ObjectRemoved, 0x4004 StoreAdded, 0x4005 StoreRemoved and 0xC101 (live-view frame created). `CreatePtpEvents` 0x40a09794 builds just those. Nothing sends ObjectAdded (0x4002) or CaptureComplete (0x400D).
+- `FUN_409e7214` sets 0x4009 RequestObjectTransfer. `FUN_409e7250` looks the code up in that table, finds nothing and returns. Event sending (`FUN_40a2a90c`) runs on the PTP side; the capture side only sets a code and a flag. Nothing found waits on the PTP task or on a transaction.
+- `assert` (`_global/assert_40742290.c`) only logs. A reboot needs a CPU exception (data abort, undefined instruction) or a watchdog; their handlers are not traced yet.
+- `ReleaseCheckService` (`Create` 0x4045c208, `vfunc_3` 0x4045c4d4) reads no ExtCom or USB state. A tether path exists (`TetherFileService::GetCandidateFileInfoCapture` 0x40927278, `TetherFileSequencer`); what turns it on is not known.
+- During capture `ScreenLcdController::ChangeDisplaySettingVram` (0x406c3890) switches the VRAM layer off. `UpdateDriverDataAddress` (0x406c3c18) can write layer address 0. `KPHB_FRAME` skips 0 addresses and inactive layers, but not a stale non-zero address read while the registers are rewritten. `KPHB_INFO` and `KPHB_FRAME` also read the LCD MMIO registers themselves. On silicon, a read from a gated block can fault; QEMU always answers.
+- `PtpExtendBuffer` (16 MB) comes from Pool 0, the same pool capture uses. A capture peaks at +47 MB, with about 423 MB of Pool 0 untouched (`docs/stage4-stage6.md`), so it should not starve capture (inference).
+
+**What the server does now (all three causes covered).** `POST /api/shoot` and every job shot:
+1. List the newest DCIM folders, while the camera rests.
+2. Stop frame polling and the status tick, so there are no LCD reads and no storage ops.
+3. Send the keys as an async `KPHB_CMD`, so the PTP op returns at once and no op stays open during the capture.
+4. Poll only `KPHB_CMD_RES` (agent memory) until the keys are done.
+5. Read the GUI mode with the agent's `ping`, not `KPHB_INFO` (no LCD registers), until it is on a resting mode (1, 2, 3, 74, 190, 191) twice 200 ms apart, or for at most 5 s.
+6. Resume polling, list again, and wait until the new file's size stops changing.
+`tests/test_studio_emu.py` checks that the feed pauses and that the file is on the card.
+
+**Still needs the real camera:**
+- A shot from live view and one from the status screen with `./kp studio` (async keys, no polling). Note whether the file appears, whether the camera stays up, and the GUI modes it passes through (`/ws/events` state).
+- If it still reboots, read `PATCHER.LOG` and the firmware log for an exception before the reset, and try the same keys with `./kp usb do` and the cable pulled during the shot. That separates the PTP session from the agent's keys.
+- If it does not reboot, poll `KPHB_FRAME` during a capture on purpose, once, to test (a).
+- Whether AF locks with `hold sws` in live view (`sleep 400` may be too short for contrast AF; a longer half press, or MF, for the first test).
+
 ## Verification (QEMU, 2026-11-26)
 - `tests/test_qemu_agent.py` verifies:
   - All 11 custom KPHB PTP opcodes registered (`0x9F00..0x9F0A`, total 58 ops in `PtpInstanceHolder`).
