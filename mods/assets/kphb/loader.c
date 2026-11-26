@@ -727,7 +727,8 @@ static int file_exists(const char *path) {
 }
 
 /* Zero-flash RAM loader entry (loaded via C:\script\startup.ttl + SYS_rcftb + SYS_rcf at 0x48F00000).
- * Boot chain: dump (C:\DUMP.REQ) -> PATCHER.KPHB when MODS.INI exists -> resident MENU.KPHB, else AUTOEXEC.BIN. */
+ * Boot chain: dump (C:\DUMP.REQ) -> PATCHER.KPHB when MODS.INI exists -> resident AGENT.KPHB (USB test agent) if
+ * present -> resident MENU.KPHB, else AUTOEXEC.BIN. */
 __attribute__((section(".text.entry")))
 int kphb_ram_entry(int argc, char **argv) {
     (void)argc; (void)argv;
@@ -736,6 +737,7 @@ int kphb_ram_entry(int argc, char **argv) {
     if (file_exists("C:\\KPHB\\MODS.INI")) {
         run_kphb("C:\\KPHB\\PATCHER.KPHB");
     }
+    run_kphb("C:\\KPHB\\AGENT.KPHB");
     if (!run_kphb("C:\\KPHB\\MENU.KPHB")) {
         run_kphb("C:\\KPHB\\AUTOEXEC.BIN");
     }

@@ -24,6 +24,7 @@ build) exec "$ROOT/tools/qemu/build.sh" ;;
 view)  ready; exec "$PY" -I "$ROOT/tools/kpemu.py" qemu view "$@" ;;
 run)   ready; exec "$PY" -I "$ROOT/tools/kpemu.py" qemu run "$@" ;;
 app)   ready; exec "$PY" -I "$ROOT/tools/kp_app.py" "$@" ;;
+usb)   [ -x "$PY" ] || { echo "run ./kp setup" >&2; exit 1; }; exec "$PY" -I "$ROOT/tools/kp_usb.py" "$@" ;;
 card)  [ -x "$PY" ] || { echo "run ./kp setup" >&2; exit 1; }; exec "$PY" -I "$ROOT/tools/zeroflash_sd.py" "$@" ;;
 test)
     ready
@@ -48,6 +49,9 @@ test)
 ./kp run [options]         boot headless for scripts (--until REGEX, --ms N, --screendump FILE.png)
 ./kp card SD_DIR --mode doom|dump|hello|patcher|launcher
                            make a zero-flash SD card for the REAL camera (--enable-script-mode: the one-time unlock card)
+./kp usb info|ls|get|put|logs|do|sync
+                           the REAL camera over USB (PTP): card files without taking the card out, and the test
+                           agent (launcher cards): ./kp usb do "press menu" "sleep 500" "press ok"
 ./kp test [NAME]           run tests/test_*NAME*.py (logs in ext/)
 ./kp build                 rebuild QEMU after changes in qemu/
 EOF

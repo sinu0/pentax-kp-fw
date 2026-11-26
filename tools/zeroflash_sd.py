@@ -84,7 +84,7 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
 
     # Clean stale triggers from other modes
     (sd / "DUMP.REQ").unlink(missing_ok=True)
-    for stale in ("AUTOEXEC.BIN", "MENU.KPHB", "PATCHER.KPHB"):   # MENU.KPHB wins over AUTOEXEC.BIN at boot
+    for stale in ("AUTOEXEC.BIN", "MENU.KPHB", "PATCHER.KPHB", "AGENT.KPHB"):   # MENU.KPHB wins over AUTOEXEC.BIN at boot
         (sd / "KPHB" / stale).unlink(missing_ok=True)
 
     if mode == "dump":
@@ -107,6 +107,7 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
     elif mode == "launcher":
         (sd / "KPHB/APPS").mkdir(exist_ok=True)
         shutil.copy2(KPHB_DIR / "menu.kphb", sd / "KPHB/MENU.KPHB")
+        shutil.copy2(KPHB_DIR / "agent.kphb", sd / "KPHB/AGENT.KPHB")   # USB test agent: polls KPHB/AGENT.IN
         shutil.copy2(KPHB_DIR / "hello.kphb", sd / "KPHB/APPS/HELLO.KPHB")
         shutil.copy2(KPHB_DIR / "lvhist.kphb", sd / "KPHB/APPS/LVHIST.KPHB")
         ini = APPS_INI

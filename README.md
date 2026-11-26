@@ -23,6 +23,7 @@ loaded from the SD card on a stock camera (zero-flash), and firmware mods. Nothi
 | `./kp app doom` | Doom on the stock firmware, loaded from the SD card the way the real camera does it (zero-flash). Needs the shareware `DOOM1.WAD` in `ext/dl/doom1.wad`. Also `hello`, `patcher`. The card stays in `ext/kp-app/<app>/sd`. |
 | `./kp run --until 'New Mode Id 1$'` | Boot without a viewer, for scripts (`--ms N`, `--screendump FILE.png`, `--lens`, `--dial`). |
 | `./kp card SD_DIR --mode doom` | Make an SD card for the **real camera** (`launcher [--mods]`, `dump`, `hello`, `patcher`, `doom`); see below. |
+| `./kp usb info\|ls\|get\|put\|logs\|do\|sync` | The **real camera** over the USB cable (camera menu: USB connection = PTP): copy files to and from its card, `sync` the built apps, read `KPHB/*.LOG`, and drive it through the test agent of launcher cards: `./kp usb do "press menu" "sleep 500" "press ok"` (keys go through the firmware's own key emulation; commands in `mods/assets/kphb/agent.c`). |
 | `./kp test [NAME]` | Run `tests/test_*NAME*.py`; logs go to `ext/<test>.log`. |
 | `./kp build` | Rebuild QEMU (`./kp view` and friends also do it when `qemu/` changed). |
 

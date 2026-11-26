@@ -1,0 +1,191 @@
+/*
+ * Test agent (resident, started by the RAM loader when C:\KPHB\AGENT.KPHB exists): lets the PC drive the camera over
+ * USB without taking the card out. The PC (tools/kp_usb.py, stock PTP file transfer) writes C:\KPHB\AGENT.IN; every
+ * 250 ms the agent takes it, runs its lines and writes C:\KPHB\AGENT.OUT ("id N" first, then one line per command).
+ *
+ *   id N                  echoed back so the PC knows which batch the result is for
+ *   press KEY [MS]        key down, MS ms (default 150), key up
+ *   hold KEY / release KEY
+ *   sleep MS
+ *   run PATH              exec_kphb (waits for the app), spawn PATH = background app (again = stop it)
+ *   peek ADDR [LEN]       read-only hex dump, LEN <= 256
+ *   ping                  uptime
+ * KEY: a name from the firmware's own key-emulation table (FUN_4037486c: ok left right up down info live afareasel
+ * afmode erase raw afmdsel lock movie md flpop iso xvavset preview green afstart swr self sws menu disp light ...).
+ * Keys go through the stock key emulation (0x40a57538(key, 1|0) -> SwitchService KeyEmu), the path the firmware's
+ * debug shell `SW_*` commands use: the GUI sees them like real presses. Shutter: hold sws (half), press swr (full).
+ */
+#include <stdint.h>
+#include "kphb_api.h"
+
+#define FW_KEY_EMULATE 0x40A57538u   /* (key, state): state 1 = down, 0 = up; 0x82 = rejected */
+#define CMD_PATH "C:\\KPHB\\AGENT.IN"
+#define RES_PATH "C:\\KPHB\\AGENT.OUT"
+
+static const kphb_api_t *api;
+
+static const struct { const char *name; uint8_t id; } keys[] = {
+    {"ok", 0}, {"left", 1}, {"right", 2}, {"up", 3}, {"down", 4}, {"info", 5}, {"live", 6}, {"afareasel", 7},
+    {"afmode", 8}, {"erase", 9}, {"raw", 10}, {"afmdsel", 11}, {"lock", 12}, {"movie", 13}, {"md", 14},
+    {"flpop", 16}, {"iso", 19}, {"xvavset", 20}, {"preview", 23}, {"green", 29}, {"afstart", 30}, {"swr", 31},
+    {"self", 32}, {"sws", 33}, {"menu", 34}, {"disp", 49}, {"light", 50},
+};
+
+static char res[4096];
+static uint32_t rlen;
+
+static void out(const char *s) {
+    while (*s && rlen < sizeof(res) - 1u) res[rlen++] = *s++;
+}
+
+static void out_hex(uint32_t v, int digits) {
+    char b[9];
+    for (int i = digits - 1; i >= 0; i--, v >>= 4) b[i] = "0123456789abcdef"[v & 15u];
+    b[digits] = 0;
+    out(b);
+}
+
+static void out_dec(uint32_t v) {
+    char b[11];
+    int i = 10;
+    b[i] = 0;
+    do { b[--i] = (char)('0' + v % 10u); v /= 10u; } while (v);
+    out(b + i);
+}
+
+static int streq(const char *a, const char *b) {
+    while (*a && *a == *b) a++, b++;
+    return *a == *b;
+}
+
+/* next space-separated word of the line, NUL-terminated in place */
+static char *word(char **p) {
+    while (**p == ' ' || **p == '\t') (*p)++;
+    char *w = *p;
+    while (**p && **p != ' ' && **p != '\t') (*p)++;
+    if (**p) *(*p)++ = 0;
+    return w;
+}
+
+static int number(const char *s, uint32_t *v) {
+    uint32_t n = 0, base = 10;
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) base = 16, s += 2;
+    if (!*s) return 0;
+    for (; *s; s++) {
+        uint32_t d = (*s >= '0' && *s <= '9') ? (uint32_t)(*s - '0')
+                   : (*s >= 'a' && *s <= 'f') ? (uint32_t)(*s - 'a' + 10)
+                   : (*s >= 'A' && *s <= 'F') ? (uint32_t)(*s - 'A' + 10) : 99u;
+        if (d >= base) return 0;
+        n = n * base + d;
+    }
+    *v = n;
+    return 1;
+}
+
+static int key_id(const char *name) {
+    for (uint32_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
+        if (streq(name, keys[i].name)) return keys[i].id;
+    return -1;
+}
+
+static int key(int id, int down) {
+    return ((int (*)(uint32_t, uint32_t))FW_KEY_EMULATE)((uint32_t)id, down ? 1u : 0u);
+}
+
+/* peek only inside RAM and the firmware image (an unmapped address would fault the agent's task) */
+static int peek_ok(uint32_t a, uint32_t n) {
+    return n && n <= 256u && a + n > a && ((a >= 0x40000000u && a + n <= 0x80000000u));
+}
+
+static void run_line(char *line) {
+    char *p = line;
+    char *cmd = word(&p);
+    if (!*cmd || *cmd == '#') return;
+    char *a1 = word(&p), *a2 = word(&p);
+    uint32_t v = 0, n = 0;
+    int k;
+    out(cmd);
+    out(" ");
+    if (streq(cmd, "id")) {
+        out(a1);
+    } else if (streq(cmd, "ping")) {
+        out("ok ");
+        out_dec(api->ticks_ms());
+    } else if (streq(cmd, "sleep") && number(a1, &v) && v <= 60000u) {
+        api->sleep_ms(v);
+        out("ok");
+    } else if ((streq(cmd, "press") || streq(cmd, "hold") || streq(cmd, "release")) && (k = key_id(a1)) >= 0) {
+        int rc = 0;
+        if (!streq(cmd, "release")) rc = key(k, 1);
+        if (streq(cmd, "press")) {
+            api->sleep_ms(number(a2, &v) && v <= 10000u ? v : 150u);
+            rc |= key(k, 0);
+        } else if (streq(cmd, "release")) {
+            rc = key(k, 0);
+        }
+        out(rc ? "err rejected " : "ok ");
+        out(a1);
+    } else if (streq(cmd, "run") && *a1) {
+        int rc = KPHB_HAS(api, exec_kphb) ? api->exec_kphb(a1) : -1;
+        out("rc ");
+        out_dec((uint32_t)rc);
+    } else if (streq(cmd, "spawn") && *a1) {
+        int rc = KPHB_HAS(api, spawn_kphb) ? api->spawn_kphb(a1) : -1;
+        out("rc ");
+        out_dec((uint32_t)rc);
+    } else if (streq(cmd, "peek") && number(a1, &v) && (!*a2 || number(a2, &n))) {
+        if (!*a2) n = 4;
+        if (!peek_ok(v, n)) {
+            out("err range");
+        } else {
+            out("ok");
+            for (uint32_t i = 0; i < n; i++) {
+                if (!(i & 15u)) { out("\r\n  "); out_hex(v + i, 8); out(":"); }
+                out(" ");
+                out_hex(((const volatile uint8_t *)v)[i], 2);
+            }
+        }
+    } else {
+        out("err unknown or bad arguments");
+    }
+    out("\r\n");
+}
+
+static char cmdbuf[2048];
+
+static void take_commands(void) {
+    uint32_t h = 0, size = 0;
+    if (!api->file_open(CMD_PATH, KPHB_O_RDONLY, &h)) return;   /* nonzero = opened */
+    api->file_size(h, &size);
+    if (size >= sizeof(cmdbuf)) size = sizeof(cmdbuf) - 1u;
+    if (!api->file_read(h, cmdbuf, size)) size = 0;   /* returns ok/fail, not a count */
+    api->file_close(h);
+    api->file_delete(CMD_PATH);
+    cmdbuf[size] = 0;
+    api->printf("[AGENT] %u bytes of commands\n", size);
+    rlen = 0;
+    for (char *line = cmdbuf; *line;) {
+        char *end = line;
+        while (*end && *end != '\n' && *end != '\r') end++;
+        char c = *end;
+        *end = 0;
+        run_line(line);
+        line = c ? end + 1 : end;
+    }
+    api->file_delete(RES_PATH);
+    if (api->file_open(RES_PATH, KPHB_O_CREATE, &h)) {
+        api->file_write(h, res, rlen);
+        api->file_close(h);
+    }
+    api->printf("[AGENT] done, %u bytes of results\n", rlen);
+}
+
+__attribute__((section(".text.entry")))
+void app_main(const kphb_api_t *a) {
+    api = a;
+    api->printf("[AGENT] resident, polling %s\n", CMD_PATH);
+    for (;;) {
+        api->sleep_ms(250);
+        take_commands();
+    }
+}
