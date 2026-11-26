@@ -152,6 +152,9 @@ IRQ entry (0x01004040, verified by disassembly and by tick delivery):
 | P9.2 | `CardLedDriver` (GPIO driver 0x69) | card access LED | the card LED driver; the only user of driver 0x69. P9 bit 2 is output on every version |
 | P9.0 | `EnableCis1_2V_High` (logical id 0x88) | 1.2 V sensor supply enable | only on versions above 2 |
 | PD.0 | `m_pcPortSwFlPop` | flash pop-up switch | CC only, versions above 1 (byte 2 bit 7, id 0x10 flpop) |
+| P17.2 | SP (AF sensor) | M100 AF-sensor control line, read back after each command | CC `FUN_4009b2e8` (`docs/af-loop-model.md` 3.1, `kp-stub-afsensor.c`) |
+| P5.4 | TINT (AF sensor) | M100 integration line, read back with SP | CC `FUN_4009b2e8` |
+| P0.4 | ADEND (AF sensor) | A/D end; EXIU channel 28, GIC 216 | CC `AfSensorReadout::OnInterrupt` 0x400a20ac, `WaitAdEnd` 0x400a250c |
 
 - The CC runs on core 1 of the same SoC and reads the DC pins itself. So P0.5 and PD.1 are the real buttons, not separate test lines: the CC scan builds the switch block from them, and the DC reads them too. `emu/soc/devices/cc_keys.py` already drives `swr` and `afstart` through these pins.
 - Switch block byte 7 bit 2 (P9.1) has no switch id in the DC table at 0x40AA74E0 (byte 7 ids: 0x26 mask 1, 0x27 mask 2, 0x28 8, 0x29 0x10, 0x2a 0x20, 0x2b 0x80). Who on the DC uses that bit is not known.
