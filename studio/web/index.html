@@ -185,15 +185,76 @@
       <ol id="g-strip" class="film-list g-strip" aria-label="Files in the folder"></ol>
     </section>
 
-    <!-- AUTOMATION (shell) -->
+    <!-- AUTOMATION -->
     <section id="view-auto" class="view auto" role="tabpanel" aria-labelledby="tab-auto" hidden>
-      <h1>Studio Automation Suite <span class="badge-amber">Beyond Pentax Native</span></h1>
+      <div class="auto-head">
+        <h1>Studio Automation Suite <span class="badge-amber">Beyond Pentax Native</span></h1>
+        <span id="engine" class="pill" data-state="off" role="status">Engine: —</span>
+      </div>
       <div class="auto-grid">
-        <section class="card"><h2>Focus Stacking (Macro / Product)</h2><p class="dim">N frames × focus step, settle, shoot, download. Stage 5.</p></section>
-        <section class="card"><h2>Focus Pull A → B (Video)</h2><p class="dim">Eased focus pull over a set duration. Stage 5.</p></section>
-        <section class="card"><h2>Intervalometer &amp; Astro Bulb</h2><p class="dim">Interval, frame count, bulb over 30 s. Stage 5.</p></section>
-        <section class="card"><h2>Extended HDR Bracketing</h2><p class="dim">5 / 7 / 9 frames with set EV steps. Stage 5.</p></section>
-        <section class="card wide"><h2>Camera Setting Presets (RAM Profiles)</h2><p class="dim">Snapshot and restore checked settings, old values journaled. Stage 5.</p></section>
+        <form id="f-stack" class="card job-card" data-type="stack" novalidate aria-labelledby="h-stack">
+          <h2 id="h-stack">Focus Stacking (Macro / Product)</h2>
+          <p class="dim small">N frames: shoot, drive focus by the step, settle, repeat. New files arrive through Tether.</p>
+          <div class="fields">
+            <label>Frames <input type="number" name="frames" value="12" min="2" max="500" step="1" required></label>
+            <label>Focus step <input type="number" name="step" value="35" min="-2000" max="2000" step="1" required></label>
+            <label>Settle <span class="unit-in"><input type="number" name="settle_ms" value="400" min="0" max="10000" step="50" required><i>ms</i></span></label>
+            <label class="check"><input type="checkbox" name="return" checked> Return to start</label>
+          </div>
+          <p class="est mono" aria-live="polite"></p>
+          <p class="form-err" role="alert"></p>
+          <div class="job-run"><div class="progress" role="progressbar" aria-label="Focus stack progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div></div><span></span></div><button class="btn-go">Run Focus Stack</button></div>
+        </form>
+
+        <form id="f-pull" class="card job-card" data-type="pull" novalidate aria-labelledby="h-pull">
+          <h2 id="h-pull">Focus Pull A → B (Video)</h2>
+          <svg id="pull-curve" class="curve" viewBox="0 0 300 90" preserveAspectRatio="none" aria-hidden="true"><path class="area"/><path class="line"/><circle class="pa" r="4"/><circle class="pb" r="4"/></svg>
+          <div class="fields">
+            <label>A <input type="number" name="from" value="-250" min="-5000" max="5000" step="1" required></label>
+            <label>B <input type="number" name="to" value="150" min="-5000" max="5000" step="1" required></label>
+            <label>Duration <span class="unit-in"><input type="number" id="pull-duration" name="duration_s" value="3.5" min="0.5" max="120" step="0.5" required><i>s</i></span></label>
+            <label>Easing <select id="pull-ease" name="ease"><option value="inout">Ease in-out</option><option value="linear">Linear</option></select></label>
+          </div>
+          <p class="est mono" aria-live="polite"></p>
+          <p class="form-err" role="alert"></p>
+          <div class="job-run"><div class="progress" role="progressbar" aria-label="Focus pull progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div></div><span></span></div>
+            <button type="button" id="pull-studio" class="btn-sec" title="Copy A and B from the Studio focus engine">Studio A/B</button>
+            <button class="btn-go" name="dir" value="ab">Pull A→B</button><button class="btn-sec" name="dir" value="ba">B→A</button></div>
+        </form>
+
+        <form id="f-interval" class="card job-card" data-type="interval" novalidate aria-labelledby="h-interval">
+          <h2 id="h-interval">Intervalometer &amp; Astro Bulb</h2>
+          <p class="dim small">Bulb holds the release (swr) for the set time; the camera must be in B mode.</p>
+          <div class="fields">
+            <label>Interval <span class="unit-in"><input type="number" name="every_s" value="5" min="1" max="86400" step="1" required><i>s</i></span></label>
+            <label>Frames <input type="number" name="frames" value="120" min="1" max="9999" step="1" required></label>
+            <label>Bulb <span class="unit-in"><input type="number" name="bulb_s" placeholder="off" min="1" max="3600" step="1"><i>s</i></span></label>
+          </div>
+          <p class="est mono" aria-live="polite"></p>
+          <p class="form-err" role="alert"></p>
+          <div class="job-run"><div class="progress" role="progressbar" aria-label="Intervalometer progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div></div><span></span></div><button class="btn-go">Start</button></div>
+        </form>
+
+        <section class="card job-card off" aria-labelledby="h-hdr">
+          <h2 id="h-hdr">Extended HDR Bracketing</h2>
+          <p class="reason">Not available yet: HDR bracketing waits until the exposure-compensation setting ID is known (docs/kp-studio-api.md, Automation).</p>
+          <div class="fields">
+            <div class="seg" role="group" aria-label="Frames"><button class="chip" disabled>5</button><button class="chip" disabled>7</button><button class="chip" disabled>9</button></div>
+            <label>EV step <select disabled><option>1.0 EV</option></select></label>
+          </div>
+          <div class="job-run"><span class="spacer"></span><button class="btn-sec" disabled>Trigger</button></div>
+        </section>
+
+        <section class="card wide" aria-labelledby="h-jobs">
+          <h2 id="h-jobs">Jobs <span class="dim">one at a time · cancel releases every key the job holds</span></h2>
+          <ol id="jobs" class="jobs"></ol>
+          <p id="jobs-empty" class="dim small">No jobs yet.</p>
+        </section>
+
+        <section class="card wide off" aria-labelledby="h-presets">
+          <h2 id="h-presets">Camera Setting Presets (RAM Profiles)</h2>
+          <p class="reason">Not available yet: the API has no preset calls (snapshot and restore of checked setting IDs).</p>
+        </section>
       </div>
     </section>
 
