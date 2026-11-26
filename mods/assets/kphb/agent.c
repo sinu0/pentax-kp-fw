@@ -1634,6 +1634,7 @@ static int frame_osd(uint32_t *hdr, uint8_t *base, uint32_t *off, uint32_t cap, 
 #define JPG_TARGET_SIZE 40960u      /* 40 KiB target (~13x smaller than 518 KB raw NV12) */
 
 static volatile uint32_t g_jpg_busy;
+static volatile uint32_t g_jpg_off;     /* set on the first timeout: the KP's codec did not answer, raw LV from then on */
 static volatile uint32_t g_jpg_done;
 static volatile uint32_t g_jpg_seq;
 static uint8_t  *g_jpg_buf;         /* 64-byte aligned DMA output buffer in Pool 0 */
@@ -1652,7 +1653,7 @@ static const uint32_t *g_jpg_listener = g_jpg_listener_vt;
 
 static uint32_t hw_jpeg_encode_lv(uint32_t ysa, uint32_t csa, uint32_t w, uint32_t h,
                                   uint32_t pitch, uint8_t *dst, uint32_t dst_cap, uint32_t target_sz) {
-    if (g_jpg_busy || !ysa || !csa || w < 16u || h < 16u || w > 1024u || h > 768u
+    if (g_jpg_off || g_jpg_busy || !ysa || !csa || w < 16u || h < 16u || w > 1024u || h > 768u
         || (w & 15u) || (h & 15u) || pitch < w || pitch > 4096u || dst_cap < 4096u) {
         return 0u;
     }
@@ -1706,7 +1707,12 @@ static uint32_t hw_jpeg_encode_lv(uint32_t ysa, uint32_t csa, uint32_t w, uint32
 
     uint32_t t0 = api->ticks_ms();
     while (!g_jpg_done) {
-        if (api->ticks_ms() - t0 >= 500u) return 0u;
+        if (api->ticks_ms() - t0 >= 500u) {
+            /* shortcut: one timeout turns JPEG off until reboot; retry once the KP codec path is understood */
+            g_jpg_off = 1u;
+            api->printf("[AGENT] HW JPEG: no answer in 500 ms, JPEG off until reboot\n");
+            return 0u;
+        }
         api->sleep_ms(1u);
     }
 
