@@ -50,6 +50,17 @@ Instead of being limited to stock PTP's `DCIM/`-only filter and slow `AGENT.IN`/
 - `shell <cmd>` temporarily flips `*(uint8_t *)(0x41081f30 + 0x14)` from polled UART mode (`1`) to ring mode (`0`), executes `Shell_ExecuteLine` (`0x4073e4e4`), reads all written bytes from `0x4107ff20 + 0x10` (`wpos` at `+0x04`), and restores UART state — zero firmware `.text` patches and zero I-cache risk.
 - `KPHB_LOG` continuously mirrors the firmware's built-in `Log()` ring buffer at `*(0x41026540 + 8)` into a 32 KB ASCII ring.
 
+## Emulator link (QEMU)
+
+QEMU has no USB device controller, so the PTP tools reach the agent in QEMU through a mailbox device instead, with the same container bytes as USB bulk.
+
+- Start: `./kp emu-link [./kp view options]` boots QEMU in the browser viewer with the launcher card (`ext/kp-app/emu-link/sd`, plus `C:\KPHB\HOSTLINK.ON`) and prints the socket. Then any command works with `--emu` before it: `./kp usb --emu ext/kp-app/emu-link/hostlink.sock info` (or `ls`, `screen`, `bench-feed`, `key menu`, ...).
+- QEMU side (`qemu/hw/misc/kp-hostlink.c`, mapped by `qemu/hw/arm/kp.c`): `-chardev socket,id=hostlink,path=SOCK,server=on,wait=off`. The host sends PTP containers (the first u32 is the total length) and gets back what USB bulk-in would carry. 32-bit registers at `0x3BFF0000` (in the `0x3A000000` device section the firmware maps; the SoC has nothing there): `+0` magic `0x4C48504B` "KPHL", `+4` status (bit 0 a whole host message is pending, bit 1 a host is connected), `+8` pending message length, `+0xC` guest address, `+0x10` length, `+0x14` offset, `+0x18` command (`1` copy LEN bytes of the pending message from OFF to the address, `2` drop it, `3` send LEN bytes from the address). One command moves a whole 2-3 MB frame (`address_space_read`/`write`).
+- QEMU marker: the kp machine puts the 16 bytes `"KPHB QEMU LINK1\0"` at `0x48FFFFF0` (the top of the KPHB app slots, above the loader at `0x48F00000`; the firmware never touches `0x44CC0000..0x5F400000`).
+- Agent (`hostlink_enabled()` in `agent.c`, once at start): compares the marker in RAM, then checks `C:\KPHB\HOSTLINK.ON`, and only then reads the device magic. **On the real KP the marker never matches, so the 16-byte RAM read is all that runs**: no file check, no MMIO access, no task. When on: a link task (16 KB stack, priority 16) polls the status every 1 ms, and the agent loop starts the PTP session once the GUI reaches mode 1, as `usbstart` does (order `0x19`, 8 MB send buffer).
+- Dispatch: every op goes through the stock `PtpInstanceHolder` as on USB: data ops step by step as `ptptest` does (check, length, send, or the receive chunks of the op's buffer size), no-data ops (stock and Pentax vendor) through their own Execute with the session check passing. OpenSession/CloseSession are answered by the agent (no USB session behind them). All agent guards (FWDC*, shell denylist, peek/poke ranges, settings) apply unchanged.
+- QEMU numbers (`tests/test_qemu_hostlink.py`, live view on): KPHB_FRAME with RLE + hash cache ~330 FPS (518 KB/frame, LV only), with raw OSD every frame ~220 FPS (1.9 MB/frame, ~420 MB/s). Host and guest CPU are the limit, not the link.
+
 ## Verification (QEMU, 2026-11-26)
 - `tests/test_qemu_agent.py` verifies:
   - All 11 custom KPHB PTP opcodes registered (`0x9F00..0x9F0A`, total 58 ops in `PtpInstanceHolder`).

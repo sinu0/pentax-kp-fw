@@ -33,6 +33,8 @@ Commands:
   ./kp usb msc-sync [DIR]                    initial/recovery deploy to an MSC-mounted SD card
   ./kp usb msc-logs [DIR]                    read KPHB/*.LOG from an MSC-mounted SD card
   ./kp usb selftest                          offline encode/decode/safety checks
+  ./kp usb --emu SOCKET CMD ...              any command against the QEMU emulator link instead of USB
+  ./kp emu-link [qemu view options]          boot QEMU with the launcher card and the emulator link; prints SOCKET
 """
 import argparse
 import re
@@ -292,7 +294,9 @@ class PtpError(Exception):
     pass
 
 
-class Camera:
+class UsbLink:
+    """PTP over USB bulk (pyusb): the real camera."""
+
     def __init__(self):
         import usb.core
         import usb.util
@@ -319,21 +323,88 @@ class Camera:
         )
         self.ep_out = ep(usb.util.ENDPOINT_OUT, usb.util.ENDPOINT_TYPE_BULK)
         self.ep_in = ep(usb.util.ENDPOINT_IN, usb.util.ENDPOINT_TYPE_BULK)
+
+    def describe(self):
+        prod = ""
+        try:
+            prod = self.usb.util.get_string(self.dev, self.dev.iProduct) or ""
+        except Exception:
+            pass
+        return f"USB {self.dev.idVendor:04x}:{self.dev.idProduct:04x} {prod}"
+
+    def send(self, data, timeout):
+        self.ep_out.write(data, timeout=timeout)
+        if len(data) % self.ep_out.wMaxPacketSize == 0:
+            self.ep_out.write(b"", timeout=timeout)
+
+    def recv(self, timeout):
+        buf = bytes(self.ep_in.read(0x10000, timeout=timeout))
+        length, = struct.unpack_from("<I", buf, 0)
+        while len(buf) < length:
+            buf += bytes(self.ep_in.read(min(0x100000, length - len(buf) + 512), timeout=timeout))
+        return buf
+
+    def close(self):
+        self.usb.util.dispose_resources(self.dev)
+
+
+class SocketLink:
+    """PTP containers over the QEMU emulator link (qemu/hw/misc/kp-hostlink.c): the bytes USB bulk carries."""
+
+    def __init__(self, path=None, sock=None):
+        import socket
+        self.path = path
+        self.sock = sock or socket.socket(socket.AF_UNIX)
+        if sock is None:
+            try:
+                self.sock.connect(str(path))
+            except OSError as e:
+                raise PtpError(f"no emulator link at {path} ({e}); start one with ./kp emu-link")
+
+    def describe(self):
+        return f"emulator link {self.path}"
+
+    def send(self, data, timeout):
+        self.sock.settimeout(timeout / 1000)
+        self.sock.sendall(data)
+
+    def _exact(self, buf):
+        view, got = memoryview(buf), 0
+        while got < len(buf):
+            n = self.sock.recv_into(view[got:])
+            if not n:
+                raise PtpError("emulator link closed")
+            got += n
+        return buf
+
+    def recv(self, timeout):
+        self.sock.settimeout(timeout / 1000)
+        head = self._exact(bytearray(4))
+        length, = struct.unpack("<I", head)
+        if length < 12:
+            raise PtpError(f"emulator link: bad container length {length}")
+        return bytes(head + self._exact(bytearray(length - 4)))
+
+    def close(self):
+        self.sock.close()
+
+
+EMU_SOCKET = None  # --emu SOCKET: every Camera() talks to the emulator
+
+
+class Camera:
+    def __init__(self, link=None):
+        self.link = link or (SocketLink(EMU_SOCKET) if EMU_SOCKET else UsbLink())
         self.tid = 0
         self.session = False
         self._kphb_checked = False
         self._kphb_ok = False
 
     def _write(self, data, timeout=15_000):
-        self.ep_out.write(data, timeout=timeout)
-        if len(data) % self.ep_out.wMaxPacketSize == 0:
-            self.ep_out.write(b"", timeout=timeout)
+        self.link.send(data, timeout)
 
     def _read_container(self, timeout=15_000):
-        buf = bytes(self.ep_in.read(0x10000, timeout=timeout))
-        length, = struct.unpack_from("<I", buf, 0)
-        while len(buf) < length:
-            buf += bytes(self.ep_in.read(min(0x100000, length - len(buf) + 512), timeout=timeout))
+        buf = self.link.recv(timeout)
         length, kind, code, tid = struct.unpack_from("<IHHI", buf, 0)
         return kind, code, buf[12:length]
 
@@ -374,7 +445,7 @@ class Camera:
                 self.call("CloseSession")
             except Exception:
                 pass
-        self.usb.util.dispose_resources(self.dev)
+        self.link.close()
 
     def __enter__(self):
         return self.open()
@@ -841,7 +912,51 @@ def selftest():
             raise AssertionError("must refuse a short KPHB_FRAME")
         except PtpError:
             pass
+    # Emulator link: containers split across reads reassemble, sends go out unchanged
+    import socket
+    a, b = socket.socketpair()
+    link = SocketLink("selftest", a)
+    cmd, data = container(CMD, 0x9F0A, 5, (0xF, 1, 2)), container(DATA, 0x9F0A, 5, payload=bytes(range(256)) * 300)
+    b.sendall(cmd[:3])
+    b.sendall(cmd[3:] + data[:7])
+    b.sendall(data[7:])
+    assert link.recv(1000) == cmd and link.recv(1000) == data
+    link.send(data, 1000)
+    got = b""
+    while len(got) < len(data):
+        got += b.recv(1 << 16)
+    assert got == data
+    b.sendall(struct.pack("<I", 4))
+    try:
+        link.recv(1000)
+        raise AssertionError("must refuse a container shorter than its header")
+    except PtpError:
+        pass
+    b.close()
+    try:
+        link.recv(1000)
+        raise AssertionError("must notice a closed link")
+    except PtpError:
+        pass
+    link.close()
     print("kp_usb selftest ok")
+
+
+def emu_link(argv):
+    """`./kp emu-link`: `qemu view` with the launcher card plus C:\\KPHB\\HOSTLINK.ON and the hostlink chardev."""
+    import os
+    root_dir = Path(__file__).resolve().parents[1]
+    sys.path.insert(0, str(root_dir))
+    from tools import kp_app
+    base = root_dir / "ext/kp-app/emu-link"
+    root, sd = kp_app.prepare("launcher", base)
+    (sd / "KPHB/HOSTLINK.ON").write_text("QEMU emulator link on (docs/usb-live.md)\r\n")
+    sock = base / "hostlink.sock"
+    sock.unlink(missing_ok=True)
+    print(f"emulator link: {sock}\n  ./kp usb --emu {sock} info", flush=True)
+    view = [sys.executable, "-I", str(root_dir / "tools/kpemu.py"), "qemu", "view", "--root", str(root), "--sdcard", str(sd),
+            "--qemu-arg=-chardev", f"--qemu-arg=socket,id=hostlink,path={sock},server=on,wait=off"]
+    os.execv(sys.executable, view + (argv if "--lens" in argv else ["--lens", "kaf", *argv]))
 
 
 def parse_hex_or_int(s: str) -> int:
@@ -853,13 +968,18 @@ def main():
         "info", "ls", "get", "put", "rm", "mkdir", "sync", "logs", "fwlog",
         "do", "key", "hold", "release", "dial", "shell", "setting", "run", "spawn",
         "peek", "poke", "screen", "remote", "condition", "shoot", "focus",
-        "bench-feed", "msc-sync", "msc-logs", "selftest",
+        "bench-feed", "msc-sync", "msc-logs", "selftest", "emu-link",
     ]
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--emu", metavar="SOCKET", help="talk to the QEMU emulator link (./kp emu-link) instead of USB")
     ap.add_argument("cmd", choices=cmds)
     ap.add_argument("args", nargs=argparse.REMAINDER)
     a = ap.parse_args()
+    global EMU_SOCKET
+    EMU_SOCKET = a.emu
 
+    if a.cmd == "emu-link":
+        return emu_link(a.args)
     if a.cmd == "selftest":
         return selftest()
     if a.cmd == "msc-sync":
@@ -870,13 +990,7 @@ def main():
     try:
         with Camera() as cam:
             if a.cmd == "info":
-                d = cam.dev
-                prod = ""
-                try:
-                    prod = cam.usb.util.get_string(d, d.iProduct) or ""
-                except Exception:
-                    pass
-                print(f"USB {d.idVendor:04x}:{d.idProduct:04x} {prod}")
+                print(cam.link.describe())
                 di = parse_device_info(cam.call("GetDeviceInfo")[1])
                 print(f"{di['model']} fw {di['version']}, vendor ext 0x{di['vendor_ext']:08x}")
                 print("stock ops :", " ".join(f"{o:04x}" for o in di["ops"]))

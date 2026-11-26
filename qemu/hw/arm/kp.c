@@ -14,10 +14,12 @@
  */
 #include "qemu/osdep.h"
 #include "qemu/units.h"
+#include "chardev/char.h"
 #include "hw/arm/machines-qom.h"
 #include "hw/core/boards.h"
 #include "hw/core/loader.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-properties-system.h"
 #include "hw/core/sysbus.h"
 #include "hw/cpu/a9mpcore.h"
 #include "hw/misc/unimp.h"
@@ -39,6 +41,16 @@
 #define KP_PERIPHBASE 0xF8100000
 #define KP_RESET_PC 0x40300000       /* both cores; they branch on MPIDR */
 #define KP_GIC_INTERNAL 32
+
+/*
+ * Emulator link (kp-hostlink.c, docs/usb-live.md "Emulator link"): the mailbox sits in the 0x3A000000 device section
+ * the firmware's page table maps, where the SoC has nothing (DMA is at 0x3B000000). The agent touches it only after
+ * it found the marker in RAM (the top 16 bytes of the KPHB app slots, past the loader at 0x48F00000; the firmware
+ * never uses 0x44CC0000..0x5F400000) and C:\KPHB\HOSTLINK.ON. Its chardev is `-chardev socket,id=hostlink,...`.
+ */
+#define KP_HOSTLINK_BASE 0x3BFF0000
+#define KP_HOSTLINK_MARK 0x48FFFFF0
+static const char kp_hostlink_mark[16] = "KPHB QEMU LINK1";
 
 /* Ranges the Python emulator maps as MMIO that reads 0 (emu/core.py MMIO). */
 static const struct { hwaddr base, size; } kp_mmio[] = {
@@ -241,6 +253,14 @@ static void kp_init(MachineState *machine)
                          0x07ull << 24 | 1 << 22 | 1 << 21 | 1 << 19 | 50 << 8 | 0x20);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x36000000);
+
+    dev = qdev_new("kp-hostlink");
+    if (qemu_chr_find("hostlink")) {
+        qdev_prop_set_chr(dev, "chardev", qemu_chr_find("hostlink"));
+    }
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, KP_HOSTLINK_BASE);
+    rom_add_blob_fixed("kp.hostlink-mark", kp_hostlink_mark, sizeof(kp_hostlink_mark), KP_HOSTLINK_MARK);
 
     kp_hooks_init(gic, exiu);
     kp_hook(KP_LOG_PREPARE_RET, KP_DC, kp_log_to_uart, NULL);

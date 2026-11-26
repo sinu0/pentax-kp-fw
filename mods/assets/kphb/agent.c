@@ -20,6 +20,7 @@
  *        0x9F09 KPHB_LOG       (dir=2) read live firmware UART/Log/printf ring buffer (P1=since_seq)
  *        0x9F0A KPHB_FRAME     (dir=2) live LV NV12 + OSD0/OSD1 in one transfer (hash cache, RLE)
  *   4. Keeps C:\KPHB\AGENT.IN -> C:\KPHB\AGENT.OUT file polling for QEMU & fallback compatibility.
+ *   5. QEMU only: serves the same PTP containers over the emulator link (hostlink_enabled(); inert on the real KP).
  */
 #include <stdint.h>
 #include "kphb_api.h"
@@ -1606,6 +1607,187 @@ static int run_ptp_selftest(void) {
     return 0;
 }
 
+/* --- Emulator link (QEMU only; qemu/hw/misc/kp-hostlink.c, docs/usb-live.md "Emulator link") ---
+ * The same PTP containers as USB bulk, through a mailbox QEMU maps at HL_BASE. The real KP has nothing there and an
+ * access could hang it, so hostlink_enabled() reads the device only after the RAM marker the QEMU kp machine writes
+ * and C:\KPHB\HOSTLINK.ON were both found. On the real KP the marker check (16 bytes of RAM) is all that runs. */
+#define HL_BASE             0x3BFF0000u
+#define HL_MARK_ADDR        0x48FFFFF0u   /* top of the KPHB app slots (qemu/hw/arm/kp.c) */
+#define HL_MAGIC            0x4C48504Bu   /* "KPHL" */
+#define HL_REG(off)         (*(volatile uint32_t *)(HL_BASE + (off)))
+#define HL_STATUS           0x04u         /* bit 0 message pending, bit 1 host connected */
+#define HL_RX_LEN           0x08u
+#define HL_ADDR             0x0Cu
+#define HL_LEN              0x10u
+#define HL_OFF              0x14u
+#define HL_CMD              0x18u         /* 1 copy from OFF, 2 drop, 3 send */
+#define HOSTLINK_PATH       "C:\\KPHB\\HOSTLINK.ON"
+#define FW_PTP_SESSION_TID  0x41001764u   /* last transaction ID FUN_4069f4c8 accepted */
+#define PTP_NOT_SUPPORTED   0x2005u
+
+static const char hl_mark[16] = "KPHB QEMU LINK1";
+static int g_hl_on;
+static int g_hl_tid;
+
+static int hostlink_enabled(void) {
+    const volatile uint8_t *m = (const volatile uint8_t *)HL_MARK_ADDR;
+    for (uint32_t i = 0; i < sizeof(hl_mark); i++) {
+        if (m[i] != (uint8_t)hl_mark[i]) return 0;
+    }
+    uint32_t h = 0;
+    if (!api->file_open(HOSTLINK_PATH, KPHB_O_RDONLY, &h)) return 0;
+    api->file_close(h);
+    return HL_REG(0) == HL_MAGIC;
+}
+
+static void hl_copy(void *dst, uint32_t off, uint32_t len) {
+    HL_REG(HL_ADDR) = (uint32_t)dst;
+    HL_REG(HL_OFF) = off;
+    HL_REG(HL_LEN) = len;
+    __asm__ volatile("dsb" ::: "memory");   /* the device reads and writes RAM behind the compiler's back */
+    HL_REG(HL_CMD) = 1u;
+    __asm__ volatile("dsb" ::: "memory");
+}
+
+static void hl_send(const void *src, uint32_t len) {
+    HL_REG(HL_ADDR) = (uint32_t)src;
+    HL_REG(HL_LEN) = len;
+    __asm__ volatile("dsb" ::: "memory");
+    HL_REG(HL_CMD) = 3u;
+}
+
+static void hl_resp(uint32_t code, uint32_t tid, uint32_t n, const uint32_t *p) {
+    uint32_t c[8];
+    c[0] = 12u + 4u * n;
+    c[1] = 3u | (code << 16);
+    c[2] = tid;
+    for (uint32_t i = 0; i < n; i++) c[3 + i] = p[i];
+    hl_send(c, c[0]);
+}
+
+/* Host -> camera data phase: the data container goes straight into the op's receive buffer, in chunks of its size,
+ * as the USB path hands it over (vt[5] the first chunk with the 12-byte header, vt[6] the rest). */
+static int hl_recv_data(uint32_t *op, uint32_t ok, uint32_t *fac, uint32_t tid) {
+    while ((HL_REG(HL_STATUS) & 3u) == 2u) api->sleep_ms(1);
+    uint32_t total = HL_REG(HL_RX_LEN), h[3] = {0, 0, 0};
+    hl_copy(h, 0, 12u);
+    if (!total || (h[1] & 0xFFFFu) != 2u || h[2] != tid) return 0;   /* no data phase: leave it for the next command */
+    uint32_t *vt = (uint32_t *)op[0], *rb = (uint32_t *)op[4], cap = rb[0];
+    if (ok) {
+        ((uint32_t *)fac[0x30 / 4])[0] = total;
+        for (uint32_t off = 0; off < total;) {
+            uint32_t n = (total - off > cap) ? cap : total - off;
+            hl_copy((void *)rb[2], off, n);
+            ((uint32_t (*)(void *, void *))vt[off ? 6 : 5])(op, (void *)fac[0x3C / 4]);
+            off += n;
+        }
+    }
+    HL_REG(HL_CMD) = 2u;
+    return 1;
+}
+
+/* One transaction through the stock PtpInstanceHolder: data-phase ops step by step as ptp_invoke_dir1/dir2 do,
+ * no-data ops through their own Execute; OpenSession/CloseSession are answered here (no USB session behind them). */
+static void hl_transaction(void) {
+    uint32_t cmd[8], len = HL_REG(HL_RX_LEN);
+    mem_zero(cmd, sizeof(cmd));
+    hl_copy(cmd, 0, len < sizeof(cmd) ? len : sizeof(cmd));
+    HL_REG(HL_CMD) = 2u;
+    uint32_t code = cmd[1] >> 16, tid = cmd[2];
+    if ((cmd[1] & 0xFFFFu) != 1u || len > sizeof(cmd)) return;   /* a stray data container */
+    if (code == 0x1002u || code == 0x1003u) {
+        hl_resp(PTP_OK, tid, 0, 0);
+        return;
+    }
+    uint32_t *fac = (uint32_t *)FW_PTP_FACTORY, holder = fac[0x04 / 4];
+    uint32_t *op = holder ? (uint32_t *)((uint32_t (*)(uint32_t, uint32_t))FW_PTP_OP_FIND)(holder, code) : 0;
+    if (!op) {
+        hl_resp(PTP_NOT_SUPPORTED, tid, 0, 0);
+        return;
+    }
+    uint8_t dir = *((const uint8_t *)op + 0x1Au);
+    uint32_t *rxd = (uint32_t *)fac[0x30 / 4], *rsp = (uint32_t *)fac[0x34 / 4], *vt = (uint32_t *)op[0];
+    rxd[0] = len;
+    rxd[1] = code;
+    if (!rxd[2]) rxd[2] = 1u;                                     /* session open */
+    rxd[3] = *(const volatile uint32_t *)FW_PTP_SESSION_TID + 1u;   /* the ID FUN_4069f4c8 expects next */
+    for (uint32_t i = 0; i < 5u; i++) rxd[5 + i] = cmd[3 + i];
+    uint32_t *tb = (uint32_t *)op[4], dlen = 0;
+    int data_out = 0;
+    if (dir == 0u) {
+        ((uint32_t (*)(void *, void *, void *))vt[2])(op, rxd, 0);
+    } else {
+        ((void (*)(void *))0x4069F478u)(op);
+        ((void (*)(void *))0x4069F564u)(op);
+        uint32_t ok = ((uint32_t (*)(void *))vt[3])(op);
+        if (dir == 1u) {
+            if (ok) {
+                uint32_t *xfer = (uint32_t *)op[5];
+                *(uint16_t *)((uint8_t *)xfer + 8u) = (uint16_t)code;   /* as PtpOperationRecv::Execute */
+                xfer[0x10 / 4] = rxd[3];
+                ((void (*)(void *))vt[4])(op);
+            }
+            hl_recv_data(op, ok, fac, tid);
+        } else if (ok) {
+            dlen = ((uint32_t (*)(void *))vt[7])(op);
+            ((void (*)(void *))vt[4])(op);
+            if (dlen + 12u > tb[0]) {
+                /* shortcut: no multi-chunk data phase (KPHB ops cap to the buffer); add vt[6] chunks for big stock GetObject */
+                ((void (*)(void *, uint32_t))FW_PTP_SET_RESP)(op, PTP_GENERAL_ERR);
+            } else if (((uint32_t (*)(void *))vt[5])(op) == 9u) {
+                if (*(const volatile uint16_t *)((uint8_t *)rsp + 0x10u) == PTP_OK)
+                    ((void (*)(void *, uint32_t))FW_PTP_SET_RESP)(op, PTP_GENERAL_ERR);
+            } else {
+                ((void (*)(void *, uint16_t, uint32_t))0x4069F398u)(op, (uint16_t)code, dlen + 12u);
+                data_out = 1;
+            }
+        }
+    }
+    if (data_out) {
+        uint32_t *d = (uint32_t *)tb[2];
+        d[0] = dlen + 12u;
+        d[1] = 2u | (code << 16);
+        d[2] = tid;
+        hl_send(d, dlen + 12u);
+    }
+    uint32_t n = rsp[0x30 / 4];
+    hl_resp(*(const volatile uint16_t *)((uint8_t *)rsp + 0x10u), tid, n > 5u ? 5u : n, &rsp[0x1C / 4]);
+}
+
+static void hostlink_task(uint32_t exinf) {
+    (void)exinf;
+    for (;;) {
+        if (HL_REG(HL_STATUS) & 1u) hl_transaction();
+        else api->sleep_ms(1);
+    }
+}
+
+/* Agent loop: start the link task once, and the PTP session (big send buffer) the way usbstart does */
+static void hostlink_tick(void) {
+    if (!g_hl_tid) {
+        static t_ctsk_t c;
+        void *stk = api->alloc(0x4000u);
+        if (!stk) return;
+        c.tskatr = 2u;   /* TA_ACT */
+        c.task = (uint32_t)hostlink_task;
+        c.itskpri = 16u;
+        c.stksz = 0x4000u;
+        c.stk = (uint32_t)stk;
+        g_hl_tid = ((int (*)(const t_ctsk_t *))FW_ACRE_TSK)(&c);
+        if (g_hl_tid <= 0) {
+            api->free(stk);
+            g_hl_tid = 0;
+            return;
+        }
+        api->printf("[AGENT] hostlink on (task %d)\n", g_hl_tid);
+    }
+    static int usb_tried;
+    if (!usb_tried && g_usb_state == 0 && get_gui_mode_id() == 1u) {
+        usb_tried = 1;
+        usb_start();
+    }
+}
+
 /* --- File-based command fallback (C:\KPHB\AGENT.IN -> C:\KPHB\AGENT.OUT) --- */
 static char cmdbuf[2048];
 
@@ -1666,6 +1848,7 @@ __attribute__((section(".text.entry")))
 void app_main(const kphb_api_t *a) {
     api = a;
     api->printf("[AGENT] resident, polling %s (PTP auto-connect=%d)\n", CMD_PATH, g_usb_auto);
+    g_hl_on = hostlink_enabled();
     uint32_t tick = 0;
     for (;;) {
         api->sleep_ms(50);
@@ -1673,6 +1856,7 @@ void app_main(const kphb_api_t *a) {
         if (!g_ptp_registered) register_ptp_ops();
         uart_ring_drain();
         process_rpc_if_pending();
+        if (g_hl_on) hostlink_tick();
         if ((tick & 1u) == 0u) usb_hotplug_tick();   /* every 100 ms */
         if ((tick % 5u) == 0u) take_commands();      /* every 250 ms */
     }

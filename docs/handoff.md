@@ -242,6 +242,9 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [x] Verified on the real KP (2026-11-26): plugging USB into the running camera auto-connected as PTP `25fb:017f` (`board=0xf`, `send_buf=8192 KB`); verified `./kp usb info`, `ls C:\KPHB`, `logs`, `fwlog`, `shell USB_status` (`---- [USBDet] 1`), `key menu` (mode 1 <-> 74), `sync` (all 8 files over PTP), `put`/`get`/`rm` with read-back, and pixel-accurate 720x480 live LCD `screen` capture while the camera stayed fully operational
 - [x] Agent and `kp_usb`: the FWDC* guard checks every path component, so a trailing separator no longer gets past it
 - [x] Agent: KPHB_FRAME `0x9F0A` (proto v2): LV NV12 + OSD0/OSD1 in one transfer with OSD hash cache and RLE; `kp_usb` `frame`, `screen` via KPHB_FRAME, `bench-feed`; QEMU test (`docs/usb-live.md`, "KPHB_FRAME")
+- [x] Emulator link: `kp-hostlink` mailbox in QEMU (0x3BFF0000, chardev `hostlink`), the agent serves the same PTP containers over it (QEMU marker + `C:\KPHB\HOSTLINK.ON`), `./kp usb --emu SOCKET`, `./kp emu-link`, `tests/test_qemu_hostlink.py` (`docs/usb-live.md`, "Emulator link")
+- [ ] Emulator link: multi-chunk data-in (stock `GetObject` larger than the 8 MB send buffer gets 0x2002 now)
+- [ ] KP Studio server: a unix-socket transport next to nusb, so the Rust server runs against `./kp emu-link`
 - [ ] Stage 1: sync the proto v2 agent to the KP, power-cycle, run `./kp usb bench-feed` (flags 0x1, 0xf) and compare with stock `GetLiveViewFrameData` 0x9006; record the numbers in `docs/usb-live.md`
 - [ ] Check on the KP that OSD layers are cleared to `0x01000000` as in QEMU (else KPHB_FRAME RLE falls back to raw)
 - [ ] Agent: KPHB_POKE validates the whole range up front and stops all later chunks after a denied one (`poke_write_chunk`)
