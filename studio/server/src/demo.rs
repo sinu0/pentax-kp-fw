@@ -144,7 +144,8 @@ impl Demo {
                 let down = *verb != "release";
                 match *key {
                     "sws" => self.af = down,
-                    "live" if down => self.mode = if self.mode == 3 { 1 } else { 3 },
+                    // lever positions: held = live view (movie standby is mode 3 too), released or flicked = status screen
+                    "live" | "movie" => self.mode = if *verb == "hold" { 3 } else { 1 },
                     "menu" if down => self.mode = if self.mode == 74 { 1 } else { 74 },
                     _ => {}
                 }

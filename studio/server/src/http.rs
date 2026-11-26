@@ -98,8 +98,9 @@ async fn state(State(app): S) -> Json<Value> {
     Json(state_json(&app, json!(*app.hub.state.borrow())))
 }
 
-/// `State` plus what the server itself tracks: focus position, tether, the running job.
+/// `State` plus what the server itself tracks: focus position, tether, the running job, held keys.
 fn state_json(app: &App, mut v: Value) -> Value {
+    v["held"] = json!(*app.hub.held.lock().unwrap());
     v["focus_pos"] = app.hub.focus_pos.load(Relaxed).into();
     v["tether"] = json!({"on": app.ctl.tether.load(Relaxed), "auto_download": app.ctl.auto_download.load(Relaxed)});
     v["job"] = json!(app.ctl.list().into_iter().find(|j| j.state == "running"));
@@ -525,6 +526,13 @@ mod tests {
         assert_eq!(req(addr, "POST", "/api/key", r#"{"key":"sws","action":"up"}"#).await.0, 200);
         assert!(hub.held.lock().unwrap().is_empty());
         assert_eq!(req(addr, "POST", "/api/key", r#"{"key":"sws","action":"wiggle"}"#).await.0, 400);
+        // the lever: `live` is held (State.held) until released
+        assert_eq!(req(addr, "POST", "/api/key", r#"{"key":"live","action":"down"}"#).await.0, 200);
+        let st: Value = serde_json::from_str(&req(addr, "GET", "/api/state", "").await.1).unwrap();
+        assert_eq!(st["held"], json!(["live"]), "{st}");
+        assert_eq!(req(addr, "POST", "/api/key", r#"{"key":"live","action":"up"}"#).await.0, 200);
+        let st: Value = serde_json::from_str(&req(addr, "GET", "/api/state", "").await.1).unwrap();
+        assert_eq!(st["held"], json!([]), "{st}");
         let (c, b) = req(addr, "GET", "/api/exposure", "").await;
         assert_eq!((c, b.contains(r#""shutter":null"#)), (200, true));
         let (c, b) = req(addr, "GET", "/api/gallery", "").await;

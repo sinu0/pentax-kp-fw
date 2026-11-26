@@ -186,12 +186,15 @@ impl Hub {
         let out = self.run(move |c| c.cmd(&[line])).await?;
         let mut held = self.held.lock().unwrap();
         if down { held.insert(key.into()) } else { held.remove(key) };
+        drop(held);
+        self.state.send_modify(|_| ()); // State.held changed: tell /ws/events now, not at the next tick
         Ok(out)
     }
 
     /// Release every key the server holds (and `extra`, e.g. the shutter keys of a job).
     pub async fn release_all(&self, extra: &[&str]) -> Result<()> {
         let mut keys: BTreeSet<String> = std::mem::take(&mut *self.held.lock().unwrap());
+        self.state.send_modify(|_| ());
         keys.extend(extra.iter().map(|k| k.to_string()));
         if keys.is_empty() {
             return Ok(());
@@ -208,6 +211,7 @@ pub fn mode_name(m: u32) -> String {
         2 => "ShootingGuide",
         3 => "LiveView",
         4 => "InstantReview",
+        12 => "FramingAdjust",
         74 => "Menu",
         190 => "Playback",
         191 => "PlaybackZoom",
