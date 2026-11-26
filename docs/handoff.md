@@ -269,7 +269,7 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 
 ### KP Studio web (`studio/web`, Stage 2 of `docs/kp-studio-plan.md`)
 
-Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0.1:8787/?demo runs the UI on a client-side KFRM demo feed; `node --test studio/web/kfrm.test.mjs` checks the KFRM parser and RLE codec.
+Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0.1:8787/?demo runs the whole UI on `demo.js` (KFRM feed plus every v2 call); `node --test studio/web/` checks the KFRM parser, RLE codec and the pure logic in `logic.js` (sharpness, histograms, job validation and estimates, easing, paths). `app.js` = boot + Studio, one module per other tab (`gallery.js`, `auto.js`, `body.js`, `dev.js`), shared helpers in `core.js`.
 
 - [x] Restyle the web UI after `docs/mockups/studio-main.jpg`: one top bar on all 5 tabs, amber/green accents only; Gallery, Automation, KP Body, Dev are shells
 - [x] WebGL2 live view from `/ws/feed`: KFRM parser + OSD RLE decoder (`kfrm.js`), NV12 -> RGB shader, LV+OSD / Clean / OSD only, last OSD kept on a cache hit, peaking and zebra (`gl.js`)
@@ -277,7 +277,17 @@ Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0
 - [x] `?demo` feed (`demo.js`): real KFRM messages from a test pattern, OSD hash cache, raw OSD0 + RLE OSD1, defocus blur for peaking
 - [ ] Run the web UI against `studio/server --demo` and then the real KP (frame parse, OSD cache, input latency)
 - [ ] Contract: add battery % to `State`, a 3rd e-dial to `/api/dial`, and say whether `{"pause": false}` resumes the feed
-- [ ] Stage 3 in the shader: peaking colours and threshold, false colour, loupe, onion skin, split A|B, flip; exposure read-out in the inspector
+- [ ] Stage 3 in the shader: peaking colours and threshold
+- [x] Stage 3 Studio: false colour + IRE legend, loupe 2x/4x with click-pan, flip, onion skin and split A|B against a filmstrip/gallery image, exposure read-out from `/api/exposure`, RGB histogram, centre sharpness, focus Set A/B + Pull A->B job, keyboard shortcuts with `<kbd>` hints, shutter busy until `/api/shoot` answers and its file in the filmstrip
+- [x] Gallery & Tether: folders/files, lazy thumbnails, split compare A|B with amber divider and browser-side sharpness score, 1:1 loupe, pick/reject/stars via `/api/rate`, download/save, tether + auto-download, file events, send as onion-skin
+- [x] Automation: stack/pull/interval forms with validation, time and SD space estimates, easing curve, job list with progress from `job` events and cancel; HDR and presets disabled with the reason
+- [x] KP Body: 17 hotspots from `emu/soc/viewer.py`, press-and-hold via `/api/key` down/up (pointer capture; released on pointerup/cancel, blur, hidden tab, tab switch, keepalive on pagehide), dials by wheel/drag/click/arrows, live LCD on a second WebGL renderer
+- [x] Dev: log filter and pause, shell + raw agent lines with refusals shown, `C:\` `A:\` `E:\` browser with downloads, KPHB sync and spawn buttons
+- [x] `?demo` answers every v2 call; all five tabs clicked through in headless Chromium with no console errors, and against `kp-studio --demo`
+- [ ] Show the server's focus position once `State` carries it (the Studio counts steps since page load; pull/stack jobs move focus on the server)
+- [ ] Show ratings and EXIF (aperture, shutter, ISO, focus position) in Gallery once `/api/gallery` returns them
+- [ ] Peaking colour/threshold controls, onion-skin opacity, keyboard rating in Gallery
+- [ ] Check KP Body key hold and the shutter progress on the real KP (and QEMU via `--emu`)
 
 ### KP Studio server (`studio/server`, Stage 2 of `docs/kp-studio-plan.md`)
 
