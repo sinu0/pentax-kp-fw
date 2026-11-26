@@ -137,7 +137,8 @@ the sections is the order in the menu.
 
 ### Phase 2 — Live Mods Editor + Multi-Launch I-Cache Safety
 - [ ] Verify `ICIALLU` (`svc` stub in SRAM `0x01004240` or PIC Pool-0 dynamic loading) on QEMU Cortex-A9 so multiple apps can be launched/closed repeatedly in one power cycle without rebooting.
-- [ ] Add **Mods tab** to `menu.c` (edit & save `MODS.INI` on camera + live RAM patching of zebra/bitrate/AF/banner).
+- [x] Add **Mods tab** to `menu.c` (edit & save `MODS.INI` on camera; applied at the next start)
+- [ ] Apply Mods-tab changes live without a restart (the patcher checks stock values, so it needs the current ones)
 - [ ] Investigate `DebugMode` banner timing/source (check `0x40e31370` on fast boot without `DUMP.REQ`, and check `0x40e31754` / status-screen redraw if needed).
 
 ### Phase 3 — Audio & Future Apps
