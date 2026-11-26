@@ -273,10 +273,11 @@ function updateHud(lvActive) {
   chip("#hud-ci", e.custom_image);
   chip("#hud-wb", e.wb);
   chip("#hud-fmt", e.format);
-  const oTag = e.orient === 3 ? "V-R" : e.orient === 4 ? "V-L" : e.orient === 2 ? "180°" : e.orient === 1 ? "H" : "";
-  chip("#hud-aspect", [e.aspect, oTag].filter(Boolean).join(" "));
+  chip("#hud-afmode", [e.af_mode, e.af_area].filter(Boolean).join(" · "));
   chip("#hud-drive", e.drive);
   chip("#hud-meter", e.metering);
+  const oTag = e.orient === 3 ? "V-R" : e.orient === 4 ? "V-L" : e.orient === 2 ? "180°" : e.orient === 1 ? "H" : "";
+  chip("#hud-aspect", oTag);
   const srEl = $("#hud-sr");
   srEl.hidden = e.sr == null;
   if (e.sr != null) { srEl.textContent = e.sr ? "SR ON" : "SR OFF"; srEl.classList.toggle("on", !!e.sr); }

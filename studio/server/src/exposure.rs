@@ -6,23 +6,24 @@ use serde_json::Value;
 use crate::ptp::Result;
 
 /// CameraInformationServiceFactory, a static object: +0x10 ModeInformationService,
-/// +0x14 AeInformationService, +0x1c BatteryCheckInformationService, +0x20 AutoHorizontalInformationService.
+/// +0x14 AeInformationService, +0x1c BatteryCheckInformationService, +0x20 AutoHorizontalInformationService,
+/// +0x48 ShakeReductionInformationService.
 const REGISTRY: u32 = 0x4104_9d84;
 const REGISTRY_VT: u32 = 0x40e2_af58;
 /// SettingDataServiceFactory: *(+4) = SettingDataService*; +0x58e0 = active user_mode (0..5),
-/// +0x18 + user_mode * 0x70e + 0x44a = u16 CustomImage, +0x97a + id = u8 user setting (0..0x1ad).
+/// +0x18 + user_mode * 0x70e + 0x97a + id = u8 user setting (0..0x1ad).
 const SETTING_FACTORY: u32 = 0x4105_c808;
 const SETTING_UM_OFF: u32 = 0x58e0;
 const SETTING_BLOCK_OFF: u32 = 0x18;
 const SETTING_UM_STRIDE: u32 = 0x70e;
-const SETTING_CI_OFF: u32 = 0x44a;
-const SETTING_ID_OFF: usize = 0x97a - 0x44a; // 0x530 inside our peeked slice
-const SETTING_PEEK_LEN: usize = SETTING_ID_OFF + 0x1ae; // 0x6de bytes: CustomImage + all user settings 0..0x1ad
+const SETTING_TABLE_OFF: u32 = 0x97a;
+const SETTING_PEEK_LEN: usize = 0x1ae; // all user settings 0..0x1ad in one 430-byte KPHB_PEEK
 /// (offset in the registry, vtable, offset of the two buffer pointers in the service, data bytes)
 const MODE: (u32, u32, usize, usize) = (0x10, 0x40e1_cbd0, 0xc, 0x28);
 const AE: (u32, u32, usize, usize) = (0x14, 0x40e1_67b4, 0xc, 0x40);
 const BATT: (u32, u32, usize, usize) = (0x1c, 0x40e2_a464, 4, 2);
 const HORIZ: (u32, u32, usize, usize) = (0x20, 0x40e2_ba0c, 8, 0x12);
+const SR: (u32, u32, usize, usize) = (0x48, 0x40e2_c224, 8, 0x20);
 /// The per-user-mode setting that turns ISO AUTO on in P, Tv, Av, AUTO (`FUN_4070d728`).
 pub const ISO_AUTO_SETTING: u32 = 0x69;
 
@@ -45,13 +46,14 @@ pub struct Exposure {
     /// Electronic level roll and pitch (signed degrees from AutoHorizontalInformationService ids 3 & 4).
     pub roll: Option<i8>,
     pub pitch: Option<i8>,
-    /// Camera HUD settings read directly from SettingDataService in one fast KPHB_PEEK (zero KPHB_CMD sleep).
+    /// Camera HUD settings read directly from Mode/SR/SettingData services (zero KPHB_CMD sleep).
     pub custom_image: Option<String>,
     pub wb: Option<String>,
     pub metering: Option<String>,
     pub drive: Option<String>,
     pub format: Option<String>,
-    pub aspect: Option<String>,
+    pub af_mode: Option<String>,
+    pub af_area: Option<String>,
     pub sr: Option<bool>,
 }
 
@@ -62,7 +64,8 @@ pub struct Raw {
     pub mode: Option<Vec<u8>>,
     pub batt: Option<Vec<u8>>,
     pub horiz: Option<Vec<u8>>,
-    /// Slice from SettingDataService active user-mode block starting at +0x44a (CustomImage u16 + user settings 0..0x1ad).
+    pub sr: Option<Vec<u8>>,
+    /// Slice from SettingDataService active user-mode block starting at +0x97a (user settings 0..0x1ad).
     pub settings: Option<Vec<u8>>,
 }
 
@@ -74,10 +77,10 @@ fn word(b: &[u8], o: usize) -> u32 {
     b.get(o..o + 4).map_or(0, |w| u32::from_le_bytes(w.try_into().unwrap()))
 }
 
-/// Read the three services. Each keeps two buffers and an index word after the two pointers; bit 15
-/// of the index means a write is on, and readers then take the other buffer (`FUN_4071ccac`).
+/// Read the camera information services. Each keeps two buffers and an index word after the two pointers;
+/// bit 15 of the index means a write is on, and readers then take the other buffer (`FUN_4071ccac`).
 pub fn read(mut peek: impl FnMut(u32, usize) -> Result<Vec<u8>>) -> Result<Raw> {
-    let reg = peek(REGISTRY, 0x24)?;
+    let reg = peek(REGISTRY, 0x4c)?;
     if word(&reg, 0) != REGISTRY_VT {
         return Ok(Raw::default());
     }
@@ -94,8 +97,8 @@ pub fn read(mut peek: impl FnMut(u32, usize) -> Result<Vec<u8>>) -> Result<Raw> 
         }
         Ok(Some(peek(buf + 4, len)?).filter(|d| d.len() == len))
     };
-    let (ae, mode, batt, horiz) = (service(AE)?, service(MODE)?, service(BATT)?, service(HORIZ)?);
-    // Also read active user-mode SettingDataService block in one fast KPHB_PEEK (eliminates 100 ms KPHB_CMD for ISO AUTO!)
+    let (ae, mode, batt, horiz, sr) = (service(AE)?, service(MODE)?, service(BATT)?, service(HORIZ)?, service(SR)?);
+    // Also read active user-mode SettingDataService table in one fast 430-byte KPHB_PEEK (eliminates 100 ms KPHB_CMD for ISO AUTO!)
     let settings = (|| -> Result<Option<Vec<u8>>> {
         let sf = match peek(SETTING_FACTORY + 4, 4) {
             Ok(b) => b,
@@ -110,10 +113,10 @@ pub fn read(mut peek: impl FnMut(u32, usize) -> Result<Vec<u8>>) -> Result<Raw> 
             _ => return Ok(None),
         };
         let um = if um_b <= 5 { um_b } else { 0 };
-        let addr = svc + SETTING_BLOCK_OFF + um * SETTING_UM_STRIDE + SETTING_CI_OFF;
+        let addr = svc + SETTING_BLOCK_OFF + um * SETTING_UM_STRIDE + SETTING_TABLE_OFF;
         Ok(peek(addr, SETTING_PEEK_LEN).ok().filter(|d| d.len() == SETTING_PEEK_LEN))
     })()?;
-    Ok(Raw { ae, mode, batt, horiz, settings })
+    Ok(Raw { ae, mode, batt, horiz, sr, settings })
 }
 
 impl Raw {
@@ -128,7 +131,7 @@ impl Raw {
     }
 
     fn setting(&self, id: usize) -> Option<u8> {
-        self.settings.as_ref().and_then(|s| s.get(SETTING_ID_OFF + id).copied())
+        self.settings.as_ref().and_then(|s| s.get(id).copied())
     }
 
     pub fn decode(&self, iso_setting: Option<u8>) -> Exposure {
@@ -140,18 +143,30 @@ impl Raw {
                 e.pitch = Some(h[2] as i8);
             }
         }
-        if let Some(s) = &self.settings {
-            let ci = u16::from_le_bytes([s[0], s[1]]);
-            e.custom_image = custom_image(ci).map(Into::into);
+        // ShakeReductionInformationService (`FUN_4071b320`): ids 0x18 (sr[5]&0x80) or 0x16 (sr[5]&0x20) => SR ON
+        if let Some(sr) = &self.sr {
+            if sr.len() >= 6 {
+                e.sr = Some((sr[5] & 0xa0) != 0);
+            }
+        }
+        if self.settings.is_some() {
+            e.custom_image = self.setting(0xe6).and_then(custom_image).map(Into::into);
             e.wb = self.setting(0x32).and_then(white_balance).map(Into::into);
-            e.metering = self.setting(0x8f).and_then(metering).map(Into::into);
-            e.drive = self.setting(0xe6).and_then(drive_mode).map(Into::into);
-            e.aspect = self.setting(0xd9).and_then(aspect_ratio).map(Into::into);
-            e.sr = self.setting(0x18c).map(|v| v == 1);
+            e.af_area = self.setting(0x8f).and_then(lv_af_area).map(Into::into);
             if let (Some(fmt), Some(raw_fmt), Some(sz), Some(q)) =
                 (self.setting(0xd2), self.setting(0xd7), self.setting(0xd3), self.setting(0xd6))
             {
                 e.format = file_format(fmt, raw_fmt, sz, q);
+            }
+        }
+        if let Some(m) = &self.mode {
+            if m.len() >= 0x15 {
+                e.af_mode = af_mode(m[0x02]).map(Into::into);
+                e.metering = metering(m[0x04]).map(Into::into);
+                let sub41 = (m[0x14] & 0x30) >> 4;
+                let sub3b = (m[0x13] & 0x30) >> 4;
+                let sub3c = (m[0x13] & 0xc0) >> 6;
+                e.drive = drive_mode(m[0x0c], sub41, sub3b, sub3c).map(Into::into);
             }
         }
         let iso_s = iso_setting.or_else(|| self.setting(ISO_AUTO_SETTING as usize));
@@ -168,7 +183,8 @@ impl Raw {
     }
 }
 
-pub fn custom_image(v: u16) -> Option<&'static str> {
+/// Custom Image from SettingData[0xe6] (`FUN_4061b698` -> `0x40d9c700` -> `0x410117d8`).
+pub fn custom_image(v: u8) -> Option<&'static str> {
     Some(match v {
         0 => "Natural",
         1 => "Bright",
@@ -176,17 +192,18 @@ pub fn custom_image(v: u16) -> Option<&'static str> {
         3 => "Landscape",
         4 => "Vibrant",
         5 => "Muted",
-        6 => "Flat",
+        6 => "Reversal",
         7 => "Bleach",
         8 => "Radiant",
         9 => "Cross",
-        10 => "Reversal",
+        10 => "Flat",
         11 => "Mono",
         12 => "Auto",
         _ => return None,
     })
 }
 
+/// White Balance from SettingData[0x32] (`HttpRequestCameraStatus::GetWhiteBalance` -> `0x41010f00`).
 pub fn white_balance(v: u8) -> Option<&'static str> {
     Some(match v {
         0 => "AWB",
@@ -196,54 +213,80 @@ pub fn white_balance(v: u8) -> Option<&'static str> {
         4 => "Fl D",
         5 => "Fl N",
         6 => "Fl W",
-        7 => "Fl L",
-        9 => "Tungsten",
-        10 => "CTE",
-        11 => "Manual 1",
-        12 => "Manual 2",
-        13 => "Manual 3",
-        14 => "Color K",
-        15 => "Flash",
-        16 | 17 => "Multi-AWB",
+        7 => "Tungsten",
+        9 => "Manual 1",
+        10 => "Manual 2",
+        11 => "Manual 3",
+        12 => "Color K1",
+        13 => "Color K2",
+        14 => "Color K3",
+        15 => "Fl L",
+        16 => "CTE",
+        17 => "Multi-AWB",
         _ => return None,
     })
 }
 
+/// AE Metering from ModeInformationService id 4 (`m[0x04]`, `FUN_4061b668` -> `0x40d9c7d0` -> `0x41011858`).
 pub fn metering(v: u8) -> Option<&'static str> {
     Some(match v {
-        0 => "Multi",
-        1 => "Center",
-        2 => "Spot",
-        3 => "Highlight",
+        1 => "Multi",
+        2 => "Center",
+        3 => "Spot",
+        4 => "Highlight",
         _ => return None,
     })
 }
 
-pub fn drive_mode(v: u8) -> Option<&'static str> {
+/// AF Mode from ModeInformationService id 2 (`m[0x02]`, `FUN_4061b638` -> `0x40d9c810` -> `0x41011838`).
+pub fn af_mode(v: u8) -> Option<&'static str> {
     Some(match v {
+        0 => "AF.S",
+        1 => "AF.C",
+        2 => "AF.A",
+        _ => return None,
+    })
+}
+
+/// Live View AF Area from SettingData[0x8f] (`FUN_4061b654` -> `0x40d9c7e8` -> `0x41011844`).
+pub fn lv_af_area(v: u8) -> Option<&'static str> {
+    Some(match v {
+        2 => "Face",
+        3 => "Track",
+        4 => "Select",
+        5 => "Spot",
+        6 => "Multi",
+        _ => return None,
+    })
+}
+
+/// Drive Mode from ModeInformationService ids 0x30 (`m[0x0c]`), 0x41, 0x3b, 0x3c (`FUN_406188fc` -> `0x410118f4`).
+pub fn drive_mode(d30: u8, sub41: u8, sub3b: u8, _sub3c: u8) -> Option<&'static str> {
+    Some(match d30 {
         0 => "Single",
-        1 => "Cont H",
-        2 => "Cont M",
-        3 => "Cont L",
-        4 => "Timer 12s",
-        5 => "Timer 2s",
-        6 => "Remote",
-        7 => "Rem 3s",
-        8 => "Rem Cont",
-        9 => "Bracket",
-        10 => "MLU",
-        11 => "Multi-Exp",
-        12 => "Interval",
-        _ => return None,
-    })
-}
-
-pub fn aspect_ratio(v: u8) -> Option<&'static str> {
-    Some(match v {
-        0 => "3:2",
-        1 => "16:9",
-        2 => "1:1",
-        3 => "4:3",
+        1 => match sub41 {
+            1 => "Cont H",
+            2 => "Cont M",
+            3 => "Cont L",
+            _ => "Cont",
+        },
+        2 => if sub41 == 0 { "Timer 12s" } else { "Timer Cont" },
+        3 => "Timer 2s",
+        4 => "Remote",
+        5 => "Rem 3s",
+        6 => "Rem Cont",
+        8 => "MLU",
+        0xb => "Bracket",
+        0xc => "Brk Timer",
+        0xd => "Brk Rem",
+        0xe => "Interval",
+        0xf | 0x10 | 0x11 | 0x13 => "Multi-Exp",
+        0x12 => "Int Comp",
+        0x14 => "Star Stream",
+        0x15 => "Int Movie",
+        0x16 => if sub3b == 0 { "DOF Brk" } else { "DOF Brk T" },
+        0x17 => if sub3b == 0 { "Motion Brk" } else { "Motion Brk T" },
+        0x18 => "Ext Brk",
         _ => return None,
     })
 }
@@ -368,12 +411,26 @@ mod tests {
         assert_eq!(battery(&[0x03, 0x16]), Some(50.into()));
         assert_eq!(battery(&[0xf2, 0x11]), None);
         assert_eq!(custom_image(1), Some("Bright"));
+        assert_eq!(custom_image(6), Some("Reversal"));
+        assert_eq!(custom_image(10), Some("Flat"));
         assert_eq!(custom_image(11), Some("Mono"));
+        assert_eq!(custom_image(12), Some("Auto"));
         assert_eq!(white_balance(0), Some("AWB"));
-        assert_eq!(white_balance(16), Some("Multi-AWB"));
-        assert_eq!(metering(0), Some("Multi"));
-        assert_eq!(drive_mode(1), Some("Cont H"));
-        assert_eq!(aspect_ratio(0), Some("3:2"));
+        assert_eq!(white_balance(7), Some("Tungsten"));
+        assert_eq!(white_balance(15), Some("Fl L"));
+        assert_eq!(white_balance(16), Some("CTE"));
+        assert_eq!(white_balance(17), Some("Multi-AWB"));
+        assert_eq!(metering(1), Some("Multi"));
+        assert_eq!(metering(2), Some("Center"));
+        assert_eq!(metering(3), Some("Spot"));
+        assert_eq!(af_mode(0), Some("AF.S"));
+        assert_eq!(af_mode(1), Some("AF.C"));
+        assert_eq!(lv_af_area(4), Some("Select"));
+        assert_eq!(lv_af_area(6), Some("Multi"));
+        assert_eq!(drive_mode(0, 0, 0, 0), Some("Single"));
+        assert_eq!(drive_mode(1, 1, 0, 0), Some("Cont H"));
+        assert_eq!(drive_mode(1, 3, 0, 0), Some("Cont L"));
+        assert_eq!(drive_mode(8, 0, 0, 0), Some("MLU"));
         assert_eq!(file_format(2, 1, 0, 0).as_deref(), Some("RAW+ DNG"));
         assert_eq!(file_format(0, 0, 0, 0).as_deref(), Some("JPEG L★★★"));
     }
@@ -383,27 +440,37 @@ mod tests {
         let mut mem = std::collections::HashMap::<u32, u8>::new();
         let mut put = |a: u32, b: &[u8]| b.iter().enumerate().for_each(|(i, v)| _ = mem.insert(a + i as u32, *v));
         let w = |v: u32| v.to_le_bytes();
-        put(REGISTRY, &[0; 0x24]);
+        put(REGISTRY, &[0; 0x4c]);
         put(REGISTRY, &w(REGISTRY_VT));
-        for (slot, svc) in [(0x10, 0x4305_b528u32), (0x14, 0x4305_b460), (0x1c, 0x4305_a344), (0x20, 0x4305_a2cc)] {
+        for (slot, svc) in [
+            (0x10, 0x4305_b528u32),
+            (0x14, 0x4305_b460),
+            (0x1c, 0x4305_a344),
+            (0x20, 0x4305_a2cc),
+            (0x48, 0x4305_a200),
+        ] {
             put(REGISTRY + slot, &w(svc));
         }
         put(0x4305_b528, &[w(MODE.1), w(0), w(0), w(0x4305_b4d8), w(0x4305_b49c), w(idx)].concat());
         put(0x4305_b460, &[w(AE.1), w(0), w(0), w(0x4305_b3fc), w(0x4305_b3ac), w(idx)].concat());
         put(0x4305_a344, &[w(BATT.1), w(0x4305_a31c), w(0x4305_a2f4), w(idx)].concat());
         put(0x4305_a2cc, &[w(HORIZ.1), w(0), w(0x4305_a2a4), w(0x4305_a27c), w(idx)].concat());
+        put(0x4305_a200, &[w(SR.1), w(0), w(0x4305_a1b0), w(0x4305_a180), w(idx)].concat());
         let mut ae = [0u8; 0x40];
         ae[0x10..0x15].copy_from_slice(&[124, 116, 32, 64, 0]);
         let mut md = [0u8; 0x28];
-        (md[0], md[0x12]) = (prog, 15);
+        (md[0], md[2], md[4], md[0x0c], md[0x12]) = (prog, 0, 1, 0, 15);
         let mut hz = [0u8; 0x12];
         hz[0..3].copy_from_slice(&[1, 2, 0xfe]); // orient=1, roll=+2, pitch=-2
+        let mut sr = [0u8; 0x20];
+        sr[5] = 0x80; // SR ON (IsInformation(0x18))
         // buffer 1 holds the current data when idx says 1 (or 0 with a write on); buffer 0 stale zeros
         let cur = (idx & 1 == 1) != (idx & 0x8000 != 0);
         put(if cur { 0x4305_b3ac + 4 } else { 0x4305_b3fc + 4 }, &ae);
         put(if cur { 0x4305_b49c + 4 } else { 0x4305_b4d8 + 4 }, &md);
         put(if cur { 0x4305_a2f4 + 4 } else { 0x4305_a31c + 4 }, &[0xf2, 0x41]);
         put(if cur { 0x4305_a27c + 4 } else { 0x4305_a2a4 + 4 }, &hz);
+        put(if cur { 0x4305_a180 + 4 } else { 0x4305_a1b0 + 4 }, &sr);
         move |a, n| (0..n as u32).map(|i| mem.get(&(a + i)).copied().ok_or(Error::Ptp(format!("unmapped {:#x}", a + i)))).collect()
     }
 
@@ -417,6 +484,7 @@ mod tests {
             assert_eq!((e.shutter.as_deref(), e.aperture.as_deref(), e.iso.as_deref(), e.ev.as_deref()), (Some("1/125"), Some("F8.0"), Some("100"), Some("0.0")));
             assert_eq!(e.battery, Some(66.into()));
             assert_eq!((e.orient, e.roll, e.pitch), (Some(1), Some(2), Some(-2)));
+            assert_eq!((e.af_mode.as_deref(), e.metering.as_deref(), e.drive.as_deref(), e.sr), (Some("AF.S"), Some("Multi"), Some("Single"), Some(true)));
         }
         let raw = read(fake(2, 0)).unwrap();
         assert!(raw.needs_iso_setting());
