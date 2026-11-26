@@ -1,0 +1,83 @@
+"""The test runner behind `./kp test`: runs tests/test_*NAME*.py (or the `quick` set), JOBS at a time, each in its own
+process with its log in ext/<test>.log, then prints a table (test, result, seconds) and writes it to ext/test-report.txt.
+
+    run.py [NAME|quick] [-j JOBS]
+
+Tests are independent (each QEMU has its own temporary directory, QMP socket and card), so they can run side by side.
+The slowest tests of the last report start first. A test that prints a line starting with `skip` counts as skipped.
+`quick` is boot, launcher, agent, hostlink, patcher and mods, with one MTTCG run where a test repeats its boot."""
+import argparse
+import os
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+EXT = ROOT / "ext"
+REPORT = EXT / "test-report.txt"
+QUICK = ["test_qemu_boot", "test_qemu_launcher", "test_qemu_agent", "test_qemu_hostlink", "test_qemu_patcher",
+         "test_qemu_mods"]
+QUICK_ENV = {"QEMU_BOOT_RUNS": "1"}
+
+
+def last_seconds():
+    """Seconds per test from the last report, to start the slow ones first."""
+    try:
+        rows = [line.split() for line in REPORT.read_text().splitlines()[2:]]
+        return {r[0]: float(r[2]) for r in rows if len(r) == 3}
+    except (OSError, ValueError):
+        return {}
+
+
+def run_one(name, env):
+    t0 = time.monotonic()
+    log = EXT / f"{name}.log"
+    with log.open("w") as out:
+        rc = subprocess.run([sys.executable, "-I", str(ROOT / "tests" / f"{name}.py")], stdout=out,
+                            stderr=subprocess.STDOUT, env=env, cwd=ROOT).returncode
+    skipped = rc == 0 and any(line.startswith("skip") for line in log.read_text(errors="replace").splitlines()[-3:])
+    return name, "skip" if skipped else "ok" if rc == 0 else "FAIL", time.monotonic() - t0
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="./kp test", description=__doc__.split("\n\n")[0])
+    ap.add_argument("name", nargs="?", default="", help="substring of the test name, or `quick`")
+    ap.add_argument("-j", "--jobs", type=int, default=max(1, (os.cpu_count() or 4) // 6),
+                    help="tests at a time (default: CPUs / 6; each MTTCG QEMU keeps 2-3 host threads busy)")
+    opts = ap.parse_args(argv)
+    names = sorted(p.stem for p in (ROOT / "tests").glob("test_*.py"))
+    env = dict(os.environ)
+    if opts.name == "quick":
+        names = [n for n in QUICK if n in names]
+        env.update(QUICK_ENV)
+    else:
+        names = [n for n in names if opts.name in n]
+    if not names:
+        raise SystemExit(f"no tests/test_*{opts.name}*.py")
+    EXT.mkdir(exist_ok=True)
+    before = last_seconds()
+    names.sort(key=lambda n: -before.get(n, 1e9))   # unknown ones first: they may be slow
+    t0, rows = time.monotonic(), []
+    with ThreadPoolExecutor(opts.jobs) as pool:
+        for job in as_completed([pool.submit(run_one, n, env) for n in names]):
+            name, result, secs = job.result()
+            rows.append((name, result, secs))
+            print(f"{result:5} {name:30} {secs:6.1f} s{'  (log: ext/' + name + '.log)' if result == 'FAIL' else ''}",
+                  flush=True)
+    rows.sort()
+    wall = time.monotonic() - t0
+    failed = [n for n, r, _ in rows if r == "FAIL"]
+    table = [f"{'test':30} {'result':6} {'seconds':>7}", "-" * 45]
+    table += [f"{n:30} {r:6} {s:7.1f}" for n, r, s in rows]
+    table += ["-" * 45, f"{len(rows)} tests, {sum(r == 'ok' for _, r, _ in rows)} ok, "
+              f"{sum(r == 'skip' for _, r, _ in rows)} skipped, {len(failed)} failed; {wall:.0f} s wall, "
+              f"{sum(s for *_, s in rows):.0f} s in tests, -j {opts.jobs}" + (f"; failed: {' '.join(failed)}" if failed else "")]
+    print("\n" + "\n".join(table))
+    REPORT.write_text("\n".join(table) + "\n")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

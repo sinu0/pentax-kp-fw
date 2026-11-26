@@ -40,20 +40,7 @@ studio)
     exec cargo run --release --manifest-path "$manifest" -- "$@" ;;
 emu-link) ready; exec "$PY" -I "$ROOT/tools/kp_usb.py" emu-link "$@" ;;
 card)  [ -x "$PY" ] || { echo "run ./kp setup" >&2; exit 1; }; exec "$PY" -I "$ROOT/tools/zeroflash_sd.py" "$@" ;;
-test)
-    ready
-    pass=0 fail=""
-    for t in "$ROOT"/tests/test_*.py; do
-        name=$(basename "$t" .py)
-        case $name in *${1:-}*) ;; *) continue ;; esac
-        if "$PY" -I "$t" > "$ROOT/ext/$name.log" 2>&1; then
-            pass=$((pass + 1)); echo "ok    $name"
-        else
-            fail="$fail $name"; echo "FAIL  $name  (log: ext/$name.log)"
-        fi
-    done
-    echo "$pass passed${fail:+, failed:$fail}"
-    [ -z "$fail" ] ;;
+test)  ready; exec "$PY" -I "$ROOT/tests/run.py" "$@" ;;
 *)
     cat <<'EOF'
 ./kp setup                 install everything the emulator needs (re-runnable)
@@ -70,7 +57,9 @@ test)
 ./kp studio [--demo | --emu [SOCKET]] [--port N]
                            KP Studio web app for the REAL camera over USB: http://127.0.0.1:8732/ (--demo: no camera;
                            --emu: QEMU over ./kp emu-link, started too unless SOCKET is given)
-./kp test [NAME]           run tests/test_*NAME*.py (logs in ext/)
+./kp test [NAME|quick] [-j N]
+                           run tests/test_*NAME*.py, N at a time (logs in ext/, table in ext/test-report.txt);
+                           quick: boot, launcher, agent, hostlink, patcher, mods
 ./kp build                 rebuild QEMU after changes in qemu/
 EOF
     ;;
