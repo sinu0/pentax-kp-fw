@@ -91,6 +91,8 @@ export function addFiles(list) {
   emit({ type: "files", added, paths: list.map((f) => f.path) });
 }
 
+on("file", (e) => addFiles([{ path: e.path, size: e.size, local: e.local }])); // first "file" listener: tabs find the file
+
 export async function download(path) {
   const f = files.get(path);
   if (f?.local) return f.local;
@@ -120,8 +122,8 @@ export const loadImage = (src) => new Promise((res) => {
   img.src = src;
 });
 
-// Gray pixels of an image scaled to `w` wide, for sharpness scores that compare across sizes.
-export function imagePixels(img, w = 640) {
+// Pixels of an image scaled down to `w` wide, so sharpness scores compare across preview sizes.
+export function imagePixels(img, w = Math.min(640, img.naturalWidth)) {
   const h = Math.max(1, Math.round((img.naturalHeight / img.naturalWidth) * w));
   const c = Object.assign(document.createElement("canvas"), { width: w, height: h }).getContext("2d", { willReadFrequently: true });
   c.drawImage(img, 0, 0, w, h);

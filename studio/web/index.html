@@ -58,8 +58,8 @@
           <button class="tool" id="t-false" aria-pressed="false" aria-keyshortcuts="F" title="False colour (IRE)"><span class="ico-txt" aria-hidden="true">IRE</span>IRE<kbd>F</kbd></button>
           <button class="tool" id="t-grid" aria-pressed="false" aria-keyshortcuts="G"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13"/><path d="M6 1.5v13M10 1.5v13M1.5 6h13M1.5 10h13"/></svg>Grid<kbd>G</kbd></button>
         </div>
-        <div class="group" role="group" aria-labelledby="g-view">
-          <div id="g-view" class="group-label">View</div>
+        <div class="group" role="group" aria-labelledby="g-viewtools">
+          <div id="g-viewtools" class="group-label">View</div>
           <button class="tool" id="t-loupe" aria-pressed="false" aria-keyshortcuts="L" title="Loupe 1×, 2×, 4×; click the picture to move it"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4.5"/><path d="m10 10 5 5"/></svg>Loupe <span id="loupe-x"></span><kbd>L</kbd></button>
           <button class="tool" id="t-onion" aria-pressed="false" aria-keyshortcuts="O" title="Onion skin over the reference image (filmstrip or Gallery)"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6" cy="8" r="4.5"/><circle cx="10" cy="8" r="4.5"/></svg>Onion<kbd>O</kbd></button>
           <button class="tool" id="t-split" aria-pressed="false" aria-keyshortcuts="B" title="Split: live left, reference right; click the picture to move the divider"><span class="ico-txt" aria-hidden="true">A|B</span>A|B<kbd>B</kbd></button>
@@ -137,15 +137,52 @@
       </aside>
     </section>
 
-    <!-- GALLERY & TETHER (shell) -->
+    <!-- GALLERY & TETHER -->
     <section id="view-gallery" class="view gallery" role="tabpanel" aria-labelledby="tab-gallery" hidden>
       <div class="toolbar">
-        <button class="chip" disabled>All</button><button class="chip" disabled>Picked ★</button><button class="chip" disabled>Focus Stack</button>
+        <div class="seg" role="group" aria-label="Filter">
+          <button class="chip" data-filter="all" aria-pressed="true">All</button>
+          <button class="chip" data-filter="picked" aria-pressed="false">Picked ★</button>
+          <button class="chip" data-filter="rejected" aria-pressed="false">Rejected</button>
+        </div>
+        <label class="inline">Folder <select id="g-folder"></select></label>
+        <button class="chip" id="g-reload" aria-label="Reload the folder" title="Reload the folder">↻</button>
         <span class="spacer"></span>
-        <button class="chip" disabled>Compare A | B</button><button class="chip" disabled>1:1 Loupe</button><button class="chip" disabled>Send as Onion-Skin to Studio</button>
+        <button class="chip" id="g-compare" aria-pressed="false" title="A = Shift+click or the previous selection, B = click">Compare A | B</button>
+        <button class="chip" id="g-loupe" aria-pressed="false">1:1 Loupe</button>
+        <button class="chip" id="g-onion" disabled>Send as Onion-Skin to Studio</button>
       </div>
-      <div class="placeholder">Split compare, loupe and tethered downloads arrive in Stage 4.</div>
-      <aside class="card side"><h2 class="card-title">EXIF &amp; quality control</h2><p class="dim">Stage 4</p></aside>
+      <div id="g-view" class="g-view">
+        <div id="g-wrap" class="g-wrap" hidden>
+          <img id="g-b" alt="">
+          <img id="g-a" class="g-a" alt="" hidden>
+          <div id="g-divider" class="g-divider" role="slider" tabindex="0" aria-label="Compare divider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" hidden><span aria-hidden="true">◂▸</span></div>
+        </div>
+        <div id="g-label-a" class="g-label g-label-a" hidden></div>
+        <div id="g-label-b" class="g-label g-label-b" hidden></div>
+        <p id="g-empty" class="g-empty dim">Pick a file below. Thumbnails are the camera's own previews.</p>
+      </div>
+      <aside class="card side" aria-labelledby="h-qc">
+        <h2 id="h-qc" class="card-title">EXIF &amp; quality control</h2>
+        <div class="qc-row"><b id="g-name" class="qc-box">—</b><span id="g-size" class="qc-box">—</span></div>
+        <div class="qc-row"><span class="qc-box">Sharpness <b id="g-sharp">—</b></span><span id="g-where" class="qc-box dim">—</span></div>
+        <canvas id="g-hist" width="256" height="90" aria-label="RGB histogram of the preview"></canvas>
+        <div class="qc-label">Pick / Reject / Star</div>
+        <div class="rate-row">
+          <button id="g-pick" class="btn-pick" aria-pressed="false" disabled>Pick</button>
+          <button id="g-reject" class="btn-reject" aria-pressed="false" aria-label="Reject" disabled>✕</button>
+          <div id="g-stars" class="stars-row" role="group" aria-label="Rating"></div>
+        </div>
+        <p class="dim small">Ratings go to a sidecar next to the downloaded file, so rating downloads first.</p>
+        <span class="spacer"></span>
+        <div class="tether-box" role="group" aria-label="Tether">
+          <label class="switch"><input type="checkbox" id="g-tether"> Tether: find new files after each shot</label>
+          <label class="switch"><input type="checkbox" class="tether-auto"> Auto-download to the session folder</label>
+        </div>
+        <button id="g-download" class="btn-wide" disabled>Download full file</button>
+        <a id="g-save" class="btn-wide" hidden download>Save to disk</a>
+      </aside>
+      <ol id="g-strip" class="film-list g-strip" aria-label="Files in the folder"></ol>
     </section>
 
     <!-- AUTOMATION (shell) -->

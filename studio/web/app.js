@@ -43,7 +43,6 @@ on("state", setState);
 on("log", (e) => log(e.text, "cam"));
 on("file", (e) => {
   log(`new file ${e.path} (${((e.size || 0) / 1e6).toFixed(1)} MB)${e.local ? ` -> ${e.local}` : ""}`, "cam");
-  addFiles([{ path: e.path, size: e.size, local: e.local }]);
   filmAdd(e.path, true);
 });
 on("job", (e) => log(`job ${e.id} ${e.state} ${e.done}/${e.total}${e.msg ? ` ${e.msg}` : ""}`, "cam"));
