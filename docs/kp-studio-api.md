@@ -92,3 +92,12 @@ One job at a time (409 if one runs). Events: `{"type": "job", "id", "state", "do
 - `POST /api/cmd` stays the shell/agent entry (`shell X` is checked against the denylist).
 - `POST /api/sync` `{}`: copies the built KPHB files to the card like `./kp usb sync` (read back each), answers the list of updated files.
 - `/api/ls` and `/api/file` browse `C:\`, `A:\`, `E:\`.
+
+## v2 clarifications (gaps found by the web client)
+- `State` adds `"focus_pos"` (the server's tracked focus position in `camctl_drivefocus` steps, 0 at server start, moved by `/api/focus`, AF resets nothing), `"tether": {"on": bool, "auto_download": bool}` and `"job"` (the running job object or `null`).
+- Pull `from`/`to` are absolute `focus_pos` values; the server first moves to `from`.
+- `POST /api/jobs` answers `{"ok": true, "id": 3}`. `job` events also carry `"type"`. Easing: `"linear"`, `"in"`, `"out"`, `"inout"`.
+- `POST /api/sync` answers `{"ok": true, "updated": [...], "same": [...]}`.
+- `/api/key` key names are the agent's `keys[]` table in `mods/assets/kphb/agent.c` (e.g. `live`, `disp`, `menu`, `ok`, `info`, `green`, `sws`, `swr`); unknown names answer 400.
+- `/api/gallery` files add `"rating"` and `"pick"` from the sidecar when the file is downloaded, else `null`.
+- `/api/thumb` also serves PNG (as PNG), so the demo samples work.
