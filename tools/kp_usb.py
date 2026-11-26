@@ -2,7 +2,7 @@
 
 When AGENT.KPHB is running on the camera (zero-flash launcher card), plugging in the USB cable
 automatically starts USB PTP (PID 0x017f, never MSC) while the camera keeps working normally
-(live view, menus, shooting), and registers custom KPHB PTP opcodes (0x9F00..0x9F09) alongside
+(live view, menus, shooting), and registers custom KPHB PTP opcodes (0x9F00..0x9F0A) alongside
 the stock PTP and Pentax Vendor Mode (Image Transmitter) operations.
 
 Commands:
@@ -25,6 +25,7 @@ Commands:
   ./kp usb peek ADDR LEN [-o FILE]           read RAM / MMIO (hex dump or raw file)
   ./kp usb poke ADDR DATA [--u32] [--lcd]    write RAM + cache sync (live hot-patch)
   ./kp usb screen OUT.png [--layer ...]      grab live LCD (composite|osd1|osd0|lv) to PNG
+  ./kp usb bench-feed [--seconds N] [--flags F]  KPHB_FRAME feed speed (FPS, MB/s, OSD cache hits)
   ./kp usb remote on|off                     toggle Pentax Vendor Mode (Image Transmitter tether)
   ./kp usb condition [-o FILE]               dump Pentax GetAllCondition (0x900F)
   ./kp usb shoot [--tether]                  take a shot (agent sws+swr, or --tether 0x9011)
@@ -79,6 +80,7 @@ OP = {
     "KphbFsRead":  0x9F07,
     "KphbFsWrite": 0x9F08,
     "KphbLog":     0x9F09,
+    "KphbFrame":   0x9F0A,
 }
 ALLOWED = set(OP.values())
 FOLDER = 0x3001
@@ -194,6 +196,80 @@ def parse_kphb_info(b):
     d = dict(zip(INFO_FIELDS, vals))
     if d["magic"] != KPHB_MAGIC:
         raise PtpError(f"bad KPHB_INFO magic 0x{d['magic']:08x}")
+    return d
+
+
+# KPHB_FRAME (0x9F0A): 48-byte header, then LV NV12, OSD0, OSD1 (docs/usb-live.md, "KPHB_FRAME")
+FRAME_MAGIC = 0x4D52464B  # "KFRM"
+FRAME_FMT = "<12I"
+FRAME_FIELDS = (
+    "magic", "flags", "ticks_ms", "gui_mode", "lv_wh", "lv_len",
+    "osd0_wh", "osd0_hash", "osd0_len", "osd1_wh", "osd1_hash", "osd1_len",
+)
+
+
+def rle_normalize(raw: bytes) -> bytes:
+    """What rle_decode(rle_encode(raw)) returns: transparent 0x01000000 pixels become 0."""
+    return struct.pack(f"<{len(raw) // 4}I", *(0 if w == 0x01000000 else w for w in struct.unpack(f"<{len(raw) // 4}I", raw)))
+
+
+def rle_encode(raw: bytes) -> bytes | None:
+    """Mirror of the agent's osd_rle(): returns None when the stream would not be smaller than raw.
+    Transparent = 0x00000000 or 0x01000000 (the firmware's OSD clear colour), decoded as 0."""
+    words = [0 if w == 0x01000000 else w for w in struct.unpack(f"<{len(raw) // 4}I", raw)]
+    out, i, n = [], 0, len(words)
+    while i < n:
+        j = i
+        if words[i] == 0:
+            while j < n and words[j] == 0:
+                j += 1
+            out.append(0x80000000 | (j - i))
+        else:
+            while j < n and words[j] != 0:
+                j += 1
+            out.append(j - i)
+            out.extend(words[i:j])
+        i = j
+    return struct.pack(f"<{len(out)}I", *out) if len(out) < n else None
+
+
+def rle_decode(data: bytes, npix: int) -> bytes:
+    out, o = bytearray(), 0
+    while o < len(data):
+        tag, = struct.unpack_from("<I", data, o)
+        o += 4
+        n = tag & 0x7FFFFFFF
+        if tag & 0x80000000:
+            out += bytes(4 * n)
+        else:
+            out += data[o:o + 4 * n]
+            o += 4 * n
+    if len(out) != 4 * npix:
+        raise PtpError(f"KPHB_FRAME RLE decodes to {len(out)} B, expected {4 * npix}")
+    return bytes(out)
+
+
+def parse_frame(b: bytes, decode: bool = True) -> dict:
+    """Header dict plus 'lv' (packed NV12), 'osd0', 'osd1' (RGBA, RLE decoded) or None when not sent."""
+    if len(b) < 48:
+        raise PtpError(f"short KPHB_FRAME ({len(b)} B)")
+    d = dict(zip(FRAME_FIELDS, struct.unpack_from(FRAME_FMT, b, 0)))
+    if d["magic"] != FRAME_MAGIC:
+        raise PtpError(f"bad KPHB_FRAME magic 0x{d['magic']:08x}")
+    if 48 + d["lv_len"] + d["osd0_len"] + d["osd1_len"] != len(b):
+        raise PtpError(f"KPHB_FRAME lengths do not add up to {len(b)} B")
+    d["bytes"] = len(b)
+    o = 48
+    d["lv"] = b[o:o + d["lv_len"]] if d["lv_len"] else None
+    o += d["lv_len"]
+    for i, name in enumerate(("osd0", "osd1")):
+        n = d[f"{name}_len"]
+        body = b[o:o + n]
+        o += n
+        wh = d[f"{name}_wh"]
+        if n and decode and d["flags"] & (8 << i):
+            body = rle_decode(body, (wh & 0xFFFF) * (wh >> 16))
+        d[name] = body if n else None
     return d
 
 
@@ -424,6 +500,11 @@ class Camera:
         new_seq = rp[0] if rp else since_seq
         return new_seq, data.decode("latin-1", errors="replace")
 
+    def kphb_frame(self, flags: int = 0x0F, osd0_hash: int = 0, osd1_hash: int = 0, decode: bool = True) -> dict:
+        """One KPHB_FRAME (needs proto_ver >= 2); pass the last hashes back to skip unchanged OSD layers."""
+        _, data = self.call("KphbFrame", (flags, osd0_hash, osd1_hash), timeout=30_000)
+        return parse_frame(data, decode)
+
     # --- Stock PTP file helpers (fallback when AGENT.KPHB is not running) ---
     def storages(self):
         _, d = self.call("GetStorageIDs")
@@ -481,10 +562,11 @@ def encode_png_rgba(w: int, h: int, rgba: bytes) -> bytes:
 
 
 def grab_screen_png(cam: Camera, layer: str = "composite") -> tuple[int, int, bytes]:
-    """Capture LCD framebuffers via KPHB_INFO + KPHB_PEEK and return (w, h, png_bytes)."""
+    """Capture LCD framebuffers via KPHB_FRAME (proto v2) or KPHB_INFO + KPHB_PEEK (v1); return (w, h, png)."""
     inf = cam.kphb_info()
     if inf is None:
         raise PtpError("screen capture requires AGENT.KPHB (KPHB_INFO 0x9F00)")
+    fr = cam.kphb_frame({"osd1": 0x0C, "osd0": 0x0A, "lv": 0x01}.get(layer, 0x0F)) if inf["proto_ver"] >= 2 else None
 
     W, H = 720, 480
 
@@ -501,16 +583,30 @@ def grab_screen_png(cam: Camera, layer: str = "composite") -> tuple[int, int, by
             out[y * row:(y + 1) * row] = raw[y * pitch:y * pitch + row]
         return w, h, bytes(out)
 
+    def osd(name):
+        if fr is not None:
+            wh = fr[f"{name}_wh"]
+            return None if fr[name] is None else (wh & 0xFFFF, wh >> 16, fr[name])
+        if name == "osd1":
+            return read_rgba(inf["osd1_sa"], (inf["osd1_h"] << 16) | inf["osd1_w"], inf["osd1_pitch"])
+        return read_rgba(inf["osd0_sa"], inf["osd0_isize"], inf["osd0_pitch"])
+
     def read_lv():
-        if (inf["main_trg"] & 3) != 3 or inf["main_idt"] != 4 or not inf["main_ysa"]:
-            return None
-        w = inf["main_isize"] & 0xFFFF
-        h = (inf["main_isize"] >> 16) & 0xFFFF
-        yhga = inf["main_yhga"]
-        if w == 0 or h == 0 or yhga < w or w > 1024 or h > 768:
-            return None
-        y_raw = cam.kphb_peek(inf["main_ysa"], yhga * h)
-        c_raw = cam.kphb_peek(inf["main_csa"], yhga * (h // 2)) if inf["main_csa"] else None
+        if fr is not None:
+            if fr["lv"] is None:
+                return None
+            w, h = fr["lv_wh"] & 0xFFFF, fr["lv_wh"] >> 16
+            yhga, y_raw, c_raw = w, fr["lv"], fr["lv"][w * h:]
+        else:
+            if (inf["main_trg"] & 3) != 3 or inf["main_idt"] != 4 or not inf["main_ysa"]:
+                return None
+            w = inf["main_isize"] & 0xFFFF
+            h = (inf["main_isize"] >> 16) & 0xFFFF
+            yhga = inf["main_yhga"]
+            if w == 0 or h == 0 or yhga < w or w > 1024 or h > 768:
+                return None
+            y_raw = cam.kphb_peek(inf["main_ysa"], yhga * h)
+            c_raw = cam.kphb_peek(inf["main_csa"], yhga * (h // 2)) if inf["main_csa"] else None
         out = bytearray(w * h * 4)
         for row in range(h):
             yo = row * yhga
@@ -535,13 +631,13 @@ def grab_screen_png(cam: Camera, layer: str = "composite") -> tuple[int, int, by
         return w, h, bytes(out)
 
     if layer == "osd1":
-        res = read_rgba(inf["osd1_sa"], (inf["osd1_h"] << 16) | inf["osd1_w"], inf["osd1_pitch"])
+        res = osd("osd1")
         if res is None:
             raise PtpError("OSD1 layer is disabled or invalid")
         w, h, buf = res
         return w, h, encode_png_rgba(w, h, buf)
     if layer == "osd0":
-        res = read_rgba(inf["osd0_sa"], inf["osd0_isize"], inf["osd0_pitch"])
+        res = osd("osd0")
         if res is None:
             raise PtpError("OSD0 layer is disabled or invalid")
         w, h, buf = res
@@ -576,9 +672,9 @@ def grab_screen_png(cam: Camera, layer: str = "composite") -> tuple[int, int, by
                 canvas[i + 1] = (fg[i + 1] * a + canvas[i + 1] * inv) // 255
                 canvas[i + 2] = (fg[i + 2] * a + canvas[i + 2] * inv) // 255
 
-    if inf["osd0_aren"] & 1:
-        blend(read_rgba(inf["osd0_sa"], inf["osd0_isize"], inf["osd0_pitch"]))
-    blend(read_rgba(inf["osd1_sa"], (inf["osd1_h"] << 16) | inf["osd1_w"], inf["osd1_pitch"]))
+    if fr is not None or inf["osd0_aren"] & 1:  # KPHB_FRAME sends OSD0 only while it is enabled
+        blend(osd("osd0"))
+    blend(osd("osd1"))
     return W, H, encode_png_rgba(W, H, bytes(canvas))
 
 
@@ -664,6 +760,27 @@ def setting_set(cam, sid: int, val: int, journal: bool = True) -> int:
     return old
 
 
+def bench_feed(cam, seconds: float, flags: int):
+    inf = cam.kphb_info()
+    if not inf or inf["proto_ver"] < 2:
+        raise PtpError("bench-feed needs an agent with KPHB_FRAME (proto v2); run ./kp usb sync and restart")
+    h0 = h1 = frames = nbytes = hits = asks = 0
+    t0 = time.perf_counter()
+    while time.perf_counter() - t0 < seconds:
+        fr = cam.kphb_frame(flags, h0, h1, decode=False)  # transfer only: RLE decode is the client's cost
+        frames += 1
+        nbytes += fr["bytes"]
+        for i, name in enumerate(("osd0", "osd1")):
+            if flags & (2 << i) and fr["flags"] & (0x20 << i):
+                asks += 1
+                hits += fr[f"{name}_len"] == 0
+        h0, h1 = fr["osd0_hash"], fr["osd1_hash"]
+    dt = time.perf_counter() - t0
+    print(f"flags {flags:#x}: {frames} frames in {dt:.1f} s = {frames / dt:.1f} FPS, {1000 * dt / frames:.1f} ms/frame, "
+          f"{nbytes / dt / 1e6:.1f} MB/s, {nbytes / frames / 1024:.0f} KB/frame, OSD cache hits {hits}/{asks}"
+          + (f" ({100 * hits / asks:.0f}%)" if asks else ""))
+
+
 def selftest():
     oi = object_info(0x10001, 7, "SOUND.LOG", 123)
     p = parse_object_info(oi)
@@ -703,6 +820,27 @@ def selftest():
             pass
     check_setting(0x2F7, 255)
     assert parse_setting_get("setting ok 0x00000001 (1)") == 1
+    # KPHB_FRAME: RLE format, fallback, header pack/unpack
+    px = lambda *w: struct.pack(f"<{len(w)}I", *w)
+    raw = px(0, 0x01000000, 0, 0, 5, 6, 0, 0, 0x01000000, 0)
+    assert rle_encode(raw) == px(0x80000004, 2, 5, 6, 0x80000004)
+    assert rle_decode(rle_encode(raw), 10) == rle_normalize(raw) == px(0, 0, 0, 0, 5, 6, 0, 0, 0, 0)
+    assert rle_encode(px(1, 0, 2, 0)) is None and rle_encode(px(7, 8, 9)) is None  # not smaller -> raw
+    osd0 = bytes(4 * 50) + px(0xFF00FF00, 0x80FFFFFF) + bytes(4 * 48)
+    osd1 = px(*range(1, 101))
+    rle0 = rle_encode(osd0)
+    lv = bytes(range(6)) * 2  # 4x2 NV12: 8 B Y + 4 B UV
+    hdr = struct.pack(FRAME_FMT, FRAME_MAGIC, 0x1 | 0x2 | 0x4 | 0x8 | 0x60, 1234, 3, (2 << 16) | 4, len(lv),
+                      (10 << 16) | 10, 0xAB, len(rle0), (10 << 16) | 10, 0xCD, len(osd1))
+    fr = parse_frame(hdr + lv + rle0 + osd1)
+    assert fr["osd0"] == osd0 and fr["osd1"] == osd1 and fr["lv"] == lv and fr["osd0_hash"] == 0xAB, fr
+    assert parse_frame(hdr + lv + rle0 + osd1, decode=False)["osd0"] == rle0
+    for bad in (hdr[:40], hdr + lv):
+        try:
+            parse_frame(bad)
+            raise AssertionError("must refuse a short KPHB_FRAME")
+        except PtpError:
+            pass
     print("kp_usb selftest ok")
 
 
@@ -715,7 +853,7 @@ def main():
         "info", "ls", "get", "put", "rm", "mkdir", "sync", "logs", "fwlog",
         "do", "key", "hold", "release", "dial", "shell", "setting", "run", "spawn",
         "peek", "poke", "screen", "remote", "condition", "shoot", "focus",
-        "msc-sync", "msc-logs", "selftest",
+        "bench-feed", "msc-sync", "msc-logs", "selftest",
     ]
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", choices=cmds)
@@ -966,6 +1104,14 @@ def main():
                 w, h, png = grab_screen_png(cam, sa.layer)
                 sa.out.write_bytes(png)
                 print(f"saved {sa.layer} {w}x{h} ({len(png)} bytes) -> {sa.out}")
+
+            elif a.cmd == "bench-feed":
+                sub = argparse.ArgumentParser(prog="kp usb bench-feed")
+                sub.add_argument("--seconds", type=float, default=5.0)
+                sub.add_argument("--flags", type=parse_hex_or_int, default=0x0F,
+                                 help="1 LV, 2 OSD0, 4 OSD1, 8 RLE (default 0xf)")
+                sa = sub.parse_args(a.args)
+                bench_feed(cam, sa.seconds, sa.flags)
 
             elif a.cmd == "remote":
                 on = 1 if a.args[:1] == ["on"] else 0

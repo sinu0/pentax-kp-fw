@@ -241,6 +241,9 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [x] `./kp usb`: full CLI (`info`, `ls`, `get`, `put`, `rm`, `mkdir`, `sync`, `logs`, `fwlog`, `do`, `key`, `dial`, `shell`, `setting`, `run`, `spawn`, `peek`, `poke`, `screen`, `remote`, `condition`, `shoot`, `focus`, `msc-sync`, `msc-logs`)
 - [x] Verified on the real KP (2026-11-26): plugging USB into the running camera auto-connected as PTP `25fb:017f` (`board=0xf`, `send_buf=8192 KB`); verified `./kp usb info`, `ls C:\KPHB`, `logs`, `fwlog`, `shell USB_status` (`---- [USBDet] 1`), `key menu` (mode 1 <-> 74), `sync` (all 8 files over PTP), `put`/`get`/`rm` with read-back, and pixel-accurate 720x480 live LCD `screen` capture while the camera stayed fully operational
 - [x] Agent and `kp_usb`: the FWDC* guard checks every path component, so a trailing separator no longer gets past it
+- [x] Agent: KPHB_FRAME `0x9F0A` (proto v2): LV NV12 + OSD0/OSD1 in one transfer with OSD hash cache and RLE; `kp_usb` `frame`, `screen` via KPHB_FRAME, `bench-feed`; QEMU test (`docs/usb-live.md`, "KPHB_FRAME")
+- [ ] Stage 1: sync the proto v2 agent to the KP, power-cycle, run `./kp usb bench-feed` (flags 0x1, 0xf) and compare with stock `GetLiveViewFrameData` 0x9006; record the numbers in `docs/usb-live.md`
+- [ ] Check on the KP that OSD layers are cleared to `0x01000000` as in QEMU (else KPHB_FRAME RLE falls back to raw)
 - [ ] Agent: KPHB_POKE validates the whole range up front and stops all later chunks after a denied one (`poke_write_chunk`)
 - [ ] Agent: `shell` capture without moving the shared UART ring counters (printf hook or own buffer), so serial logs from other tasks are not lost
 - [ ] Agent: close a leftover `g_fs_write_h` at the next FS_WRITE and at session end (cable pulled during `put`)

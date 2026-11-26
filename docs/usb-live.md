@@ -22,8 +22,8 @@ Earlier trials in `agent.c` passed order `0x17` or `0x18` to `ExtComApp` (`FUN_4
 - Clean teardown via `FUN_40559ba4` (stop request) + `FUN_40559dac(extcom, 0)` (stops services and frees the 16 MB `PtpExtendBuffer`), deleting the dormant task so reconnects/restarts reuse the slot cleanly.
 - **Hot-plug monitor** polls `USB_Detect` (`0x409c2b4c`, CC switch `sw_usb` 0x1a): plugging the cable into the running camera auto-starts PTP after ~300 ms; unplugging cleanly stops PTP after ~1 s (can be toggled with `usbauto 0|1`, or manually started via Apps -> `USB connect`).
 
-### 2. Custom KPHB PTP opcodes registered directly in RAM (`0x9F00..0x9F09`)
-Instead of being limited to stock PTP's `DCIM/`-only filter and slow `AGENT.IN`/`AGENT.OUT` SD polling, `AGENT.KPHB` registers 10 custom PTP operations into the stock `PtpInstanceHolder` (`*(0x4104cfdc + 4)`) via `FUN_40a07ee0` (stock uses 47 of 100 slots). They coexist with all stock PTP and Pentax Vendor Mode (`0x9001..0x9019`) operations:
+### 2. Custom KPHB PTP opcodes registered directly in RAM (`0x9F00..0x9F0A`)
+Instead of being limited to stock PTP's `DCIM/`-only filter and slow `AGENT.IN`/`AGENT.OUT` SD polling, `AGENT.KPHB` registers 11 custom PTP operations into the stock `PtpInstanceHolder` (`*(0x4104cfdc + 4)`) via `FUN_40a07ee0` (stock uses 47 of 100 slots). They coexist with all stock PTP and Pentax Vendor Mode (`0x9001..0x9019`) operations:
 
 | Opcode | Name | Dir | Description |
 |---|---|---|---|
@@ -37,6 +37,14 @@ Instead of being limited to stock PTP's `DCIM/`-only filter and slow `AGENT.IN`/
 | `0x9F07` | `KPHB_FS_READ` | C→H | Read file chunk (`P1=offset`, `P2=len`; returns `total_size` in resp P1) |
 | `0x9F08` | `KPHB_FS_WRITE` | H→C | Create/append file chunks on `C:\` (refuses `FWDC*`) |
 | `0x9F09` | `KPHB_LOG` | C→H | Stream live firmware `Log()` entries parsed from the stock 33 KB log ring `*(0x41026540 + 8)` (`0x413b0000`) — zero code patches |
+| `0x9F0A` | `KPHB_FRAME` | C→H | One live frame: LV NV12 + OSD0 + OSD1 with OSD hash cache and RLE (format below; proto v2) |
+
+### KPHB_FRAME (`0x9F0A`, agent proto v2)
+- Request: `P1` flags (`1` LV, `2` OSD0, `4` OSD1, `8` RLE for OSD), `P2`/`P3` the OSD0/OSD1 hashes from the client's last frame (`0` forces a send).
+- Data: 48-byte header `uint32_t[12]` LE: `magic "KFRM" (0x4D52464B)`, `flags_out` (`1` LV, `2`/`4` OSD0/OSD1 sent, `8`/`16` OSD0/OSD1 RLE, `32`/`64` OSD0/OSD1 active), `ticks_ms`, `gui_mode`, `lv_wh` (`h<<16|w`), `lv_len`, then `wh`, `hash`, `len` for OSD0 and for OSD1. Body: LV NV12 packed to `w*h` Y + `w*(h/2)` UV (stride removed), OSD0, OSD1. A layer whose hash equals the client's has `len 0`.
+- Hash: FNV-1a over the visible 32-bit pixels, never 0. OSD0 counts as active only while `AREN` bit 0 is set.
+- RLE: `uint32_t` tags; bit 31 set = that many transparent pixels (decode as `0`), else that many literal pixel words follow. Transparent = `0x00000000` or `0x01000000` (the firmware clears OSD layers to `0x01000000`, alpha 1), so RLE only turns alpha 1 into 0 there. If RLE is not smaller, the layer goes raw and its RLE bit is clear.
+- QEMU (Menu screen, LV on): raw frame 3.3 MB (LV 518,400 B + 2 x 1,382,400 B OSD); with RLE OSD0 4 B and OSD1 433,256 B; with the hashes 48 B + LV. `./kp usb screen` uses it on proto v2 agents; `./kp usb bench-feed [--seconds N] [--flags F]` prints FPS, ms/frame, MB/s and the OSD cache hit rate.
 
 ### 3. Zero-patch debug shell stdout capture & live firmware logs
 - `shell <cmd>` temporarily flips `*(uint8_t *)(0x41081f30 + 0x14)` from polled UART mode (`1`) to ring mode (`0`), executes `Shell_ExecuteLine` (`0x4073e4e4`), reads all written bytes from `0x4107ff20 + 0x10` (`wpos` at `+0x04`), and restores UART state — zero firmware `.text` patches and zero I-cache risk.
@@ -44,9 +52,9 @@ Instead of being limited to stock PTP's `DCIM/`-only filter and slow `AGENT.IN`/
 
 ## Verification (QEMU, 2026-11-26)
 - `tests/test_qemu_agent.py` verifies:
-  - All 10 custom KPHB PTP opcodes registered (`0x9F00..0x9F09`, total 57 ops in `PtpInstanceHolder`).
+  - All 11 custom KPHB PTP opcodes registered (`0x9F00..0x9F0A`, total 58 ops in `PtpInstanceHolder`).
   - `usbstart` (via `USBCONN.KPHB`) starts `ExtComApp` with `order=0x19` -> `92=2 93=2` -> `*(0x41000adc) == 3` (PTP, PID `0x017f`) even with setting `0x2c3 == 0` (MSC).
-  - `ptptest` executes all 10 custom PTP opcodes end-to-end through `PtpInstanceHolder`, `TranslateBuffer`, `PtpResponse`, and the real FAT SD card (including `FWDC232B.BIN` delete refusal `0x200F`).
+  - `ptptest` executes all 11 custom PTP opcodes end-to-end through `PtpInstanceHolder`, `TranslateBuffer`, `PtpResponse`, and the real FAT SD card (including `FWDC232B.BIN` delete refusal `0x200F`, and KPHB_FRAME: hash cache sends 0 OSD bytes, the RLE frame decodes to the raw frame on the host).
   - `shell USB_status` captures `---- [USBDet] 0`, `dial rd 1` succeeds, `usbstop` cleanly tears down and a second `usbstart` sets class `3` again while `GuiApp` keeps responding to keys (`MENU` -> mode 74 -> mode 1).
 - `./kp usb selftest` verifies host framing, path normalization, `FWDC*` write refusal, and `KPHB_INFO` unpacking.
 

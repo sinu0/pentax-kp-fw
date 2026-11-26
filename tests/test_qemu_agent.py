@@ -1,13 +1,16 @@
 """USB full-control agent (agent.kphb) on QEMU:
-- Verifies AGENT.KPHB registers all 10 custom KPHB PTP ops (0x9F00..0x9F09) in PtpInstanceHolder.
+- Verifies AGENT.KPHB registers all 11 custom KPHB PTP ops (0x9F00..0x9F0A) in PtpInstanceHolder.
 - Verifies AGENT.IN -> AGENT.OUT, key emulation (MENU -> mode 74), dial emulation (rd), setting get,
   debug shell execution with captured stdout (`shell USB_status`), and RAM peek/poke32.
 - Verifies `usbstart` (via USBCONN.KPHB) starts ExtComApp with order 0x19 -> PTP class 2 (+0x92=2,
   +0x93=2) -> mwusb class 3 at 0x41000adc (PID 0x017f, never MSC!), while GuiApp keeps running.
 - Verifies `usbstop` cleanly tears down USB and a second `usbstart` succeeds cleanly.
-- Verifies `ptptest`: exercises all 10 custom PTP opcodes (KPHB_INFO, PEEK, POKE, CMD, CMD_RES,
-  FS_PATH + FWDC safety guard, FS_WRITE, FS_READ, FS_LS, LOG) end-to-end through the real firmware
+- Verifies `ptptest`: exercises all 11 custom PTP opcodes (KPHB_INFO, PEEK, POKE, CMD, CMD_RES,
+  FS_PATH + FWDC safety guard, FS_WRITE, FS_READ, FS_LS, LOG, FRAME) end-to-end through the real firmware
   PtpInstanceHolder, TranslateBuffer, PtpResponse, and FAT filesystem.
+- KPHB_FRAME: the first frame sends the OSD, the frame with the returned hashes sends 0 OSD bytes
+  (checked in the agent), and the RLE frame decodes to the raw frame's OSD byte for byte (checked here;
+  RLE turns the firmware's 0x01000000 clear pixels into 0).
 """
 import sys
 import tempfile
@@ -28,7 +31,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="kp-agent-") as td:
         root, sd = kp_app.prepare("launcher", Path(td))
         with Session(sdcard=sd, root=root, lens="kaf") as q:
-            assert q.wait(r"\[AGENT\] registered 10 KPHB PTP ops", 15_000), q.text()[-1500:]
+            assert q.wait(r"\[AGENT\] registered 11 KPHB PTP ops", 15_000), q.text()[-1500:]
             assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
             if q.guest_ms() < 1800:
                 q.run(1800 - q.guest_ms())
@@ -70,7 +73,7 @@ def main():
             res = (sd / "KPHB/AGENT.OUT").read_text()
             assert "usbstart ok task" in res and "ord=0x19 92=2 93=2 ptp=1" in res, res
 
-            # 3. Verify mwusb class = 3 (PTP, PID 017f), run full 10-op ptptest, stop & restart USB, keep GuiApp alive
+            # 3. Verify mwusb class = 3 (PTP, PID 017f), run full 11-op ptptest, stop & restart USB, keep GuiApp alive
             at = len(q.log)
             (sd / "KPHB/AGENT.IN").write_bytes(
                 b"id 9\r\n"
@@ -86,12 +89,22 @@ def main():
             assert q.wait(r"\[AGENT\] done", 15_000, at), q.text()[-2500:]
             res = (sd / "KPHB/AGENT.OUT").read_text()
             assert "41000adc: 03 00 00 00" in res, f"expected mwusb PTP class 3:\n{res}"
-            assert "ptptest ok all 10 ops" in res, f"ptptest failed:\n{res}"
+            assert "ptptest ok all 11 ops" in res, f"ptptest failed:\n{res}"
+            raw = kp_usb.parse_frame((sd / "KPHB/FRAMERAW.BIN").read_bytes())
+            rle = kp_usb.parse_frame((sd / "KPHB/FRAMERLE.BIN").read_bytes())
+            sent = [n for i, n in enumerate(("osd0", "osd1")) if raw["flags"] & (2 << i)]
+            assert sent and not raw["flags"] & 0x18 and rle["flags"] & 0x18, (raw["flags"], rle["flags"])
+            for i, n in enumerate(("osd0", "osd1")):
+                want = kp_usb.rle_normalize(raw[n]) if raw[n] and rle["flags"] & (8 << i) else raw[n]
+                assert rle[n] == want, f"{n}: RLE frame does not decode to the raw layer"
+                if n in sent:
+                    print(f"KPHB_FRAME {n} {raw[n + '_wh'] & 0xFFFF}x{raw[n + '_wh'] >> 16}: raw {raw[n + '_len']} B, "
+                          f"{'RLE' if rle['flags'] & (8 << i) else 'raw fallback'} {rle[n + '_len']} B")
             assert "usbstop ok 1" in res, f"usbstop failed:\n{res}"
             assert res.count("41000adc: 03 00 00 00") == 2, f"second usbstart did not set class 3:\n{res}"
             assert not (sd / "KPHB/PTPTEST.TXT").exists(), "ptptest should have deleted PTPTEST.TXT"
             assert q.wait(r"New Mode Id 1$", 5000, at), q.text()[-2000:]  # MENU leaves menu: GuiApp still runs
-    print("qemu agent ok: PTP class 3 (order 0x19), all 10 custom KPHB PTP ops, shell capture, dials, stop/restart, GuiApp live")
+    print("qemu agent ok: PTP class 3 (order 0x19), all 11 custom KPHB PTP ops, shell capture, dials, stop/restart, GuiApp live")
 
 
 if __name__ == "__main__":

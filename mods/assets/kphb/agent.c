@@ -6,7 +6,7 @@
  *      on a dedicated task while GuiApp keeps running (live view, shooting, menus all keep working).
  *   2. Auto-connects when a USB cable is plugged into the running camera (sw_usb / 0x409c2b4c) and
  *      cleanly tears down (FUN_40559ba4 + FUN_40559dac) when unplugged, ready for reconnects.
- *   3. Registers custom KPHB PTP operations (0x9F00..0x9F09) directly into the stock PtpInstanceHolder
+ *   3. Registers custom KPHB PTP operations (0x9F00..0x9F0A) directly into the stock PtpInstanceHolder
  *      in RAM (0x4104cfdc + 4), working alongside stock PTP and Pentax Vendor Mode (Image Transmitter):
  *        0x9F00 KPHB_INFO      (dir=2) binary status struct (uptime, GUI mode, LCD layers, USB, log seq)
  *        0x9F01 KPHB_PEEK      (dir=2) read RAM/MMIO (P1=addr, P2=len, up to 4 MB single-shot)
@@ -18,6 +18,7 @@
  *        0x9F07 KPHB_FS_READ   (dir=2) read file chunk (P1=offset, P2=len; resp P1=total_size)
  *        0x9F08 KPHB_FS_WRITE  (dir=1) write file chunk (P1=mode 0:create/1:append, P2=offset)
  *        0x9F09 KPHB_LOG       (dir=2) read live firmware UART/Log/printf ring buffer (P1=since_seq)
+ *        0x9F0A KPHB_FRAME     (dir=2) live LV NV12 + OSD0/OSD1 in one transfer (hash cache, RLE)
  *   4. Keeps C:\KPHB\AGENT.IN -> C:\KPHB\AGENT.OUT file polling for QEMU & fallback compatibility.
  */
 #include <stdint.h>
@@ -77,7 +78,7 @@
 #define LCD_OSD1            0x200C7000u
 #define MMIO32(a)           (*(const volatile uint32_t *)(a))
 
-/* Custom KPHB PTP opcodes (0x9F00..0x9F09) */
+/* Custom KPHB PTP opcodes (0x9F00..0x9F0A) */
 #define OP_KPHB_INFO        0x9F00u
 #define OP_KPHB_PEEK        0x9F01u
 #define OP_KPHB_POKE        0x9F02u
@@ -88,6 +89,7 @@
 #define OP_KPHB_FS_READ     0x9F07u
 #define OP_KPHB_FS_WRITE    0x9F08u
 #define OP_KPHB_LOG         0x9F09u
+#define OP_KPHB_FRAME       0x9F0Au
 
 /* PTP response codes */
 #define PTP_OK              0x2001u
@@ -673,7 +675,7 @@ static void run_line(char *line) {
         out_dec((uint32_t)g_usb_auto);
     } else if (streq(cmd, "ptptest")) {
         int rc = run_ptp_selftest();
-        out(rc == 0 ? "ok all 10 ops" : "err ");
+        out(rc == 0 ? "ok all 11 ops" : "err ");
         if (rc != 0) out_sdec(rc);
     } else if (streq(cmd, "peek") && number(a1, &v) && (!*a2 || number(a2, &n))) {
         if (!*a2) n = 4;
@@ -732,7 +734,7 @@ static void process_rpc_if_pending(void) {
 }
 
 /* ============================================================================
- * Custom KPHB PTP Operations (0x9F00..0x9F09) registered in PtpInstanceHolder
+ * Custom KPHB PTP Operations (0x9F00..0x9F0A) registered in PtpInstanceHolder
  * ============================================================================ */
 
 typedef struct {
@@ -783,7 +785,7 @@ static void *fw_fs(void) {
 /* --- 0x9F00 KPHB_INFO (dir=2) --- */
 typedef struct {
     uint32_t magic;          /* "KPHB" */
-    uint32_t proto_ver;      /* 1 */
+    uint32_t proto_ver;      /* 2 (2 adds KPHB_FRAME) */
     uint32_t api_ver;
     uint32_t ticks_ms;
     uint32_t gui_mode;
@@ -806,7 +808,7 @@ static uint32_t info_send(kphb_ptp_op_t *op) {
     kphb_info_t inf;
     mem_zero(&inf, sizeof(inf));
     inf.magic        = KPHB_MAGIC;
-    inf.proto_ver    = 1u;
+    inf.proto_ver    = 2u;
     inf.api_ver      = api->version;
     inf.ticks_ms     = api->ticks_ms();
     inf.gui_mode     = get_gui_mode_id();
@@ -1250,7 +1252,148 @@ static uint32_t log_send(kphb_ptp_op_t *op) {
     return 1;
 }
 
-/* --- Static vtables and op instances for 0x9F00..0x9F09 --- */
+/* --- 0x9F0A KPHB_FRAME (dir=2): P1=flags (1 LV, 2 OSD0, 4 OSD1, 8 RLE), P2/P3=client OSD0/OSD1 hash ---
+ * Data: uint32_t hdr[12] = {magic "KFRM", flags_out, ticks_ms, gui_mode, lv_wh, lv_len,
+ *        osd0_wh, osd0_hash, osd0_len, osd1_wh, osd1_hash, osd1_len}, then LV NV12 (Y then UV, stride
+ *        stripped), OSD0, OSD1. flags_out: 1 lv, 2/4 osd0/osd1 sent, 8/16 osd0/osd1 RLE, 32/64 active.
+ * OSD RLE: uint32_t tags; bit31 set = run of (tag & 0x7FFFFFFF) transparent pixels (decoded as 0), else
+ * tag literal words follow. Transparent = 0x00000000 or 0x01000000 (the firmware clears OSD layers to
+ * 0x01000000, alpha 1), so RLE only turns alpha 1 into 0 on black. All work is done in check: the firmware
+ * calls GetLength (vt[7]) after check and before send (FUN_40a2aa38). */
+#define FRAME_MAGIC 0x4D52464Bu   /* "KFRM" */
+
+static void wr32(uint8_t *p, uint32_t v) {
+    if (!((uint32_t)p & 3u)) { *(uint32_t *)p = v; return; }
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+
+static void copy_plane(uint8_t *dst, uint32_t src, uint32_t w, uint32_t stride, uint32_t rows) {
+    int words = !((((uint32_t)dst) | src | w | stride) & 3u);
+    for (uint32_t y = 0; y < rows; y++, src += stride, dst += w) {
+        if (words) {
+            const uint32_t *s = (const uint32_t *)src;
+            uint32_t *d = (uint32_t *)dst;
+            for (uint32_t i = 0; i < (w >> 2); i++) d[i] = s[i];
+        } else {
+            mem_copy(dst, (const void *)src, w);
+        }
+    }
+}
+
+static uint32_t osd_hash(uint32_t sa, uint32_t w, uint32_t h, uint32_t pitch) {
+    uint32_t hs = 0x811C9DC5u;   /* FNV-1a over pixel words */
+    for (uint32_t y = 0; y < h; y++, sa += pitch) {
+        const uint32_t *s = (const uint32_t *)sa;
+        for (uint32_t x = 0; x < w; x++) hs = (hs ^ s[x]) * 0x01000193u;
+    }
+    return hs ? hs : 1u;         /* 0 is the client's "force send" */
+}
+
+static void osd_copy(uint8_t *dst, uint32_t sa, uint32_t w, uint32_t h, uint32_t pitch) {
+    for (uint32_t y = 0; y < h; y++, sa += pitch) {
+        const uint32_t *s = (const uint32_t *)sa;
+        for (uint32_t x = 0; x < w; x++, dst += 4) wr32(dst, s[x]);
+    }
+}
+
+/* Returns encoded bytes, or 0 if the RLE stream would not be smaller than cap (the raw size) */
+static uint32_t osd_rle(uint8_t *dst, uint32_t sa, uint32_t w, uint32_t h, uint32_t pitch, uint32_t cap) {
+    uint32_t capw = cap >> 2, o = 0, tag = 0, run = 0;
+    int kind = -1;               /* -1 none, 0 zero run, 1 literal run */
+    for (uint32_t y = 0; y < h; y++, sa += pitch) {
+        const uint32_t *s = (const uint32_t *)sa;
+        for (uint32_t x = 0; x < w; x++) {
+            uint32_t px = s[x];
+            int k = (px & 0xFEFFFFFFu) ? 1 : 0;
+            if (k != kind) {
+                if (kind >= 0) wr32(dst + (tag << 2), kind ? run : (0x80000000u | run));
+                if (o >= capw) return 0;
+                kind = k; run = 0; tag = o++;
+            }
+            if (k) {
+                if (o >= capw) return 0;
+                wr32(dst + (o << 2), px);
+                o++;
+            }
+            run++;
+        }
+    }
+    if (kind >= 0) wr32(dst + (tag << 2), kind ? run : (0x80000000u | run));
+    return (o < capw) ? (o << 2) : 0u;
+}
+
+static int frame_osd(uint32_t *hdr, uint8_t *base, uint32_t *off, uint32_t cap, uint32_t idx, uint32_t flags,
+                     uint32_t client_hash, uint32_t sa, uint32_t w, uint32_t h, uint32_t pitch) {
+    if (!sa || !w || !h || w > 1024u || h > 768u || pitch < (w << 2) || ((sa | pitch) & 3u)) return 1;
+    uint32_t *f = &hdr[6u + idx * 3u];   /* wh, hash, len */
+    hdr[1] |= 0x20u << idx;
+    f[0] = (h << 16) | w;
+    if (!(flags & (2u << idx))) return 1;
+    f[1] = osd_hash(sa, w, h, pitch);
+    if (f[1] == client_hash) return 1;
+    uint32_t raw = (w * h) << 2;
+    if (*off + raw > cap) return 0;
+    uint32_t n = (flags & 8u) ? osd_rle(base + *off, sa, w, h, pitch, raw) : 0u;
+    if (n) {
+        hdr[1] |= 8u << idx;
+    } else {
+        osd_copy(base + *off, sa, w, h, pitch);
+        n = raw;
+    }
+    hdr[1] |= 2u << idx;
+    f[2] = n;
+    *off += n;
+    return 1;
+}
+
+static uint32_t frame_check(kphb_ptp_op_t *op) {
+    uint32_t flags = op->params[0];
+    uint32_t cap = (op->tbuf && op->tbuf[0] > 12u + 48u) ? (op->tbuf[0] - 12u) : 0u;
+    if (!cap) {
+        ptp_set_resp(op, PTP_GENERAL_ERR, 0, 0, 0, 0);
+        return 0;
+    }
+    uint8_t *base = (uint8_t *)op->tbuf[2] + 12u;
+    uint32_t hdr[12], off = 48u;
+    mem_zero(hdr, sizeof(hdr));
+    hdr[0] = FRAME_MAGIC;
+    hdr[2] = api->ticks_ms();
+    hdr[3] = get_gui_mode_id();
+
+    uint32_t isize = MMIO32(LCD_MAIN + 0x204u), w = isize & 0xFFFFu, h = isize >> 16;
+    uint32_t ysa = MMIO32(LCD_MAIN + 0x210u), csa = MMIO32(LCD_MAIN + 0x220u), yhga = MMIO32(LCD_MAIN + 0x240u);
+    if ((flags & 1u) && (MMIO32(LCD_MAIN + 0x100u) & 3u) == 3u && MMIO32(LCD_MAIN + 0x200u) == 4u
+        && ysa && csa && w && h && w <= 1024u && h <= 768u && yhga >= w) {
+        uint32_t ylen = w * h, n = ylen + w * (h >> 1);
+        if (off + n > cap) {
+            ptp_set_resp(op, PTP_GENERAL_ERR, 0, 0, 0, 0);
+            return 0;
+        }
+        copy_plane(base + off, ysa, w, yhga, h);
+        copy_plane(base + off + ylen, csa, w, yhga, h >> 1);
+        hdr[1] |= 1u;
+        hdr[4] = (h << 16) | w;
+        hdr[5] = n;
+        off += n;
+    }
+    uint32_t ow = 0, oh = 0, op1 = 0;
+    uint32_t o1sa = api->osd_get_fb(&ow, &oh, &op1);
+    uint32_t o0size = MMIO32(LCD_OSD0 + 0x400u);
+    uint32_t o0sa = (MMIO32(LCD_OSD0 + 0x540u) & 1u) ? MMIO32(LCD_OSD0 + 0x440u) : 0u;
+    if (!frame_osd(hdr, base, &off, cap, 0u, flags, op->params[1], o0sa, o0size & 0xFFFFu, o0size >> 16,
+                   MMIO32(LCD_OSD0 + 0x4C0u))
+        || !frame_osd(hdr, base, &off, cap, 1u, flags, op->params[2], o1sa, ow, oh, op1)) {
+        ptp_set_resp(op, PTP_GENERAL_ERR, 0, 0, 0, 0);
+        return 0;
+    }
+    mem_copy(base, hdr, sizeof(hdr));
+    op->payload_len = off;
+    return 1;
+}
+
+static uint32_t frame_send(kphb_ptp_op_t *op) { (void)op; return 1; }
+
+/* --- Static vtables and op instances for 0x9F00..0x9F0A --- */
 #define MAKE_DIR2_VT(name, chk, snd) \
     static const uint32_t name[8] = { \
         (uint32_t)op_dtor_noop, (uint32_t)op_dtor_noop, \
@@ -1277,8 +1420,9 @@ MAKE_DIR1_VT(vt_fspath, fspath_check, fspath_rx_first,  op_next_noop);
 MAKE_DIR2_VT(vt_fsread, fsread_check, fsread_send);
 MAKE_DIR1_VT(vt_fswr,   fswrite_check,fswrite_rx_first, fswrite_rx_next);
 MAKE_DIR2_VT(vt_log,    log_check,    log_send);
+MAKE_DIR2_VT(vt_frame,  frame_check,  frame_send);
 
-static kphb_ptp_op_t g_ops[10];
+static kphb_ptp_op_t g_ops[11];
 
 static void reg_one(uint32_t holder, uint32_t *fac, int idx, uint16_t code,
                     uint8_t dir, const uint32_t *vt) {
@@ -1312,18 +1456,19 @@ static int register_ptp_ops(void) {
     reg_one(holder, fac, 7, OP_KPHB_FS_READ,  2u, vt_fsread);
     reg_one(holder, fac, 8, OP_KPHB_FS_WRITE, 1u, vt_fswr);
     reg_one(holder, fac, 9, OP_KPHB_LOG,      2u, vt_log);
+    reg_one(holder, fac, 10, OP_KPHB_FRAME,   2u, vt_frame);
     g_ptp_registered = 1;
-    api->printf("[AGENT] registered 10 KPHB PTP ops (0x9F00..0x9F09, total=%u)\n",
+    api->printf("[AGENT] registered 11 KPHB PTP ops (0x9F00..0x9F0A, total=%u)\n",
                 (uint32_t)*(const volatile uint16_t *)(holder + 0x322u));
     return 1;
 }
 
-/* End-to-end in-guest self-test of all 10 custom KPHB PTP opcodes through the real firmware
+/* End-to-end in-guest self-test of all 11 custom KPHB PTP opcodes through the real firmware
  * PtpInstanceHolder, PtpOperationSend/Recv vtables, TranslateBuffer, and PtpResponse. */
 #define FW_PTP_SESSION_STATE 0x41001760u  /* DAT_4069f63c? Checked dynamically via rx_data */
 
 static int ptp_invoke_dir2(uint32_t holder, uint32_t *fac, uint16_t code,
-                           uint32_t p0, uint32_t p1, uint32_t *len_out, uint16_t *resp_code_out) {
+                           uint32_t p0, uint32_t p1, uint32_t p2, uint32_t *len_out, uint16_t *resp_code_out) {
     uint32_t *op = (uint32_t *)((uint32_t (*)(uint32_t, uint32_t))FW_PTP_OP_FIND)(holder, code);
     if (!op) return -1;
     uint32_t *rxd = (uint32_t *)fac[0x30 / 4];
@@ -1334,7 +1479,7 @@ static int ptp_invoke_dir2(uint32_t holder, uint32_t *fac, uint16_t code,
     rxd[3] = 0u;  /* tid=0 accepted when *DAT_4069f63c != 0, else force check bypass via CheckParams */
     rxd[5] = p0;
     rxd[6] = p1;
-    rxd[7] = 0; rxd[8] = 0; rxd[9] = 0;
+    rxd[7] = p2; rxd[8] = 0; rxd[9] = 0;
     /* Set op->params and reset response the same way FUN_40a2aa38 does */
     ((void (*)(void *))0x4069F478u)(op);
     ((void (*)(void *))0x4069F564u)(op);
@@ -1375,6 +1520,15 @@ static int ptp_invoke_dir1(uint32_t holder, uint32_t *fac, uint16_t code,
     return ok ? 1 : 0;
 }
 
+static int frame_dump(const char *path, const void *p, uint32_t n) {
+    uint32_t h = 0;
+    api->file_delete(path);
+    if (!api->file_open(path, KPHB_O_CREATE, &h)) return 0;
+    int ok = api->file_write(h, p, n);
+    api->file_close(h);
+    return ok;
+}
+
 static int run_ptp_selftest(void) {
     if (!register_ptp_ops()) return -1;
     uint32_t *fac = (uint32_t *)FW_PTP_FACTORY;
@@ -1385,16 +1539,16 @@ static int run_ptp_selftest(void) {
     uint16_t rc = 0;
 
     /* 1. KPHB_INFO (0x9F00) */
-    if (ptp_invoke_dir2(holder, fac, OP_KPHB_INFO, 0, 0, &dlen, &rc) != 1 || rc != PTP_OK || dlen != sizeof(kphb_info_t)) return -10;
+    if (ptp_invoke_dir2(holder, fac, OP_KPHB_INFO, 0, 0, 0u, &dlen, &rc) != 1 || rc != PTP_OK || dlen != sizeof(kphb_info_t)) return -10;
     const kphb_info_t *inf = (const kphb_info_t *)((const uint8_t *)txbuf[2] + 12u);
-    if (inf->magic != KPHB_MAGIC || inf->proto_ver != 1u) return -11;
+    if (inf->magic != KPHB_MAGIC || inf->proto_ver != 2u) return -11;
 
     /* 2. KPHB_PEEK (0x9F01) & KPHB_POKE (0x9F02) */
     static volatile uint32_t poke_target = 0x11223344u;
     uint32_t new_val = 0xCAFEBABEu;
     if (ptp_invoke_dir1(holder, fac, OP_KPHB_POKE, (uint32_t)&poke_target, 1u, &new_val, 4u, &rc) != 1 || rc != PTP_OK) return -20;
     if (poke_target != 0xCAFEBABEu) return -21;
-    if (ptp_invoke_dir2(holder, fac, OP_KPHB_PEEK, (uint32_t)&poke_target, 4u, &dlen, &rc) != 1 || rc != PTP_OK || dlen != 4u) return -22;
+    if (ptp_invoke_dir2(holder, fac, OP_KPHB_PEEK, (uint32_t)&poke_target, 4u, 0u, &dlen, &rc) != 1 || rc != PTP_OK || dlen != 4u) return -22;
     if (*(const uint32_t *)((const uint8_t *)txbuf[2] + 12u) != 0xCAFEBABEu) return -23;
 
     /* 3. KPHB_FS_PATH (0x9F06) safety guard: refuse deleting C:\FWDC232B.BIN */
@@ -1408,18 +1562,18 @@ static int run_ptp_selftest(void) {
     if (ptp_invoke_dir1(holder, fac, OP_KPHB_FS_WRITE, 0u, 0, body, sizeof(body) - 1u, &rc) != 1 || rc != PTP_OK) return -41;
     if (ptp_invoke_dir1(holder, fac, OP_KPHB_FS_PATH, 3u, 0, tf, sizeof(tf) - 1u, &rc) != 1 || rc != PTP_OK) return -42;
     if (rsp[0x1C / 4] != 1u || rsp[0x20 / 4] != sizeof(body) - 1u) return -43;
-    if (ptp_invoke_dir2(holder, fac, OP_KPHB_FS_READ, 0u, 1024u, &dlen, &rc) != 1 || rc != PTP_OK || dlen != sizeof(body) - 1u) return -44;
+    if (ptp_invoke_dir2(holder, fac, OP_KPHB_FS_READ, 0u, 1024u, 0u, &dlen, &rc) != 1 || rc != PTP_OK || dlen != sizeof(body) - 1u) return -44;
     const uint8_t *rdp = (const uint8_t *)txbuf[2] + 12u;
     for (uint32_t i = 0; i < dlen; i++) if (rdp[i] != (uint8_t)body[i]) return -45;
 
     static const char kdir[] = "C:\\KPHB";
     if (ptp_invoke_dir1(holder, fac, OP_KPHB_FS_PATH, 0u, 0, kdir, sizeof(kdir) - 1u, &rc) != 1 || rc != PTP_OK) return -50;
-    if (ptp_invoke_dir2(holder, fac, OP_KPHB_FS_LS, 0u, 0u, &dlen, &rc) != 1 || rc != PTP_OK || dlen == 0u) return -51;
+    if (ptp_invoke_dir2(holder, fac, OP_KPHB_FS_LS, 0u, 0u, 0u, &dlen, &rc) != 1 || rc != PTP_OK || dlen == 0u) return -51;
 
     if (ptp_invoke_dir1(holder, fac, OP_KPHB_FS_PATH, 1u, 0, tf, sizeof(tf) - 1u, &rc) != 1 || rc != PTP_OK) return -52;
 
     /* 5. KPHB_LOG (0x9F09): must contain firmware Log() lines (e.g. New Mode Id) */
-    if (ptp_invoke_dir2(holder, fac, OP_KPHB_LOG, 0u, 4096u, &dlen, &rc) != 1 || rc != PTP_OK || dlen == 0u) return -60;
+    if (ptp_invoke_dir2(holder, fac, OP_KPHB_LOG, 0u, 4096u, 0u, &dlen, &rc) != 1 || rc != PTP_OK || dlen == 0u) return -60;
 
     /* 6. KPHB_CMD (0x9F03, async=1) + execute + KPHB_CMD_RES (0x9F04) */
     /* Save current res/rlen because ptptest runs inside run_script_buf */
@@ -1430,11 +1584,24 @@ static int run_ptp_selftest(void) {
     static const char rcmd[] = "ping\r\n";
     if (ptp_invoke_dir1(holder, fac, OP_KPHB_CMD, 1u, 0u, rcmd, sizeof(rcmd) - 1u, &rc) != 1 || rc != PTP_OK) return -70;
     process_rpc_if_pending();
-    if (ptp_invoke_dir2(holder, fac, OP_KPHB_CMD_RES, 0u, 1024u, &dlen, &rc) != 1 || rc != PTP_OK || dlen < 7u) return -71;
+    if (ptp_invoke_dir2(holder, fac, OP_KPHB_CMD_RES, 0u, 1024u, 0u, &dlen, &rc) != 1 || rc != PTP_OK || dlen < 7u) return -71;
     const char *cr = (const char *)txbuf[2] + 12u;
     if (cr[0] != 'p' || cr[1] != 'i' || cr[2] != 'n' || cr[3] != 'g') return -72;
     mem_copy(res, saved_res, save_n);
     rlen = saved_rlen;
+
+    /* 7. KPHB_FRAME (0x9F0A): raw OSD, RLE OSD (both saved for the host-side decode check), then the
+     *    returned hashes must send 0 OSD bytes */
+    const uint32_t *fh = (const uint32_t *)((const uint8_t *)txbuf[2] + 12u);
+    if (ptp_invoke_dir2(holder, fac, OP_KPHB_FRAME, 0x07u, 0u, 0u, &dlen, &rc) != 1 || rc != PTP_OK
+        || fh[0] != FRAME_MAGIC || !(fh[1] & 0x60u) || (fh[1] & 0x18u)) return -80;
+    if (!frame_dump("C:\\KPHB\\FRAMERAW.BIN", fh, dlen)) return -81;
+    if (ptp_invoke_dir2(holder, fac, OP_KPHB_FRAME, 0x0Fu, 0u, 0u, &dlen, &rc) != 1 || rc != PTP_OK
+        || fh[0] != FRAME_MAGIC || !(fh[1] & 0x06u)) return -82;
+    if (!frame_dump("C:\\KPHB\\FRAMERLE.BIN", fh, dlen)) return -83;
+    uint32_t h0 = fh[7], h1 = fh[10], lv = fh[5];
+    if (ptp_invoke_dir2(holder, fac, OP_KPHB_FRAME, 0x0Fu, h0, h1, &dlen, &rc) != 1 || rc != PTP_OK
+        || fh[8] != 0u || fh[11] != 0u || (fh[1] & 0x06u) || dlen != 48u + lv) return -84;
 
     return 0;
 }
