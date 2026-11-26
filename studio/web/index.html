@@ -1,628 +1,174 @@
 <!doctype html>
-<html lang="pl">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>KP Studio — Pentax KP USB Workbench</title>
-  <link rel="stylesheet" href="/style.css">
+  <title>KP Studio</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
 </head>
 <body>
-  <!-- TOP COMMAND BAR -->
   <header class="topbar">
-    <div class="brand-group">
-      <div class="brand">
-        <span class="brand-mark">KP</span>
-        <span class="brand-name">STUDIO</span>
-      </div>
-      <button id="conn-pill" class="pill pill-live" title="Kliknij, aby zasymulować rozłączenie / ponowne połączenie USB PTP">
-        <span class="dot"></span>
-        <span id="conn-text">MOCKUP · USB PTP 25fb:017f</span>
-        <span class="mono dim" id="conn-stats">38.4 FPS · 21 ms</span>
-      </button>
-      <button id="safety-pill" class="pill pill-safe" title="Aktywne zabezpieczenia zero-flash (kliknij po szczegóły)">
-        <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M8 1 2 3.5V8c0 3.7 2.6 6.4 6 7.5 3.4-1.1 6-3.8 6-7.5V3.5L8 1zm-.8 9.8L4.7 8.3l1-1 1.5 1.5 3.2-3.2 1 1-4.2 4.2z"/></svg>
-        <span>ZERO-FLASH</span>
-      </button>
+    <div class="tb-left">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">KP</span><span>KP STUDIO</span></div>
+      <span id="conn" class="pill" data-state="down" role="status"><span id="conn-text">Connecting…</span></span>
+      <span class="pill pill-safe" title="RAM-only agent; no NAND, flash or EEPROM writes; FWDC* refused">
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M8 1 2 3.5V8c0 3.7 2.6 6.4 6 7.5 3.4-1.1 6-3.8 6-7.5V3.5L8 1zm-.8 9.8L4.7 8.3l1-1 1.5 1.5 3.2-3.2 1 1-4.2 4.2z"/></svg>
+        ZERO-FLASH · RAM-ONLY
+      </span>
     </div>
-
-    <nav class="nav-tabs" role="tablist">
-      <button class="nav-tab active" data-view="studio">
-        <span class="tab-dot"></span>Studio
-      </button>
-      <button class="nav-tab" data-view="gallery">
-        Galeria &amp; Tether <span class="badge" id="gallery-count">6</span>
-      </button>
-      <button class="nav-tab" data-view="auto">
-        Automatyzacja
-      </button>
-      <button class="nav-tab" data-view="body">
-        Korpus KP
-      </button>
-      <button class="nav-tab" data-view="dev">
-        Kombajn / Dev
-      </button>
+    <nav class="tabs" role="tablist" aria-label="Views">
+      <button role="tab" id="tab-studio" aria-controls="view-studio" aria-selected="true">Studio</button>
+      <button role="tab" id="tab-gallery" aria-controls="view-gallery" aria-selected="false">Gallery &amp; Tether</button>
+      <button role="tab" id="tab-auto" aria-controls="view-auto" aria-selected="false">Automation</button>
+      <button role="tab" id="tab-body" aria-controls="view-body" aria-selected="false">KP Body</button>
+      <button role="tab" id="tab-dev" aria-controls="view-dev" aria-selected="false">Dev</button>
     </nav>
-
-    <div class="status-group">
-      <div class="stat-chip" title="Aktywny tryb GUI aparatu">
-        <span class="dim">GUI</span>
-        <span class="mono" id="top-gui-mode">LiveView (3)</span>
-      </div>
-      <div class="stat-chip" title="Szacowany poziom baterii">
-        <span class="bat-icon"><span class="bat-fill" style="width:82%"></span></span>
-        <span class="mono">82%</span>
-      </div>
-      <div class="stat-chip" title="Wolne miejsce na karcie SD (C:\)">
-        <span class="dim">SD</span>
-        <span class="mono">24.8 GB</span>
-      </div>
-      <button id="btn-v4l2" class="chip-btn" title="Wirtualna kamera v4l2loopback (OBS / Zoom / Meet)">
-        <span class="rec-dot"></span>OBS / v4l2
+    <div class="tb-right">
+      <span class="stat" title="Battery: not in the server API yet">
+        <svg viewBox="0 0 24 12" width="22" height="11" aria-hidden="true"><rect x=".5" y=".5" width="20" height="11" rx="2" fill="none" stroke="currentColor"/><rect x="21" y="3.5" width="2.5" height="5" rx="1" fill="currentColor"/><rect x="2.5" y="2.5" width="12" height="7" fill="currentColor"/></svg>
+        <span id="battery">—</span>
+      </span>
+      <span class="stat" title="Free space on the SD card">
+        <svg viewBox="0 0 12 16" width="11" height="14" aria-hidden="true"><path d="M1 1h7l3 3v11H1z" fill="currentColor"/></svg>
+        <span id="sd">—</span>
+      </span>
+      <button class="btn-outline" disabled title="Virtual webcam: Stage 6">OBS / v4l2</button>
+      <button id="fullscreen" class="btn-icon" aria-label="Fullscreen" title="Fullscreen">
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M1 5V1h4M11 1h4v4M15 11v4h-4M5 15H1v-4"/></svg>
       </button>
-      <button id="btn-fullscreen" class="icon-btn" title="Pełny ekran (F)">⛶</button>
     </div>
   </header>
 
-  <!-- MAIN CONTENT AREA -->
-  <main class="workspace">
-
-    <!-- ==================== VIEW 1: STUDIO ==================== -->
-    <section id="view-studio" class="view active studio-grid">
-      <!-- Left Vertical Tool Rail -->
-      <aside class="tool-rail">
-        <div class="rail-group">
-          <div class="rail-label">WARSTWY</div>
-          <button class="rail-btn active" data-layer="composite" title="Live View + nakładka OSD aparatu">LV+OSD</button>
-          <button class="rail-btn" data-layer="clean" title="Czysty sygnał z matrycy bez OSD (Clean HDMI)">Clean</button>
-          <button class="rail-btn" data-layer="osd" title="Sama warstwa menu / OSD">OSD</button>
+  <main>
+    <!-- STUDIO -->
+    <section id="view-studio" class="view studio" role="tabpanel" aria-labelledby="tab-studio">
+      <aside class="rail">
+        <div class="group" role="group" aria-labelledby="g-layer">
+          <div id="g-layer" class="group-label">Layer</div>
+          <button class="tool" data-layer="lvosd" aria-pressed="true"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 1 5.5 8 9l7-3.5zM1 8.5 8 12l7-3.5M1 11.5 8 15l7-3.5"/></svg>LV+OSD</button>
+          <button class="tool" data-layer="clean" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="m3 12 4-4 3 3 2-2 2 2"/></svg>Clean</button>
+          <button class="tool" data-layer="osd" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3.5" width="13" height="9" rx="1"/><path d="M4 8h2m2 0h4"/></svg>OSD</button>
         </div>
-
-        <div class="rail-sep"></div>
-
-        <div class="rail-group">
-          <div class="rail-label">ASYSTA GPU</div>
-          <button id="t-peaking" class="rail-btn active" title="Focus Peaking (wykrywanie krawędzi na GPU) [P]">Peak</button>
-          <button id="t-zebra" class="rail-btn" title="Zebry prześwietleń [Z]">Zebra</button>
-          <button id="t-falsecolor" class="rail-btn" title="False Color (mapa ekspozycji IRE) [C]">IRE</button>
-          <button id="t-grid" class="rail-btn active" title="Siatka kompozycyjna (trójpodział / złoty podział / proporcje) [G]">Grid</button>
+        <div class="group" role="group" aria-labelledby="g-assist">
+          <div id="g-assist" class="group-label">GPU Assist</div>
+          <button class="tool" id="t-peak" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 14 6 5l3 5 2-3 4 7z"/></svg>Peak</button>
+          <button class="tool" id="t-zebra" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 7 7 1M1 12 12 1M4 15 15 4M9 15l6-6"/></svg>Zebra</button>
+          <button class="tool" disabled title="False colour: Stage 3"><span class="ico-txt" aria-hidden="true">IRE</span>IRE</button>
+          <button class="tool" id="t-grid" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13"/><path d="M6 1.5v13M10 1.5v13M1.5 6h13M1.5 10h13"/></svg>Grid</button>
         </div>
-
-        <div class="rail-sep"></div>
-
-        <div class="rail-group">
-          <div class="rail-label">PODGLĄD</div>
-          <button id="t-loupe" class="rail-btn" title="Lupa 1:1 / 2x / 4x (kliknij w kadr lub scroll)">Lupa</button>
-          <button id="t-onion" class="rail-btn" title="Onion-Skin: półprzezroczysta nakładka wzorcowego zdjęcia do powtarzalnych ujęć produktowych">Onion</button>
-          <button id="t-split" class="rail-btn" title="Porównanie A/B z wybranym zdjęciem z galerii">A | B</button>
-          <button id="t-flip" class="rail-btn" title="Odbicie lustrzane (np. rig z góry / selfie)">Flip</button>
+        <div class="group" role="group" aria-labelledby="g-view">
+          <div id="g-view" class="group-label">View</div>
+          <button class="tool" disabled title="Loupe: Stage 3"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4.5"/><path d="m10 10 5 5"/></svg>Loupe</button>
+          <button class="tool" disabled title="Onion skin: Stage 3"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6" cy="8" r="4.5"/><circle cx="10" cy="8" r="4.5"/></svg>Onion</button>
+          <button class="tool" disabled title="Split A|B: Stage 3"><span class="ico-txt" aria-hidden="true">A|B</span>A|B</button>
+          <button class="tool" disabled title="Flip: Stage 3"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1v14M6 3 1 13h5zM10 3l5 10h-5z"/></svg>Flip</button>
         </div>
       </aside>
 
-      <!-- Center Live Monitor + Bottom Filmstrip -->
-      <div class="stage-col">
-        <!-- Quick Assist Sub-bar (dynamic options for peaking/zebra/grid/onion) -->
-        <div class="assist-bar">
-          <div class="assist-item">
-            <span class="dim">Peaking:</span>
-            <div class="swatch-row" id="peak-colors">
-              <button class="swatch active" data-color="green" style="--c:#22c55e" title="Zielony"></button>
-              <button class="swatch" data-color="red" style="--c:#ef4444" title="Czerwony"></button>
-              <button class="swatch" data-color="cyan" style="--c:#06b6d4" title="Cyjan"></button>
-              <button class="swatch" data-color="amber" style="--c:#f59e0b" title="Bursztynowy"></button>
-            </div>
-            <input type="range" id="peak-thresh" min="5" max="60" value="18" title="Czułość Focus Peaking">
-          </div>
-
-          <div class="assist-item">
-            <span class="dim">Zebra:</span>
-            <input type="range" id="zebra-thresh" min="70" max="99" value="92" title="Próg prześwietleń IRE">
-            <span class="mono small" id="zebra-val">92%</span>
-          </div>
-
-          <div class="assist-item">
-            <span class="dim">Kadr:</span>
-            <select id="grid-mode" class="mini-select">
-              <option value="thirds">Trójpodział 3×3</option>
-              <option value="golden">Złoty podział</option>
-              <option value="cross">Krzyżyk centrum</option>
-              <option value="16:9">Maska 16:9</option>
-              <option value="2.39">Maska 2.39:1</option>
-              <option value="1:1">Maska 1:1</option>
-              <option value="4:5">Maska 4:5</option>
-              <option value="off">Brak</option>
-            </select>
-          </div>
-
-          <div class="assist-item" id="onion-ctrl" hidden>
-            <span class="dim">Onion α:</span>
-            <input type="range" id="onion-alpha" min="10" max="85" value="40">
-          </div>
-
-          <div class="assist-spacer"></div>
-
-          <div class="assist-item">
-            <span class="dim">Zoom:</span>
-            <div class="seg-mini" id="zoom-btns">
-              <button class="active" data-zoom="1">Fit</button>
-              <button data-zoom="2">2×</button>
-              <button data-zoom="4">4×</button>
-            </div>
-          </div>
-
-          <div class="assist-item">
-            <span class="dim">Scena demo:</span>
-            <select id="demo-scene" class="mini-select" title="Przełącz realne klatki przechwycone z Pentaxa KP">
-              <option value="focused">LV · Ostry (F2.8)</option>
-              <option value="fnear">LV · Ostrość bliżej (-400)</option>
-              <option value="ffar">LV · Ostrość dalej (+200)</option>
-              <option value="dial">LV · Przysłona F3.5</option>
-              <option value="lv">Composition Adjust</option>
-              <option value="status">Ekran StatusScreen</option>
-            </select>
-          </div>
-        </div>
-
-        <!-- Live WebGL2 Canvas Viewport -->
-        <div class="viewport-wrap" id="viewport-wrap">
-          <div class="viewport-frame" id="viewport-frame">
-            <canvas id="lv-canvas" width="720" height="480"></canvas>
-            <canvas id="overlay-canvas" width="720" height="480"></canvas>
-            <div id="split-divider" class="split-divider" hidden>
-              <div class="split-handle">◀ ▶</div>
-              <span class="split-tag left">LIVE VIEW</span>
-              <span class="split-tag right">WZORZEC</span>
-            </div>
-            <div id="falsecolor-legend" class="fc-legend" hidden>
-              <span>0%</span>
-              <div class="fc-bar"></div>
-              <span>50%</span>
-              <div class="fc-bar2"></div>
-              <span>100%</span>
-            </div>
-            <div id="shutter-flash" class="shutter-flash"></div>
-            <div id="af-toast" class="af-toast" hidden>AF LOCK</div>
-          </div>
-
-          <!-- Floating Stream Telemetry Pill -->
-          <div class="telemetry-pill mono">
-            <span id="tel-res">720×480 NV12</span>
-            <span>·</span>
-            <span id="tel-osd">OSD cache HIT (0 B)</span>
-            <span>·</span>
-            <span id="tel-sharp">Ostrość: <strong id="sharp-val" class="accent-green">84.2</strong></span>
-            <span>·</span>
-            <span id="tel-bw">19.4 MB/s</span>
-          </div>
-        </div>
-
-        <!-- Bottom Collapsible Filmstrip -->
-        <div class="filmstrip-dock">
-          <div class="filmstrip-head">
-            <div class="row gap-sm">
-              <span class="section-title">TETHER FILMSTRIP</span>
-              <span class="mono dim small">~/Pictures/KP-Studio/2026-11-26/</span>
-              <span class="tag-pill green">Auto-pobieranie DNG+JPG</span>
-            </div>
-            <div class="row gap-sm">
-              <button class="mini-btn" id="btn-use-ref" title="Ustaw wybrane zdjęcie jako wzorzec Onion-Skin / A|B">Użyj jako wzorzec</button>
-              <button class="mini-btn" id="btn-open-gallery">Otwórz Galerię →</button>
-            </div>
-          </div>
-          <div class="filmstrip-list" id="filmstrip-list"></div>
+      <div class="stage">
+        <div id="screen" class="screen">
+          <canvas id="lv" width="720" height="480" aria-label="Camera live view"></canvas>
+          <div class="grid-overlay" aria-hidden="true"></div>
+          <div id="flash" class="flash" aria-hidden="true"></div>
+          <div id="telemetry" class="telemetry">Waiting for frames…</div>
         </div>
       </div>
 
-      <!-- Right Camera Control Inspector -->
+      <div class="film">
+        <div class="film-head"><span class="card-title">Tether filmstrip</span><span class="dim">new files after a shot (thumbnails and download: Stage 4)</span></div>
+        <ol id="filmstrip" class="film-list" aria-label="New files"></ol>
+      </div>
+
       <aside class="inspector">
-        <!-- Live Histogram + Sharpness Curve -->
-        <div class="card">
-          <div class="card-head">
-            <span class="section-title">HISTOGRAM &amp; OSTROŚĆ NA ŻYWO</span>
-            <div class="seg-mini" id="scope-mode">
-              <button class="active" data-scope="rgb">RGB</button>
-              <button data-scope="luma">Luma</button>
-              <button data-scope="sharp">Focus</button>
-            </div>
-          </div>
-          <canvas id="scope-canvas" width="286" height="84"></canvas>
-          <div class="scope-foot mono small">
-            <span>Cienie <strong id="clip-lo">0.4%</strong></span>
-            <span>Średnia <strong id="luma-avg">46%</strong></span>
-            <span>Światła <strong id="clip-hi">1.2%</strong></span>
-          </div>
-        </div>
+        <section class="card" aria-labelledby="h-hist">
+          <h2 id="h-hist" class="card-title">Luma histogram</h2>
+          <canvas id="hist" width="256" height="96" aria-label="Luma histogram of the live view"></canvas>
+          <div class="hist-foot"><div>Shadows<b id="h-lo">—</b></div><div>Midtones<b id="h-mid">—</b></div><div>Highlights<b id="h-hi">—</b></div></div>
+        </section>
 
-        <!-- Exposure & Dials -->
-        <div class="card">
-          <div class="card-head">
-            <span class="section-title">EKSPOZYCJA &amp; POKRĘTŁA</span>
-            <select id="mode-select" class="mode-pill">
-              <option value="Av" selected>Av</option>
-              <option value="Tv">Tv</option>
-              <option value="M">M</option>
-              <option value="TAv">TAv</option>
-              <option value="P">P</option>
-              <option value="Sv">Sv</option>
-              <option value="B">Bulb</option>
-            </select>
+        <section class="card" aria-labelledby="h-exp">
+          <h2 id="h-exp" class="card-title">Exposure &amp; dials</h2>
+          <div class="row-between dim">Exposure Mode <b class="mode" title="Read-out: Stage 3">—</b></div>
+          <div class="exp-grid" title="Exposure read-out: Stage 3">
+            <div class="exp-big">—</div>
+            <div class="exp-big exp-amber">F—</div>
+            <div class="exp-small"><span>ISO <b>—</b></span><span>EV <b>—</b></span></div>
           </div>
+          <div class="dials">
+            <div class="dial" role="group" aria-label="Front dial"><button data-dial="fd" data-val="-1" aria-label="Front dial minus">−</button><span>Front</span><button data-dial="fd" data-val="1" aria-label="Front dial plus">+</button></div>
+            <div class="dial" role="group" aria-label="Rear dial"><button data-dial="rd" data-val="-1" aria-label="Rear dial minus">−</button><span>Rear</span><button data-dial="rd" data-val="1" aria-label="Rear dial plus">+</button></div>
+            <div class="dial" role="group" aria-label="3rd e-dial" title="Not in the server API v1"><button disabled aria-label="3rd dial minus">−</button><span>3rd</span><button disabled aria-label="3rd dial plus">+</button></div>
+          </div>
+        </section>
 
-          <div class="exp-grid">
-            <div class="exp-cell" data-param="shutter" title="Przewiń kółkiem lub kliknij -/+">
-              <div class="exp-label">CZAS</div>
-              <div class="exp-val mono" id="val-shutter">1/13</div>
-              <div class="exp-step">
-                <button data-dial="tv" data-dir="-1">−</button>
-                <button data-dial="tv" data-dir="1">+</button>
-              </div>
-            </div>
-            <div class="exp-cell" data-param="aperture" title="Przewiń kółkiem lub kliknij -/+">
-              <div class="exp-label">PRZYSŁONA</div>
-              <div class="exp-val mono accent-amber" id="val-aperture">F2.8</div>
-              <div class="exp-step">
-                <button data-dial="av" data-dir="-1">−</button>
-                <button data-dial="av" data-dir="1">+</button>
-              </div>
-            </div>
-            <div class="exp-cell" data-param="iso" title="Przewiń kółkiem lub kliknij -/+">
-              <div class="exp-label">ISO</div>
-              <div class="exp-val mono" id="val-iso">400</div>
-              <div class="exp-step">
-                <button data-dial="iso" data-dir="-1">−</button>
-                <button data-dial="iso" data-dir="1">+</button>
-              </div>
-            </div>
-            <div class="exp-cell" data-param="ev" title="Kompensacja ekspozycji">
-              <div class="exp-label">EV</div>
-              <div class="exp-val mono" id="val-ev">0.0</div>
-              <div class="exp-step">
-                <button data-dial="ev" data-dir="-1">−</button>
-                <button data-dial="ev" data-dir="1">+</button>
-              </div>
-            </div>
+        <section class="card" aria-labelledby="h-focus">
+          <h2 id="h-focus" class="card-title">Precision focus engine <span id="focus-pos" class="dim mono">0</span></h2>
+          <div class="focus-rail" aria-hidden="true"><div id="focus-cursor" class="focus-cursor"></div></div>
+          <div class="focus-grid">
+            <button data-focus="-400">-400</button><button data-focus="-100">-100</button><button data-focus="-25">-25</button><button data-focus="-5">-5</button>
+            <button class="af" data-af aria-pressed="false" title="Half-press (hold sws)">AF</button><button data-focus="5">+5</button>
+            <button data-focus="25">+25</button><button data-focus="100">+100</button><button data-focus="400">+400</button>
+            <button class="span3" disabled title="Set A/B and pull: Stage 3">Pull A→B</button>
           </div>
+        </section>
 
-          <div class="dial-row">
-            <div class="dial-pill"><span>Front</span><button data-edial="fd" data-s="-1">◀</button><button data-edial="fd" data-s="1">▶</button></div>
-            <div class="dial-pill"><span>Rear</span><button data-edial="rd" data-s="-1">◀</button><button data-edial="rd" data-s="1">▶</button></div>
-            <div class="dial-pill"><span>3rd</span><button data-edial="sd" data-s="-1">◀</button><button data-edial="sd" data-s="1">▶</button></div>
+        <section class="card" aria-label="Capture and keys">
+          <div class="shoot-row">
+            <button id="shoot" class="shutter">SHUTTER</button>
+            <button class="btn-af" data-af aria-pressed="false" title="Half-press (hold sws)">AF</button>
           </div>
-        </div>
-
-        <!-- Precision Focus Engine -->
-        <div class="card">
-          <div class="card-head">
-            <span class="section-title">PRECYZYJNE OSTRZENIE</span>
-            <span class="mono small accent-green" id="focus-pos-label">Pos: 0</span>
+          <div class="keys" role="group" aria-label="Camera keys">
+            <button data-key="lv">LV</button><button data-key="menu">MENU</button><button data-key="info">INFO</button>
+            <button data-key="green" aria-label="Green button"><span class="green-dot" aria-hidden="true"></span></button><button data-key="play">PLAY</button><button data-key="ok">OK</button>
           </div>
-
-          <div class="focus-bar-track">
-            <div class="focus-marker marker-a" id="mk-a" style="left:25%" title="Punkt A">A</div>
-            <div class="focus-marker marker-b" id="mk-b" style="left:75%" title="Punkt B">B</div>
-            <div class="focus-cursor" id="focus-cursor" style="left:50%"></div>
-          </div>
-
-          <div class="focus-steps">
-            <button data-fstep="-400" title="Duży krok bliżej">«−400</button>
-            <button data-fstep="-100">−100</button>
-            <button data-fstep="-25">−25</button>
-            <button data-fstep="-5">−5</button>
-            <button id="btn-af" class="btn-af" title="Autofocus (half-press sws) [Spacja]">AF</button>
-            <button data-fstep="5">+5</button>
-            <button data-fstep="25">+25</button>
-            <button data-fstep="100">+100</button>
-            <button data-fstep="400" title="Duży krok dalej">+400»</button>
-          </div>
-
-          <div class="row gap-xs mt-xs">
-            <button class="mini-btn flex1" id="btn-set-a">Zapisz A</button>
-            <button class="mini-btn flex1" id="btn-set-b">Zapisz B</button>
-            <button class="mini-btn accent flex1" id="btn-pull-ab">▶ Pull A→B</button>
-          </div>
-        </div>
-
-        <!-- Capture & Quick Camera Keys -->
-        <div class="card capture-card">
-          <div class="shutter-row">
-            <button id="btn-half" class="btn-half" title="Wciśnięcie spustu do połowy (sws)">½ AF</button>
-            <button id="btn-shoot" class="btn-shoot" title="Wyzwól migawkę i pobierz zdjęcie (S)">
-              <span class="shutter-ring"></span>
-              <span>WYZWÓL</span>
-            </button>
-            <button id="btn-timer" class="btn-half" title="Samowyzwalacz 2s">2s</button>
-          </div>
-
-          <div class="tether-opts">
-            <label class="chk"><input type="checkbox" id="opt-tether" checked> Auto-pobierz na dysk</label>
-            <select id="opt-fmt" class="mini-select">
-              <option>DNG + JPG</option>
-              <option>Tylko JPG (szybki)</option>
-              <option>Tylko DNG</option>
-            </select>
-          </div>
-
-          <div class="quick-keys">
-            <button data-key="live">LV</button>
-            <button data-key="menu">MENU</button>
-            <button data-key="info">INFO</button>
-            <button data-key="green" class="k-green">●</button>
-            <button data-key="disp">PLAY</button>
-            <button data-key="ok">OK</button>
-          </div>
-        </div>
+          <label class="switch" title="Stage 4"><input type="checkbox" disabled> Auto-download DNG+JPG</label>
+        </section>
       </aside>
     </section>
 
-    <!-- ==================== VIEW 2: GALLERY & TETHER ==================== -->
-    <section id="view-gallery" class="view gallery-layout">
-      <div class="gallery-main">
-        <div class="gallery-toolbar">
-          <div class="row gap-sm">
-            <span class="section-title">SESJA TETHERINGOWA</span>
-            <div class="seg-mini" id="gal-filter">
-              <button class="active" data-filter="all">Wszystkie</button>
-              <button data-filter="pick">Wybrane ★</button>
-              <button data-filter="stack">Focus Stack</button>
-            </div>
-          </div>
-          <div class="row gap-sm">
-            <button class="mini-btn" id="gal-btn-compare">Porównaj A vs B</button>
-            <button class="mini-btn" id="gal-btn-100">Lupa 1:1</button>
-            <button class="mini-btn accent" id="gal-btn-send-ref">Wyślij jako Onion-Skin do Studio</button>
-          </div>
-        </div>
+    <!-- GALLERY & TETHER (shell) -->
+    <section id="view-gallery" class="view gallery" role="tabpanel" aria-labelledby="tab-gallery" hidden>
+      <div class="toolbar">
+        <button class="chip" disabled>All</button><button class="chip" disabled>Picked ★</button><button class="chip" disabled>Focus Stack</button>
+        <span class="spacer"></span>
+        <button class="chip" disabled>Compare A | B</button><button class="chip" disabled>1:1 Loupe</button><button class="chip" disabled>Send as Onion-Skin to Studio</button>
+      </div>
+      <div class="placeholder">Split compare, loupe and tethered downloads arrive in Stage 4.</div>
+      <aside class="card side"><h2 class="card-title">EXIF &amp; quality control</h2><p class="dim">Stage 4</p></aside>
+    </section>
 
-        <div class="gallery-stage">
-          <div class="gallery-preview-box">
-            <img id="gal-main-img" src="" alt="Podgląd zdjęcia">
-            <div class="gal-badge mono" id="gal-main-badge">IMGP0412.DNG · 24 MP</div>
-          </div>
-          <div class="gallery-exif">
-            <div class="section-title">METADANE &amp; KONTROLA JAKOŚCI</div>
-            <div id="gal-meta-list" class="meta-grid mono"></div>
-            <div class="mt-sm">
-              <div class="section-title mb-xs">OCENA I OZNACZENIE</div>
-              <div class="row gap-xs">
-                <button class="mini-btn flex1" id="gal-pick">★ Wybierz (Pick)</button>
-                <button class="mini-btn flex1" id="gal-reject">✕ Odrzuć</button>
-              </div>
-            </div>
-            <div class="mt-sm">
-              <div class="section-title mb-xs">AKCJE NA PLIKU</div>
-              <div class="col gap-xs">
-                <button class="mini-btn">Pobierz pełny DNG z karty (C:\DCIM\...)</button>
-                <button class="mini-btn">Otwórz w Darktable / RawTherapee</button>
-                <button class="mini-btn">Dodaj do kolejki Focus Stack</button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="gallery-grid" id="gallery-grid"></div>
+    <!-- AUTOMATION (shell) -->
+    <section id="view-auto" class="view auto" role="tabpanel" aria-labelledby="tab-auto" hidden>
+      <h1>Studio Automation Suite <span class="badge-amber">Beyond Pentax Native</span></h1>
+      <div class="auto-grid">
+        <section class="card"><h2>Focus Stacking (Macro / Product)</h2><p class="dim">N frames × focus step, settle, shoot, download. Stage 5.</p></section>
+        <section class="card"><h2>Focus Pull A → B (Video)</h2><p class="dim">Eased focus pull over a set duration. Stage 5.</p></section>
+        <section class="card"><h2>Intervalometer &amp; Astro Bulb</h2><p class="dim">Interval, frame count, bulb over 30 s. Stage 5.</p></section>
+        <section class="card"><h2>Extended HDR Bracketing</h2><p class="dim">5 / 7 / 9 frames with set EV steps. Stage 5.</p></section>
+        <section class="card wide"><h2>Camera Setting Presets (RAM Profiles)</h2><p class="dim">Snapshot and restore checked settings, old values journaled. Stage 5.</p></section>
       </div>
     </section>
 
-    <!-- ==================== VIEW 3: AUTOMATION SUITE ==================== -->
-    <section id="view-auto" class="view auto-layout">
-      <div class="auto-header">
-        <div>
-          <h2>Automatyzacja Studyjna <span class="tag-pill amber">Ponad możliwościami Pentaxa</span></h2>
-          <p class="dim">Wszystkie sekwencje działają z RAM-owego <code>AGENT.KPHB</code> po USB PTP — bez zapisu do pamięci flash i bez blokowania aparatu.</p>
-        </div>
-        <div class="auto-status-box mono" id="auto-status">GOTOWY · Wybierz moduł i przetestuj symulację</div>
-      </div>
-
-      <div class="auto-cards">
-        <!-- 1. Focus Stacking -->
-        <article class="auto-card">
-          <div class="auto-card-head">
-            <h3>🔬 Focus Stacking (Makro / Produkt)</h3>
-            <span class="tag-pill green">Gotowe w API</span>
-          </div>
-          <p class="dim small">Automatycznie robi serię zdjęć przesuwając ostrość przez <code>camctl_drivefocus</code> i pobiera pliki do osobnego podfolderu.</p>
-          <div class="form-grid">
-            <label>Liczba klatek <input type="number" id="fs-count" value="12" min="2" max="100"></label>
-            <label>Krok ostrości <input type="number" id="fs-step" value="35" min="-500" max="500"></label>
-            <label>Pauza (ms) <input type="number" id="fs-delay" value="400" min="100" max="5000"></label>
-            <label>Podfolder <input type="text" value="stack_01"></label>
-          </div>
-          <div class="progress-bar"><div id="fs-prog" style="width:0%"></div></div>
-          <div class="row gap-sm mt-sm">
-            <button class="btn-primary flex1" id="btn-run-stack">▶ Symuluj Focus Stack</button>
-            <button class="mini-btn">Wróć do punktu A</button>
-          </div>
-        </article>
-
-        <!-- 2. Focus Pull A->B -->
-        <article class="auto-card">
-          <div class="auto-card-head">
-            <h3>🎬 Focus Pull A → B (Wideo)</h3>
-            <span class="tag-pill green">Gotowe w API</span>
-          </div>
-          <p class="dim small">Płynne przeostrzenie między zapamiętanymi punktami A i B z zadanym tempem i krzywą wyhamowania.</p>
-          <div class="form-grid">
-            <label>Punkt A <input type="number" id="fp-a" value="-250"></label>
-            <label>Punkt B <input type="number" id="fp-b" value="150"></label>
-            <label>Czas (s) <input type="number" id="fp-dur" value="3.5" step="0.5"></label>
-            <label>Krzywa
-              <select class="mini-select"><option>Ease In-Out</option><option>Liniowa</option><option>Ease Out</option></select>
-            </label>
-          </div>
-          <div class="progress-bar"><div id="fp-prog" style="width:0%"></div></div>
-          <div class="row gap-sm mt-sm">
-            <button class="btn-primary flex1" id="btn-run-pull">▶ Przeostrz A → B</button>
-            <button class="mini-btn" id="btn-run-pull-rev">◀ B → A</button>
-          </div>
-        </article>
-
-        <!-- 3. Intervalometer & Astro Bulb -->
-        <article class="auto-card">
-          <div class="auto-card-head">
-            <h3>⏱ Interwałometr &amp; Astro Bulb</h3>
-            <span class="tag-pill green">Gotowe w API</span>
-          </div>
-          <p class="dim small">Timelapse z podglądem na żywo lub długie naświetlania Bulb &gt;30 s z precyzyjnym sterowaniem migawką.</p>
-          <div class="form-grid">
-            <label>Interwał (s) <input type="number" value="5" min="1"></label>
-            <label>Klatek <input type="number" value="120" min="1"></label>
-            <label>Czas Bulb (s) <input type="number" value="0" min="0" title="0 = użyj czasu z aparatu"></label>
-            <label>Opóźnienie (s) <input type="number" value="2" min="0"></label>
-          </div>
-          <div class="mono small dim mt-xs">Szacowany czas: 10 min 00 s · Miejsce: ~3.1 GB</div>
-          <div class="row gap-sm mt-sm">
-            <button class="btn-primary flex1" id="btn-run-tl">▶ Start Timelapse (demo)</button>
-          </div>
-        </article>
-
-        <!-- 4. Extended Bracketing -->
-        <article class="auto-card">
-          <div class="auto-card-head">
-            <h3>🌗 Rozszerzony Bracketing (HDR)</h3>
-            <span class="tag-pill amber">Etap 5</span>
-          </div>
-          <p class="dim small">Dowolna liczba klatek (5 / 7 / 9) i krok do ±3 EV — omija limit 3 klatek z menu aparatu.</p>
-          <div class="form-grid">
-            <label>Liczba klatek
-              <select class="mini-select"><option>3</option><option selected>5</option><option>7</option><option>9</option></select>
-            </label>
-            <label>Krok EV
-              <select class="mini-select"><option>0.5 EV</option><option selected>1.0 EV</option><option>2.0 EV</option><option>3.0 EV</option></select>
-            </label>
-          </div>
-          <div class="ev-strip mono small">
-            <span>−2.0</span><span>−1.0</span><span class="active">0.0</span><span>+1.0</span><span>+2.0</span>
-          </div>
-          <div class="row gap-sm mt-sm">
-            <button class="btn-primary flex1" id="btn-run-brk">▶ Wykonaj serię HDR (demo)</button>
-          </div>
-        </article>
-
-        <!-- 5. Setting Presets -->
-        <article class="auto-card wide">
-          <div class="auto-card-head">
-            <h3>💾 Profile Aparatu (SettingDataService)</h3>
-            <span class="tag-pill green">Gotowe w API</span>
-          </div>
-          <p class="dim small">Jednym kliknięciem zapisz i przywróć kompletny zestaw ustawień w RAM bez przeklikiwania 10 stron menu.</p>
-          <div class="preset-row">
-            <button class="preset-chip active">📦 Studio Produktowe<small>Av · F8 · ISO 100 · 2s · MF</small></button>
-            <button class="preset-chip">🔬 Makro Focus Stack<small>M · F5.6 · ISO 200 · Clean LV</small></button>
-            <button class="preset-chip">🌌 Astro / Nocne<small>Bulb · F2.8 · ISO 1600 · Red OSD</small></button>
-            <button class="preset-chip">🎥 Wideo / Webcam<small>Clean LV · 16:9 · Focus Peak</small></button>
-            <button class="preset-chip dashed">+ Zapisz bieżący profil z KP</button>
-          </div>
-        </article>
+    <!-- KP BODY (shell) -->
+    <section id="view-body" class="view body" role="tabpanel" aria-labelledby="tab-body" hidden>
+      <div class="card body-card">
+        <h2 class="card-title">Interactive KP body</h2>
+        <img src="body.jpg" alt="Pentax KP rear body" onerror="this.hidden = true">
+        <p class="dim">Hotspots wired to keys and dials: Stage 6.</p>
       </div>
     </section>
 
-    <!-- ==================== VIEW 4: INTERACTIVE KP BODY ==================== -->
-    <section id="view-body" class="view body-layout">
-      <div class="body-stage">
-        <div class="body-head">
-          <div>
-            <span class="section-title">INTERAKTYWNY KORPUS PENTAX KP</span>
-            <span class="dim small ml-sm">Klikaj przyciski, kręć rolką na pokrętłach albo używaj klawiatury (M=MENU, I=INFO, Strzałki+Enter, L=LV, S=Spust)</span>
-          </div>
-          <label class="chk"><input type="checkbox" id="body-show-hs" checked> Pokaż aktywne strefy</label>
-        </div>
-
-        <div id="kp-camera" class="kp-camera show-hs">
-          <img class="kp-body-img" src="/body.jpg" alt="Pentax KP rear body" onerror="this.style.opacity=0.15">
-          <canvas id="body-lcd-canvas" width="720" height="480"></canvas>
-        </div>
-
-        <div class="body-log mono small" id="body-log">Ostatnia akcja: gotowy — kliknij dowolny przycisk lub przekręć pokrętło na korpusie.</div>
-      </div>
-    </section>
-
-    <!-- ==================== VIEW 5: DEV & POWER USER WORKBENCH ==================== -->
-    <section id="view-dev" class="view dev-layout">
-      <div class="dev-col">
-        <div class="card flex-col flex1">
-          <div class="card-head">
-            <span class="section-title">LIVE FIRMWARE LOG (0x9F09 KPHB_LOG)</span>
-            <div class="row gap-xs">
-              <button class="mini-btn" id="btn-log-pause">Pauza</button>
-              <button class="mini-btn" id="btn-log-clear">Wyczyść</button>
-            </div>
-          </div>
-          <pre id="dev-fwlog" class="console-box"></pre>
-        </div>
-
-        <div class="card flex-col flex1">
-          <div class="card-head">
-            <span class="section-title">PENTAX DEBUG SHELL (ZERO-PATCH STDOUT)</span>
-            <span class="tag-pill green">Strażnik bezpieczeństwa ON</span>
-          </div>
-          <pre id="dev-shell-out" class="console-box"></pre>
-          <form id="dev-shell-form" class="shell-input-row">
-            <span class="mono accent-green">kp&gt;</span>
-            <input id="dev-shell-in" type="text" placeholder="np. USB_status, camctl_drivefocus 50, albo spróbuj MED_nfformat (zablokowane!)" autocomplete="off">
-            <button type="submit" class="mini-btn accent">Wykonaj</button>
-          </form>
-        </div>
-      </div>
-
-      <div class="dev-col">
-        <div class="card flex-col flex1">
-          <div class="card-head">
-            <span class="section-title">PRZEGLĄDARKA PLIKÓW (KPHB_FS)</span>
-            <div class="seg-mini" id="dev-drive-btns">
-              <button class="active" data-path="C:\KPHB">C:\KPHB</button>
-              <button data-path="C:\DCIM">C:\DCIM</button>
-              <button data-path="A:\">A:\ (RO)</button>
-              <button data-path="E:\">E:\ (RO)</button>
-            </div>
-          </div>
-          <div id="dev-fs-list" class="fs-table mono small"></div>
-          <div class="row gap-sm mt-sm">
-            <button class="btn-primary flex1" id="btn-dev-sync">↻ Sync KPHB przez PTP (8 plików)</button>
-            <button class="mini-btn" id="btn-dev-logs">Pobierz *.LOG</button>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <span class="section-title">APLIKACJE KPHB &amp; WYJŚCIE WIDEO</span>
-            <span class="tag-pill">RAM-ONLY</span>
-          </div>
-          <div class="row gap-xs flex-wrap">
-            <button class="mini-btn" data-spawn="LVHIST.KPHB">▶ LVHIST (OSD Histogram)</button>
-            <button class="mini-btn" data-spawn="DOOM.KPHB">▶ DOOM.KPHB</button>
-            <button class="mini-btn" data-spawn="HELLO.KPHB">▶ HELLO.KPHB</button>
-          </div>
-          <div class="v4l-box mt-sm">
-            <div class="row between">
-              <strong>OBS / Zoom / Meet (v4l2loopback)</strong>
-              <span class="mono small dim">/dev/video9 · Clean LV 720×480</span>
-            </div>
-            <p class="dim small mt-xs">Rust może wypychać czysty sygnał z matrycy prosto do wirtualnej kamery w systemie Linux — bez zewnętrznego capture carda.</p>
-          </div>
-        </div>
-      </div>
+    <!-- DEV (log panel) -->
+    <section id="view-dev" class="view dev" role="tabpanel" aria-labelledby="tab-dev" hidden>
+      <section class="card log-card" aria-labelledby="h-log">
+        <h2 id="h-log" class="card-title">Log <span class="dim">(KPHB_LOG, files, UI errors)</span><button id="log-clear" class="chip">Clear</button></h2>
+        <div id="log" class="log mono" role="log" aria-live="polite"></div>
+      </section>
+      <section class="card"><h2 class="card-title">Shell, file browser, KPHB apps</h2><p class="dim">Stage 6.</p></section>
     </section>
   </main>
 
-  <!-- SAFETY MODAL -->
-  <div id="safety-modal" class="modal-backdrop" hidden>
-    <div class="modal-card">
-      <div class="card-head">
-        <span class="section-title">GWARANCJE BEZPIECZEŃSTWA (ZERO-FLASH / ANTI-BRICK)</span>
-        <button id="safety-close" class="icon-btn">✕</button>
-      </div>
-      <ul class="safety-list">
-        <li><strong>Zero zapisów do NAND / Flash / EEPROM</strong> — cały <code>AGENT.KPHB</code> i wszystkie mody działają wyłącznie w pamięci RAM. Wyjęcie baterii w 100% przywraca fabryczny aparat.</li>
-        <li><strong>Zawsze USB PTP (<code>0x017f</code>), nigdy MSC podczas pracy</strong> — unikamy jednoczesnego dostępu do systemu plików karty SD między aparatem a PC.</li>
-        <li><strong>Twarda blokada <code>FWDC*</code> i partycji systemowych</strong> — zapisy i kasowanie są zablokowane zarówno w <code>agent.c</code> na aparacie, jak i w backendzie Rust dla wszystkiego poza <code>C:\KPHB\</code> i <code>C:\SCRIPT\</code>.</li>
-        <li><strong>Filtr komend shella</strong> — podwójna blokada (aparat + PC) dla komend z <code>MED_nf*</code>, <code>SYS_Write*</code>, <code>SYS_vendor*</code>, <code>FORMAT</code>, <code>FWUP</code>, <code>NAND</code>, <code>EEPROM</code>, <code>FLASH</code>.</li>
-        <li><strong>Ograniczony <code>KPHB_POKE</code></strong> — zapis dozwolony wyłącznie w ulotnej pamięci DRAM (bez rejestrów flash/PMU).</li>
-      </ul>
-    </div>
-  </div>
-
-  <!-- TOAST -->
-  <div id="toast" class="toast" hidden></div>
-
-  <script src="/app.js"></script>
+  <div id="toast" class="toast" role="alert" hidden></div>
 </body>
 </html>

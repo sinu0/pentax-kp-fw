@@ -264,3 +264,14 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [ ] Add screenshot checks to the tests (histogram box, menu, banner pixels) so overlay changes are caught without the camera
 - [ ] Add a per-mod test: each MODS.INI key applied in QEMU, the patched words read back and the camera still reaches mode 1 / live view / a shot
 
+### KP Studio web (`studio/web`, Stage 2 of `docs/kp-studio-plan.md`)
+
+Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0.1:8787/?demo runs the UI on a client-side KFRM demo feed; `node --test studio/web/kfrm.test.mjs` checks the KFRM parser and RLE codec.
+
+- [x] Restyle the web UI after `docs/mockups/studio-main.jpg`: one top bar on all 5 tabs, amber/green accents only; Gallery, Automation, KP Body, Dev are shells
+- [x] WebGL2 live view from `/ws/feed`: KFRM parser + OSD RLE decoder (`kfrm.js`), NV12 -> RGB shader, LV+OSD / Clean / OSD only, last OSD kept on a cache hit, peaking and zebra (`gl.js`)
+- [x] Wire `/api/state` and `/ws/events` to the top bar, Dev log and filmstrip; keys, dials, AF, focus steps, shutter; `{"ok": false}` errors as a toast and in the log
+- [x] `?demo` feed (`demo.js`): real KFRM messages from a test pattern, OSD hash cache, raw OSD0 + RLE OSD1, defocus blur for peaking
+- [ ] Run the web UI against `studio/server --demo` and then the real KP (frame parse, OSD cache, input latency)
+- [ ] Contract: add battery % to `State`, a 3rd e-dial to `/api/dial`, and say whether `{"pause": false}` resumes the feed
+- [ ] Stage 3 in the shader: peaking colours and threshold, false colour, loupe, onion skin, split A|B, flip; exposure read-out in the inspector

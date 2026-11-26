@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Zero-dependency local preview server for KP Studio UI mockup.
+"""Zero-dependency static server for studio/web/ (no camera, no WebSockets).
 
-Serves studio/web/ at / and maps real captured Pentax KP screenshots from ext/
-plus emu/soc/kp_rear.jpg so WebGL2 shaders run cleanly without file:// CORS issues.
+Open http://127.0.0.1:8787/?demo to run the UI on its built-in demo feed. Every
+/api/* call answers 503 like the real server without a camera
+(docs/kp-studio-api.md); the real server is studio/server.
 """
 import argparse
+import json
 import mimetypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB_DIR = ROOT / "studio/web"
-EXT_DIR = ROOT / "ext"
 BODY_JPG = ROOT / "emu/soc/kp_rear.jpg"
 
 
@@ -38,22 +39,29 @@ class Handler(BaseHTTPRequestHandler):
             return self._serve_file(WEB_DIR / "index.html")
         if rel == "/body.jpg":
             return self._serve_file(BODY_JPG)
-        if rel.startswith("/samples/"):
-            name = Path(rel[len("/samples/"):]).name
-            return self._serve_file(EXT_DIR / name)
+        if rel.startswith("/api/"):
+            data = json.dumps({"ok": False, "error": "preview server: no camera (studio/server serves the API)"}).encode()
+            self.send_response(503)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         cand = (WEB_DIR / rel.lstrip("/")).resolve()
-        if str(cand).startswith(str(WEB_DIR.resolve())):
+        if cand.is_relative_to(WEB_DIR.resolve()):
             return self._serve_file(cand)
         self.send_error(404, "not found")
 
+    do_POST = do_GET
+
 
 def main():
-    ap = argparse.ArgumentParser(description="Preview KP Studio UI mockup")
+    ap = argparse.ArgumentParser(description="Serve the KP Studio web UI without the camera")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8787)
     args = ap.parse_args()
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
-    print(f"KP Studio mockup running at http://{args.host}:{args.port}/", flush=True)
+    print(f"KP Studio UI at http://{args.host}:{args.port}/?demo", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
