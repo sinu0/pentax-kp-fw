@@ -11,7 +11,7 @@ The contract between `studio/server` (Rust, axum, `127.0.0.1:8732`) and `studio/
 | `GET /api/state` | | `State` JSON (below) |
 | `POST /api/cmd` | `{"lines": ["press menu", "sleep 300"]}` | `{"ok": true, "out": "..."}`: agent commands over `KPHB_CMD` (0x9F03/0x9F04) |
 | `POST /api/key` | `{"key": "menu", "ms": 120}` | `{"ok": true}`: press = `hold`, wait `ms`, `release` |
-| `POST /api/dial` | `{"dial": "fd", "val": 1}` | `{"ok": true}`: `fd`/`rd` +-N, `md`/`sfd` position |
+| `POST /api/dial` | `{"dial": "fd", "val": 1}` | `{"ok": true}`: `fd`/`rd` +-N, `md`/`sfd` position (the agent knows only these four; the 3rd e-dial's key ID is not decoded yet) |
 | `POST /api/focus` | `{"steps": 200}` | `{"ok": true}`: `shell camctl_drivefocus <steps>` |
 | `POST /api/af` | `{"on": true}` | `{"ok": true}`: `hold sws` / `release sws` |
 | `POST /api/shoot` | `{}` | `{"ok": true}`: `hold sws`, `hold swr`, release both |
@@ -26,18 +26,18 @@ Errors: HTTP 4xx/5xx with `{"ok": false, "error": "text"}`. Without a camera eve
 ```json
 {"connected": true, "demo": false, "usb": "25fb:017f", "fps": 31.5, "frame_ms": 21,
  "gui_mode": 1, "gui_mode_name": "StatusScreen", "uptime_ms": 81548,
- "sd_total": 67860000000, "sd_free": 66790000000, "board": 15, "log_seq": 133}
+ "sd_total": 67860000000, "sd_free": 66790000000, "battery": null, "board": 15, "log_seq": 133}
 ```
-Fields the server cannot fill are `null`.
+Fields the server cannot fill are `null` (`battery` is `null` until its source is decoded).
 
 ## WebSocket `/ws/feed` (binary, server -> client)
 
-Each message is one `KFRM` frame exactly as `KPHB_FRAME` (0x9F0A, `docs/kp-studio-plan.md` section 4) returns it: the 48-byte little-endian header, then LV NV12, OSD0, OSD1. The server does not re-encode and drops stale frames rather than queue them.
+Each message is one `KFRM` frame exactly as `KPHB_FRAME` (0x9F0A, `docs/kp-studio-plan.md` section 4) returns it: the 48-byte little-endian header, then LV NV12, OSD0, OSD1, with no padding after the last body (the server strips any PTP padding; the client refuses trailing bytes). The server does not re-encode and drops stale frames rather than queue them.
 
 - When the server has a cached OSD (hash match, `osd*_len == 0`), the client keeps the OSD it last received.
 - RLE OSD bodies (`flags_out` bit 3/4) are decoded by the client.
 
-Client -> server text messages: `{"flags": 15}` sets the `KPHB_FRAME` P1 flags (default 15 = LV + OSD0 + OSD1 + RLE); `{"pause": true}` stops polling.
+Client -> server text messages: `{"flags": 15}` sets the `KPHB_FRAME` P1 flags (default 15 = LV + OSD0 + OSD1 + RLE); `{"pause": true}` stops polling, `{"pause": false}` resumes it.
 
 ## WebSocket `/ws/events` (JSON text, server -> client)
 
