@@ -1,5 +1,6 @@
 """Launcher menu (docs/launcher-menu-plan.md phase 1) on QEMU MTTCG, zero-flash on stock fw 1.31:
-boot -> camera (mode 1) -> GREEN+INFO opens the menu -> Hello runs and comes back -> Doom runs, ERASE comes back ->
+boot -> camera (mode 1) -> GREEN+INFO opens the menu (its colours on the LCD) -> the Mods tab turns a mod on and saves
+MODS.INI -> Hello runs and comes back -> Doom runs, ERASE comes back ->
 Doom again (same slot) -> MENU closes the menu -> the stock MENU key opens mode 74. While the menu or an app is up the
 camera must not change mode or take a picture. Skips without a QEMU build or DOOM1.WAD."""
 import sys
@@ -11,6 +12,14 @@ sys.path.insert(0, str(ROOT))
 
 from emu.targets.qemu import QEMU, Session  # noqa: E402
 from tools import kp_app, zeroflash_sd  # noqa: E402
+
+
+BAR, BG, SEL = (0x1C, 0x3F, 0x6B), (0x16, 0x1E, 0x2A), (0xE8, 0x9B, 0x2C)   # menu.c C_BAR, C_BG, C_SEL as RGB
+
+
+def pixel(pixels, x, y):
+    step = len(pixels) // (720 * 480)
+    return tuple(pixels[(y * 720 + x) * step:(y * 720 + x) * step + 3])
 
 
 def main():
@@ -35,6 +44,25 @@ def main():
             q.run(500)
             menu = q.screendump(Path(td) / "menu.png")[2]
             assert menu != camera, "the menu is not on the LCD"
+            # menu.c colours (0xAABBGGRR): title bar, background, the selected first app row
+            assert [pixel(menu, *xy) for xy in ((700, 24), (700, 300), (700, 80))] == [BAR, BG, SEL], \
+                [pixel(menu, *xy) for xy in ((700, 24), (700, 300), (700, 80))]
+
+            # Mods tab: OK turns the first mod on, Save (below the 9 mods) writes MODS.INI with the others commented out
+            q.press("info", 150)
+            q.run(300)
+            mods_tab = q.screendump(Path(td) / "mods.png")[2]
+            assert [pixel(mods_tab, *xy) for xy in ((300, 6), (700, 70), (700, 300))] == [SEL, SEL, BG], "Mods tab"
+            for k in ["ok"] + ["down"] * 9 + ["ok"]:
+                q.press(k, 120)
+                q.run(150)
+            assert q.wait(r"\[MENU\] MODS.INI saved \(1\)", 3000, mark), q.text()[-1500:]
+            ini = (sd / "KPHB/MODS.INI").read_text().splitlines()
+            assert ini[1:4] == ["bitrate_factor_pct=150", "#no_25min_limit=1", "#zebra_high=235"], ini
+            assert len(ini) == 10 and ini[-1] == "#debug_banner=.", ini
+            for _ in range(2):   # Info, then back to Apps
+                q.press("info", 150)
+                q.run(300)
 
             def run_app(steps, started, ended):
                 at = len(q.log)   # match only lines from this run on

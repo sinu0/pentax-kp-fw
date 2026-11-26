@@ -1,5 +1,5 @@
 """Live-view histogram overlay (mods/assets/kphb/lvhist.c) on QEMU, zero-flash launcher card: the menu starts it in the
-background, live view shows it on OSD layer 0 (the GUI switches that layer off on entering live view; the app turns it
+background, live view shows it on OSD layer 0 and on the LCD (screendump; the GUI switches that layer off on entering live view; the app turns it
 back on), movie live view draws it into the GUI's own OSD0 buffer, leaving live view hides it, and OK on it again in the menu stops it. Skips without QEMU or ffmpeg."""
 import shutil
 import subprocess
@@ -14,6 +14,13 @@ from emu.targets.qemu import QEMU, Session  # noqa: E402
 from tools import kp_app  # noqa: E402
 
 OSD0 = 0x200C6000
+
+
+def histogram_box(pixels):
+    """The brightest channel in the bottom 4 px of the box lvhist.c draws at 16,296 (264x108): black at alpha 0x90 leaves
+    at most 0.44 of the picture (about 105 measured on testsrc; 240 there without the histogram)."""
+    step = len(pixels) // (720 * 480)
+    return max(max(pixels[(y * 720 + x) * step:(y * 720 + x) * step + 3]) for y in range(400, 404) for x in range(16, 280))
 
 
 def main():
@@ -54,6 +61,9 @@ def main():
             assert q.wait(r"\[LVHIST\] drawn 10 frames", 8000, at), q.text()[-1500:]
             q.run(300)
             assert reg(0x540) & 1 and reg(0x100) & 3 == 3, "OSD0 is not on in live view"
+            strip = histogram_box(q.screendump(Path(td) / "lv.png")[2])
+            print(f"histogram box on the LCD: its border at most {strip} bright")
+            assert strip <= 120, "the histogram box is not on the LCD (screendump)"
             ours = reg(0x440)
             q.hold("live", False)
             assert q.wait(r"New Mode Id 1$", 8000, len(q.log)), q.text()[-1500:]
