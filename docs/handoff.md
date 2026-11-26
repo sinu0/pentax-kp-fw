@@ -248,12 +248,12 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [x] KP Studio server: a unix-socket transport next to nusb, so the Rust server runs against `./kp emu-link`
 - [ ] Stage 1: sync the proto v2 agent to the KP, power-cycle, run `./kp usb bench-feed` (flags 0x1, 0xf) and compare with stock `GetLiveViewFrameData` 0x9006; record the numbers in `docs/usb-live.md`
 - [ ] Check on the KP that OSD layers are cleared to `0x01000000` as in QEMU (else KPHB_FRAME RLE falls back to raw)
-- [ ] Agent: KPHB_POKE validates the whole range up front and stops all later chunks after a denied one (`poke_write_chunk`)
-- [ ] Agent: `shell` capture without moving the shared UART ring counters (printf hook or own buffer), so serial logs from other tasks are not lost
-- [ ] Agent: close a leftover `g_fs_write_h` at the next FS_WRITE and at session end (cable pulled during `put`)
-- [ ] Agent: run `usbstop`/`usbstart` sent over PTP after the reply, so the session can end
-- [ ] Agent: own result buffer for PTP KPHB_CMD, separate from AGENT.IN
-- [ ] Agent: drain the firmware Log() ring from one task only (now agent loop and PTP ops both do)
+- [x] Agent: KPHB_POKE validates the whole range up front and stops all later chunks after a denied one (`poke_write_chunk`; `tests/test_qemu_agent_ctl.py`)
+- [ ] Agent: `shell` capture without moving the shared UART ring counters (printf hook or own buffer), so serial logs from other tasks are not lost (no clean way without a hook found; needs the ring's TX drain traced, `docs/usb-live.md` "Agent guards")
+- [x] Agent: close a leftover `g_fs_write_h` at the next FS_WRITE and at session end (cable pulled during `put`)
+- [x] Agent: run `usbstop`/`usbstart` sent over PTP after the reply, so the session can end (`ok deferred`, 500 ms later)
+- [x] Agent: own result buffer for PTP KPHB_CMD, separate from AGENT.IN
+- [x] Agent: drain the firmware Log() ring from one task only (the agent loop)
 - [ ] `kp_usb`: stock-PTP `get`/`put` fallback accepts `C:\KPHB\...` paths
 - [ ] `kp_usb`: decode the parameters of `focus` and `shoot --tether` before trusting them (now guessed)
 - [ ] Agent: decode the PTP vendor ops' parameters (`InitiatePentaxCapture`, `FocusControl`, `GetAllCondition` layout) for `./kp usb` camera control without the agent
@@ -315,7 +315,16 @@ Rust (axum + nusb). `./kp studio --demo` runs without a camera, `./kp studio` wi
 - [x] Find why a shot by agent keys leaves the GUI on mode 259 (QEMU and the KP): the agent sent 1 for down and 0 for up and never ended the CC's key emulation, so `release swr` held P0.5 low for ever; now down 0, up 1 then end 0xFF (`docs/usb-live.md`, "Shutter over PTP"; `tests/test_qemu_shutter.py`)
 - [ ] Deploy the fixed `AGENT.KPHB`, shoot on the KP with `./kp studio --allow-shoot` (status screen, then live view); check mode 259 -> 4 -> 1, the file, and that the camera's own buttons work after
 - [ ] Remove the `--allow-shoot` (server) and `--force` (`./kp usb shoot`) gate once the KP shot is clean
-- [ ] End `dial md` emulation with 0xFF too: its record stays in force and masks the physical mode dial
+- [x] End `dial md` emulation with 0xFF too: md and sfd are held until the physical dial moves (the agent watches the CC's raw matrix rows), then 0xFF (`docs/usb-live.md`, "Keys, levers and dials")
+- [x] KP: the key fix works (two Studio shots from the status screen, `IMGP4427.DNG`/`IMGP4428.DNG`, 259 -> 4 -> 1 in ~2.3 s, MENU by agent and by hand after)
+- [x] Find what `live` (id 6) is: a position of the still / LV / movie lever (a level), as `movie` (id 13); composition adjust (setting 0x98) opens mode 12 first (`docs/usb-live.md`, "Keys, levers and dials")
+- [ ] Check on the KP: `./kp usb do "hold live"` -> 12 (adjust on) -> OK -> 3 stays; `release live` -> 1; then the physical lever works
+- [ ] Studio: LV and Movie as `hold`/`release` of `live`/`movie` (not `press`), and keep the camera awake in LV (auto power-off ends LV after 60 s in QEMU)
+- [ ] Studio: `body.js` `MODES` sends 4-bit dial codes; `dial md` takes `SW_md` indexes (1 P, 2 Sv, 3 Tv, 4 Av, 5 TAv, 6 M, 7 B, 0 Green, 9..13 U1..U5)
+- [ ] Check on the KP: `dial md 4` -> Av, then turning the physical mode dial takes over (log `dial 0x0e: physical dial moved`); same for `dial sfd 5`
+- [ ] Check on the KP: `./kp usb do framebench` (OSD1 / LV Y reads, words vs bursts) and `bench-feed` (flags 0x6, 0x1, 0xf) with the burst + phase-hash agent; record in `docs/usb-live.md`
+- [ ] Check on the KP after a shot: `./kp usb do osdstat` on the status screen, to find the layer and rows that make KPHB_FRAME resend ~500 KB every frame
+- [ ] Shoot from live view on the KP with the new agent (status screen is done)
 - [ ] Make LV capture write a file in QEMU (`dwBufferAddress` asserts on DspCore), so Studio shots from live view can be tested
 - [x] Decode exposure (shutter, aperture, ISO, EV, mode) from a source checked against the screen: AeInformationService + ModeInformationService by `KPHB_PEEK`, cached with the status tick; `./kp usb exposure`; `tests/test_studio_exposure.py`
 - [ ] Check `./kp usb exposure` and the Studio read-out against the KP's status screen and battery icon (battery levels never seen in QEMU, which runs on DC IN)
