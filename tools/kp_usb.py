@@ -10,8 +10,8 @@ Commands:
   ./kp usb ls [PATH]                         list ANY dir (default C:\\KPHB; supports C:\\, A:\\, E:\\)
   ./kp usb get REMOTE [LOCAL|-]              download any file (LOCAL '-' prints to stdout)
   ./kp usb put LOCAL REMOTE                  upload anywhere on the card, read-back verify (never FWDC*)
-  ./kp usb rm REMOTE                         delete a file under C:\\KPHB\\ or C:\\SCRIPT\\
-  ./kp usb mkdir REMOTE                      create a directory under C:\\KPHB\\ or C:\\SCRIPT\\
+  ./kp usb rm REMOTE                         delete a file anywhere on the card (never FWDC*)
+  ./kp usb mkdir REMOTE                      create a directory anywhere on the card
   ./kp usb sync                              sync built KPHB apps/loader/agent/patcher over PTP
   ./kp usb logs                              print all C:\\KPHB\\*.LOG files
   ./kp usb fwlog [--follow]                  stream live firmware Log() buffer from RAM
