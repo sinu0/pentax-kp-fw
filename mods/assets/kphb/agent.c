@@ -37,6 +37,9 @@ static const kphb_api_t *api;
 #define EXTCOM_SESSION   0x40559FB4u
 #define EXTCOM_ORDER_PTP 0x17u
 #define EXTCOM_NAME_LIT  0x40559d00u   /* "ExtComApp" */
+#define EXTCOM_SET_CLASS 0x4055A148u   /* (app, class): +0x92 = class, raise the class-change event (what a Setup
+                                          menu change does while connected); the session loop then restarts the
+                                          USB function with +0x93 = class (FUN_40559c48). 2 = PTP (the printer one) */
 
 typedef struct { uint32_t tskatr, exinf, task, itskpri, stksz, stk; } t_ctsk_t;
 static uint32_t g_extcom;
@@ -55,10 +58,6 @@ static void usb_task(uint32_t exinf) {
        (0x17, printer 0x19, auto test 0x1a = "PC DEBUG", which was PTP). KP 2026-11-26: order 0x18 came up as MSC.
        Never MSC here: it would hand the card to the PC while the camera runs and writes it */
     *(volatile uint32_t *)(exinf + 0xCu) = EXTCOM_ORDER_PTP;
-    /* +0x92 = the USB class asked for (setter 0x4055a148, run when the Setup menu value changes; 2 = PTP, which
-       the printer order also uses); the start hands it to the function start (+0x84 vt+0x20). On a running camera
-       it still holds the boot value: KP 2026-11-26 came up as MSC twice without this */
-    *(volatile uint8_t *)(exinf + 0x92u) = 2u;
     api->printf("[AGENT] USB PTP session start (ExtComApp 0x%08x)\n", exinf);
     ((void (*)(uint32_t))EXTCOM_SESSION)(exinf);
     api->printf("[AGENT] USB PTP session ended\n");
@@ -81,6 +80,10 @@ static int usb_start(void) {
     int tid = ((int (*)(const t_ctsk_t *))FW_ACRE_TSK)(&c);
     if (tid <= 0) return -4;
     g_usb_state = 1;
+    /* the start always brings the function up as class 1 (MSC: +0x93 = 1 in 0x40559e68; KP 2026-11-26 came up as
+       a disk three times, also with +0x92 preset to 2); switch it to PTP the way a menu change does */
+    api->sleep_ms(1500);
+    ((int (*)(uint32_t, uint32_t))EXTCOM_SET_CLASS)(g_extcom, 2u);
     return tid;
 }
 
@@ -204,6 +207,13 @@ static void run_line(char *line) {
         out_dec(c92);
         out(" 93=");
         out_dec(c93);
+        if (g_extcom) {
+            api->sleep_ms(1000);
+            out(" now 92=");
+            out_dec(*(volatile uint8_t *)(g_extcom + 0x92u));
+            out(" 93=");
+            out_dec(*(volatile uint8_t *)(g_extcom + 0x93u));
+        }
     } else if (streq(cmd, "peek") && number(a1, &v) && (!*a2 || number(a2, &n))) {
         if (!*a2) n = 4;
         if (!peek_ok(v, n)) {

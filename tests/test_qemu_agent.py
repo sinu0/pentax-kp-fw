@@ -38,7 +38,8 @@ def main():
             at = len(q.log)
             (sd / "KPHB/AGENT.IN").write_bytes(b"id 8\r\nrun C:\\KPHB\\APPS\\USBCONN.KPHB\r\n")
             assert q.wait(r"\[AGENT\] USB PTP session start", 10_000, at), q.text()[-2000:]
-            q.run(1500)
+            started = len(q.log)
+            assert q.wait(r"\[AGENT\] done", 10_000, started), q.text()[-2000:]   # class switch: 2.5 s
             assert "usbstart ok task" in (sd / "KPHB/AGENT.OUT").read_text(), (sd / "KPHB/AGENT.OUT").read_text()
             at = len(q.log)
             (sd / "KPHB/AGENT.IN").write_bytes(b"id 9\r\npress menu\r\n")
