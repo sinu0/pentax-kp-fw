@@ -110,10 +110,12 @@ export function fmtDuration(s) {
 export const fmtBytes = (b) => (b == null ? "—" : b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(b >= 1e7 ? 0 : 1)} MB`
   : b >= 1e3 ? `${(b / 1e3).toFixed(1)} KB` : `${b} B`);
 
-// Focus pull easing: t in 0..1 -> 0..1.
+// Focus pull easing, t in 0..1 -> 0..1, as studio/server/src/jobs.rs ease() (the contract names only "inout").
 export const EASE = {
   linear: (t) => t,
-  inout: (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2),
+  in: (t) => t * t,
+  out: (t) => t * (2 - t),
+  inout: (t) => t * t * (3 - 2 * t),
 };
 
 // Parent folder of a camera path: "C:\\DCIM\\101\\A.JPG" -> "C:\\DCIM\\101", "C:\\DCIM" -> "C:\\".
