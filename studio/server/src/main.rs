@@ -37,6 +37,7 @@ async fn main() {
     let (h, r) = (hub.clone(), root.clone());
     std::thread::spawn(move || {
         let journal = r.join("ext/settings-journal.tsv");
+        let mut silent = 0u32; // USB camera found but its PTP session failed to open, in a row
         worker::run(h, jobs, move || -> ptp::Result<Box<dyn worker::Cam>> {
             if demo {
                 return Ok(Box::new(demo::Demo::new(&r)));
@@ -45,7 +46,21 @@ async fn main() {
                 Some(sock) => Box::new(ptp::open_unix(sock)?),
                 None => Box::new(ptp::open_usb()?),
             };
-            Ok(Box::new(ptp::Camera::open(t, journal.clone())?))
+            match ptp::Camera::open(t, journal.clone()) {
+                Ok(cam) => {
+                    silent = 0;
+                    Ok(Box::new(cam))
+                }
+                Err(e) => {
+                    // the link is up but PTP does not answer (e.g. after a camera brown-out): reset the port after 3 tries
+                    silent += 1;
+                    if emu.is_none() && silent >= 3 {
+                        silent = 0;
+                        ptp::reset_usb();
+                    }
+                    Err(e)
+                }
+            }
         })
     });
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap_or_else(|e| {

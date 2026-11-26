@@ -108,7 +108,46 @@ fn usb_err(e: TransferError) -> Error {
 }
 
 /// Find the KP, claim its PTP interface (bulk in/out; the interrupt endpoint is not used).
+/// If gvfs holds it (it grabs the camera at every plug-in), ask gvfs to let go once and retry.
 pub fn open_usb() -> Result<UsbTransport> {
+    match open_usb_once() {
+        Err(Error::NoCamera(m)) if m.starts_with("camera busy") => {
+            release_gvfs();
+            open_usb_once()
+        }
+        r => r,
+    }
+}
+
+/// `gio mount -u` for the KP's gvfs gphoto2 mount (the user's own desktop service; nothing else is touched).
+fn release_gvfs() {
+    let serial = nusb::list_devices()
+        .wait()
+        .ok()
+        .and_then(|mut l| l.find(|d| d.vendor_id() == 0x25fb && d.product_id() == 0x017f))
+        .and_then(|d| d.serial_number().map(str::to_string));
+    if let Some(serial) = serial {
+        let uri = format!("gphoto2://RICOH_IMAGING_COMPANY__LTD._PENTAX_KP_{serial}/");
+        let ok = std::process::Command::new("gio").args(["mount", "-u", &uri]).status().is_ok_and(|s| s.success());
+        eprintln!("kp-studio: camera was held by gvfs; {} {uri}", if ok { "released" } else { "could not release" });
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// USB port reset of the KP: it enumerates again and the agent opens a fresh PTP session
+/// (used when the camera is on USB but no longer answers PTP).
+pub fn reset_usb() {
+    if let Some(di) = nusb::list_devices()
+        .wait()
+        .ok()
+        .and_then(|mut l| l.find(|d| d.vendor_id() == 0x25fb && d.product_id() == 0x017f))
+    {
+        let r = di.open().wait().map(|d| d.reset().wait());
+        eprintln!("kp-studio: camera on USB but not answering PTP: USB reset {}", if matches!(r, Ok(Ok(()))) { "done" } else { "failed" });
+    }
+}
+
+fn open_usb_once() -> Result<UsbTransport> {
     let gone = |m: String| Error::NoCamera(m);
     let di = nusb::list_devices()
         .wait()
@@ -305,10 +344,19 @@ impl Camera {
         if let Some(d) = send {
             self.t.send(&container(DATA, code, self.tid, d), timeout)?;
         }
-        let mut data = Vec::new();
+        let (mut data, mut stale) = (Vec::new(), 0);
         loop {
             let c = self.t.recv(timeout)?;
-            let (kind, rc, _, body) = parse_container(&c)?;
+            let (kind, rc, tid, body) = parse_container(&c)?;
+            // a leftover answer to an earlier (interrupted) transaction: drop it and keep reading, so one
+            // aborted op does not shift every later answer by one
+            if tid != self.tid && matches!(kind, DATA | RESP) {
+                stale += 1;
+                if stale > 16 {
+                    return Err(Error::Usb(format!("op 0x{code:04x}: PTP answers out of step (tid {tid}, want {})", self.tid)));
+                }
+                continue;
+            }
             match kind {
                 DATA if data.len() + body.len() > MAX_CONTAINER => {
                     return Err(Error::Usb(format!("op 0x{code:04x}: more than {MAX_CONTAINER} B of data")));
