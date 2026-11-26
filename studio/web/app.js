@@ -102,12 +102,14 @@ function onFrame(buf) {
   const now = performance.now(), dt = (now - tel.t0) / 1000;
   if (dt >= 1) {
     const osdBytes = f.bytes - KFRM_HDR - (f.lv ? (f.lv.w * f.lv.h * 3) / 2 : 0);
+    const usbMbps = S.state?.usb_mbps;
+    const lvKb = S.state?.lv_usb_kb;
     $("#telemetry").textContent = [
-      f.lv ? `${f.lv.w}x${f.lv.h} NV12${f.lv.jpeg ? " (HW JPEG)" : f.lv.half ? " (half)" : ""}` : "no LV",
+      f.lv ? `${f.lv.w}x${f.lv.h} ${f.lv.jpeg ? `HW-JPEG${lvKb ? ` ${lvKb} KB` : ""}` : `NV12${f.lv.half ? " (half)" : ""}`}` : "no LV",
       osdBytes ? `OSD ${(osdBytes / 1024).toFixed(0)} KB` : view.layer === "clean" ? "OSD not polled" : `OSD cache HIT ${Math.round((100 * tel.hits) / tel.frames)}%`,
       tel.sharp == null ? null : `Sharpness ${tel.sharp.toFixed(1)}`,
       `${(tel.frames / dt).toFixed(1)} fps`,
-      `${(tel.bytes / dt / 1e6).toFixed(1)} MB/s`,
+      usbMbps != null ? `USB ${usbMbps.toFixed(1)} MB/s` : `${(tel.bytes / dt / 1e6).toFixed(1)} MB/s`,
     ].filter(Boolean).join(" · ");
     Object.assign(tel, { frames: 0, bytes: 0, hits: 0, t0: now });
   }

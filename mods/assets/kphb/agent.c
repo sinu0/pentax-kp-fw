@@ -77,6 +77,10 @@
 #define FW_GET_BACKEND_PIPE 0x403F1800u   /* GetBackendPipeline() -> *(ret + 0x18) = JpegCodecPipeService* */
 #define FW_MBOX_SEND        0x4072FDCCu   /* (pipe + 8, &msg, prio=2) */
 #define FW_MSG_INIT         0x40946FF8u   /* Message ctor: sets msg[0] vtable, zeroes msg[1..4] */
+#define FW_EFLG_CREATE      0x40740E74u   /* int EventFlag::Create_2(eflg, init_ptn) */
+#define FW_EFLG_SET         0x40741084u   /* bool EventFlag::Set(eflg, set_ptn) */
+#define FW_EFLG_CLEAR       0x407410ECu   /* bool EventFlag::Clear(eflg, clr_ptn) */
+#define FW_EFLG_WAIT_OR     0x40741154u   /* bool EventFlag::WaitOr_2(eflg, wait_ptn, *flgptn, timeout_ms) */
 #define JPEG_OP_ENCODE      0x00C00001u   /* single-frame rate-controlled HW JPEG encode */
 
 /* LCD registers (for KPHB_INFO screenshot metadata) */
@@ -253,6 +257,30 @@ static void cache_sync_range(uint32_t addr, uint32_t len) {
     register uint32_t r1 __asm__("r1") = len + (addr & 31u) + 32u;
     __asm__ volatile("svc #13" : "+r"(r0), "+r"(r1) :: "memory");
     ((void (*)(void))FW_PL310_CLEAN_INV)();
+    __asm__ volatile("dsb\n\tisb" ::: "memory");
+}
+
+/* Range-only L1+PL310 cache invalidation for DMA->CPU buffers (avoids flushing the entire PL310 L2!) */
+static void cache_inv_dma_range(uint32_t addr, uint32_t len) {
+    if (!len) return;
+    uint32_t start = addr & ~31u;
+    uint32_t size = (len + (addr & 31u) + 31u) & ~31u;
+    {
+        register uint32_t r0 __asm__("r0") = start;
+        register uint32_t r1 __asm__("r1") = size;
+        __asm__ volatile("svc #13" : "+r"(r0), "+r"(r1) :: "memory");
+    }
+    if (MMIO32(FW_PL310_BASE) != 0u) {
+        volatile uint32_t *inv_pa = (volatile uint32_t *)(FW_PL310_BASE + 0x770u);
+        for (uint32_t a = start, end = start + size; a < end; a += 32u) {
+            *inv_pa = a;
+        }
+        *(volatile uint32_t *)(FW_PL310_BASE + 0x730u) = 0u;  /* PL310 Cache Sync */
+        __asm__ volatile("dsb" ::: "memory");
+        register uint32_t r0 __asm__("r0") = start;
+        register uint32_t r1 __asm__("r1") = size;
+        __asm__ volatile("svc #13" : "+r"(r0), "+r"(r1) :: "memory");
+    }
     __asm__ volatile("dsb\n\tisb" ::: "memory");
 }
 
@@ -734,7 +762,11 @@ static void run_line(char *line) {
         int rc = 0;
         if (!streq(cmd, "release")) rc = key_emu(k, 0u);
         if (streq(cmd, "press")) api->sleep_ms(number(a2, &v) && v <= 10000u ? v : 150u);
-        if (!streq(cmd, "hold")) rc |= key_emu(k, 1u) | key_emu(k, 0xFFu);
+        if (!streq(cmd, "hold")) {
+            rc |= key_emu(k, 1u);
+            api->sleep_ms(30u); /* let CC scan see the UP edge cleanly before 0xFF removes the record */
+            rc |= key_emu(k, 0xFFu);
+        }
         out(rc ? "err rejected " : "ok ");
         out(a1);
     } else if (streq(cmd, "dial") && *a1 && number(a2, &v)) {
@@ -1535,10 +1567,11 @@ static void copy_half(uint8_t *dst, uint32_t src, uint32_t w, uint32_t stride, u
 }
 
 /* OSD change detection. A layer's hash is FNV-1a over 8 phase hashes; phase k is FNV-1a over the pixel words of rows
- * k, k+8, k+16, ... Each frame re-reads one phase (1/8 of the layer); a full read (all 8 phases) runs when that phase
- * or the layer's registers (address, size, pitch) changed, or the layer was inactive. A change at least 8 rows tall
- * shows in every phase, so it is seen on the next frame; a shorter one within 8 frames. */
-typedef struct { uint32_t sa, w, h, pitch, hash, phase, ph[8]; } osd_state_t;
+ * k, k+8, k+16, ... Each frame re-reads one phase (1/8 of the layer). When that phase changed, or client_hash == 0,
+ * a SINGLE pass over the uncached OSD simultaneously RLE-encodes it AND refreshes all 8 phase hashes (halving uncached
+ * DRAM reads on real KP silicon when panning!). During active compressed/half LV, OSD polling is capped at ~5 Hz
+ * (200 ms) so exposure-meter/horizon updates while moving the camera don't stall the LV feed. */
+typedef struct { uint32_t sa, w, h, pitch, hash, phase, last_chk_ms, ph[8]; } osd_state_t;
 static osd_state_t g_osd[2];
 
 static uint32_t osd_phase_hash(uint32_t sa, uint32_t w, uint32_t h, uint32_t pitch, uint32_t y) {
@@ -1547,56 +1580,58 @@ static uint32_t osd_phase_hash(uint32_t sa, uint32_t w, uint32_t h, uint32_t pit
     return hs;
 }
 
-static uint32_t osd_hash(osd_state_t *s, uint32_t sa, uint32_t w, uint32_t h, uint32_t pitch) {
-    int full = !s->hash || s->sa != sa || s->w != w || s->h != h || s->pitch != pitch;
-    if (!full) {
-        s->phase = (s->phase + 1u) & 7u;
-        full = osd_phase_hash(sa, w, h, pitch, s->phase) != s->ph[s->phase];
-    }
-    if (full) {
-        s->sa = sa; s->w = w; s->h = h; s->pitch = pitch;
-        for (uint32_t k = 0; k < 8u; k++) s->ph[k] = osd_phase_hash(sa, w, h, pitch, k);
-        s->hash = fnv_words(0x811C9DC5u, s->ph, 8u);
-        if (!s->hash) s->hash = 1u;   /* 0 is the client's "force send" and "unknown" here */
-    }
-    return s->hash;
-}
+/* Single-pass OSD copy or RLE + simultaneous 8-phase hash update (reads uncached OSD once instead of twice). */
+static uint32_t osd_encode_and_hash(osd_state_t *s, uint8_t *dst, uint32_t sa, uint32_t w, uint32_t h,
+                                    uint32_t pitch, uint32_t raw_cap, int rle_on, int *used_rle_out) {
+    uint32_t capw = raw_cap >> 2, o = 0, tag = 0, run = 0;
+    int kind = -1, rle_ok = rle_on;
+    for (uint32_t k = 0; k < 8u; k++) s->ph[k] = 0x811C9DC5u;
+    s->sa = sa; s->w = w; s->h = h; s->pitch = pitch;
 
-static void osd_copy(uint8_t *dst, uint32_t sa, uint32_t w, uint32_t h, uint32_t pitch) {
-    for (uint32_t y = 0; y < h; y++, sa += pitch, dst += w << 2) {
-        if (!((uint32_t)dst & 3u)) {
-            copy_words((uint32_t *)dst, (const uint32_t *)sa, w);
+    uint32_t src = sa;
+    for (uint32_t y = 0; y < h; y++, src += pitch) {
+        const uint32_t *row = osd_row(src, w);
+        s->ph[y & 7u] = fnv_words(s->ph[y & 7u], row, w);
+        if (rle_ok) {
+            for (uint32_t x = 0; x < w; x++) {
+                uint32_t px = row[x];
+                int k = (px & 0xFEFFFFFFu) ? 1 : 0;
+                if (k != kind) {
+                    if (kind >= 0) wr32(dst + (tag << 2), kind ? run : (0x80000000u | run));
+                    if (o >= capw) { rle_ok = 0; break; }
+                    kind = k; run = 0; tag = o++;
+                }
+                if (k) {
+                    if (o >= capw) { rle_ok = 0; break; }
+                    wr32(dst + (o << 2), px);
+                    o++;
+                }
+                run++;
+            }
+        }
+    }
+    s->hash = fnv_words(0x811C9DC5u, s->ph, 8u);
+    if (!s->hash) s->hash = 1u;
+
+    if (rle_ok) {
+        if (kind >= 0) wr32(dst + (tag << 2), kind ? run : (0x80000000u | run));
+        if (o < capw) {
+            *used_rle_out = 1;
+            return o << 2;
+        }
+    }
+    uint8_t *d = dst;
+    src = sa;
+    for (uint32_t y = 0; y < h; y++, src += pitch, d += w << 2) {
+        if (!((uint32_t)d & 3u)) {
+            copy_words((uint32_t *)d, (const uint32_t *)src, w);
         } else {
-            const uint32_t *s = osd_row(sa, w);
-            for (uint32_t x = 0; x < w; x++) wr32(dst + (x << 2), s[x]);
+            const uint32_t *row = osd_row(src, w);
+            for (uint32_t x = 0; x < w; x++) wr32(d + (x << 2), row[x]);
         }
     }
-}
-
-/* Returns encoded bytes, or 0 if the RLE stream would not be smaller than cap (the raw size) */
-static uint32_t osd_rle(uint8_t *dst, uint32_t sa, uint32_t w, uint32_t h, uint32_t pitch, uint32_t cap) {
-    uint32_t capw = cap >> 2, o = 0, tag = 0, run = 0;
-    int kind = -1;               /* -1 none, 0 zero run, 1 literal run */
-    for (uint32_t y = 0; y < h; y++, sa += pitch) {
-        const uint32_t *s = osd_row(sa, w);
-        for (uint32_t x = 0; x < w; x++) {
-            uint32_t px = s[x];
-            int k = (px & 0xFEFFFFFFu) ? 1 : 0;
-            if (k != kind) {
-                if (kind >= 0) wr32(dst + (tag << 2), kind ? run : (0x80000000u | run));
-                if (o >= capw) return 0;
-                kind = k; run = 0; tag = o++;
-            }
-            if (k) {
-                if (o >= capw) return 0;
-                wr32(dst + (o << 2), px);
-                o++;
-            }
-            run++;
-        }
-    }
-    if (kind >= 0) wr32(dst + (tag << 2), kind ? run : (0x80000000u | run));
-    return (o < capw) ? (o << 2) : 0u;
+    *used_rle_out = 0;
+    return raw_cap;
 }
 
 static int frame_osd(uint32_t *hdr, uint8_t *base, uint32_t *off, uint32_t cap, uint32_t idx, uint32_t flags,
@@ -1609,17 +1644,32 @@ static int frame_osd(uint32_t *hdr, uint8_t *base, uint32_t *off, uint32_t cap, 
     hdr[1] |= 0x20u << idx;
     f[0] = (h << 16) | w;
     if (!(flags & (2u << idx))) return 1;
-    f[1] = osd_hash(&g_osd[idx], sa, w, h, pitch);
-    if (f[1] == client_hash) return 1;
+
+    osd_state_t *s = &g_osd[idx];
+    uint32_t now = hdr[2];
+    int regs_same = (s->hash != 0u && s->sa == sa && s->w == w && s->h == h && s->pitch == pitch);
+    /* During active compressed/half LV streaming, cap OSD polling to ~5 Hz (200 ms) so
+     * metering/horizon HUD updates while moving the camera don't trigger 1.38 MB uncached reads every frame. */
+    if (regs_same && client_hash == s->hash && (hdr[1] & 1u) && (flags & 0x60u) && (now - s->last_chk_ms) < 200u) {
+        f[1] = s->hash;
+        return 1;
+    }
+    s->last_chk_ms = now;
+
+    if (regs_same) {
+        s->phase = (s->phase + 1u) & 7u;
+        if (osd_phase_hash(sa, w, h, pitch, s->phase) == s->ph[s->phase]) {
+            f[1] = s->hash;
+            if (f[1] == client_hash) return 1;
+        }
+    }
     uint32_t raw = (w * h) << 2;
     if (*off + raw > cap) return 0;
-    uint32_t n = (flags & 8u) ? osd_rle(base + *off, sa, w, h, pitch, raw) : 0u;
-    if (n) {
-        hdr[1] |= 8u << idx;
-    } else {
-        osd_copy(base + *off, sa, w, h, pitch);
-        n = raw;
-    }
+    int used_rle = 0;
+    uint32_t n = osd_encode_and_hash(s, base + *off, sa, w, h, pitch, raw, (flags & 8u) != 0u, &used_rle);
+    f[1] = s->hash;
+    if (f[1] == client_hash) return 1;
+    if (used_rle) hdr[1] |= 8u << idx;
     hdr[1] |= 2u << idx;
     f[2] = n;
     *off += n;
@@ -1628,16 +1678,20 @@ static int frame_osd(uint32_t *hdr, uint8_t *base, uint32_t *off, uint32_t cap, 
 
 /* Hardware JPEG compression of the live LCD_MAIN NV12 buffer via stock JpegCodecPipeService
  * (opcode 0x00C00001, serialized through JpegPipeSrv's REALOS Mailbox so it shares the M-7M
- * JPEG codec cleanly with still capture, playback, and movie without touching GUI Mode 3). */
+ * JPEG codec cleanly with still capture, playback, and movie without touching GUI Mode 3).
+ * Uses eCacheFlush=2 (matching stock Remote LV FUN_409c8b98: skips full L1 svc #10),
+ * range-only PL310+L1 invalidation (zero full-cache flushes), and EventFlag instant wakeup. */
 #define JPG_BUF_ALLOC   0x20040u    /* 128 KiB + 64 B alignment slack */
-#define JPG_MAX_SIZE    98304u      /* 96 KiB hard ceiling */
-#define JPG_TARGET_SIZE 40960u      /* 40 KiB target (~13x smaller than 518 KB raw NV12) */
+#define JPG_MAX_SIZE    122880u     /* 120 KiB ceiling (matches stock GetMaxRemoteLiveViewSize: avoids retry passes) */
+#define JPG_TARGET_SIZE 30720u      /* 30 KiB target (matches stock Remote LV 0x7800: ~17x smaller than 518 KB NV12) */
 
 static volatile uint32_t g_jpg_busy;
 static volatile uint32_t g_jpg_off;     /* set on the first timeout: the KP's codec did not answer, raw LV from then on */
 static volatile uint32_t g_jpg_done;
 static volatile uint32_t g_jpg_seq;
 static uint8_t  *g_jpg_buf;         /* 64-byte aligned DMA output buffer in Pool 0 */
+static uint32_t  g_jpg_eflg[4];     /* stock EventFlag object for zero-latency completion wakeup */
+static int       g_jpg_eflg_ok;
 static uint32_t  g_jpg_msg[6];      /* static lifetime: safe even if a job ever timed out */
 static uint32_t  g_jpg_cfg[12];     /* 48-byte 0x00C00001 encode request/result struct */
 
@@ -1646,6 +1700,7 @@ static void jpg_on_done(void *self, uint32_t msg_id, uint32_t cookie) {
     (void)msg_id;
     if (cookie == g_jpg_seq) g_jpg_done = 1u;
     g_jpg_busy = 0u;
+    if (g_jpg_eflg_ok) ((uint32_t (*)(void *, uint32_t))FW_EFLG_SET)(g_jpg_eflg, 1u);
 }
 
 static const uint32_t g_jpg_listener_vt[4] = { 0u, 0u, (uint32_t)jpg_on_done, 0u };
@@ -1666,6 +1721,13 @@ static uint32_t hw_jpeg_encode_lv(uint32_t ysa, uint32_t csa, uint32_t w, uint32
         void *raw = api->alloc(JPG_BUF_ALLOC);
         if (!raw) return 0u;
         g_jpg_buf = (uint8_t *)(((uint32_t)raw + 63u) & ~63u);
+        /* Clean+invalidate once at allocation so no dirty cache lines ever remain in g_jpg_buf */
+        cache_sync_range((uint32_t)g_jpg_buf, JPG_MAX_SIZE);
+    }
+    if (!g_jpg_eflg_ok) {
+        mem_zero(g_jpg_eflg, sizeof(g_jpg_eflg));
+        g_jpg_eflg[2] = (uint32_t)"KphbJpg";
+        if (((int (*)(void *, uint32_t))FW_EFLG_CREATE)(g_jpg_eflg, 0u) > 0) g_jpg_eflg_ok = 1;
     }
 
     uint32_t max_sz = (dst_cap < JPG_MAX_SIZE) ? dst_cap : JPG_MAX_SIZE;
@@ -1687,13 +1749,14 @@ static uint32_t hw_jpeg_encode_lv(uint32_t ysa, uint32_t csa, uint32_t w, uint32
     cfg[0x22u] = 2u;                            /* sampling = 4:2:0 (NV12) */
     g_jpg_cfg[9] = target_sz;
     g_jpg_cfg[10] = 0u;                         /* OUT: encoded JPEG byte count */
-    cfg[0x2Cu] = 1u;                            /* eCacheFlush = 1 */
+    cfg[0x2Cu] = 2u;                            /* eCacheFlush = 2 (same as Remote LV FUN_409c8b98: skips svc #10!) */
 
     uint32_t seq = g_jpg_seq + 1u;
     if (!seq) seq = 1u;
     g_jpg_seq = seq;
     g_jpg_done = 0u;
     g_jpg_busy = 1u;
+    if (g_jpg_eflg_ok) ((uint32_t (*)(void *, uint32_t))FW_EFLG_CLEAR)(g_jpg_eflg, 1u);
 
     ((void (*)(void *))FW_MSG_INIT)(g_jpg_msg);
     g_jpg_msg[1] = (uint32_t)&g_jpg_listener;
@@ -1701,26 +1764,33 @@ static uint32_t hw_jpeg_encode_lv(uint32_t ysa, uint32_t csa, uint32_t w, uint32
     g_jpg_msg[3] = JPEG_OP_ENCODE;
     g_jpg_msg[4] = seq;
 
-    /* Clean+invalidate output buffer before HW JPEG DMA writes DRAM */
-    cache_sync_range((uint32_t)g_jpg_buf, max_sz);
     ((void (*)(uint32_t, void *, uint32_t))FW_MBOX_SEND)(pipe + 8u, g_jpg_msg, 2u);
 
-    uint32_t t0 = api->ticks_ms();
-    while (!g_jpg_done) {
-        if (api->ticks_ms() - t0 >= 500u) {
-            /* shortcut: one timeout turns JPEG off until reboot; retry once the KP codec path is understood */
+    if (g_jpg_eflg_ok) {
+        uint32_t ptn = 0u;
+        ((uint32_t (*)(void *, uint32_t, uint32_t *, int))FW_EFLG_WAIT_OR)(g_jpg_eflg, 1u, &ptn, 500);
+        if (!g_jpg_done) {
             g_jpg_off = 1u;
             api->printf("[AGENT] HW JPEG: no answer in 500 ms, JPEG off until reboot\n");
             return 0u;
         }
-        api->sleep_ms(1u);
+    } else {
+        uint32_t t0 = api->ticks_ms();
+        while (!g_jpg_done) {
+            if (api->ticks_ms() - t0 >= 500u) {
+                g_jpg_off = 1u;
+                api->printf("[AGENT] HW JPEG: no answer in 500 ms, JPEG off until reboot\n");
+                return 0u;
+            }
+            api->sleep_ms(1u);
+        }
     }
 
     uint32_t n = *(const volatile uint32_t *)&g_jpg_cfg[10];
     if (n < 64u || n > max_sz || n > dst_cap) return 0u;
 
-    /* Invalidate L1+L2 so ARM CPU reads fresh DMA-written JPEG bytes from DRAM */
-    cache_sync_range((uint32_t)g_jpg_buf, n);
+    /* Range-only L1+PL310 invalidation on just the encoded JPEG bytes (~30 KB) */
+    cache_inv_dma_range((uint32_t)g_jpg_buf, n);
     if (g_jpg_buf[0] != 0xFFu || g_jpg_buf[1] != 0xD8u) return 0u;
 
     if (dst) {

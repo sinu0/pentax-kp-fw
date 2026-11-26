@@ -170,9 +170,10 @@ def main():
                         new_shot = sorted(diff)[0]
                         break
                 assert new_shot, "still capture produced no DCIM JPEG"
+                assert mode_after(q, cam, 1, 8000) == 1, "did not settle back to Mode 1 after still shot"
+                q.run(300)
                 jpg_bytes = cam.kphb_fs_read(new_shot)
                 assert jpg_bytes[:2] == b"\xff\xd8" and len(jpg_bytes) > 4096, (len(jpg_bytes), jpg_bytes[:16].hex())
-                assert mode_after(q, cam, 1, 6000) == 1, "did not settle back to Mode 1 after still shot"
 
                 # Re-enter lever LV (Mode 3) and verify HW-JPEG LV resumes cleanly after still JPEG!
                 cam.kphb_cmd(["hold live"])

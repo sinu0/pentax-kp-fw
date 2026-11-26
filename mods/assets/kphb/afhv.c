@@ -43,7 +43,8 @@ static int get_setting(uint32_t id, uint8_t *out) {
     if (id >= USER_SET_MAX) return 0;
     uint32_t svc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
     if (!svc) return 0;
-    ((void (*)(uint32_t))FW_SETTING_SYNC)(svc);
+    /* Do NOT call FW_SETTING_SYNC (0x4072FE70) from a background task: it does an unlocked
+     * 22.7 KB memcpy into svc+0x18 while GUI/AF tasks run. FW_SETTING_GET reads svc+0x18 safely. */
     *out = (uint8_t)(((uint32_t (*)(uint32_t, uint32_t, uint32_t))FW_SETTING_GET)(svc, id, 0xFFu) & 0xFFu);
     return 1;
 }
@@ -52,7 +53,7 @@ static int set_setting(uint32_t id, uint8_t val) {
     if (id >= USER_SET_MAX) return 0;
     uint32_t svc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
     if (!svc) return 0;
-    ((void (*)(uint32_t))FW_SETTING_SYNC)(svc);
+    /* FW_SETTING_SET updates both svc+0x18 and *(svc+0x10) atomically for this single ID. */
     ((void (*)(uint32_t, uint32_t, uint32_t, uint32_t))FW_SETTING_SET)(svc, id, val, 0xFFu);
     return 1;
 }

@@ -66,6 +66,10 @@ pub type OsdCache = [Option<Arc<Osd>>; 2];
 pub struct Frame {
     pub hdr: [u32; 12],
     pub lv: Vec<u8>,
+    /// Wire bytes received from the camera for this frame (compressed JPEG + RLE OSD, before decode).
+    pub wire_bytes: usize,
+    /// Wire bytes of the LV payload from the camera (compressed JPEG size when LV_IS_JPEG is set).
+    pub wire_lv_bytes: usize,
     pub osd: OsdCache,
 }
 
@@ -164,6 +168,8 @@ impl Frame {
     /// while keeping bit 0x100 set in `hdr[1]` so State.lv and the UI report HW JPEG mode.
     pub fn from_kfrm(b: &[u8], cache: &mut OsdCache) -> Result<Frame, String> {
         let (mut hdr, [lv, o0, o1]) = parse(b)?;
+        let wire_lv_bytes = lv.len();
+        let wire_bytes = HDR + lv.len() + o0.len() + o1.len();
         let lv_buf = if hdr[1] & LV_IS_JPEG != 0 && !lv.is_empty() {
             let (w, h, nv12) = decode_jpeg_nv12(lv)?;
             hdr[4] = ((h as u32) << 16) | (w as u32);
@@ -178,21 +184,27 @@ impl Frame {
                 cache[i] = Some(Arc::new(Osd { hash: hdr[7 + 3 * i], rle, data: body.to_vec() }));
             }
         }
-        Ok(Frame { hdr, lv: lv_buf, osd: cache.clone() })
+        Ok(Frame { hdr, lv: lv_buf, wire_bytes, wire_lv_bytes, osd: cache.clone() })
     }
 
     /// From raw layers (the v1 path and --demo): hash each OSD, RLE it when asked and smaller.
     pub fn build(mut hdr: [u32; 12], lv: Vec<u8>, osd: [Option<Vec<u8>>; 2], rle: bool, cache: &mut OsdCache) -> Frame {
+        let mut wire_osd = 0usize;
         for (i, raw) in osd.into_iter().enumerate() {
             let Some(raw) = raw else { continue };
             let h = hash(&raw);
             hdr[7 + 3 * i] = h;
             if cache[i].as_ref().map(|o| o.hash) != Some(h) {
                 let enc = if rle { rle_encode(&raw) } else { None };
-                cache[i] = Some(Arc::new(Osd { hash: h, rle: enc.is_some(), data: enc.unwrap_or(raw) }));
+                let is_rle = enc.is_some();
+                let body = enc.unwrap_or(raw);
+                wire_osd += body.len();
+                cache[i] = Some(Arc::new(Osd { hash: h, rle: is_rle, data: body }));
             }
         }
-        Frame { hdr, lv, osd: cache.clone() }
+        let wire_lv_bytes = lv.len();
+        let wire_bytes = HDR + wire_lv_bytes + wire_osd;
+        Frame { hdr, lv, wire_bytes, wire_lv_bytes, osd: cache.clone() }
     }
 
     /// The KFRM message for one client: an active OSD body goes out when the client has not had

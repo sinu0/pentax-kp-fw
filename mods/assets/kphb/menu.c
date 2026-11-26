@@ -261,9 +261,10 @@ static void load_mods(void) {
 
 /* 1 when C:\KPHB\MODS.INI was written */
 static int save_mods(void) {
-    static char out[3072];
+    static char out[4096];
+    char *end = out + sizeof(out) - 4u;
     char *p = put_s(out, MODS_HEADER "\r\n");
-    for (int i = 0; i < N_MODS; i++) {
+    for (int i = 0; i < N_MODS && p + 64 < end; i++) {
         if (!mod_on[i]) *p++ = '#';
         p = put_s(p, MODS[i].key);
         *p++ = '=';
@@ -271,7 +272,8 @@ static int save_mods(void) {
         else p = put_u(p, (uint32_t)mod_val[i]);
         p = put_s(p, "\r\n");
     }
-    for (uint32_t i = 0; i < extra_len; i++) *p++ = mods_extra[i];
+    for (uint32_t i = 0; i < extra_len && p < end; i++) *p++ = mods_extra[i];
+    *p = 0;
     uint32_t h = 0;
     api->file_delete("C:\\KPHB\\MODS.INI");
     if (!api->file_open("C:\\KPHB\\MODS.INI", KPHB_O_CREATE, &h)) return 0;
@@ -379,6 +381,8 @@ static void wait_release(void) {
 static void menu_session(void) {
     uint32_t ow, oh, op, ofb = api->osd_get_fb(&ow, &oh, &op);
     int main_on = api->key_is_down(KPHB_KEY_MAIN) != 0;
+    /* Read MODS.INI before pausing stock tasks to avoid contending on FileSystemService locks */
+    load_mods();
     api->camera_pause(1);
     api->printf("[MENU] open\n");
     status[0] = 0;
@@ -388,7 +392,6 @@ static void menu_session(void) {
     shown = 0;
     uint8_t prev[6] = {1, 1, 1, 1, 1, 1};   /* held at open: not a press */
     static const uint8_t nav[6] = {KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_LEFT, KPHB_KEY_RIGHT, KPHB_KEY_OK, KPHB_KEY_INFO};
-    load_mods();
     draw(tab, sel);
     wait_release();
     for (;;) {

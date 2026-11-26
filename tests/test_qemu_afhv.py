@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from emu.targets.qemu import QEMU, Session  # noqa: E402
-from tools import kp_app  # noqa: E402
+from tools import kp_app, kp_usb  # noqa: E402
 
 
 def main():
@@ -27,6 +27,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="kp-afhv-") as td:
         root, sd = kp_app.prepare("launcher", Path(td))
+        (sd / "KPHB/HOSTLINK.ON").write_text("test\r\n")
         (sd / "KPHB/APPS.INI").write_text(
             "[AF Point H/V]\r\nbin=C:\\KPHB\\APPS\\AFHV.KPHB\r\nbg=1\r\ndesc=AF Point H/V\r\n",
             newline="",
@@ -35,7 +36,10 @@ def main():
         afhv_bin = struct.pack("<I3B3B3B3B", 0x56484641, 14, 7, 21, 1, 2, 3, 1, 1, 1, 0, 0, 0)
         (sd / "KPHB/AFHV.BIN").write_bytes(afhv_bin)
 
-        with Session(sdcard=sd, root=root, lens="kaf") as q:
+        sock = Path(td) / "hl.sock"
+        link = ["-chardev", f"socket,id=hostlink,path={sock},server=on,wait=off"]
+        with Session(sdcard=sd, root=root, lens="kaf", args=link) as q:
+            assert q.wait(r"\[AGENT\] USB PTP session start.*order 0x19", 30_000), q.text()[-1500:]
             assert q.wait(r"New Mode Id 1$", 15_000), q.text()[-1500:]
             if q.guest_ms() < 1800:
                 q.run(1800 - q.guest_ms(), turbo=True)
@@ -60,38 +64,36 @@ def main():
             init_pt, init_area = int(m.group(5)), int(m.group(6))
             assert svc > 0x40000000 and s0 > 0x40000000 and s1 > 0x40000000
 
-            def set_orient(raw_val: int):
-                for slot in (s0, s1):
-                    cmd = f"SYS_reg set {slot + 4:#x} 1 {raw_val:#x}\r\n".encode()
-                    for i in range(0, len(cmd), 6):
-                        q.proc.stdin.write(cmd[i:i + 6])
-                        q.proc.stdin.flush()
-                        q.run(30)
-                    q.run(80)
+            with kp_usb.Camera(kp_usb.SocketLink(sock)) as cam:
+                def set_orient(raw_val: int):
+                    # Update both double-buffer slots atomically via KPHB_POKE (avoids UART RX drops into SYS_reg)
+                    for slot in (s0, s1):
+                        cam.kphb_poke(slot + 4, bytes([raw_val]))
+                    q.run(350)
 
-            # Rotate Landscape (0) -> Portrait CW (raw=3, bucket=1) -> loads pt=7, area=2
-            at = len(q.log)
-            set_orient(3)
-            assert q.wait(
-                rf"\[AFHV\] orient 0->1 saved\(pt={init_pt},area={init_area}\) loaded\(pt=7,area=2\)",
-                4000, at,
-            ), q.text()[-1500:]
+                # Rotate Landscape (0) -> Portrait CW (raw=3, bucket=1) -> loads pt=7, area=2
+                at = len(q.log)
+                set_orient(3)
+                assert q.wait(
+                    rf"\[AFHV\] orient 0->1 saved\(pt={init_pt},area={init_area}\) loaded\(pt=7,area=2\)",
+                    4000, at,
+                ), q.text()[-1500:]
 
-            # Rotate Portrait CW (1) -> Portrait CCW (raw=4, bucket=2) -> loads pt=21, area=3
-            at = len(q.log)
-            set_orient(4)
-            assert q.wait(
-                r"\[AFHV\] orient 1->2 saved\(pt=7,area=2\) loaded\(pt=21,area=3\)",
-                4000, at,
-            ), q.text()[-1500:]
+                # Rotate Portrait CW (1) -> Portrait CCW (raw=4, bucket=2) -> loads pt=21, area=3
+                at = len(q.log)
+                set_orient(4)
+                assert q.wait(
+                    r"\[AFHV\] orient 1->2 saved\(pt=7,area=2\) loaded\(pt=21,area=3\)",
+                    4000, at,
+                ), q.text()[-1500:]
 
-            # Rotate Portrait CCW (2) -> Landscape (raw=1, bucket=0) -> restores init_pt, init_area
-            at = len(q.log)
-            set_orient(1)
-            assert q.wait(
-                rf"\[AFHV\] orient 2->0 saved\(pt=21,area=3\) loaded\(pt={init_pt},area={init_area}\)",
-                4000, at,
-            ), q.text()[-1500:]
+                # Rotate Portrait CCW (2) -> Landscape (raw=1, bucket=0) -> restores init_pt, init_area
+                at = len(q.log)
+                set_orient(1)
+                assert q.wait(
+                    rf"\[AFHV\] orient 2->0 saved\(pt=21,area=3\) loaded\(pt={init_pt},area={init_area}\)",
+                    4000, at,
+                ), q.text()[-1500:]
 
             # Stop daemon cleanly
             at = len(q.log)

@@ -48,15 +48,15 @@ static void wait_ready_to_shoot(uint32_t max_ms) {
 }
 
 static void trigger_shutter(void) {
-    key_emu(KPHB_KEY_SWS, 1u);
-    api->sleep_ms(260);
-    key_emu(KPHB_KEY_SWR, 1u);
-    api->sleep_ms(260);
-    key_emu(KPHB_KEY_SWR, 0u);
-    api->sleep_ms(80);
+    /* CC KeyEmulate polarity (docs/usb-live.md): 0 = DOWN (active low), 1 = UP, 0xFF = return to HW scan */
     key_emu(KPHB_KEY_SWS, 0u);
-    api->sleep_ms(40);
-    /* Return SWS & SWR switches to normal hardware scanning (0xFF = exit emulate) */
+    api->sleep_ms(350);
+    key_emu(KPHB_KEY_SWR, 0u);
+    api->sleep_ms(180);
+    key_emu(KPHB_KEY_SWR, 1u);
+    api->sleep_ms(50);
+    key_emu(KPHB_KEY_SWS, 1u);
+    api->sleep_ms(50);
     key_emu(KPHB_KEY_SWR, 0xFFu);
     key_emu(KPHB_KEY_SWS, 0xFFu);
 }

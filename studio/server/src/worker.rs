@@ -36,7 +36,11 @@ pub struct State {
     pub usb: Option<String>,
     pub fps: Option<f64>,
     pub frame_ms: Option<u32>,
-    /// LV as the last frame carried it: "720x480" or "360x240 half" (KPHB_FRAME flags_out 0x80); null without LV.
+    /// Actual USB wire throughput (MB/s, compressed JPEG + RLE OSD before server-side decode).
+    pub usb_mbps: Option<f64>,
+    /// Last LV payload wire size from camera in KB (e.g. ~30 KB for HW JPEG vs 506 KB raw NV12).
+    pub lv_usb_kb: Option<u32>,
+    /// LV as the last frame carried it: "720x480", "360x240 half", or "720x480 jpeg"; null without LV.
     pub lv: Option<String>,
     pub gui_mode: Option<u32>,
     pub gui_mode_name: Option<String>,
@@ -280,7 +284,7 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
         ..Default::default()
     };
     let mut cache: OsdCache = [None, None];
-    let (mut flags_seen, mut log_seq, mut frames, mut frame_err) = (u32::MAX, 0u32, 0u32, String::new());
+    let (mut flags_seen, mut log_seq, mut frames, mut wire_bytes, mut frame_err) = (u32::MAX, 0u32, 0u32, 0u64, String::new());
     let (mut tick, mut next_tick) = (Instant::now(), Instant::now());
     loop {
         while let Ok(job) = jobs.try_recv() {
@@ -327,8 +331,10 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
                     st = State { connected: true, demo: st.demo, usb: st.usb.clone(), error: Some(e.to_string()), ..Default::default() };
                 }
             }
-            st.fps = Some((frames as f64 / now.duration_since(tick).as_secs_f64() * 10.0).round() / 10.0);
-            (frames, tick, next_tick) = (0, now, now + Duration::from_secs(1));
+            let dt = now.duration_since(tick).as_secs_f64();
+            st.fps = Some((frames as f64 / dt * 10.0).round() / 10.0);
+            st.usb_mbps = Some((wire_bytes as f64 / dt / 1e5).round() / 10.0);
+            (frames, wire_bytes, tick, next_tick) = (0, 0, now, now + Duration::from_secs(1));
             hub.state.send_replace(st.clone());
         }
         if hub.frames.receiver_count() > 0 && !hub.paused.load(Relaxed) && !shooting {
@@ -343,7 +349,9 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
             match r {
                 Ok(f) => {
                     frames += 1;
+                    wire_bytes += f.wire_bytes as u64;
                     st.frame_ms = Some(t0.elapsed().as_millis() as u32);
+                    st.lv_usb_kb = (f.wire_lv_bytes > 0).then(|| ((f.wire_lv_bytes + 512) / 1024) as u32);
                     let lv = lv_name(&f.hdr);
                     if st.gui_mode.is_some_and(|m| m != f.hdr[3]) || st.lv != lv {
                         (st.gui_mode, st.gui_mode_name, st.lv) = (Some(f.hdr[3]), Some(mode_name(f.hdr[3])), lv);
