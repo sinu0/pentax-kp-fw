@@ -37,6 +37,7 @@ static const kphb_api_t *api;
 #define EXTCOM_SESSION   0x40559FB4u
 #define EXTCOM_ORDER_PTP 0x18u
 #define EXTCOM_NAME_LIT  0x40559d00u   /* "ExtComApp" */
+#define EXTCOM_CLASS_PTP 2u
 
 typedef struct { uint32_t tskatr, exinf, task, itskpri, stksz, stk; } t_ctsk_t;
 static uint32_t g_extcom;
@@ -52,7 +53,12 @@ static uint32_t find_extcom(void) {
 
 static void usb_task(uint32_t exinf) {
     *(volatile uint32_t *)(exinf + 0xCu) = EXTCOM_ORDER_PTP;
-    api->printf("[AGENT] USB PTP session start (ExtComApp 0x%08x)\n", exinf);
+    /* +0x92 = USB class from the Setup menu (1 MSC, 2 PTP; the printer order forces 2): the session follows it,
+       not the order (KP 2026-11-26: MSC came up with the menu on MSC). Force PTP: never hand the card to the PC
+       while the camera runs and writes it */
+    *(volatile uint8_t *)(exinf + 0x92u) = EXTCOM_CLASS_PTP;
+    api->printf("[AGENT] USB PTP session start (ExtComApp 0x%08x, class %u)\n", exinf,
+                *(volatile uint8_t *)(exinf + 0x92u));
     ((void (*)(uint32_t))EXTCOM_SESSION)(exinf);
     api->printf("[AGENT] USB PTP session ended\n");
     g_usb_state = 2;
