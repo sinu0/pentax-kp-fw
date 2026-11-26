@@ -186,7 +186,9 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Find free RAM at run time (allocator pools, unused regions) and the RAM size
 - [x] Write an SD-card code loader mod (load a binary into RAM, start it as a task); test in the emulator (`mods/assets/kphb/loader.c`, zero-flash)
 - [x] Live-view histogram overlay (`lvhist.kphb`, background app from the menu, OSD0 under the GUI; QEMU only)
-- [ ] Check the histogram on the KP (OSD0 order and enable on real hardware), then add waveform, false colour, focus peaking
+- [x] Check the histogram on the KP: works in photo live view (owner, 2026-11-26); movie live view drew nothing (the GUI keeps its own OSD0 buffer there) -> now drawn into that buffer
+- [ ] Owner: find what resets the camera / loses the shot after changing a setting in P-mode live view (bisect: histogram off, Mods off one by one, startup.ttl off = debug mode only)
+- [ ] Add waveform, false colour, focus peaking to the overlay
 - [ ] Doom sound: AudioService PCM queue (48 kHz s16 stereo; AudioDebug 0x409480f4 shows the calls); QEMU needs a hook at 0x4055ee40 + audio voice
 - [x] Eye AF side choice: `eye_af_side=1|2` (stock already does eye AF in LV face detection; docs/features.md 6)
 - [ ] Test eye AF on the KP: AF area = face detection in live view, `eye_af_side` 1 and 2, which physical eye is which

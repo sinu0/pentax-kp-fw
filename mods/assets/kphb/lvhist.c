@@ -4,8 +4,9 @@
  * Every 100 ms, while the LCD shows live view (main layer YCbCr 4:2:0, 720x480, luma pitch 0x780), it samples the
  * luma plane the display is showing (address read again each pass: the firmware rotates 4 buffers) and draws a
  * 64-bin histogram on OSD layer 0, which the stock GUI leaves off in live view (it draws on OSD1 above it).
- * Outside live view, or when the stock GUI puts its own buffer on OSD0, it hides itself and never fights for it;
- * the GUI switching the layer off with our buffer still on it (it does on entering live view) is undone.
+ * Outside live view it hides itself; the GUI switching the layer off with our buffer still on it (it does on entering
+ * live view) is undone. Movie live view puts the GUI's own buffer on OSD0 (the 16:9 mask): then the box is drawn into
+ * that buffer, but only into one whose box area was fully transparent when first seen, and cleared again on stop.
  * Clipping: the right-most bar turns red when more than 1 % of the samples are at 250 or above.
  * Layer and buffer facts: QEMU traces (2026-11-26); layer order and OSD0 on the real KP are not verified.
  */
@@ -86,6 +87,25 @@ static uint32_t udiv(uint32_t n, uint32_t d) {
     return q;
 }
 
+/* the box area of a GUI buffer is empty: one see-through value everywhere (the GUI clears to 0x01000000, alpha 1) */
+static uint32_t g_empty;
+static int box_empty(const uint32_t *b) {
+    uint32_t v = b[BOX_Y * W + BOX_X];
+    if ((v >> 24) > 1u) return 0;
+    for (uint32_t j = BOX_Y; j < BOX_Y + BOX_H; j++)
+        for (uint32_t i = BOX_X; i < BOX_X + BOX_W; i++)
+            if (b[j * W + i] != v) return 0;
+    g_empty = v;
+    return 1;
+}
+
+/* the GUI's OSD0 buffer while it is a 720x480 RGBA layer with the stock pitch, else 0 */
+static uint32_t *stock_osd0(void) {
+    if (!(R(LCD_OSD0 + O_AREN) & 1u) || R(LCD_OSD0 + IDT) != 0u || R(LCD_OSD0 + O_ISIZE0) != ((H << 16) | W) ||
+        R(LCD_OSD0 + O_HGA0) != W * 4u) return 0;
+    return (uint32_t *)R(LCD_OSD0 + O_SA0);
+}
+
 static void draw(uint32_t *fb, const uint32_t hist[BINS], uint32_t clipped) {
     uint32_t max = 1;
     for (uint32_t i = 0; i < BINS; i++)
@@ -112,6 +132,8 @@ void app_main(const kphb_api_t *a) {
     for (uint32_t i = 0; i < W * H; i++) fb[i] = 0u;                   /* fully transparent */
     api->dcache_clean(fb, W * H * 4u);
     static uint32_t hist[BINS];
+    uint32_t *adopted[2] = {0, 0};   /* GUI buffers whose box area we draw in (movie live view) */
+    uint32_t n_adopted = 0;
     int mine = 0;
     uint32_t frames = 0;
     api->printf("[LVHIST] running\n");
@@ -122,8 +144,19 @@ void app_main(const kphb_api_t *a) {
             mine = 0;
             continue;
         }
+        if (!mine && (R(LCD_OSD0 + O_AREN) & 1u) && R(LCD_OSD0 + O_SA0) != (uint32_t)fb) {   /* the GUI uses it */
+            uint32_t *sb = stock_osd0();
+            if (!sb) continue;
+            if (sb != adopted[0] && sb != adopted[1]) {
+                if (!box_empty(sb)) continue;   /* something of the GUI's is there: leave it */
+                adopted[n_adopted++ & 1u] = sb;
+                api->printf("[LVHIST] drawing into the GUI's OSD0 buffer 0x%08x\n", (uint32_t)sb);
+            }
+            draw(sb, hist, sample(hist));
+            if (++frames == 10u) api->printf("[LVHIST] drawn 10 frames\n");
+            continue;
+        }
         if (!mine) {
-            if ((R(LCD_OSD0 + O_AREN) & 1u) && R(LCD_OSD0 + O_SA0) != (uint32_t)fb) continue;   /* stock uses it */
             osd0_show(fb);
             mine = 1;
             api->printf("[LVHIST] on OSD0\n");
@@ -137,6 +170,13 @@ void app_main(const kphb_api_t *a) {
         if (++frames == 10u) api->printf("[LVHIST] drawn 10 frames\n");
     }
     if (mine && R(LCD_OSD0 + O_SA0) == (uint32_t)fb) R(LCD_OSD0 + O_AREN) = 0u;
+    if (in_liveview()) {   /* still on the movie screen: give the GUI buffers their empty box back */
+        for (uint32_t i = 0; i < 2u; i++) {
+            if (!adopted[i]) continue;
+            box(adopted[i], BOX_X, BOX_Y, BOX_W, BOX_H, g_empty);
+            api->dcache_clean(adopted[i] + BOX_Y * W, BOX_H * W * 4u);
+        }
+    }
     api->free(fb);
     api->printf("[LVHIST] stopped\n");
 }

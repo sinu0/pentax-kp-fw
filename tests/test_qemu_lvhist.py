@@ -1,6 +1,6 @@
 """Live-view histogram overlay (mods/assets/kphb/lvhist.c) on QEMU, zero-flash launcher card: the menu starts it in the
 background, live view shows it on OSD layer 0 (the GUI switches that layer off on entering live view; the app turns it
-back on), leaving live view hides it, and OK on it again in the menu stops it. Skips without QEMU or ffmpeg."""
+back on), movie live view draws it into the GUI's own OSD0 buffer, leaving live view hides it, and OK on it again in the menu stops it. Skips without QEMU or ffmpeg."""
 import shutil
 import subprocess
 import sys
@@ -59,6 +59,12 @@ def main():
             assert q.wait(r"New Mode Id 1$", 8000, len(q.log)), q.text()[-1500:]
             q.run(600)
             assert not (reg(0x540) & 1 and reg(0x440) == ours), "the histogram stayed on outside live view"
+            at = len(q.log)
+            q.hold("movie")   # movie live view: the GUI keeps its own buffer (16:9 mask) on OSD0
+            assert q.wait(r"\[LVHIST\] drawing into the GUI's OSD0 buffer", 20_000, at), q.text()[-1500:]
+            q.hold("movie", False)
+            assert q.wait(r"New Mode Id 1$", 8000, len(q.log)), q.text()[-1500:]
+            q.run(800)
             at = len(q.log)
             menu_ok_on_histogram()
             assert q.wait(r"\[LVHIST\] stopped", 5000, at), q.text()[-1500:]
