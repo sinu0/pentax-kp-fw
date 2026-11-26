@@ -72,6 +72,23 @@ main { min-height: 0; }
   background: linear-gradient(90deg, transparent calc(33.33% - 0.5px), rgba(255,255,255,0.35) 33.33%, transparent calc(33.33% + 0.5px), transparent calc(66.67% - 0.5px), rgba(255,255,255,0.35) 66.67%, transparent calc(66.67% + 0.5px)),
               linear-gradient(0deg, transparent calc(33.33% - 0.5px), rgba(255,255,255,0.35) 33.33%, transparent calc(33.33% + 0.5px), transparent calc(66.67% - 0.5px), rgba(255,255,255,0.35) 66.67%, transparent calc(66.67% + 0.5px)); }
 .screen.grid .grid-overlay { display: block; }
+/* Vector Studio HUD (drawn over 60 FPS clean HW-JPEG LV; zero camera OSD1 overhead) */
+.studio-hud { position: absolute; inset: 0; pointer-events: none; }
+.hud-top { position: absolute; left: 12px; right: 12px; top: 10px; display: flex; align-items: center; gap: 6px; }
+.hud-pill { padding: 3px 9px; border: 1px solid rgba(58, 68, 90, 0.75); border-radius: 6px; background: rgba(12, 14, 18, 0.72); color: var(--text); font-size: 13px; text-shadow: 0 1px 2px #000; }
+.hud-mode { font-weight: 700; min-width: 34px; text-align: center; }
+.hud-amber { border-color: rgba(245, 158, 11, 0.7); color: var(--amber); }
+.hud-af { border-color: var(--green); background: rgba(34, 197, 94, 0.22); color: var(--green); font-weight: 700; }
+.hud-batt { margin-left: auto; color: var(--dim); }
+.hud-level { position: absolute; left: 50%; top: 50%; width: 34%; max-width: 260px; transform: translate(-50%, -50%); opacity: 0.78; }
+.hud-level .lvl-ref { stroke: rgba(255, 255, 255, 0.28); stroke-width: 1.5; }
+.hud-level .lvl-bar { stroke: var(--amber); stroke-width: 2.5; stroke-linecap: round; transition: transform 0.12s linear; }
+.hud-level .lvl-pitch { stroke: var(--amber); stroke-width: 2; stroke-linecap: round; }
+.hud-level .lvl-dot { fill: var(--amber); }
+.hud-level .lvl-txt { fill: rgba(230, 233, 240, 0.8); font: 11px var(--mono); }
+.hud-level.ok .lvl-bar, .hud-level.ok .lvl-pitch { stroke: var(--green); }
+.hud-level.ok .lvl-dot { fill: var(--green); }
+.hud-level.ok .lvl-txt { fill: var(--green); }
 .telemetry { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); padding: 5px 12px; border: 1px solid var(--line-hi); border-radius: 7px; background: rgba(12, 14, 18, 0.82); font-size: 14px; white-space: nowrap; }
 .flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; transition: opacity 0.25s; }
 .flash.on { opacity: 0.5; transition: none; }

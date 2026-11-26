@@ -6,13 +6,14 @@ use serde_json::Value;
 use crate::ptp::Result;
 
 /// CameraInformationServiceFactory, a static object: +0x10 ModeInformationService,
-/// +0x14 AeInformationService, +0x1c BatteryCheckInformationService (pointers).
+/// +0x14 AeInformationService, +0x1c BatteryCheckInformationService, +0x20 AutoHorizontalInformationService.
 const REGISTRY: u32 = 0x4104_9d84;
 const REGISTRY_VT: u32 = 0x40e2_af58;
 /// (offset in the registry, vtable, offset of the two buffer pointers in the service, data bytes)
 const MODE: (u32, u32, usize, usize) = (0x10, 0x40e1_cbd0, 0xc, 0x28);
 const AE: (u32, u32, usize, usize) = (0x14, 0x40e1_67b4, 0xc, 0x40);
 const BATT: (u32, u32, usize, usize) = (0x1c, 0x40e2_a464, 4, 2);
+const HORIZ: (u32, u32, usize, usize) = (0x20, 0x40e2_ba0c, 8, 0x12);
 /// The per-user-mode setting that turns ISO AUTO on in P, Tv, Av, AUTO (`FUN_4070d728`).
 pub const ISO_AUTO_SETTING: u32 = 0x69;
 
@@ -30,6 +31,11 @@ pub struct Exposure {
     pub ev: Option<String>,
     /// Percent (Pentax's own Wi-Fi mapping of the icon level), "DC" on the AC adapter, null when unknown.
     pub battery: Option<Value>,
+    /// Orientation from AutoHorizontalInformationService id 1 (1=landscape, 2=upside-down, 3=CW, 4=CCW).
+    pub orient: Option<u8>,
+    /// Electronic level roll and pitch (signed degrees from AutoHorizontalInformationService ids 3 & 4).
+    pub roll: Option<i8>,
+    pub pitch: Option<i8>,
 }
 
 /// The current data of each service, None when its pointer or vtable is not the expected one.
@@ -38,6 +44,7 @@ pub struct Raw {
     pub ae: Option<Vec<u8>>,
     pub mode: Option<Vec<u8>>,
     pub batt: Option<Vec<u8>>,
+    pub horiz: Option<Vec<u8>>,
 }
 
 fn ram(a: u32) -> bool {
@@ -51,7 +58,7 @@ fn word(b: &[u8], o: usize) -> u32 {
 /// Read the three services. Each keeps two buffers and an index word after the two pointers; bit 15
 /// of the index means a write is on, and readers then take the other buffer (`FUN_4071ccac`).
 pub fn read(mut peek: impl FnMut(u32, usize) -> Result<Vec<u8>>) -> Result<Raw> {
-    let reg = peek(REGISTRY, 0x20)?;
+    let reg = peek(REGISTRY, 0x24)?;
     if word(&reg, 0) != REGISTRY_VT {
         return Ok(Raw::default());
     }
@@ -68,7 +75,7 @@ pub fn read(mut peek: impl FnMut(u32, usize) -> Result<Vec<u8>>) -> Result<Raw> 
         }
         Ok(Some(peek(buf + 4, len)?).filter(|d| d.len() == len))
     };
-    Ok(Raw { ae: service(AE)?, mode: service(MODE)?, batt: service(BATT)? })
+    Ok(Raw { ae: service(AE)?, mode: service(MODE)?, batt: service(BATT)?, horiz: service(HORIZ)? })
 }
 
 impl Raw {
@@ -84,6 +91,13 @@ impl Raw {
 
     pub fn decode(&self, iso_setting: Option<u8>) -> Exposure {
         let mut e = Exposure { battery: self.batt.as_deref().and_then(battery), ..Default::default() };
+        if let Some(h) = &self.horiz {
+            if h.len() >= 3 {
+                e.orient = Some(h[0] & 7);
+                e.roll = Some(h[1] as i8);
+                e.pitch = Some(h[2] as i8);
+            }
+        }
         let (Some(a), Some(m)) = (&self.ae, &self.mode) else { return e };
         let prog = m[0];
         // AeInformationService ids 2..6: bytes 0x10 Tv, 0x11 Av, 0x12 Sv, 0x13 + 0x14 Xv
@@ -211,23 +225,27 @@ mod tests {
         let mut mem = std::collections::HashMap::<u32, u8>::new();
         let mut put = |a: u32, b: &[u8]| b.iter().enumerate().for_each(|(i, v)| _ = mem.insert(a + i as u32, *v));
         let w = |v: u32| v.to_le_bytes();
-        put(REGISTRY, &[0; 0x20]);
+        put(REGISTRY, &[0; 0x24]);
         put(REGISTRY, &w(REGISTRY_VT));
-        for (slot, svc) in [(0x10, 0x4305_b528u32), (0x14, 0x4305_b460), (0x1c, 0x4305_a344)] {
+        for (slot, svc) in [(0x10, 0x4305_b528u32), (0x14, 0x4305_b460), (0x1c, 0x4305_a344), (0x20, 0x4305_a2cc)] {
             put(REGISTRY + slot, &w(svc));
         }
         put(0x4305_b528, &[w(MODE.1), w(0), w(0), w(0x4305_b4d8), w(0x4305_b49c), w(idx)].concat());
         put(0x4305_b460, &[w(AE.1), w(0), w(0), w(0x4305_b3fc), w(0x4305_b3ac), w(idx)].concat());
         put(0x4305_a344, &[w(BATT.1), w(0x4305_a31c), w(0x4305_a2f4), w(idx)].concat());
+        put(0x4305_a2cc, &[w(HORIZ.1), w(0), w(0x4305_a2a4), w(0x4305_a27c), w(idx)].concat());
         let mut ae = [0u8; 0x40];
         ae[0x10..0x15].copy_from_slice(&[124, 116, 32, 64, 0]);
         let mut md = [0u8; 0x28];
         (md[0], md[0x12]) = (prog, 15);
+        let mut hz = [0u8; 0x12];
+        hz[0..3].copy_from_slice(&[1, 2, 0xfe]); // orient=1, roll=+2, pitch=-2
         // buffer 1 holds the current data when idx says 1 (or 0 with a write on); buffer 0 stale zeros
         let cur = (idx & 1 == 1) != (idx & 0x8000 != 0);
         put(if cur { 0x4305_b3ac + 4 } else { 0x4305_b3fc + 4 }, &ae);
         put(if cur { 0x4305_b49c + 4 } else { 0x4305_b4d8 + 4 }, &md);
         put(if cur { 0x4305_a2f4 + 4 } else { 0x4305_a31c + 4 }, &[0xf2, 0x41]);
+        put(if cur { 0x4305_a27c + 4 } else { 0x4305_a2a4 + 4 }, &hz);
         move |a, n| (0..n as u32).map(|i| mem.get(&(a + i)).copied().ok_or(Error::Ptp(format!("unmapped {:#x}", a + i)))).collect()
     }
 
@@ -240,6 +258,7 @@ mod tests {
             assert_eq!(e.mode.as_deref(), Some("M"), "idx {idx:#x}");
             assert_eq!((e.shutter.as_deref(), e.aperture.as_deref(), e.iso.as_deref(), e.ev.as_deref()), (Some("1/125"), Some("F8.0"), Some("100"), Some("0.0")));
             assert_eq!(e.battery, Some(66.into()));
+            assert_eq!((e.orient, e.roll, e.pitch), (Some(1), Some(2), Some(-2)));
         }
         let raw = read(fake(2, 0)).unwrap();
         assert!(raw.needs_iso_setting());

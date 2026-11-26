@@ -47,11 +47,12 @@
       <aside class="rail">
         <div class="group" role="group" aria-labelledby="g-layer">
           <div id="g-layer" class="group-label">Layer</div>
-          <button class="tool" data-layer="lvosd" aria-pressed="true" aria-keyshortcuts="1"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 1 5.5 8 9l7-3.5zM1 8.5 8 12l7-3.5M1 11.5 8 15l7-3.5"/></svg>LV+OSD<kbd>1</kbd></button>
-          <button class="tool" data-layer="clean" aria-pressed="false" aria-keyshortcuts="2"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="m3 12 4-4 3 3 2-2 2 2"/></svg>Clean<kbd>2</kbd></button>
-          <button class="tool" data-layer="osd" aria-pressed="false" aria-keyshortcuts="3"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3.5" width="13" height="9" rx="1"/><path d="M4 8h2m2 0h4"/></svg>OSD<kbd>3</kbd></button>
-          <button class="tool" id="t-half" aria-pressed="false" aria-keyshortcuts="4" title="Live view at half size: a quarter of the USB bytes, half the camera's reads (the OSD stays full size)"><span class="ico-txt" aria-hidden="true">½</span>LV ½<kbd>4</kbd></button>
-          <button class="tool" id="t-jpeg" aria-pressed="false" aria-keyshortcuts="5" title="Hardware JPEG live view: full 720x480 compressed on camera (~40 KB over USB instead of 518 KB)"><span class="ico-txt" aria-hidden="true">JPG</span>LV JPG<kbd>5</kbd></button>
+          <button class="tool" data-layer="hud" aria-pressed="true" aria-keyshortcuts="1" title="Studio HUD: clean 60 FPS LV from camera + vector HUD &amp; level (native OSD auto-enabled in Menu/Playback)"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M3.5 5.5h3m3 0h3M5 10h6"/></svg>HUD<kbd>1</kbd></button>
+          <button class="tool" data-layer="lvosd" aria-pressed="false" aria-keyshortcuts="2" title="Camera LV + native camera OSD1 bitmap"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 1 5.5 8 9l7-3.5zM1 8.5 8 12l7-3.5M1 11.5 8 15l7-3.5"/></svg>Cam OSD<kbd>2</kbd></button>
+          <button class="tool" data-layer="clean" aria-pressed="false" aria-keyshortcuts="3" title="Clean live view only (no OSD, no HUD)"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="m3 12 4-4 3 3 2-2 2 2"/></svg>Clean<kbd>3</kbd></button>
+          <button class="tool" data-layer="osd" aria-pressed="false" aria-keyshortcuts="4" title="Camera OSD only"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3.5" width="13" height="9" rx="1"/><path d="M4 8h2m2 0h4"/></svg>OSD<kbd>4</kbd></button>
+          <button class="tool" id="t-half" aria-pressed="false" aria-keyshortcuts="5" title="Live view at half size: a quarter of the USB bytes, half the camera's reads (the OSD stays full size)"><span class="ico-txt" aria-hidden="true">½</span>LV ½<kbd>5</kbd></button>
+          <button class="tool" id="t-jpeg" aria-pressed="true" aria-keyshortcuts="6" title="Hardware JPEG live view: full 720x480 compressed on camera (~30 KB over USB instead of 518 KB)"><span class="ico-txt" aria-hidden="true">JPG</span>LV JPG<kbd>6</kbd></button>
         </div>
         <div class="group" role="group" aria-labelledby="g-assist">
           <div id="g-assist" class="group-label">GPU Assist</div>
@@ -72,6 +73,26 @@
       <div class="stage">
         <div id="screen" class="screen">
           <canvas id="lv" width="720" height="480" aria-label="Camera live view"></canvas>
+          <div id="studio-hud" class="studio-hud" aria-hidden="true" hidden>
+            <div class="hud-top mono">
+              <span class="hud-pill hud-mode" id="hud-mode">—</span>
+              <span class="hud-pill" id="hud-shutter">—</span>
+              <span class="hud-pill hud-amber" id="hud-aperture">—</span>
+              <span class="hud-pill" id="hud-iso">ISO —</span>
+              <span class="hud-pill" id="hud-ev">EV —</span>
+              <span class="hud-pill hud-af" id="hud-af" hidden>AF</span>
+              <span class="hud-pill hud-batt" id="hud-batt">—</span>
+            </div>
+            <svg id="hud-level" class="hud-level" viewBox="-120 -60 240 120" hidden>
+              <line x1="-88" y1="0" x2="-34" y2="0" class="lvl-ref"/>
+              <line x1="34" y1="0" x2="88" y2="0" class="lvl-ref"/>
+              <line x1="0" y1="-34" x2="0" y2="-16" class="lvl-ref"/>
+              <line x1="0" y1="16" x2="0" y2="34" class="lvl-ref"/>
+              <g id="hud-roll"><line x1="-64" y1="0" x2="-18" y2="0" class="lvl-bar"/><line x1="18" y1="0" x2="64" y2="0" class="lvl-bar"/><circle cx="0" cy="0" r="3" class="lvl-dot"/></g>
+              <g id="hud-pitch"><line x1="-10" y1="0" x2="10" y2="0" class="lvl-pitch"/></g>
+              <text id="hud-deg" x="0" y="50" text-anchor="middle" class="lvl-txt">0°</text>
+            </svg>
+          </div>
           <div class="grid-overlay" aria-hidden="true"></div>
           <div id="flash" class="flash" aria-hidden="true"></div>
           <ul id="ire-legend" class="ire-legend" aria-label="False colour legend (IRE)" hidden></ul>

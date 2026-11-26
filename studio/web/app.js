@@ -10,13 +10,13 @@ import "./auto.js";
 import "./body.js";
 import "./dev.js";
 
-const FEED_FLAGS = { lvosd: 15, clean: 1, osd: 14 }; // KPHB_FRAME P1: LV 1, OSD0 2, OSD1 4, RLE 8
+const FEED_FLAGS = { hud: 1, lvosd: 15, clean: 1, osd: 14 }; // KPHB_FRAME P1: LV 1, OSD0 2, OSD1 4, RLE 8
 const LV_HALF = 0x20; // KPHB_FRAME P1: LV at half size (lv_wh says the size; agents before it send it whole)
 const LV_JPEG = 0x40; // KPHB_FRAME P1: LV hardware JPEG compressed on camera (server decodes to 720x480 NV12)
 const FEED_TABS = ["studio", "body"]; // tabs that show the live view; the feed pauses elsewhere
-// Studio live view: view is what gl.js draws (layer, tools, loupe, reference mode).
-const view = { layer: "lvosd", half: false, jpeg: false, peak: false, zebra: false, falseColor: false, flip: false, refMode: 0, split: 0.5, zoom: 1, center: [0.5, 0.5] };
-let feed = null, renderer = null;
+// Studio live view: default to Studio HUD + HW JPEG (60 FPS clean LV in Mode 3, native OSD auto-enabled in Menu/Playback).
+const view = { layer: "hud", half: false, jpeg: true, peak: false, zebra: false, falseColor: false, flip: false, refMode: 0, split: 0.5, zoom: 1, center: [0.5, 0.5] };
+let feed = null, renderer = null, lastHudInLv = null;
 
 // ---- top bar ----
 const fmt = (x, digits, unit) => (x == null ? "—" : `${x.toFixed(digits)}${unit}`);
@@ -35,6 +35,12 @@ function setState(s) {
   pill.title = [s.error, `GUI mode ${s.gui_mode ?? "—"} ${s.gui_mode_name ?? ""} · board ${s.board ?? "—"} · uptime ${fmt(s.uptime_ms && s.uptime_ms / 1000, 0, " s")}`].filter(Boolean).join("\n");
   $("#sd").textContent = s.sd_free == null ? "—" : `${(s.sd_free / 1e9).toFixed(1)} GB`;
   setBattery();
+  updateHud();
+  const inLv = s.gui_mode === 3 || s.gui_mode === 12;
+  if (view.layer === "hud" && inLv !== lastHudInLv) {
+    lastHudInLv = inLv;
+    sendFeedCtl();
+  }
 }
 function setBattery() {
   const b = S.state?.battery ?? S.exposure?.battery;
@@ -71,7 +77,11 @@ function feedSend(msg) {
 }
 function sendFeedCtl() {
   const lvOpt = view.jpeg ? LV_JPEG : view.half ? LV_HALF : 0;
-  feedSend({ flags: (S.tab === "body" ? FEED_FLAGS.lvosd : FEED_FLAGS[view.layer]) | lvOpt });
+  const inLv = S.state?.gui_mode === 3 || S.state?.gui_mode === 12;
+  const base = S.tab === "body" ? FEED_FLAGS.lvosd
+    : view.layer === "hud" ? (inLv ? FEED_FLAGS.clean : FEED_FLAGS.lvosd)
+    : FEED_FLAGS[view.layer];
+  feedSend({ flags: base | lvOpt });
   feedSend({ pause: !FEED_TABS.includes(S.tab) || document.hidden }); // no USB frame polling while nobody looks
 }
 document.addEventListener("visibilitychange", sendFeedCtl);
@@ -96,6 +106,12 @@ function onFrame(buf) {
     $("#h-mid").textContent = pct(hist.mid);
     $("#h-hi").textContent = pct(hist.hi);
   }
+  const inLv = f.guiMode === 3 || f.guiMode === 12;
+  if (view.layer === "hud" && inLv !== lastHudInLv) {
+    lastHudInLv = inLv;
+    sendFeedCtl();
+  }
+  updateHud(!!f.lv && f.guiMode === 3);
   tel.frames++;
   tel.bytes += f.bytes;
   if (!f.osd[0] && !f.osd[1] && (f.osdActive[0] || f.osdActive[1])) tel.hits++;
@@ -106,7 +122,7 @@ function onFrame(buf) {
     const lvKb = S.state?.lv_usb_kb;
     $("#telemetry").textContent = [
       f.lv ? `${f.lv.w}x${f.lv.h} ${f.lv.jpeg ? `HW-JPEG${lvKb ? ` ${lvKb} KB` : ""}` : `NV12${f.lv.half ? " (half)" : ""}`}` : "no LV",
-      osdBytes ? `OSD ${(osdBytes / 1024).toFixed(0)} KB` : view.layer === "clean" ? "OSD not polled" : `OSD cache HIT ${Math.round((100 * tel.hits) / tel.frames)}%`,
+      osdBytes ? `OSD ${(osdBytes / 1024).toFixed(0)} KB` : (view.layer === "clean" || (view.layer === "hud" && f.lv)) ? (view.layer === "hud" ? "Studio HUD" : "OSD not polled") : `OSD cache HIT ${Math.round((100 * tel.hits) / tel.frames)}%`,
       tel.sharp == null ? null : `Sharpness ${tel.sharp.toFixed(1)}`,
       `${(tel.frames / dt).toFixed(1)} fps`,
       usbMbps != null ? `USB ${usbMbps.toFixed(1)} MB/s` : `${(tel.bytes / dt / 1e6).toFixed(1)} MB/s`,
@@ -120,6 +136,8 @@ const draw = () => { if (S.tab === "studio") renderer?.draw(view); };
 for (const b of $$("[data-layer]")) b.onclick = () => {
   view.layer = b.dataset.layer;
   for (const x of $$("[data-layer]")) x.setAttribute("aria-pressed", x === b);
+  lastHudInLv = null;
+  updateHud();
   sendFeedCtl();
   draw();
 };
@@ -222,9 +240,37 @@ function showStars(path) {
 }
 on("rated", (e) => showStars(e.path));
 
-// ---- Studio: exposure read-out (polled while the live view is visible) ----
+// ---- Studio: exposure & vector HUD overlay (pushed live from /ws/events + 1 s fallback) ----
 const dash = (x) => x ?? "—";
-function setExposure(e) {
+let hudLvActive = false;
+function updateHud(lvActive) {
+  if (lvActive !== undefined) hudLvActive = lvActive;
+  const hud = $("#studio-hud");
+  const show = view.layer === "hud" && hudLvActive && S.tab === "studio";
+  hud.hidden = !show;
+  if (!show) return;
+  const e = S.exposure || {};
+  $("#hud-mode").textContent = dash(e.mode);
+  $("#hud-shutter").textContent = dash(e.shutter);
+  $("#hud-aperture").textContent = dash(e.aperture);
+  $("#hud-iso").textContent = `ISO ${dash(e.iso)}`;
+  $("#hud-ev").textContent = `EV ${dash(e.ev)}`;
+  const b = S.state?.battery ?? e.battery;
+  $("#hud-batt").textContent = b == null ? "—" : typeof b === "number" ? `${b}%` : b;
+  const lvl = $("#hud-level");
+  if (e.roll != null || e.pitch != null) {
+    const roll = e.roll ?? 0, pitch = e.pitch ?? 0;
+    lvl.hidden = false;
+    lvl.classList.toggle("ok", Math.abs(roll) <= 1 && Math.abs(pitch) <= 1);
+    $("#hud-roll").setAttribute("transform", `rotate(${Math.max(-45, Math.min(45, roll))})`);
+    $("#hud-pitch").setAttribute("transform", `translate(0, ${Math.max(-30, Math.min(30, pitch * 2.5))})`);
+    $("#hud-deg").textContent = `${roll > 0 ? "+" : ""}${roll}°`;
+  } else {
+    lvl.hidden = true;
+  }
+}
+function setExposure(e, fromEvent = false) {
+  if (!e) return;
   S.exposure = e;
   $("#exp-mode").textContent = dash(e?.mode);
   $("#exp-shutter").textContent = dash(e?.shutter);
@@ -232,8 +278,10 @@ function setExposure(e) {
   $("#exp-iso").textContent = dash(e?.iso);
   $("#exp-ev").textContent = dash(e?.ev);
   setBattery();
-  emit({ type: "exposure", ...e });
+  updateHud();
+  if (!fromEvent) emit({ type: "exposure", ...e, _local: true });
 }
+on("exposure", (e) => { if (!e._local) setExposure(e, true); });
 async function pollExposure() {
   if (!document.hidden && FEED_TABS.includes(S.tab)) setExposure(await api("/api/exposure", undefined, { quiet: true }));
   setTimeout(pollExposure, 1000);
@@ -380,7 +428,7 @@ on("job", (e) => {
 });
 
 let afOn = false;
-const setAf = (v) => { afOn = v; for (const x of $$("[data-af]")) x.setAttribute("aria-pressed", v); };
+const setAf = (v) => { afOn = v; $("#hud-af").hidden = !v; for (const x of $$("[data-af]")) x.setAttribute("aria-pressed", v); };
 for (const b of $$("[data-af]")) b.onclick = async () => { if (await api("/api/af", { on: !afOn })) setAf(!afOn); };
 
 const shootBtn = $("#shoot");
@@ -410,7 +458,7 @@ shootBtn.onclick = async () => {
 
 // ---- Studio: keyboard shortcuts (shown as <kbd> on the controls) ----
 const KEYS = {
-  1: '[data-layer="lvosd"]', 2: '[data-layer="clean"]', 3: '[data-layer="osd"]', 4: "#t-half", 5: "#t-jpeg",
+  1: '[data-layer="hud"]', 2: '[data-layer="lvosd"]', 3: '[data-layer="clean"]', 4: '[data-layer="osd"]', 5: "#t-half", 6: "#t-jpeg",
   p: "#t-peak", z: "#t-zebra", f: "#t-false", g: "#t-grid", l: "#t-loupe", o: "#t-onion", b: "#t-split", h: "#t-flip",
   a: "#af-main", s: "#shoot", ",": '[data-focus="-25"]', ".": '[data-focus="25"]', "[": '[data-focus="-100"]', "]": '[data-focus="100"]',
 };

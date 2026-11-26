@@ -285,7 +285,8 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
     };
     let mut cache: OsdCache = [None, None];
     let (mut flags_seen, mut log_seq, mut frames, mut wire_bytes, mut frame_err) = (u32::MAX, 0u32, 0u32, 0u64, String::new());
-    let (mut tick, mut next_tick) = (Instant::now(), Instant::now());
+    let (mut tick, mut next_tick, mut next_exp) = (Instant::now(), Instant::now(), Instant::now());
+    let mut last_exp = Exposure::default();
     loop {
         while let Ok(job) = jobs.try_recv() {
             hub.enter();
@@ -324,7 +325,14 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
                         Err(_) => Exposure::default(),
                     };
                     st.battery = e.battery.clone();
+                    if e != last_exp {
+                        last_exp = e.clone();
+                        let mut ev = serde_json::to_value(&e).unwrap();
+                        ev["type"] = "exposure".into();
+                        let _ = hub.events.send(ev);
+                    }
                     *hub.exposure.lock().unwrap() = e;
+                    next_exp = now + Duration::from_millis(200);
                 }
                 Err(e @ Error::Usb(_)) => return Err(e),
                 Err(e) => {
@@ -336,6 +344,25 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
             st.usb_mbps = Some((wire_bytes as f64 / dt / 1e5).round() / 10.0);
             (frames, wire_bytes, tick, next_tick) = (0, 0, now, now + Duration::from_secs(1));
             hub.state.send_replace(st.clone());
+        }
+        if now >= next_exp && !shooting && hub.events.receiver_count() > 0 && st.gui_mode == Some(3) {
+            hub.enter();
+            let r = cam.exposure();
+            hub.leave();
+            match r {
+                Ok(e) => {
+                    if e != last_exp {
+                        last_exp = e.clone();
+                        *hub.exposure.lock().unwrap() = e.clone();
+                        let mut ev = serde_json::to_value(&e).unwrap();
+                        ev["type"] = "exposure".into();
+                        let _ = hub.events.send(ev);
+                    }
+                }
+                Err(e @ Error::Usb(_)) => return Err(e),
+                Err(_) => {}
+            }
+            next_exp = now + Duration::from_millis(200);
         }
         if hub.frames.receiver_count() > 0 && !hub.paused.load(Relaxed) && !shooting {
             let flags = hub.flags.load(Relaxed);

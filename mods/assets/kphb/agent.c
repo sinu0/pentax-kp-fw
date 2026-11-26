@@ -1648,9 +1648,10 @@ static int frame_osd(uint32_t *hdr, uint8_t *base, uint32_t *off, uint32_t cap, 
     osd_state_t *s = &g_osd[idx];
     uint32_t now = hdr[2];
     int regs_same = (s->hash != 0u && s->sa == sa && s->w == w && s->h == h && s->pitch == pitch);
-    /* During active compressed/half LV streaming, cap OSD polling to ~5 Hz (200 ms) so
-     * metering/horizon HUD updates while moving the camera don't trigger 1.38 MB uncached reads every frame. */
-    if (regs_same && client_hash == s->hash && (hdr[1] & 1u) && (flags & 0x60u) && (now - s->last_chk_ms) < 200u) {
+    /* During active compressed/half LV streaming, cap OSD polling (400 ms for HW-JPEG, 200 ms for half) so
+     * metering/level HUD updates while panning don't trigger 1.38 MB uncached OSD reads on every frame. */
+    uint32_t min_gap = (flags & 0x40u) ? 400u : 200u;
+    if (regs_same && client_hash == s->hash && (hdr[1] & 1u) && (flags & 0x60u) && (now - s->last_chk_ms) < min_gap) {
         f[1] = s->hash;
         return 1;
     }
@@ -1805,6 +1806,8 @@ static uint32_t hw_jpeg_encode_lv(uint32_t ysa, uint32_t csa, uint32_t w, uint32
     return n;
 }
 
+static uint32_t g_last_lv_ysa;
+
 static uint32_t frame_check(kphb_ptp_op_t *op) {
     uint32_t flags = op->params[0];
     uint32_t cap = (op->tbuf && op->tbuf[0] > 12u + 48u) ? (op->tbuf[0] - 12u) : 0u;
@@ -1823,6 +1826,25 @@ static uint32_t frame_check(kphb_ptp_op_t *op) {
     uint32_t ysa = MMIO32(LCD_MAIN + 0x210u), csa = MMIO32(LCD_MAIN + 0x220u), yhga = MMIO32(LCD_MAIN + 0x240u);
     if ((flags & 1u) && (MMIO32(LCD_MAIN + 0x100u) & 3u) == 3u && MMIO32(LCD_MAIN + 0x200u) == 4u
         && ysa && csa && w && h && w <= 1024u && h <= 768u && yhga >= w) {
+        if (flags & 0x40u) {
+            /* Lock to the 3-buffer LV ring flip (M_YSA0 changes every ~16.6 ms at 60 Hz):
+             * encoding right after a flip guarantees ~33 ms before the ISP reuses that buffer
+             * (eliminates tearing, duplicate frames, and Y/UV buffer mismatch). */
+            if (g_last_lv_ysa && ysa == g_last_lv_ysa) {
+                uint32_t wt0 = api->ticks_ms();
+                while (MMIO32(LCD_MAIN + 0x210u) == g_last_lv_ysa && (api->ticks_ms() - wt0) < 22u) {
+                    api->sleep_ms(1u);
+                }
+            }
+            /* Read (ysa, csa) atomically so luma and chroma always belong to the same buffer */
+            for (int tries = 0; tries < 3; tries++) {
+                uint32_t y1 = MMIO32(LCD_MAIN + 0x210u);
+                uint32_t c1 = MMIO32(LCD_MAIN + 0x220u);
+                if (y1 && c1 && MMIO32(LCD_MAIN + 0x210u) == y1) { ysa = y1; csa = c1; break; }
+            }
+            g_last_lv_ysa = ysa;
+            hdr[2] = api->ticks_ms();
+        }
         uint32_t jn = (flags & 0x40u)
             ? hw_jpeg_encode_lv(ysa, csa, w, h, yhga, base + off, cap - off, JPG_TARGET_SIZE)
             : 0u;

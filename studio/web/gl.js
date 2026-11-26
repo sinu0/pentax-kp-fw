@@ -114,12 +114,13 @@ export function createRenderer(canvas) {
       gl.activeTexture(gl.TEXTURE4);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, img);
     },
-    // layer: "lvosd" | "clean" | "osd"; refMode 0/1/2 (off, onion, split); zoom 1/2/4 around center [x, y] (0..1).
+    // layer: "hud" | "lvosd" | "clean" | "osd"; refMode 0/1/2 (off, onion, split); zoom 1/2/4 around center [x, y] (0..1).
     draw({ layer, peak, zebra, falseColor = false, flip = false, refMode = 0, split = 0.5, zoom = 1, center = [0.5, 0.5] }) {
+      const showCamOsd = layer === "lvosd" || layer === "osd" || (layer === "hud" && !hasLv);
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.uniform1i(U("uLv"), hasLv && layer !== "osd");
-      gl.uniform1i(U("uO0on"), layer !== "clean" && haveOsd[0] && osdActive[0]);
-      gl.uniform1i(U("uO1on"), layer !== "clean" && haveOsd[1] && osdActive[1]);
+      gl.uniform1i(U("uO0on"), showCamOsd && haveOsd[0] && osdActive[0]);
+      gl.uniform1i(U("uO1on"), showCamOsd && haveOsd[1] && osdActive[1]);
       gl.uniform1i(U("uPeak"), !!peak);
       gl.uniform1i(U("uZebra"), !!zebra);
       gl.uniform1f(U("uTime"), (performance.now() / 1000) % 1000);
