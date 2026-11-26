@@ -114,8 +114,11 @@ def main():
             print(f"   ok  Doom reacted to camera buttons ({c2} colours) at {md.now_ms:.1f} ms", flush=True)
 
             # Exit via ERASE and verify stock Pentax MENU still works
-            keys.press(md, "erase", 150)
+            # Doom polls keys once per frame (50-130 ms of guest time while the emulated CPU runs it), so a short
+            # tap can fall between two polls: hold ERASE until Doom exits, as the QEMU test does
+            keys.hold(md, "erase")
             rd_exit = md.run(ms=1000, until=r"\[DOOM\] exit")
+            keys.hold(md, "erase", False)
             assert rd_exit.startswith("log:"), f"Doom did not exit on ERASE: {rd_exit}"
             md.run(ms=300)
             keys.press(md, "menu", 150)
