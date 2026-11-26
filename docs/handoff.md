@@ -234,7 +234,8 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [x] Find why a cable on the running KP does nothing: USB runs as the ExtComApp application, started only at power-on (StartupMode USB, GuiApp off); AUTO_TEST_MODE gives "PC DEBUG"
 - [x] Agent `usbstart` (menu: Apps -> USB connect): ExtComApp's PTP session loop 0x40559fb4 on the agent's own task, GuiApp keeps running (QEMU ok up to mwusb_initialize)
 - [x] Check on the KP: USB connect starts USB on the running camera and the camera keeps working (2026-11-26; came up as MSC with orders 0x18 and 0x17, so the class is +0x92)
-- [ ] Check on the KP: USB connect with +0x92 = 2 comes up as PTP (017f), then `./kp usb info` and `remote on`
+- [ ] Make usbstart come up as PTP (017f), not MSC: cases and findings in `docs/usb-live.md` (next: what sets the class code in `FUN_40a126ec` / device +0x30; try order 0x1a)
+- [ ] Let usbstart act on a session that already runs (now `err 1`; the session does not end on unplug)
 - [ ] Agent: own PTP opcode registered in RAM (opcode table 0x40a08058, holder list +0x190, count +0x322) for files under KPHB/, logs and agent commands over the PTP cable without MSC
 - [ ] `./kp usb msc-sync` / `msc-logs`: the MSC path scripted (find the KP disk, copy changed apps with cmp, read logs, unmount + power-off)
 - [ ] Agent: settings by ID (not only by key presses), a screenshot command (LCD layers to the card), the firmware log
