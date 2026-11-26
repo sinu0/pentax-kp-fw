@@ -161,16 +161,30 @@ class Session:
 
     def wait(self, pattern, ms=10_000, skip=0):
         """Collect the log until a line (not a `qemu: ` one) after the first `skip` lines matches the regex; the match,
-        or None after `ms` of guest time (see run)."""
-        regex, end, at = re.compile(pattern), time.monotonic() + ms * self.scale / 1000, skip
+        or None after `ms` of guest time (see run). Guest time, not host time: a busy host (tests side by side, magick
+        in a stub) slows the guest down, and a host-time limit then gave up while the guest was still on its way."""
+        regex, at = re.compile(pattern), skip
+        end, deadline = self.guest_ms() + ms, time.monotonic() + ms * self.scale / 1000 + 60
         while True:
             while at < len(self.log):
                 if not self.log[at][1].startswith("qemu: ") and regex.search(self.log[at][1]):
                     return self.log[at][1]
                 at += 1
-            if time.monotonic() >= end:
+            if self.proc.poll() is not None or self.guest_ms() >= end or time.monotonic() >= deadline:
                 return None
-            self._drain(end - time.monotonic())
+            self._drain(0.01)
+
+    def press_until(self, name, pattern, ms=1500, tries=3):
+        """Press `name` (200 ms) until a log line matching `pattern` comes within `ms` of guest time; the number of
+        presses. shortcut: for the RX113 buttons (disp, light, gps) only: QEMU loses about 1 press in 15 of them
+        downstream of the RX113 stub (both switch messages reach the DC; docs/handoff.md), the CC's keys none."""
+        for n in range(1, tries + 1):
+            at = len(self.log)
+            self.press(name, 200)
+            if self.wait(pattern, ms, at):
+                return n
+            self.log.append(((time.monotonic() - self.t0) * 1000, f"qemu: test: {name} press {n} lost"))
+        raise AssertionError(f"{name}: {pattern!r} did not come after {tries} presses\n{self.text()[-1500:]}")
 
     def text(self):
         """The log without the CC's idle chatter (Accelerometer, Temperature) and the files stub's reads."""
