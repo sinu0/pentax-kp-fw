@@ -190,6 +190,7 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Owner: find what resets the camera / loses the shot after changing a setting in P-mode live view (bisect: histogram off, Mods off one by one, startup.ttl off = debug mode only)
 - [ ] Add waveform, false colour, focus peaking to the overlay
 - [x] Doom sound effects: `doom/kp_sound.c` mixes 8 channels into the AudioService PCM queue (QEMU: format accepted, 6 buffers queued, state 3 playing; no audio model, so not heard)
+- [x] Doom sound on the KP was silent: one buffer played, then the DMA stopped (SOUND.LOG done=1). Fix: start with one buffer, queue the rest while playing, as `PlaybackMovService::_Play` does (driver "next" slot drv+0x84 is cleared by the start handler 0x406e5ab4); stall watchdog
 - [ ] Owner: listen to Doom on the KP (volume 14 of 20, crackles, delay); then music (MUS -> OPL) if wanted
 - [ ] QEMU audio: hook 0x4055ee40 (source r1, bytes r2), play through a QEMU voice, raise the DMA-done IRQ (GIC 145?) so the queue drains
 - [ ] Owner earlier: "mods stopped working" after a Mods-tab save (the card's files boot fine on QEMU: patcher 22 ok) and no histogram in live view (it must be started from the menu after every power-on); recheck
@@ -218,3 +219,20 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Fix docs/af-loop-model.md sections 2.3 and 5.1: table 0x40103a3a is the slow-down distance (100/200/300 pulses), not a brake time (section 8 is right)
 - [ ] Drop `emu/soc/kp_rear.jpg` from history (commit 83a45d5) before any public push
 - [x] Trace what the smart function dial and the 3rd dial change in the firmware, then check it in `tests/test_soc_lens_dials.py` (positions in `cc_keys.py`; the first 3rd-dial click was lost, fixed)
+
+### Emulator as a test tool (plan 2026-11-26)
+
+Goal: check a mod or app on QEMU before it goes on the card, with the camera's own data instead of guesses.
+Reads from the camera go through zero-flash KPHB apps that only read RAM/registers and write `C:\KPHB\*.LOG`/`.BIN`.
+
+- [ ] Write a `fwlog` KPHB app: copy the firmware's `Log()` output (ring buffer or a hook) to `C:\KPHB\FW.LOG`, so KP runs can be diffed against QEMU logs (also the way to catch the P-mode live-view reset)
+- [ ] Write a `snap` KPHB app: on a key, save the task list, LCD/OSD layer registers, AudioDriver/AudioService structs and GIC enable/pending bits to the card; compare with QEMU in the same state
+- [ ] Dump the lens ROM from RAM on the KP for every lens (no photo needed), then `--lens file:DUMP` in QEMU (with the tag 0x207 path as a fallback)
+- [ ] Record the CC<->lens exchange during AF and aperture moves on the KP, for a lens model that answers like the real lens
+- [ ] Save real live-view luma/chroma frames (main layer 0x200C4210) to the card and feed them to `kp-framesrc` (histogram, peaking, eye AF on real content; faces for the detector)
+- [ ] Save the camera's settings block so QEMU boots with the owner's settings (P mode, ISO, custom functions) to reproduce bugs
+- [ ] Add `./kp app --card DIR` (boot QEMU with an exact copy of the owner's SD card) and a check that prints PATCHER.LOG/SOUND.LOG side by side
+- [ ] Model audio in QEMU: start on 0x4055ee40, raise play IRQ 0x91 after bytes/192000 s, play through a QEMU audio backend (use `snap` for the IRQ number)
+- [ ] Add screenshot checks to the tests (histogram box, menu, banner pixels) so overlay changes are caught without the camera
+- [ ] Add a per-mod test: each MODS.INI key applied in QEMU, the patched words read back and the camera still reaches mode 1 / live view / a shot
+
