@@ -61,7 +61,11 @@ APPS_INI = (
     "[Doom]\r\nbin=C:\\KPHB\\APPS\\DOOM.KPHB\r\ndesc=Doom shareware: arrows move, AF/shutter fire, OK enter, ERASE back\r\n\r\n"
     "[Hello]\r\nbin=C:\\KPHB\\APPS\\HELLO.KPHB\r\ndesc=OSD1 colour test, writes HELLO.TXT, back after 1.5 s\r\n\r\n"
     "[LV histogram]\r\nbin=C:\\KPHB\\APPS\\LVHIST.KPHB\r\nbg=1\r\ndesc=Luminance histogram in live view; OK again stops it\r\n\r\n"
-    "[USB connect]\r\nbin=C:\\KPHB\\APPS\\USBCONN.KPHB\r\ndesc=Tell the camera a USB cable is in (PTP without a cold boot); again = out\r\n"
+    "[USB connect]\r\nbin=C:\\KPHB\\APPS\\USBCONN.KPHB\r\ndesc=Tell the camera a USB cable is in (PTP without a cold boot); again = out\r\n\r\n"
+    "[USER Mode BOX]\r\nbin=C:\\KPHB\\APPS\\USERBOX.KPHB\r\ndesc=K-3 III USER BOX: save/load 8 setting banks (0..0x1AD) on SD card\r\n\r\n"
+    "[Star FWHM]\r\nbin=C:\\KPHB\\APPS\\STARFWHM.KPHB\r\nbg=1\r\ndesc=Astrophoto Assist: live star FWHM focus readout in live view; OK stops\r\n\r\n"
+    "[Tone Curve]\r\nbin=C:\\KPHB\\APPS\\TONECURV.KPHB\r\nbg=1\r\ndesc=K-3 III Tone Curve overlay in live view (ISP gamma / LV curve); OK stops\r\n\r\n"
+    "[Fine Focus]\r\nbin=C:\\KPHB\\APPS\\FINEFOC.KPHB\r\ndesc=Astrophoto Assist: calibrated micromotion focus stepper (LEFT/RIGHT, OK zero)\r\n"
 )
 
 
@@ -112,6 +116,10 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
         shutil.copy2(KPHB_DIR / "hello.kphb", sd / "KPHB/APPS/HELLO.KPHB")
         shutil.copy2(KPHB_DIR / "lvhist.kphb", sd / "KPHB/APPS/LVHIST.KPHB")
         shutil.copy2(KPHB_DIR / "usbconn.kphb", sd / "KPHB/APPS/USBCONN.KPHB")
+        shutil.copy2(KPHB_DIR / "userbox.kphb", sd / "KPHB/APPS/USERBOX.KPHB")
+        shutil.copy2(KPHB_DIR / "starfwhm.kphb", sd / "KPHB/APPS/STARFWHM.KPHB")
+        shutil.copy2(KPHB_DIR / "tonecurve.kphb", sd / "KPHB/APPS/TONECURV.KPHB")
+        shutil.copy2(KPHB_DIR / "finefocus.kphb", sd / "KPHB/APPS/FINEFOC.KPHB")
         ini = APPS_INI
         if DOOM_WAD.exists():
             shutil.copy2(KPHB_DIR / "doom.kphb", sd / "KPHB/APPS/DOOM.KPHB")

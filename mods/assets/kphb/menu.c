@@ -18,7 +18,8 @@
 
 #define W        KPHB_LCD_W
 #define H        KPHB_LCD_H
-#define MAX_APPS 10
+#define MAX_APPS 20
+#define VIS_ROWS 9
 #define HOLD_MS  300u
 
 /* 0xAABBGGRR */
@@ -59,19 +60,29 @@ static const struct { uint8_t id; const char *name; } KEYS[] = {
 typedef struct {
     const char *key, *label;
     int16_t min, max, step, def;
-    const char *show[2];   /* two-choice values: what min and max are called on screen */
+    const char *const *choices;  /* optional labels for (val - min); NULL = numeric */
+    uint8_t is_text;             /* 1: MODS.INI stores choices[val - min] instead of integer */
 } mod_def_t;
 
+static const char *const EYE_CHOICES[]    = {"right", "left"};
+static const char *const BANNER_CHOICES[] = {".", "none"};
+static const char *const CIM_CHOICES[]    = {"satobi", "harubeni", "katen", "kyushu", "fuyuno", "gold"};
+static const char *const AFC_CHOICES[]    = {"1:sticky", "2:calm", "3:stock", "4:fast", "5:snappy"};
+
 static const mod_def_t MODS[] = {
-    {"bitrate_factor_pct",  "Bitrate %",        100,  200, 10,  150},
-    {"no_25min_limit",      "No 25 min limit",    1,    1,  1,    1},
-    {"zebra_high",          "Zebra high",       200,  255,  5,  235},
-    {"zebra_low",           "Zebra low",          0,   64,  4,   16},
-    {"movie_af_speed",      "Movie AF speed",   400, 2500, 50, 1250},
-    {"movie_af_wobble_pct", "Movie AF wobble %", 25,  150,  5,   75},
-    {"eye_af_side",         "Eye AF (LV face)",   1,    2,  1,    1, {"right", "left"}},   /* off = stock auto */
-    {"usb_normal",          "USB as stock",       1,    1,  1,    1},   /* MSC/PTP instead of "PC DEBUG" */
-    {"debug_banner",        "DebugMode label",    0,    1,  1,    0, {".", "none"}},       /* stays last: text value */
+    {"bitrate_factor_pct",  "Bitrate %",        100,  200, 10,  150, 0, 0},
+    {"no_25min_limit",      "No 25 min limit",    1,    1,  1,    1, 0, 0},
+    {"zebra_high",          "Zebra high",       200,  255,  5,  235, 0, 0},
+    {"zebra_low",           "Zebra low",          0,   64,  4,   16, 0, 0},
+    {"movie_af_speed",      "Movie AF speed",   400, 2500, 50, 1250, 0, 0},
+    {"movie_af_wobble_pct", "Movie AF wobble %", 25,  150,  5,   75, 0, 0},
+    {"lv_af_speed",         "LV AF speed",     5000,12000,500, 9000, 0, 0},               /* still LV screw-drive */
+    {"eye_af_side",         "Eye AF (LV face)",   1,    2,  1,    1, EYE_CHOICES, 0},     /* off = stock auto */
+    {"afc_sensitivity",     "AF.C Sensitivity",   1,    5,  1,    5, AFC_CHOICES, 0},     /* K-3 III 5-level AF.C */
+    {"astrotracer_speed_pct","AstroTracer %",    25,  100, 25,   50, 0, 0},               /* 50 = Type 2 half-speed */
+    {"custom_image_radiant","Radiant -> KF",      0,    5,  1,    0, CIM_CHOICES, 1},     /* 6 KF v1.33 looks */
+    {"usb_normal",          "USB as stock",       1,    1,  1,    1, 0, 0},               /* MSC/PTP instead of "PC DEBUG" */
+    {"debug_banner",        "DebugMode label",    0,    1,  1,    0, BANNER_CHOICES, 1},  /* text value */
 };
 #define N_MODS ((int)(sizeof(MODS) / sizeof(MODS[0])))
 #define MODS_HEADER "# Pentax KP fw 1.31 runtime mods (applied in RAM at boot, zero NAND writes)"
@@ -222,8 +233,15 @@ static void load_mods(void) {
             mod_on[i] = !off;
             const char *v = line + eq + 1;
             uint32_t vn = len - eq - 1;
-            if (i == N_MODS - 1) mod_val[i] = (int16_t)!(vn == 1 && v[0] == '.');
-            else mod_val[i] = (int16_t)parse_int(v, vn);
+            if (MODS[i].is_text && MODS[i].choices) {
+                int matched = MODS[i].def;
+                for (int c = MODS[i].min; c <= MODS[i].max; c++) {
+                    if (str_eq_n(v, MODS[i].choices[c - MODS[i].min], vn)) { matched = c; break; }
+                }
+                mod_val[i] = (int16_t)matched;
+            } else {
+                mod_val[i] = (int16_t)parse_int(v, vn);
+            }
             if (mod_val[i] < MODS[i].min || mod_val[i] > MODS[i].max) mod_val[i] = MODS[i].def;
         }
         if (!known && len && !str_eq_n(line, MODS_HEADER, len) && extra_len + len + 2u < sizeof(mods_extra)) {
@@ -243,7 +261,7 @@ static int save_mods(void) {
         if (!mod_on[i]) *p++ = '#';
         p = put_s(p, MODS[i].key);
         *p++ = '=';
-        if (i == N_MODS - 1) p = put_s(p, mod_val[i] ? "none" : ".");
+        if (MODS[i].is_text && MODS[i].choices) p = put_s(p, MODS[i].choices[mod_val[i] - MODS[i].min]);
         else p = put_u(p, (uint32_t)mod_val[i]);
         p = put_s(p, "\r\n");
     }
@@ -277,8 +295,12 @@ static void draw(int tab, int sel) {
         text(136 + i * 128, 8, TABS[i], i == tab ? C_DARK : C_TEXT, 2);
     }
     if (tab == 1) {
-        for (int i = 0; i <= N_MODS; i++) {
-            int y = 60 + i * 36;
+        int total = N_MODS + 1;
+        int top = sel >= VIS_ROWS ? sel - VIS_ROWS + 1 : 0;
+        if (top + VIS_ROWS > total) top = total > VIS_ROWS ? total - VIS_ROWS : 0;
+        for (int r = 0; r < VIS_ROWS && top + r < total; r++) {
+            int i = top + r;
+            int y = 60 + r * 36;
             uint32_t c = i == sel ? C_DARK : C_TEXT;
             if (i == sel) fill(8, y, W - 16, 36, C_SEL);
             if (i == N_MODS) {
@@ -287,21 +309,28 @@ static void draw(int tab, int sel) {
             }
             text(24, y + 2, mod_on[i] ? "[x]" : "[ ]", c, 2);
             text(88, y + 2, MODS[i].label, mod_on[i] ? c : (i == sel ? C_DARK : C_DIM), 2);
-            char v[12];
-            if (MODS[i].show[0]) put_s(v, MODS[i].show[mod_val[i] != MODS[i].min]);
+            char v[16];
+            if (MODS[i].choices) put_s(v, MODS[i].choices[mod_val[i] - MODS[i].min]);
             else if (MODS[i].min == MODS[i].max) put_s(v, "");
             else put_u(v, (uint32_t)mod_val[i]);
-            text(560, y + 2, v, c, 2);
+            text(544, y + 2, v, c, 2);
         }
+        if (top > 0) text(W - 28, 60, "^", C_DIM, 2);
+        if (top + VIS_ROWS < total) text(W - 28, 60 + (VIS_ROWS - 1) * 36, "v", C_DIM, 2);
         text(24, H - 56, status, C_TEXT, 1);
         text(24, H - 32, "OK on/off  LEFT/RIGHT value  Save: applied at next start  INFO tab", C_DIM, 1);
     } else if (tab == 0) {
         if (!n_apps) text(24, 80, "no C:\\KPHB\\APPS.INI", C_DIM, 2);
-        for (int i = 0; i < n_apps; i++) {
-            int y = 64 + i * 36;
+        int top = sel >= VIS_ROWS ? sel - VIS_ROWS + 1 : 0;
+        if (top + VIS_ROWS > n_apps) top = n_apps > VIS_ROWS ? n_apps - VIS_ROWS : 0;
+        for (int r = 0; r < VIS_ROWS && top + r < n_apps; r++) {
+            int i = top + r;
+            int y = 64 + r * 36;
             if (i == sel) fill(8, y, W - 16, 36, C_SEL);
             text(24, y + 2, apps[i].name, i == sel ? C_DARK : C_TEXT, 2);
         }
+        if (top > 0) text(W - 28, 64, "^", C_DIM, 2);
+        if (top + VIS_ROWS < n_apps) text(W - 28, 64 + (VIS_ROWS - 1) * 36, "v", C_DIM, 2);
         if (sel < n_apps) text(24, H - 76, apps[sel].desc, C_DIM, 1);
         text(24, H - 56, status, C_TEXT, 1);
         text(24, H - 32, "UP/DOWN choose  OK run  INFO next tab  MENU close", C_DIM, 1);

@@ -9,7 +9,7 @@ DIR = Path(__file__).resolve().parent
 KPHB_MAGIC = 0x4248504B
 KPHB_API_VER = 2
 # One fixed address per app: the A9 I-cache is not invalidated between apps, so a slot never changes code in a boot
-SLOTS = {"doom": 0x48000000, "hello": 0x48800000, "menu": 0x48A00000, "lvhist": 0x48B00000, "patcher": 0x48C00000, "agent": 0x48D00000, "usbconn": 0x48E00000}  # loader: 0x48F00000
+SLOTS = {"doom": 0x48000000, "hello": 0x48800000, "menu": 0x48A00000, "lvhist": 0x48B00000, "patcher": 0x48C00000, "agent": 0x48D00000, "usbconn": 0x48E00000, "userbox": 0x49000000, "starfwhm": 0x49100000, "tonecurve": 0x49200000, "finefocus": 0x49300000}  # loader: 0x48F00000
 
 CFLAGS_COMMON = [
     "--target=armv7a-none-eabi",
@@ -142,3 +142,11 @@ if __name__ == "__main__":
         build_app("usbconn", [DIR / "usbconn.c"], SLOTS["usbconn"], stack_size=8192)
     if (DIR / "lvhist.c").exists():
         build_app("lvhist", [DIR / "lvhist.c"], SLOTS["lvhist"], stack_size=16384)
+    if (DIR / "userbox.c").exists():
+        build_app("userbox", [DIR / "userbox.c"], SLOTS["userbox"], stack_size=16384)
+    if (DIR / "starfwhm.c").exists():
+        build_app("starfwhm", [DIR / "starfwhm.c"], SLOTS["starfwhm"], stack_size=16384)
+    if (DIR / "tonecurve.c").exists():
+        build_app("tonecurve", [DIR / "tonecurve.c"], SLOTS["tonecurve"], stack_size=16384)
+    if (DIR / "finefocus.c").exists():
+        build_app("finefocus", [DIR / "finefocus.c"], SLOTS["finefocus"], stack_size=16384)

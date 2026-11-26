@@ -62,8 +62,16 @@ static uint32_t g_rw_base = RAM_RW_FALLBACK;
 #define AF_ROW_18_50_B     0x40AAA760u  /* u16 1250 */
 #define AF_DEF_0           0x406CA02Cu  /* movw r5, #1250 */
 #define AF_DEF_1           0x406CA0D4u  /* movw r5, #1250 */
+#define LV_AF_SCREW_CAP    0x405CA6E8u  /* movweq r6, #7000 (still LV screw-drive cap) */
 
 #define AF_WOBBLE_LIT      0x4091E7B0u  /* float 1275.0f = 0x449f6000 */
+#define AFC_HOLD_LOW       0x400850FCu  /* movweq r1, #400  (AF.C hold Low ms) */
+#define AFC_HOLD_MED       0x40085108u  /* movweq r1, #800  (AF.C hold Med ms) */
+#define AFC_HOLD_HIGH      0x40085114u  /* movweq r1, #1200 (AF.C hold High ms) */
+#define AFC_MOT_OFF        0x40085404u  /* add r5, r3, #15  (AF.C motion threshold above W) */
+#define AFA_MOVE_THR       0x40055824u  /* mov r3, #13      (AF.A move threshold) */
+#define ASTRO_OMEGA_LIT    0x400D07D0u  /* Orbit_calc omega: 7.27220468e-5 rad/s = 0x3898825a */
+#define RADIANT_MAT_VA     0x40B766D6u  /* Custom Image Radiant 3x3 Q2.13 ColorMatrix (9 x int16) */
 #define USB_AUTOTEST_WRAP  0x404E66E8u  /* scheduler's AUTO_TEST_MODE check (4 callers: startup + USB order) */
 #define EYE_BOTH_STATUS    0x405CD638u  /* FUN_405cd5ec: movhi r1, #3 (EyeDetectStatus 3 = both eyes) */
 
@@ -395,6 +403,65 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
                 uint32_t fbits = u32_div100_to_f32(1275u * num);
                 apply_patch32_logged(api, &lb, "af_wobble", AF_WOBBLE_LIT,
                                      0x449F6000u, fbits, &ok_cnt, &err_cnt);
+            }
+        } else if (str_eq(key, "lv_af_speed") && parse_u32(val, &num, (const char **)0)) {
+            if (num >= 5000u && num <= 12000u) {
+                apply_patch32_logged(api, &lb, "lv_af_cap", LV_AF_SCREW_CAP,
+                                     arm_movw(6, 7000u, 0x0u), arm_movw(6, num, 0x0u), &ok_cnt, &err_cnt);
+            }
+        } else if (str_eq(key, "afc_sensitivity") && parse_u32(val, &num, (const char **)0)) {
+            /* K-3 III v2.00 style 5-level AF.C Focus Sensitivity (1=sticky .. 5=snappy) */
+            static const struct { uint16_t lo, md, hi; uint8_t mot, afa; } AFC_LVL[5] = {
+                {600u, 1200u, 2000u, 20u, 16u},
+                {500u, 1000u, 1600u, 18u, 15u},
+                {400u,  800u, 1200u, 15u, 13u},
+                {300u,  600u,  900u, 12u, 11u},
+                {200u,  400u,  600u,  9u,  9u},
+            };
+            if (num >= 1u && num <= 5u && num != 3u) {
+                const uint32_t idx = num - 1u;
+                apply_patch32_logged(api, &lb, "afc_lo",  AFC_HOLD_LOW,
+                                     arm_movw(1,  400u, 0x0u), arm_movw(1, AFC_LVL[idx].lo, 0x0u), &ok_cnt, &err_cnt);
+                apply_patch32_logged(api, &lb, "afc_md",  AFC_HOLD_MED,
+                                     arm_movw(1,  800u, 0x0u), arm_movw(1, AFC_LVL[idx].md, 0x0u), &ok_cnt, &err_cnt);
+                apply_patch32_logged(api, &lb, "afc_hi",  AFC_HOLD_HIGH,
+                                     arm_movw(1, 1200u, 0x0u), arm_movw(1, AFC_LVL[idx].hi, 0x0u), &ok_cnt, &err_cnt);
+                apply_patch32_logged(api, &lb, "afc_mot", AFC_MOT_OFF,
+                                     0xE283500Fu, 0xE2835000u | AFC_LVL[idx].mot, &ok_cnt, &err_cnt);
+                apply_patch32_logged(api, &lb, "afa_thr", AFA_MOVE_THR,
+                                     0xE3A0300Du, 0xE3A03000u | AFC_LVL[idx].afa, &ok_cnt, &err_cnt);
+            }
+        } else if (str_eq(key, "astrotracer_speed_pct") && parse_u32(val, &num, (const char **)0)) {
+            /* Astrotracer Type 2 / variable starscape speed (25/50/75/100% of omega = 7.27220468e-5 rad/s) */
+            uint32_t fbits = 0u;
+            if (num == 25u) fbits = 0x3798825Au;       /* 1.81805117e-5 rad/s */
+            else if (num == 50u) fbits = 0x3818825Au;  /* 3.63610234e-5 rad/s (Type 2 half-speed) */
+            else if (num == 75u) fbits = 0x3864C387u;  /* 5.45415351e-5 rad/s */
+            else if (num == 100u) fbits = 0x3898EF6Du; /* 7.29211586e-5 rad/s (exact sidereal 2*pi/86164.09s) */
+            if (fbits != 0u) {
+                apply_patch32_logged(api, &lb, "astro_omega", ASTRO_OMEGA_LIT,
+                                     0x3898825Au, fbits, &ok_cnt, &err_cnt);
+            }
+        } else if (str_eq(key, "custom_image_radiant")) {
+            /* Backported Pentax KF v1.33 / K-3 III 3x3 Q2.13 ColorMatrix into KP's Radiant slot (all lenses) */
+            static const int16_t OLD_RAD[9] = {9622, -1057, -373, -1619, 11017, -1206, -2663, -4563, 15418};
+            static const struct { const char *name; int16_t m[9]; } KF_CIM[6] = {
+                {"satobi",   {7198,  1159,  -165,  1119,  6130,   943,   810,  1588,  5794}},
+                {"harubeni", {8969,  1010, -1787,  -735, 10060, -1133, -1238,  2711,  6719}},
+                {"katen",    {9436,  -894,  -350,   154,  9509, -1471,   442,  -821,  8571}},
+                {"kyushu",   {8939, -1642,   895,  1247,  5915,  1030,    57,  2165,  5970}},
+                {"fuyuno",   {5924,  2000,   268,   325,  7046,   821,   401,  2237,  5554}},
+                {"gold",     {7736,   385,    71,  -118,  8011,   299,  -186,   175,  8203}},
+            };
+            const int16_t *sel_m = (const int16_t *)0;
+            for (uint32_t i = 0u; i < 6u; i++) {
+                if (str_eq(val, KF_CIM[i].name)) { sel_m = KF_CIM[i].m; break; }
+            }
+            if (sel_m) {
+                for (uint32_t i = 0u; i < 9u; i++) {
+                    apply_patch16_logged(api, &lb, "cim_rad", RADIANT_MAT_VA + i * 2u,
+                                         (uint16_t)OLD_RAD[i], (uint16_t)sel_m[i], &ok_cnt, &err_cnt);
+                }
             }
         } else if (str_eq(key, "eye_af_side") && parse_u32(val, &num, (const char **)0)) {
             if (num == 1u || num == 2u) {   /* status 1 = right eye only, 2 = left eye only (docs/features.md 6) */
