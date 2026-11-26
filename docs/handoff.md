@@ -119,6 +119,9 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - There is no known unbrick path. A broken main stream would pass the updater's checks and then fail at boot.
 
 ## Tasks
+- [x] Merge fw-backport (K-3 III / K-1 II / KF backports) into emu-level1; full suite after the merge: 65 of 68 ok, launcher test fixed (it counted 9 mods), wake_liveview runs alone (frame drops under load)
+- [ ] Find why tests/test_soc_homebrew.py fails (Doom does not exit on ERASE in the Python soc emulator); it already failed before the fw-backport merge (5d9fb6a)
+- [ ] Try the backport mods and apps on the real KP one at a time (start with Custom Image looks and crop; AF, SR and astro last)
 
 - [x] Download fw 1.31 and identify the container format
 - [x] Write the unpacker `tools/pfw.py` with header self-checks

@@ -24,7 +24,7 @@ QUICK = ["test_qemu_boot", "test_qemu_launcher", "test_qemu_agent", "test_qemu_h
          "test_qemu_mods"]
 QUICK_ENV = {"QEMU_BOOT_RUNS": "1"}
 # real-time checks (no live-view frame drops in MTTCG, frames per host second in the viewer): alone, after the others
-ALONE = {"test_qemu_liveview", "test_qemu_viewer_kp"}
+ALONE = {"test_qemu_liveview", "test_qemu_wake_liveview", "test_qemu_viewer_kp"}
 TIMEOUT_S = 900   # a hung test fails instead of stopping the run (the slowest, test_qemu_wake, takes ~130 s)
 
 

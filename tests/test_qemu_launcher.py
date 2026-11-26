@@ -17,6 +17,13 @@ from tools import kp_app, zeroflash_sd  # noqa: E402
 BAR, BG, SEL = (0x1C, 0x3F, 0x6B), (0x16, 0x1E, 0x2A), (0xE8, 0x9B, 0x2C)   # menu.c C_BAR, C_BG, C_SEL as RGB
 
 
+def n_mods():
+    """Rows in menu.c's MODS[] table (the Save row comes after them)."""
+    src = (ROOT / "mods/assets/kphb/menu.c").read_text()
+    table = src[src.index("MODS[] = {"):]
+    return table[:table.index("\n};")].count('\n    {"')
+
+
 def pixel(pixels, x, y):
     step = len(pixels) // (720 * 480)
     return tuple(pixels[(y * 720 + x) * step:(y * 720 + x) * step + 3])
@@ -48,18 +55,19 @@ def main():
             assert [pixel(menu, *xy) for xy in ((700, 24), (700, 300), (700, 80))] == [BAR, BG, SEL], \
                 [pixel(menu, *xy) for xy in ((700, 24), (700, 300), (700, 80))]
 
-            # Mods tab: OK turns the first mod on, Save (below the 9 mods) writes MODS.INI with the others commented out
+            # Mods tab: OK turns the first mod on, Save (below the mods) writes MODS.INI with the others commented out
+            n = n_mods()
             q.press("info", 150)
             q.run(300)
             mods_tab = q.screendump(Path(td) / "mods.png")[2]
             assert [pixel(mods_tab, *xy) for xy in ((300, 6), (700, 70), (700, 300))] == [SEL, SEL, BG], "Mods tab"
-            for k in ["ok"] + ["down"] * 9 + ["ok"]:
+            for k in ["ok"] + ["down"] * n + ["ok"]:
                 q.press(k, 120)
                 q.run(150)
             assert q.wait(r"\[MENU\] MODS.INI saved \(1\)", 3000, mark), q.text()[-1500:]
             ini = (sd / "KPHB/MODS.INI").read_text().splitlines()
             assert ini[1:4] == ["bitrate_factor_pct=150", "#no_25min_limit=1", "#zebra_high=235"], ini
-            assert len(ini) == 10 and ini[-1] == "#debug_banner=.", ini
+            assert len(ini) == n + 1 and ini[-1].startswith("#debug_banner="), ini
             for _ in range(2):   # Info, then back to Apps
                 q.press("info", 150)
                 q.run(300)
