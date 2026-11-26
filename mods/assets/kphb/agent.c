@@ -81,6 +81,12 @@
 #define FW_EFLG_SET         0x40741084u   /* bool EventFlag::Set(eflg, set_ptn) */
 #define FW_EFLG_CLEAR       0x407410ECu   /* bool EventFlag::Clear(eflg, clr_ptn) */
 #define FW_EFLG_WAIT_OR     0x40741154u   /* bool EventFlag::WaitOr_2(eflg, wait_ptn, *flgptn, timeout_ms) */
+#define FW_CHG_PRI          0x40327060u   /* ER chg_pri(ID tskid=0 TSK_SELF, PRI tskpri) */
+#define FW_GET_PRI          0x40331F0Cu   /* ER get_pri(ID tskid, short *p_tskpri) */
+#define FW_GET_TID          0x40316954u   /* void get_tid(short *p_tskid) */
+#define FW_TCB_TABLE_LIT    0x403272E4u   /* chg_pri literal: REALOS TCB table (0x44 B per task id) */
+#define FW_TCB_MAXID_LIT    0x403272D8u   /* chg_pri literal: -> int16 highest task id */
+#define FW_NAME_EXTXFER     0x40A25184u   /* "ExtTransferSvc" (Task object +0x18 name pointer) */
 #define FW_JCS_ENCODE       0x40508AC4u   /* JpegCodecService::EncodeProcess(jcs, listener, cfg) — 1-pass mutex-locked */
 #define FW_JCS_FINISH       0x405092D8u   /* JpegCodecService stop + mutex unlock */
 #define JPEG_OP_ENCODE      0x00C00001u   /* fallback 3-pass rate-controlled HW JPEG encode */
@@ -438,6 +444,8 @@ static int set_setting(uint32_t id, uint32_t val) {
 static uint32_t g_extcom;
 static volatile int g_usb_state;        /* 0 idle, 1 starting/running, 2 stopping */
 static volatile int g_usb_tid;
+static volatile int g_ptp_tid;        /* task that runs KPHB_FRAME (PTP), 0 = not seen yet */
+static int g_ptp_pri0, g_ptp_cr;      /* its priority before the boost, chg_pri result */
 static void *g_usb_stk;
 static volatile int g_usb_auto = 1;     /* auto-start on cable plug, auto-stop on unplug */
 static volatile int g_usb_seen_cable;   /* whether sw_usb was observed high in current session */
@@ -750,6 +758,31 @@ static void run_line(char *line) {
     int k;
     out(cmd);
     out(" ");
+    if (streq(cmd, "pri")) {
+        /* `pri [N [TID]]`: the PTP (KPHB_FRAME) task's priority; N (4..22) changes it live, for feed experiments */
+        if (g_ptp_tid <= 0) {
+            out("err no frame seen yet\r\n");
+            return;
+        }
+        /* `pri N TID`: any other task (e.g. ExtTransferSvc), found from the host in the REALOS TCB table */
+        int tid = (number(a2, &n) && n > 0u && n < 512u) ? (int)n : g_ptp_tid;
+        int r = 0;
+        if (number(a1, &v) && v >= 4u && v <= 22u) r = ((int (*)(int, int))FW_CHG_PRI)(tid, (int)v);
+        short pri = 0;
+        ((int (*)(int, short *))FW_GET_PRI)(tid, &pri);
+        out("tid ");
+        out_dec((uint32_t)tid);
+        out(" was ");
+        out_dec((uint32_t)g_ptp_pri0);
+        out(" boost_ret ");
+        out_hex((uint32_t)g_ptp_cr, 8);
+        out(" set_ret ");
+        out_hex((uint32_t)r, 8);
+        out(" now ");
+        out_dec((uint32_t)pri);
+        out("\r\n");
+        return;
+    }
     if (streq(cmd, "id")) {
         out(a1);
     } else if (streq(cmd, "ping")) {
@@ -1704,6 +1737,7 @@ static volatile uint32_t g_jpg_done;
 static volatile uint32_t g_jpg_seq;
 static volatile uint32_t g_jcs_done;
 static volatile uint32_t g_jcs_len;
+static uint32_t g_jpg_path;            /* diag: 1 = 1-pass, 2 = mailbox fallback (last frame) */
 static uint32_t g_jpg_q = 720u;         /* closed-loop 1-pass Q (100..900), updated gently between frames */
 static uint8_t  *g_jpg_buf;             /* 64-byte aligned DMA output buffer in Pool 0 */
 static uint32_t  g_jpg_eflg[4];         /* stock EventFlag object for zero-latency completion wakeup */
@@ -1814,6 +1848,7 @@ static uint32_t hw_jpeg_encode_lv(uint32_t ysa, uint32_t csa, uint32_t w, uint32
      * Falls back to 3-pass 0x00C00001 mailbox if jcs is unavailable or frame overflowed. */
     uint32_t jcs = *(const volatile uint32_t *)(pipe + 0x54u);
     uint32_t n = hw_jpeg_encode_1pass(jcs, ysa, csa, w, h, pitch, max_sz, target_sz);
+    g_jpg_path = n ? 1u : 2u;
     if (!n) {
         uint8_t *cfg = (uint8_t *)g_jpg_cfg;
         mem_zero(g_jpg_cfg, sizeof(g_jpg_cfg));
@@ -1962,7 +1997,41 @@ static int frame_pack_exp(uint8_t out[28]) {
 
 static uint32_t g_last_lv_ysa;
 
+/* Task id whose Task object (TCB +0x40) is named `name` (Task +0x18), 0 if none. */
+static int find_task(uint32_t name) {
+    uint32_t tcb = *(const volatile uint32_t *)FW_TCB_TABLE_LIT, pmax = *(const volatile uint32_t *)FW_TCB_MAXID_LIT;
+    if (!ram_ptr_ok(tcb) || pmax < 0x40000000u || pmax >= 0x80000000u) return 0;
+    int maxid = *(const volatile int16_t *)pmax;
+    for (int t = 1; t <= maxid && t < 512; t++) {
+        uint32_t r = tcb + (uint32_t)t * 0x44u;
+        if (*(const volatile int16_t *)r == -2) continue;   /* no such task */
+        uint32_t obj = *(const volatile uint32_t *)(r + 0x40u);
+        if (ram_ptr_ok(obj) && obj < 0x7FF00000u && *(const volatile uint32_t *)(obj + 0x18u) == name) return t;
+    }
+    return 0;
+}
+static volatile uint32_t g_last_frame_ms;
+
 static uint32_t frame_check(kphb_ptp_op_t *op) {
+    /* ExtTransferSvc / PTP task defaults to priority 22 (below GuiApplicationBase=16),
+     * so back-LCD OSD1 redraws while panning preempt USB LV for 25-30 ms. Boost to 15
+     * (1 above GUI=16, still below ISP/AE/AF/codec tasks 4..14); yielding sleep_ms(1)
+     * in the VSYNC wait still gives GUI ~13 ms per 16.6 ms frame. */
+    if (!g_ptp_tid) {
+        short tid = 0, pri = 0;
+        ((void (*)(short *))FW_GET_TID)(&tid);
+        ((int (*)(int, short *))FW_GET_PRI)(0, &pri);
+        g_ptp_pri0 = pri;
+        g_ptp_cr = ((int (*)(int, int))FW_CHG_PRI)(0, 15);
+        g_ptp_tid = tid ? tid : -1;
+        /* ExtTransferSvc (22, below GUI and LV tasks) does the bulk-IN send after this op returns: starved while
+         * the camera moves, it stalled frames 80-150 ms (~35 FPS); at 15 the feed holds 60 FPS (KP, 2026-11-26). */
+        int xt = find_task(FW_NAME_EXTXFER);
+        if (xt > 0) ((int (*)(int, int))FW_CHG_PRI)(xt, 15);
+        log_push_str("[AGENT] ExtTransferSvc tid ");
+        log_push_u32((uint32_t)xt);
+        log_push_str(" -> pri 15\n");
+    }
     uint32_t flags = op->params[0];
     uint32_t cap = (op->tbuf && op->tbuf[0] > 12u + 48u) ? (op->tbuf[0] - 12u) : 0u;
     if (!cap) {
@@ -1974,6 +2043,9 @@ static uint32_t frame_check(kphb_ptp_op_t *op) {
     mem_zero(hdr, sizeof(hdr));
     hdr[0] = FRAME_MAGIC;
     hdr[2] = api->ticks_ms();
+    uint32_t d_in = hdr[2], d_wait = d_in, d_enc = d_in;   /* diag: slow-frame breakdown */
+    g_jpg_path = 0u;
+    g_last_frame_ms = hdr[2];
     hdr[3] = get_gui_mode_id();
 
     uint32_t isize = MMIO32(LCD_MAIN + 0x204u), w = isize & 0xFFFFu, h = isize >> 16;
@@ -1997,10 +2069,12 @@ static uint32_t frame_check(kphb_ptp_op_t *op) {
             }
             g_last_lv_ysa = ysa;
             hdr[2] = api->ticks_ms();
+            d_wait = hdr[2];
         }
         uint32_t jn = (flags & 0x40u)
             ? hw_jpeg_encode_lv(ysa, csa, w, h, yhga, base + off, cap - off, JPG_TARGET_SIZE)
             : 0u;
+        d_enc = api->ticks_ms();
         if (jn) {
             hdr[1] |= 0x101u;   /* bit 0: has_lv, bit 8: LV body is HW-encoded JPEG */
             hdr[4] = (h << 16) | w;
@@ -2044,6 +2118,17 @@ static uint32_t frame_check(kphb_ptp_op_t *op) {
     }
     mem_copy(base, hdr, sizeof(hdr));
     op->payload_len = off;
+    {   /* diag: one log line per slow frame (inside > 30 ms, or > 30 ms since the last frame left) */
+        static uint32_t prev_out;
+        uint32_t out = api->ticks_ms(), gap = prev_out ? d_in - prev_out : 0u;
+        if (out - d_in > 30u || gap > 30u) {   /* straight into the mirrored log ring (printf goes to UART only) */
+            const uint32_t v[7] = { gap, d_wait - d_in, d_enc - d_wait, g_jpg_path, g_jpg_q, out - d_enc, hdr[5] };
+            static const char *const k[7] = { "[F] gap ", " wait ", " enc ", " p", " q", " tail ", " n " };
+            for (int i = 0; i < 7; i++) { log_push_str(k[i]); log_push_u32(v[i]); }
+            log_push_char('\n');
+        }
+        prev_out = out;
+    }
     return 1;
 }
 
@@ -2515,6 +2600,9 @@ void app_main(const kphb_api_t *a) {
         usb_deferred_tick();
         if (g_hl_on) hostlink_tick();
         if ((tick & 1u) == 0u) usb_hotplug_tick();   /* every 100 ms */
-        if ((tick % 5u) == 0u) take_commands();      /* every 250 ms */
+        /* Skip 15 ms SD-card AGENT.IN lookup while KPHB_FRAME is actively streaming LV */
+        if ((tick % 5u) == 0u && (!g_last_frame_ms || (api->ticks_ms() - g_last_frame_ms) >= 2000u)) {
+            take_commands();                         /* every 250 ms when idle */
+        }
     }
 }

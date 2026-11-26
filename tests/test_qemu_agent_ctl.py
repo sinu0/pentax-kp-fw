@@ -106,10 +106,9 @@ def main():
                 cam._write(kp_usb.container(kp_usb.CMD, kp_usb.OP["KphbFsWrite"], cam.tid, (0, 0)), timeout=5000)
                 at = len(q.log)
                 try:
-                    cam.call("KphbFsWrite", (0, 0), send=b"left", timeout=10_000)   # gets the orphan's response
+                    cam.call("KphbFsWrite", (0, 0), send=b"left", timeout=10_000)   # drops the orphan's response (tid check)
                 except kp_usb.PtpError:
                     pass
-                cam._read_container(timeout=10_000)   # this write's response
                 assert q.wait(r"\[AGENT\] closed a leftover FS_WRITE handle", 3000, at), q.text()[-1500:]
                 cam.kphb_fs_write("C:\\KPHB\\LEFT.BIN", b"after")
                 assert cam.kphb_fs_read("C:\\KPHB\\LEFT.BIN") == b"after"

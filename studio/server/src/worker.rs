@@ -289,6 +289,7 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
     let mut last_exp = Exposure::default();
     let mut last_exp_push = Instant::now() - Duration::from_secs(1);
     let mut last_frame_exp = Instant::now() - Duration::from_secs(10);
+    let mut no_lv = false;
     loop {
         while let Ok(job) = jobs.try_recv() {
             hub.enter();
@@ -406,9 +407,15 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
                         (st.gui_mode, st.gui_mode_name, st.lv) = (Some(f.hdr[3]), Some(mode_name(f.hdr[3])), lv);
                         hub.state.send_replace(st.clone());
                     }
+                    let has_lv = f.hdr[1] & 1 != 0;
                     hub.frames.send_replace(Some(Arc::new(f)));
                     frame_err.clear();
-                    continue;
+                    if has_lv {
+                        continue; // the agent paces LV frames on the LCD's VSYNC
+                    }
+                    // No LV (status screen, menus, a shot being saved): back-to-back polls (~300/s) kept a
+                    // LV shot in mode 259 for 15+ s on the KP; pace them at ~25/s instead.
+                    no_lv = true;
                 }
                 Err(e @ Error::Usb(_)) => return Err(e),
                 Err(e) if e.to_string() != frame_err => {
@@ -420,7 +427,7 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
         }
         // idle (or a frame error): wait for a command, the status tick, or a feed client (100 ms)
         let wait = if shooting { Duration::from_millis(100) } else { next_tick.saturating_duration_since(Instant::now()) };
-        let wait = wait.min(Duration::from_millis(100));
+        let wait = wait.min(Duration::from_millis(if std::mem::take(&mut no_lv) { 40 } else { 100 }));
         match jobs.recv_timeout(wait) {
             Ok(job) => {
                 hub.enter();

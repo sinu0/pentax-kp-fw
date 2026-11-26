@@ -258,6 +258,10 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [x] Agent: half size raw LV in KPHB_FRAME (P1 0x20, flags_out 0x80, 360x240 = 129,600 B); `kp usb screen --half`, `bench-feed --half`; Studio `LV ½` (key 4), `State.lv`; QEMU tests
 - [ ] KP: `./kp usb bench-feed --flags 0x1` and `--flags 0x1 --half` in live view, and with 0xf; record FPS and ms/frame in `docs/usb-live.md`
 - [ ] Studio: make `LV ½` the default on USB if the KP numbers show it faster
+- [x] KP: LV JPEG feed at 60 FPS while panning (was ~35): `ExtTransferSvc` (bulk-IN sender, prio 22) boosted to 15 with `ExtOprationSvc` (18 -> 15) on the first KPHB_FRAME (`docs/usb-live.md`)
+- [ ] Decide whether to put ExtTransferSvc/ExtOprationSvc back to 22/18 when the feed stops (now 15 until power-off; stock PTP downloads then also run above the GUI)
+- [ ] KP: watch for back-LCD stutter or GUI lag while Studio streams with the boosted PTP tasks
+- [x] Studio: pace frame polls without LV at ~25/s (back-to-back ~316/s held a LV shot in mode 259 for 15+ s on the KP)
 - [ ] Research: an agent encode job through the LV JPEG queue (`FUN_4067145c(lvs, 4, ...)`) with its own reply object, encoding the LCD's LV plane; first check how it shares the codec with a still capture
 - [ ] Decode the values of `camctl_rlvresoS`/`camctl_rlvfpsS` (remote-LV size and fps)
 - [ ] KP: check whether the GUI comes back after vendor mode off without `camctl_setcammode 0` (in QEMU it stays in mode 0)

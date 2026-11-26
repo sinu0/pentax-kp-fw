@@ -259,13 +259,14 @@ function updateHud(lvActive) {
   const b = S.state?.battery ?? e.battery;
   $("#hud-batt").textContent = b == null ? "—" : typeof b === "number" ? `${b}%` : b;
   const lvl = $("#hud-level");
-  if (view.level && (e.roll != null || e.pitch != null)) {
-    const roll = e.roll ?? 0, pitch = e.pitch ?? 0;
+  const validDeg = (v) => v != null && Math.abs(v) <= 90;
+  if (view.level && (validDeg(e.roll) || validDeg(e.pitch))) {
+    const roll = validDeg(e.roll) ? e.roll : 0, pitch = validDeg(e.pitch) ? e.pitch : 0;
     lvl.hidden = false;
     lvl.classList.toggle("ok", Math.abs(roll) <= 1 && Math.abs(pitch) <= 1);
     $("#hud-roll").setAttribute("transform", `rotate(${Math.max(-45, Math.min(45, roll))})`);
     $("#hud-pitch").setAttribute("transform", `translate(0, ${Math.max(-38, Math.min(38, pitch * 2.5))})`);
-    $("#hud-deg").textContent = `R ${roll > 0 ? "+" : ""}${roll}° · P ${pitch > 0 ? "+" : ""}${pitch}°`;
+    $("#hud-deg").textContent = `R ${validDeg(e.roll) ? `${roll > 0 ? "+" : ""}${roll}°` : "—"} · P ${validDeg(e.pitch) ? `${pitch > 0 ? "+" : ""}${pitch}°` : "—"}`;
   } else {
     lvl.hidden = true;
   }
@@ -276,7 +277,7 @@ function updateHud(lvActive) {
   chip("#hud-afmode", [e.af_mode, e.af_area].filter(Boolean).join(" · "));
   chip("#hud-drive", e.drive);
   chip("#hud-meter", e.metering);
-  const oTag = e.orient === 3 ? "V-R" : e.orient === 4 ? "V-L" : e.orient === 2 ? "180°" : e.orient === 1 ? "H" : "";
+  const oTag = { 1: "H", 2: "180°", 3: "V-R", 4: "V-L", 5: "UP", 6: "DN" }[e.orient] || "";
   chip("#hud-aspect", oTag);
   const srEl = $("#hud-sr");
   srEl.hidden = e.sr == null;
