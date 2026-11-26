@@ -1,83 +1,90 @@
-# USB on the running KP: state of the work (2026-11-26)
+# USB full control on the running Pentax KP (2026-11-26)
 
-Goal: the PC reaches the camera over the USB cable while the camera keeps working (live view, shots, menu), to
-test our apps and mods without moving the SD card. Everything here is RAM-only (zero-flash), gone at power-off.
+Goal: full, fast control of the running camera over USB (files anywhere on `C:\`, live commands, keys, dials, debug shell, settings, RAM peek/poke, live LCD screenshots, firmware logs, and stock Pentax Vendor Mode) while the camera keeps working normally (live view, shots, menus). Everything is RAM-only (zero-flash), undone on power-off.
 
-## What works
+## Root cause of the earlier MSC-instead-of-PTP bug (solved)
 
-- `./kp usb` (tools/kp_usb.py, pyusb, stock PTP only, opcode whitelist): `info`, `ls`, `get`, `put`, `logs`,
-  `sync`, `do`, `remote on|off`, `selftest`. Writes and deletes only under `KPHB/` and `SCRIPT/`.
-  - PTP works without root. gvfsd-gphoto2 grabs the camera: `gio mount -u gphoto2://...` frees it.
-  - The camera's PTP shows only `DCIM/` (no `KPHB/`), and advertises the standard ops + 0x9001 only.
-- MSC (Setup menu, USB connection = MSC, cable in at power-on): the whole card as a disk; the camera is blocked
-  then, so writing is safe. Used for every deploy today: copy with `cmp` check, `udisksctl unmount` + `power-off`.
-- The test agent `AGENT.KPHB` (resident, started by the RAM loader): polls `KPHB/AGENT.IN`, writes
-  `KPHB/AGENT.OUT`. Commands: `press/hold/release KEY`, `sleep`, `run`/`spawn`, `peek`, `ping`, `usbstart`.
-  Keys go through the firmware key emulation 0x40a57538 (QEMU: emulated MENU opens mode 74). Not `CMD.TXT`:
-  that is the boot shell-command file.
-- `usbstart` (menu: Apps -> USB connect, which writes `usbstart` to `AGENT.IN`) starts USB on the **running**
-  camera and the camera keeps working (owner checked live view/menu, 2026-11-26). But it comes up as **MSC**.
-- Doom sound works on the KP (owner, 2026-11-26).
+Earlier trials in `agent.c` passed order `0x17` or `0x18` to `ExtComApp` (`FUN_40559e68`) assuming `0x19` (`BuildSubOrderPrinter`) was only PictBridge and `0x17` was PTP. Disassembling `FUN_40559e68`, `BuildSubOrderExternal` (`0x404e116c`), `FUN_404e1138`, `ExternalOperationService` (`0x409df07c`), `UsbDeviceService` (`0x40a25438` / `0x40a254ac`), and `UsbDeviceDriver` (`0x40a5cad4` / `0x409e40a8`) showed the actual mapping:
 
-## How the firmware does USB (traced on QEMU with gdb on `StartupMode : USB`)
+- Setup menu setting `0x2c3`: `0` = MSC (`FUN_404e1138` false -> `BuildSubOrderUsb` -> order `0x17` HS MSC or `0x18` FS MSC), `1` = PTP (`FUN_404e1138` true -> `BuildSubOrderPrinter` -> **order `0x19`**).
+- In `FUN_40559e68`:
+  - `*(extcom + 0x93)` starts as `1` (MSC) and is ONLY switched to **`2` (PTP)** (and creates the 16 MB `PtpExtendBuffer` in Pool 0 via `PtpExtendBufferCreate`) when **`*(extcom + 0x0c) == 0x19`**.
+  - `ExternalOperationService->vt[8](+0x93)` selects class `1` (MSC) or `2` (PTP) and calls back `0x4055a148(extcom, class)`, overwriting `+0x92`.
+  - `UsbDeviceService->vt[0x20](+0x92, speed)` stores `UsbDeviceService+0x44 = class` and configures `UsbOrganizer` (`(2, 2)` for HS PTP).
+  - `UsbDeviceService->vt[0x18](speed)` raises flag `0x40000000`, calling `UsbDeviceDriver->vt[6](+0x44)` (`0x40a5cad4`: `strb r1, [r0, #0x30]`), then `FUN_409e40a8`, which passes `1` (MSC) if `byte +0x30 == 1` else **`3` (PTP, PID `0x017f`)** to `FUN_40a126ec`, setting `*(0x41000aac + 0x30) = 3` (`0x41000adc`) before `mwusb_initialize` loads the USB descriptors (`FUN_40a12c08`).
+  - Calling `0x4055a148(extcom, 2)` *after* start only switched `ExternalOperationService`, leaving `UsbDeviceService`/`UsbDeviceDriver`/`mwusb` stuck on MSC (`0x017e`) because `FUN_40a126ec` ignores updates once `*0x41000a50 != -1`.
+- **Result**: starting `ExtComApp` with **`order = 0x19`** brings up **PTP (`0x017f`, `mwusb` class `3`, `92=2`, `93=2`, 8 MB send buffer)** cleanly on the first try — even when the Setup menu is left on MSC! The Setup menu can stay on MSC for safe cold-boot MSC recovery/initial deploy while live camera USB is ALWAYS PTP and NEVER MSC.
 
-- The cable is the CC switch `sw_usb` (id 0x1a). The scheduler reads it once at power-on: `FUN_404e14f0` picks
-  StartupMode 0 Normal / 1 HighSpeed / 2 USB / 3 DspOnly (`FUN_404aa170`). Only Normal runs `FUN_404e1770`
-  (scripts), so with a cable at power-on our loader never runs. A cable plugged into the running camera does
-  nothing (no enumeration); the scheduler handles 0x1a only in idle states (`FUN_404e1b24`, `FUN_404e1db4`).
-- AUTO_TEST_MODE is set on this KP (CameraModeData +0x14), so the scheduler takes `BuildSubOrderAutoTest`
-  (order 0x1a, "PC DEBUG" screen, `FUN_404e26d4`) instead of `BuildSubOrderExternal`. Patcher `usb_normal=1`
-  makes the scheduler's check 0x404e66e8 return 0 (stock path); applied, not yet seen to change anything.
-- USB runs as an application, **ExtComApp** (vtable 0x40e2bbd4, name at +0x38 = 0x40559d00, task prio 0x10,
-  flag "ExtComAppFlg" at +0x80). The AppSwitcher switches GuiApp off for it: that is why the camera is blocked.
-  - Session loop 0x40559fb4 (vt[14]): start 0x40559e68, then events (`FUN_40559d1c` / `FUN_40559c48`) while
-    +0x95. The agent finds the object by vtable + name (its address differs between boots) and calls the loop
-    on its own task: GuiApp keeps running.
-  - +0xc = order: setting 0x2c3 read by `FUN_404e0fe8` (1 -> 0x17, 2 -> 0x18, `FUN_404e102c`); 0x19 printer,
-    0x1a auto test. In 0x40559e68: +0x93 = 1 at start (2 for 0x19, which also makes the PTP extend buffer),
-    `+0x88 vt+8(+0x93)`, `+0x84 vt+0x20(+0x92, 0x18 ? 1 : 2)`, then +0x93 = +0x92.
-  - Class setter 0x4055a148 (app, class): +0x92 = class, raises the +0x74 event; the loop then stops and
-    restarts the function with +0x93 = class. Called after the start from 0x409df27c (`FUN_409df12c`,
-    external-transfer task) with the menu class.
-- USB device start `FUN_409e40a8` (vtable 0x40e0b1a8 slot 5, called from 0x40a254f0 = USB task event 0x40000000,
-  raised in 0x40559e68 at 0x40559f9c): class code 1 if byte +0x30 == 1 else 3 (`FUN_40a126ec`), then
-  `mwusb_initialize` (`FUN_40a10e1c`, fails on QEMU: no USB model).
-- Product info block at 0x402fff6e: VID 0x25fb, PID 0x017e (MSC) and 0x017f (PTP), table of pointers 0x400ea32c.
+## Implemented architecture (`mods/assets/kphb/agent.c` + `tools/kp_usb.py`)
 
-## Cases tried on the KP (2026-11-26)
+### 1. Live USB PTP lifecycle & hot-plug auto-connect
+- `AGENT.KPHB` runs `ExtComApp` (`0x40559fb4`) on its own task with `order = 0x19` while `GuiApp` keeps running.
+- Clean teardown via `FUN_40559ba4` (stop request) + `FUN_40559dac(extcom, 0)` (stops services and frees the 16 MB `PtpExtendBuffer`), deleting the dormant task so reconnects/restarts reuse the slot cleanly.
+- **Hot-plug monitor** polls `USB_Detect` (`0x409c2b4c`, CC switch `sw_usb` 0x1a): plugging the cable into the running camera auto-starts PTP after ~300 ms; unplugging cleanly stops PTP after ~1 s (can be toggled with `usbauto 0|1`, or manually started via Apps -> `USB connect`).
 
-| # | Camera state when the cable / USB started | Menu USB | What we did | Result |
-|---|---|---|---|---|
-| 1 | power-on with cable | PTP | nothing | PTP 017f, "PC DEBUG", camera blocked, only DCIM over PTP, scripts don't run |
-| 2 | power-on with cable | MSC | nothing | MSC 017e, card as a disk, camera blocked (safe deploy path) |
-| 3 | running, cable plugged | PTP | nothing | no enumeration at all |
-| 4 | running | PTP | USB connect = `sw_usb` key emulation (+ usb_normal) | nothing (QEMU: the scheduler ignores it too) |
-| 5 | running, cable in | PTP | usbstart, order 0x18 | MSC 017e, camera keeps working |
-| 6 | running, cable in | MSC | usbstart, order 0x17 | MSC 017e |
-| 7 | running, cable in | MSC | usbstart 0x17 + +0x92 = 2 before start | MSC 017e (AGENT.OUT: was 92=0 93=0) |
-| 8 | (session from 7 still running) | PTP | usbstart again | `err 1` (already running): no new session, test void |
-| 9 | running, cable in | ? | usbstart 0x17, then setter(2) after 1.5 s | MSC first, then the disk stops answering (I/O timeouts); replug: 017e again, no disk |
-| 10 | running, no cable | ? | usbstart + setter(2), cable plugged 5 s later | 017e descriptors, no disk |
+### 2. Custom KPHB PTP opcodes registered directly in RAM (`0x9F00..0x9F09`)
+Instead of being limited to stock PTP's `DCIM/`-only filter and slow `AGENT.IN`/`AGENT.OUT` SD polling, `AGENT.KPHB` registers 10 custom PTP operations into the stock `PtpInstanceHolder` (`*(0x4104cfdc + 4)`) via `FUN_40a07ee0` (stock uses 47 of 100 slots). They coexist with all stock PTP and Pentax Vendor Mode (`0x9001..0x9019`) operations:
 
-QEMU gdb (case "runtime" = 9): setter(1) at start, device start r1=2, +0x30 = 1 -> class code 1, mwusb class 1;
-then our setter(2) twice. Forcing the setting read to 2 on a QEMU cold boot also gave class code 1 (QEMU never
-reaches a PTP class, so it cannot show what picks 017f).
+| Opcode | Name | Dir | Description |
+|---|---|---|---|
+| `0x9F00` | `KPHB_INFO` | C→H | Binary status (magic `"KPHB"`, uptime, GUI mode ID, USB state, log seq, LCD OSD1/OSD0/LV layer regs, board ver, send buffer size) |
+| `0x9F01` | `KPHB_PEEK` | C→H | Read RAM / SoC MMIO (P1=addr, P2=len; single-shot up to 8 MB) |
+| `0x9F02` | `KPHB_POKE` | H→C | Write RAM via MMU L1 RW window `0xB0000000` + L1 D-cache (`svc #13`) + PL310 L2 clean+inv |
+| `0x9F03` | `KPHB_CMD` | H→C | Execute agent commands (`press`/`hold`/`release`, `dial fd|rd|md|sfd`, `setting get|set`, `shell <cmd>`, `run`/`spawn`, `pause`, `usbstart`/`usbstop`) on agent's 32 KB stack |
+| `0x9F04` | `KPHB_CMD_RES` | C→H | Read command output (including captured `printf()` stdout of `shell <cmd>`) |
+| `0x9F05` | `KPHB_FS_LS` | C→H | List ANY directory (`C:\`, `C:\KPHB`, `A:\`, `E:\`) via `FileSystemService` `FindFirst`/`FindNext` (`0x40703598`/`0x40703640`/`0x407036b8`) |
+| `0x9F06` | `KPHB_FS_PATH` | H→C | Set active path (`P1=0`), delete (`1`), mkdir (`2`), stat (`3`); refuses `FWDC*` and non-`C:\` writes |
+| `0x9F07` | `KPHB_FS_READ` | C→H | Read file chunk (`P1=offset`, `P2=len`; returns `total_size` in resp P1) |
+| `0x9F08` | `KPHB_FS_WRITE` | H→C | Create/append file chunks on `C:\` (refuses `FWDC*`) |
+| `0x9F09` | `KPHB_LOG` | C→H | Stream live firmware `Log()` entries parsed from the stock 33 KB log ring `*(0x41026540 + 8)` (`0x413b0000`) — zero code patches |
 
-## What is left open
+### 3. Zero-patch debug shell stdout capture & live firmware logs
+- `shell <cmd>` temporarily flips `*(uint8_t *)(0x41081f30 + 0x14)` from polled UART mode (`1`) to ring mode (`0`), executes `Shell_ExecuteLine` (`0x4073e4e4`), reads all written bytes from `0x4107ff20 + 0x10` (`wpos` at `+0x04`), and restores UART state — zero firmware `.text` patches and zero I-cache risk.
+- `KPHB_LOG` continuously mirrors the firmware's built-in `Log()` ring buffer at `*(0x41026540 + 8)` into a 32 KB ASCII ring.
 
-- What makes the device class (descriptor PID 017f) PTP. Facts: the descriptor is built at `mwusb_initialize`
-  from the class code set by `FUN_40a126ec` (1 or 3 from device byte +0x30). On the KP the only PTP seen is
-  case 1 (order 0x1a + menu PTP). Next: break on `FUN_40a126ec` / the writer of device +0x30 and on the class
-  setter's restart path; try order 0x1a in usbstart (with the menu on PTP); or set device +0x30 / call
-  `FUN_40a126ec(3)` before the device start.
-- `usbstart` when a session already runs returns `err 1`; the session does not end on unplug: let it re-run the
-  class setter instead, or stop the old session.
-- Once PTP comes up: `./kp usb remote on`, then an own PTP opcode in the agent (op table 0x40a08058, holder
-  +0x190 list, +0x322 count, op +0x18 opcode, params op+0x1c.., response `PtpOperation::SetResponse` 0x4069f3e4,
-  data out via TranslateBuffer at op+0x10, run method 0x40a2aa38) for `KPHB/` files, logs and agent commands.
+## Verification (QEMU, 2026-11-26)
+- `tests/test_qemu_agent.py` verifies:
+  - All 10 custom KPHB PTP opcodes registered (`0x9F00..0x9F09`, total 57 ops in `PtpInstanceHolder`).
+  - `usbstart` (via `USBCONN.KPHB`) starts `ExtComApp` with `order=0x19` -> `92=2 93=2` -> `*(0x41000adc) == 3` (PTP, PID `0x017f`) even with setting `0x2c3 == 0` (MSC).
+  - `ptptest` executes all 10 custom PTP opcodes end-to-end through `PtpInstanceHolder`, `TranslateBuffer`, `PtpResponse`, and the real FAT SD card (including `FWDC232B.BIN` delete refusal `0x200F`).
+  - `shell USB_status` captures `---- [USBDet] 0`, `dial rd 1` succeeds, `usbstop` cleanly tears down and a second `usbstart` sets class `3` again while `GuiApp` keeps responding to keys (`MENU` -> mode 74 -> mode 1).
+- `./kp usb selftest` verifies host framing, path normalization, `FWDC*` write refusal, and `KPHB_INFO` unpacking.
+
+## Verification on the real Pentax KP (2026-11-26)
+- Plugging the USB cable into the running KP (Setup menu left on MSC!) automatically brought up **USB `25fb:017f` (PTP)** without touching MSC, while the camera kept working normally.
+- Verified live over PTP (`gio mount -u gphoto2://...` once if gvfsd grabs it):
+  - `./kp usb info`: `KPHB agent: proto v1, api v2, mode 1 (StatusScreen), usb_state=1, auto=1, board=0xf, send_buf=8192 KB`
+  - `./kp usb ls C:\KPHB`: full listing of `KPHB/` (12 files including `LOADER.BIN`, `AGENT.KPHB`, `MODS.INI`, `*.LOG`)
+  - `./kp usb shell USB_status`: `shell rc 0` / `---- [USBDet] 1`
+  - `./kp usb key menu`: live transition `mode 1 (StatusScreen)` -> `mode 74 (Menu)` -> `mode 1 (StatusScreen)`
+  - `./kp usb screen ext/kp_live_status.png`: pixel-accurate 720×480 live LCD screenshot (zero external dependencies, stdlib PNG)
+  - `./kp usb put` / `get` / `rm` + `./kp usb sync`: full read/write/delete and 8-file sync directly over PTP with read-back verification
+  - `./kp usb logs` & `./kp usb fwlog`: `PATCHER.LOG` (`TOTAL ok=25 err=0`), `SOUND.LOG`, and live `Log()` ring stream
+
+## First deploy & test on the real KP
+
+1. **One-time deploy** of the updated binaries (`AGENT.KPHB`, `USBCONN.KPHB`) over cold-boot MSC (cable in at power-on with Setup menu = MSC):
+   ```sh
+   ./kp usb msc-sync
+   # then unmount + power-off the disk cleanly before unplugging
+   ```
+2. **Normal live USB use (every time after that)**:
+   - Unplug cable, power on camera normally (Wait ~2 s for status screen).
+   - Plug USB cable into the running camera (if gvfs grabs it: `gio mount -u gphoto2://...`).
+   - `AGENT.KPHB` auto-starts USB PTP (`25fb:017f`) while the camera keeps working!
+   - Try:
+     ```sh
+     ./kp usb info
+     ./kp usb ls C:\KPHB
+     ./kp usb screen lcd.png
+     ./kp usb shell USB_status
+     ./kp usb key menu
+     ./kp usb dial rd 1
+     ./kp usb fwlog --follow
+     ./kp usb sync          # future deploys directly over PTP — no more MSC needed!
+     ```
 
 ## Rules kept
-
-- Never MSC while the camera runs: the camera and the PC would write the card at once. The desktop automounts
-  the disk: unmount at once; read only with `udisksctl mount -o ro`. Deploy only in case 2 (camera blocked).
-- Power cycle (or battery out) undoes everything; nothing here writes NAND.
+- Never MSC while the camera runs: `agent.c` exclusively uses `order = 0x19` (PTP).
+- Never write or delete `FWDC*` files from USB tools (enforced in both `agent.c` and `tools/kp_usb.py`).
+- Power cycle undoes everything in RAM; zero NAND writes.

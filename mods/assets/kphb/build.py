@@ -137,7 +137,7 @@ if __name__ == "__main__":
     if (DIR / "menu.c").exists():
         build_app("menu", [DIR / "menu.c"], SLOTS["menu"], stack_size=32768)
     if (DIR / "agent.c").exists():
-        build_app("agent", [DIR / "agent.c"], SLOTS["agent"], stack_size=16384)
+        build_app("agent", [DIR / "agent.c"], SLOTS["agent"], stack_size=32768)
     if (DIR / "usbconn.c").exists():
         build_app("usbconn", [DIR / "usbconn.c"], SLOTS["usbconn"], stack_size=8192)
     if (DIR / "lvhist.c").exists():

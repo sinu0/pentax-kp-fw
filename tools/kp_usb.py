@@ -1,47 +1,144 @@
-"""Test on the real KP over USB (PTP) without taking the SD card out: put files on the card, read logs back, control
-the camera. Only the stock firmware's PTP operations are used (table: PtpPackageBuilder 0x40a08058, fw 1.31), through
-a whitelist: FormatStore, PentaxShutdown, InvokeCameraTask, PtpGeneralCommand and SetDevicePropValue are never sent,
-and DeleteObject and writes only for files under KPHB/ or script/ (so never a firmware file or a photo).
+"""Full control of the real Pentax KP over USB (PTP) without removing the SD card.
 
-The camera: Setup menu, USB connection = PTP, cable in, camera on.
+When AGENT.KPHB is running on the camera (zero-flash launcher card), plugging in the USB cable
+automatically starts USB PTP (PID 0x017f, never MSC) while the camera keeps working normally
+(live view, menus, shooting), and registers custom KPHB PTP opcodes (0x9F00..0x9F09) alongside
+the stock PTP and Pentax Vendor Mode (Image Transmitter) operations.
 
-  ./kp usb info                         device info and storage
-  ./kp usb ls [DIR]                     files on the card (e.g. KPHB)
-  ./kp usb get KPHB/SOUND.LOG [LOCAL]   copy a file from the card (LOCAL '-' = print)
-  ./kp usb put LOCAL KPHB/APPS/X.KPHB   copy a file to the card (replaces it if it exists)
-  ./kp usb logs                         print every KPHB/*.LOG
-  ./kp usb do "press menu" "sleep 500" "press ok"
-                                        run commands through the test agent (AGENT.KPHB, launcher cards) and print
-                                        its AGENT.OUT; commands: mods/assets/kphb/agent.c (press/hold/release KEY,
-                                        sleep, run/spawn PATH, peek ADDR LEN, ping)
-  ./kp usb sync                         copy the built apps (menu, agent, patcher, apps) to the card where they differ
-  ./kp usb remote on|off                Pentax remote (tether) mode: SetPentaxVendorMode P3=1|0, what Image Transmitter
-                                        sends first; in debug mode the camera sits on "PC DEBUG" until then
-  ./kp usb selftest                     encode/decode checks, no camera needed
+Commands:
+  ./kp usb info                              device info, storage, and live KPHB agent status
+  ./kp usb ls [PATH]                         list ANY dir (default C:\\KPHB; supports C:\\, A:\\, E:\\)
+  ./kp usb get REMOTE [LOCAL|-]              download any file (LOCAL '-' prints to stdout)
+  ./kp usb put LOCAL REMOTE [--any-path]     upload a file with read-back verify (never FWDC*)
+  ./kp usb rm REMOTE                         delete a file under C:\\KPHB\\ or C:\\SCRIPT\\
+  ./kp usb mkdir REMOTE                      create a directory under C:\\KPHB\\ or C:\\SCRIPT\\
+  ./kp usb sync                              sync built KPHB apps/loader/agent/patcher over PTP
+  ./kp usb logs                              print all C:\\KPHB\\*.LOG files
+  ./kp usb fwlog [--follow]                  stream live firmware Log() buffer from RAM
+  ./kp usb do "press menu" "sleep 300" ...   run agent commands synchronously over PTP
+  ./kp usb key NAME [MS]                     press a camera button (menu, ok, live, sws, swr, ...)
+  ./kp usb dial fd|rd|md|sfd VAL             turn a dial (fd/rd +/-1, md/sfd position)
+  ./kp usb shell CMD [ARGS...]               run any Pentax debug shell command & print stdout
+  ./kp usb setting get ID | set ID VAL       read/write camera SettingDataService by ID
+  ./kp usb run PATH | spawn PATH             execute or toggle a background .kphb app
+  ./kp usb peek ADDR LEN [-o FILE]           read RAM / MMIO (hex dump or raw file)
+  ./kp usb poke ADDR DATA [--u32] [--lcd]    write RAM + cache sync (live hot-patch)
+  ./kp usb screen OUT.png [--layer ...]      grab live LCD (composite|osd1|osd0|lv) to PNG
+  ./kp usb remote on|off                     toggle Pentax Vendor Mode (Image Transmitter tether)
+  ./kp usb condition [-o FILE]               dump Pentax GetAllCondition (0x900F)
+  ./kp usb shoot [--tether]                  take a shot (agent sws+swr, or --tether 0x9011)
+  ./kp usb focus STEPS                       focus step via Pentax FocusControl (0x9016)
+  ./kp usb msc-sync [DIR]                    initial/recovery deploy to an MSC-mounted SD card
+  ./kp usb msc-logs [DIR]                    read KPHB/*.LOG from an MSC-mounted SD card
+  ./kp usb selftest                          offline encode/decode/safety checks
 """
 import argparse
+import filecmp
+import shutil
 import struct
 import sys
 import time
 from pathlib import Path
 
 KPHB_DIR = Path(__file__).resolve().parents[1] / "mods/assets/kphb"
-SYNC = {"loader_ram.bin": "KPHB/LOADER.BIN", "menu.kphb": "KPHB/MENU.KPHB", "agent.kphb": "KPHB/AGENT.KPHB", "patcher.kphb": "KPHB/PATCHER.KPHB",
-        "hello.kphb": "KPHB/APPS/HELLO.KPHB", "lvhist.kphb": "KPHB/APPS/LVHIST.KPHB",
-        "doom.kphb": "KPHB/APPS/DOOM.KPHB", "usbconn.kphb": "KPHB/APPS/USBCONN.KPHB"}
+SYNC = {
+    "loader_ram.bin": "C:\\KPHB\\LOADER.BIN",
+    "menu.kphb":      "C:\\KPHB\\MENU.KPHB",
+    "agent.kphb":     "C:\\KPHB\\AGENT.KPHB",
+    "patcher.kphb":   "C:\\KPHB\\PATCHER.KPHB",
+    "hello.kphb":     "C:\\KPHB\\APPS\\HELLO.KPHB",
+    "lvhist.kphb":    "C:\\KPHB\\APPS\\LVHIST.KPHB",
+    "doom.kphb":      "C:\\KPHB\\APPS\\DOOM.KPHB",
+    "usbconn.kphb":   "C:\\KPHB\\APPS\\USBCONN.KPHB",
+}
 
 CMD, DATA, RESP, EVENT = 1, 2, 3, 4
 OK = 0x2001
 OP = {
-    "GetDeviceInfo": 0x1001, "OpenSession": 0x1002, "CloseSession": 0x1003, "GetStorageIDs": 0x1004,
-    "GetStorageInfo": 0x1005, "GetObjectHandles": 0x1007, "GetObjectInfo": 0x1008, "GetObject": 0x1009,
-    "DeleteObject": 0x100B, "SendObjectInfo": 0x100C, "SendObject": 0x100D, "GetDevicePropDesc": 0x1014,
+    # Standard PTP
+    "GetDeviceInfo": 0x1001, "OpenSession": 0x1002, "CloseSession": 0x1003,
+    "GetStorageIDs": 0x1004, "GetStorageInfo": 0x1005, "GetObjectHandles": 0x1007,
+    "GetObjectInfo": 0x1008, "GetObject": 0x1009, "DeleteObject": 0x100B,
+    "SendObjectInfo": 0x100C, "SendObject": 0x100D, "GetDevicePropDesc": 0x1014,
     "GetDevicePropValue": 0x1015, "GetPartialObject": 0x101B,
-    "SetPentaxVendorMode": 0x9001, "GetAllCondition": 0x900F,
+    # Pentax Vendor Mode (Image Transmitter tether)
+    "SetPentaxVendorMode": 0x9001, "GetLiveViewFrameData": 0x9006,
+    "GetAllCondition": 0x900F, "InitiatePentaxCapture": 0x9011,
+    "TerminatePentaxCapture": 0x9012, "FocusControl": 0x9016,
+    "FocusControlNew": 0x9017,
+    # Custom KPHB RAM-resident operations (registered by AGENT.KPHB)
+    "KphbInfo":    0x9F00,
+    "KphbPeek":    0x9F01,
+    "KphbPoke":    0x9F02,
+    "KphbCmd":     0x9F03,
+    "KphbCmdRes":  0x9F04,
+    "KphbFsLs":    0x9F05,
+    "KphbFsPath":  0x9F06,
+    "KphbFsRead":  0x9F07,
+    "KphbFsWrite": 0x9F08,
+    "KphbLog":     0x9F09,
 }
 ALLOWED = set(OP.values())
-DELETE_OK = ("KPHB/", "SCRIPT/")
+WRITE_PREFIXES = ("C:\\KPHB\\", "C:\\SCRIPT\\")
 FOLDER = 0x3001
+KPHB_MAGIC = 0x4248504B  # "KPHB"
+
+INFO_FMT = "<24I"
+INFO_FIELDS = (
+    "magic", "proto_ver", "api_ver", "ticks_ms",
+    "gui_mode", "usb_state", "usb_auto", "log_seq",
+    "osd1_sa", "osd1_w", "osd1_h", "osd1_pitch",
+    "osd0_sa", "osd0_aren", "osd0_isize", "osd0_pitch",
+    "main_ysa", "main_trg", "main_idt", "main_isize",
+    "main_yhga", "main_csa", "board_ver", "send_buf_max",
+)
+
+MODE_NAMES = {
+    1: "StatusScreen", 2: "ShootingGuide", 3: "LiveView", 4: "InstantReview",
+    74: "Menu", 190: "Playback", 191: "PlaybackZoom",
+}
+
+
+def norm_cam_path(p: str) -> str:
+    """Normalize a camera path like 'KPHB/SOUND.LOG' or 'C:\\KPHB\\SOUND.LOG' -> 'C:\\KPHB\\SOUND.LOG'."""
+    p = p.strip().replace("/", "\\")
+    if len(p) >= 2 and p[1] == ":":
+        if len(p) == 2:
+            return p[0].upper() + ":\\"
+        return p[0].upper() + p[1:]
+    p = p.lstrip("\\")
+    return "C:\\" + p
+
+
+BLOCKED_SHELL_PREFIXES = (
+    "MED_NF", "MED_MW", "MED_MRW", "MED_MINIT", "MED_DEL", "MED_FW", "MED_FP",
+    "MED_RM", "MED_COPY", "MED_UTEST", "MED_DMTEST",
+    "SYS_WRITE", "SYS_VENDOR", "SYS_CC", "SYS_CRASH",
+)
+BLOCKED_SHELL_SUBSTRS = ("FORMAT", "FWUP", "NAND", "EEPROM", "FLASH")
+
+
+def check_shell_cmd(cmdline: str) -> str:
+    s = cmdline.strip()
+    if not s:
+        raise PtpError("empty shell command")
+    tok = s.split()[0].upper()
+    if any(tok.startswith(p) for p in BLOCKED_SHELL_PREFIXES) or any(k in tok for k in BLOCKED_SHELL_SUBSTRS):
+        raise PtpError(f"refusing potentially persistent/destructive shell command: {tok}")
+    return s
+
+
+def check_write_path(cam_path: str, any_path: bool = False) -> str:
+    cp = norm_cam_path(cam_path)
+    up = cp.upper()
+    if not up.startswith("C:\\"):
+        raise PtpError(f"refusing to modify non-SD path {cp}")
+    base = up.rsplit("\\", 1)[-1]
+    if base.startswith("FWDC"):
+        raise PtpError(f"refusing to touch firmware file {cp}")
+    if not any_path and not any(up.startswith(pre) for pre in WRITE_PREFIXES):
+        raise PtpError(f"refusing to modify {cp}: only under {WRITE_PREFIXES} (pass --any-path to override)")
+    return cp
 
 
 def pstr(s):
@@ -59,13 +156,13 @@ def read_pstr(b, o):
 
 
 def object_info(storage, parent, name, size, fmt=0x3000):
-    """ObjectInfo dataset (PTP 1.0 5.5.2) for SendObjectInfo"""
+    """ObjectInfo dataset (PTP 1.0 5.5.2) for SendObjectInfo."""
     return (struct.pack("<IHHIHIIIIIIIHII", storage, fmt, 0, size, 0, 0, 0, 0, 0, 0, 0, parent, 0, 0, 0)
             + pstr(name) + pstr("") + pstr("") + pstr(""))
 
 
 def parse_device_info(b):
-    """DeviceInfo dataset (PTP 1.0 5.5.1); the serial number is left out (private)"""
+    """DeviceInfo dataset (PTP 1.0 5.5.1); serial number omitted."""
     ver, vext, vver = struct.unpack_from("<HIH", b, 0)
     vdesc, o = read_pstr(b, 8)
     mode, = struct.unpack_from("<H", b, o)
@@ -78,8 +175,11 @@ def parse_device_info(b):
     manu, o = read_pstr(b, o)
     model, o = read_pstr(b, o)
     dver, o = read_pstr(b, o)
-    return {"vendor_ext": vext, "vendor_desc": vdesc, "mode": mode, "ops": arrays[0], "events": arrays[1],
-            "props": arrays[2], "model": model, "version": dver}
+    return {
+        "vendor_ext": vext, "vendor_desc": vdesc, "mode": mode,
+        "ops": arrays[0], "events": arrays[1], "props": arrays[2],
+        "model": model, "version": dver,
+    }
 
 
 def parse_object_info(b):
@@ -89,9 +189,29 @@ def parse_object_info(b):
     return {"storage": storage, "format": fmt, "size": size, "parent": parent, "name": name}
 
 
+def parse_kphb_info(b):
+    if len(b) < struct.calcsize(INFO_FMT):
+        raise PtpError(f"short KPHB_INFO ({len(b)} B)")
+    vals = struct.unpack_from(INFO_FMT, b, 0)
+    d = dict(zip(INFO_FIELDS, vals))
+    if d["magic"] != KPHB_MAGIC:
+        raise PtpError(f"bad KPHB_INFO magic 0x{d['magic']:08x}")
+    return d
+
+
 def container(kind, code, tid, params=(), payload=b""):
     body = struct.pack(f"<{len(params)}I", *params) if kind == CMD else payload
     return struct.pack("<IHHI", 12 + len(body), kind, code, tid) + body
+
+
+def hexdump(data: bytes, base: int = 0) -> str:
+    lines = []
+    for i in range(0, len(data), 16):
+        chunk = data[i:i + 16]
+        hx = " ".join(f"{b:02x}" for b in chunk)
+        asc = "".join(chr(b) if 32 <= b < 127 else "." for b in chunk)
+        lines.append(f"  {base + i:08x}: {hx:<47s}  {asc}")
+    return "\n".join(lines)
 
 
 class PtpError(Exception):
@@ -105,7 +225,10 @@ class Camera:
         self.usb = usb
         dev = usb.core.find(custom_match=lambda d: any(i.bInterfaceClass == 6 for c in d for i in c))
         if dev is None:
-            raise PtpError("no PTP camera on USB: Setup menu -> USB connection = PTP, cable in, camera on")
+            raise PtpError(
+                "no PTP camera on USB: boot camera with launcher card (AGENT.KPHB auto-starts PTP when cable "
+                "is plugged in), or run Apps -> USB connect. If gvfs grabbed it: gio mount -u gphoto2://..."
+            )
         self.dev = dev
         cfg = dev.get_active_configuration()
         intf = next(i for i in cfg if i.bInterfaceClass == 6)
@@ -114,19 +237,25 @@ class Camera:
                 dev.detach_kernel_driver(intf.bInterfaceNumber)
         except (NotImplementedError, usb.core.USBError):
             pass
-        ep = lambda d, t: usb.util.find_descriptor(intf, custom_match=lambda e: usb.util.endpoint_direction(
-            e.bEndpointAddress) == d and usb.util.endpoint_type(e.bmAttributes) == t)
+        ep = lambda d, t: usb.util.find_descriptor(
+            intf, custom_match=lambda e: (
+                usb.util.endpoint_direction(e.bEndpointAddress) == d
+                and usb.util.endpoint_type(e.bmAttributes) == t
+            ),
+        )
         self.ep_out = ep(usb.util.ENDPOINT_OUT, usb.util.ENDPOINT_TYPE_BULK)
         self.ep_in = ep(usb.util.ENDPOINT_IN, usb.util.ENDPOINT_TYPE_BULK)
         self.tid = 0
         self.session = False
+        self._kphb_checked = False
+        self._kphb_ok = False
 
-    def _write(self, data):
-        self.ep_out.write(data, timeout=10_000)
+    def _write(self, data, timeout=15_000):
+        self.ep_out.write(data, timeout=timeout)
         if len(data) % self.ep_out.wMaxPacketSize == 0:
-            self.ep_out.write(b"", timeout=10_000)   # zero-length packet ends a transfer of full packets
+            self.ep_out.write(b"", timeout=timeout)
 
-    def _read_container(self, timeout=10_000):
+    def _read_container(self, timeout=15_000):
         buf = bytes(self.ep_in.read(0x10000, timeout=timeout))
         length, = struct.unpack_from("<I", buf, 0)
         while len(buf) < length:
@@ -134,32 +263,33 @@ class Camera:
         length, kind, code, tid = struct.unpack_from("<IHHI", buf, 0)
         return kind, code, buf[12:length]
 
-    def call(self, name, params=(), send=None, timeout=10_000):
-        """one transaction: returns (response params, received data)"""
+    def call(self, name, params=(), send=None, timeout=15_000):
+        """Execute one PTP transaction; returns (response_params_tuple, received_data_bytes)."""
         code = OP[name]
         if code not in ALLOWED:
             raise PtpError(f"{name} is not allowed")
         if name != "OpenSession":
             self.tid += 1
-        self._write(container(CMD, code, self.tid, params))
+        self._write(container(CMD, code, self.tid, params), timeout=timeout)
         if send is not None:
-            self._write(container(DATA, code, self.tid, payload=send))
+            self._write(container(DATA, code, self.tid, payload=send), timeout=timeout)
         data = b""
         while True:
-            kind, rcode, body = self._read_container(timeout)
+            kind, rcode, body = self._read_container(timeout=timeout)
             if kind == DATA:
                 data += body
             elif kind == RESP:
                 if rcode != OK:
                     raise PtpError(f"{name}: response 0x{rcode:04x}")
-                return struct.unpack(f"<{len(body) // 4}I", body[:len(body) // 4 * 4]), data
+                n = len(body) // 4
+                return struct.unpack(f"<{n}I", body[:n * 4]), data
 
     def open(self):
         self.tid = 0
         try:
             self.call("OpenSession", (1,))
         except PtpError as e:
-            if "0x201e" not in str(e):   # session already open
+            if "0x201e" not in str(e):
                 raise
         self.session = True
         return self
@@ -178,14 +308,132 @@ class Camera:
     def __exit__(self, *exc):
         self.close()
 
-    # --- files ---
+    # --- Custom KPHB PTP operations (0x9F00..0x9F09) ---
+
+    def kphb_info(self):
+        """Return parsed KPHB_INFO dict if AGENT.KPHB custom ops are registered, else None."""
+        try:
+            _, data = self.call("KphbInfo")
+            inf = parse_kphb_info(data)
+            self._kphb_checked = True
+            self._kphb_ok = True
+            return inf
+        except PtpError:
+            self._kphb_checked = True
+            self._kphb_ok = False
+            return None
+
+    def has_kphb(self) -> bool:
+        if not self._kphb_checked:
+            self.kphb_info()
+        return self._kphb_ok
+
+    def kphb_peek(self, addr: int, length: int, chunk_size: int = 0x80000) -> bytes:
+        out = bytearray()
+        off = 0
+        while off < length:
+            n = min(chunk_size, length - off)
+            _, data = self.call("KphbPeek", (addr + off, n), timeout=30_000)
+            if not data:
+                raise PtpError(f"KphbPeek returned 0 bytes at 0x{addr + off:08x}")
+            out.extend(data)
+            off += len(data)
+        return bytes(out)
+
+    def kphb_poke(self, addr: int, data: bytes, flags: int = 1):
+        # Send in 60 KB chunks (safe for 64 KB m_pcReceivingBuffer)
+        chunk = 60_000
+        for off in range(0, len(data), chunk):
+            self.call("KphbPoke", (addr + off, flags), send=data[off:off + chunk], timeout=30_000)
+
+    def kphb_cmd(self, lines: list[str], async_run: bool = False, timeout: float = 30.0) -> str:
+        payload = ("\r\n".join(lines) + "\r\n").encode("latin-1")
+        flags = 1 if async_run else 0
+        rparams, _ = self.call("KphbCmd", (flags,), send=payload, timeout=int(timeout * 1000))
+        if async_run:
+            return ""
+        # If command is still running (>15s), poll KphbCmdRes until state != 2
+        if rparams and rparams[0] == 0xFFFFFFFF:
+            end = time.time() + timeout
+            while time.time() < end:
+                time.sleep(0.1)
+                rp, _ = self.call("KphbCmdRes", (0, 0))
+                if len(rp) >= 2 and rp[1] in (0, 3):
+                    break
+        out = bytearray()
+        off = 0
+        while True:
+            rp, chunk = self.call("KphbCmdRes", (off, 0x8000))
+            out.extend(chunk)
+            total = rp[0] if rp else len(out)
+            off += len(chunk)
+            if off >= total or not chunk:
+                break
+        return out.decode("latin-1", errors="replace")
+
+    def kphb_fs_path(self, path: str, action: int = 0):
+        cp = norm_cam_path(path)
+        return self.call("KphbFsPath", (action,), send=cp.encode("latin-1"))[0]
+
+    def kphb_fs_ls(self, path: str) -> list[tuple[str, int, str]]:
+        self.kphb_fs_path(path, 0)
+        _, data = self.call("KphbFsLs", timeout=30_000)
+        entries = []
+        for line in data.decode("latin-1", errors="replace").splitlines():
+            parts = line.split("\t", 2)
+            if len(parts) == 3:
+                entries.append((parts[0], int(parts[1]), parts[2]))
+        return entries
+
+    def kphb_fs_stat(self, path: str) -> tuple[bool, int]:
+        rp = self.kphb_fs_path(path, 3)
+        return (bool(rp[0]), rp[1]) if len(rp) >= 2 else (False, 0)
+
+    def kphb_fs_read(self, path: str, chunk_size: int = 0x40000) -> bytes:
+        self.kphb_fs_path(path, 0)
+        out = bytearray()
+        off = 0
+        while True:
+            rp, chunk = self.call("KphbFsRead", (off, chunk_size), timeout=60_000)
+            total = rp[0] if rp else 0
+            out.extend(chunk)
+            off += len(chunk)
+            if off >= total or not chunk:
+                break
+        return bytes(out)
+
+    def kphb_fs_write(self, path: str, data: bytes, any_path: bool = False):
+        cp = check_write_path(path, any_path=any_path)
+        self.kphb_fs_path(cp, 0)
+        chunk = 60_000
+        if not data:
+            self.call("KphbFsWrite", (0, 0), send=b"", timeout=60_000)
+            return
+        for off in range(0, len(data), chunk):
+            mode = 0 if off == 0 else 1
+            self.call("KphbFsWrite", (mode, off), send=data[off:off + chunk], timeout=60_000)
+
+    def kphb_fs_delete(self, path: str, any_path: bool = False):
+        cp = check_write_path(path, any_path=any_path)
+        self.kphb_fs_path(cp, 1)
+
+    def kphb_fs_mkdir(self, path: str, any_path: bool = False):
+        cp = check_write_path(path, any_path=any_path)
+        self.kphb_fs_path(cp, 2)
+
+    def kphb_log(self, since_seq: int = 0, max_len: int = 32768) -> tuple[int, str]:
+        rp, data = self.call("KphbLog", (since_seq & 0xFFFFFFFF, max_len))
+        new_seq = rp[0] if rp else since_seq
+        return new_seq, data.decode("latin-1", errors="replace")
+
+    # --- Stock PTP file helpers (fallback when AGENT.KPHB is not running) ---
     def storages(self):
         _, d = self.call("GetStorageIDs")
         n, = struct.unpack_from("<I", d, 0)
         return list(struct.unpack_from(f"<{n}I", d, 4))
 
     def tree(self):
-        """{path: (handle, info)} of everything on the card, paths upper-cased with '/'"""
+        """{path: (handle, info)} of stock-visible PTP objects (usually DCIM/ only)."""
         out = {}
         for sid in self.storages():
             _, d = self.call("GetObjectHandles", (sid, 0, 0))
@@ -200,53 +448,182 @@ class Camera:
                 out["/".join(reversed(parts)).upper()] = (h, inf)
         return out
 
-    def get(self, path, tree=None):
+    def stock_get(self, path, tree=None):
         tree = tree or self.tree()
         h, _ = tree[path.upper().strip("/")]
         return self.call("GetObject", (h,), timeout=60_000)[1]
 
-    def put(self, data, path, tree=None):
+    def stock_put(self, data, path, tree=None):
+        check_write_path(path, any_path=False)
         path = path.upper().strip("/")
-        if not path.startswith(DELETE_OK):   # never a firmware file (FWDC*.BIN in the card root) or DCIM
-            raise PtpError(f"refusing to write {path}: only under {DELETE_OK}")
         tree = tree or self.tree()
         folder, _, name = path.rpartition("/")
         if path in tree:
-            self.delete(path, tree)
+            self.call("DeleteObject", (tree[path][0], 0))
         if folder and folder not in tree:
-            raise PtpError(f"no folder {folder} on the card (make it with a card reader once)")
+            raise PtpError(f"no folder {folder} visible over stock PTP (start AGENT.KPHB for full FS access)")
         storage = tree[folder][1]["storage"] if folder else self.storages()[0]
         parent = tree[folder][0] if folder else 0xFFFFFFFF
         self.call("SendObjectInfo", (storage, parent), send=object_info(storage, parent, name, len(data)))
         self.call("SendObject", send=data, timeout=60_000)
 
-    def delete(self, path, tree=None):
-        path = path.upper().strip("/")
-        if not path.startswith(DELETE_OK):
-            raise PtpError(f"refusing to delete {path}: only {DELETE_OK}")
-        tree = tree or self.tree()
-        self.call("DeleteObject", (tree[path][0], 0))
+
+def encode_png_rgba(w: int, h: int, rgba: bytes) -> bytes:
+    """Zero-dependency PNG encoder (8-bit RGBA) using stdlib zlib."""
+    import zlib
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    stride = w * 4
+    raw = bytearray()
+    for y in range(h):
+        raw.append(0)  # filter type None
+        raw.extend(rgba[y * stride:(y + 1) * stride])
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 1)) + chunk(b"IEND", b"")
 
 
-def agent_do(cam, commands, timeout=30.0):
-    """write KPHB/AGENT.IN, wait for the agent's KPHB/AGENT.OUT of this batch"""
-    batch = int(time.time()) % 1_000_000
-    tree = cam.tree()
-    if "KPHB/AGENT.OUT" in tree:
-        cam.delete("KPHB/AGENT.OUT", tree)
-        tree = cam.tree()
-    cam.put(("\r\n".join([f"id {batch}", *commands]) + "\r\n").encode(), "KPHB/AGENT.IN", tree)
-    end = time.time() + timeout
-    while time.time() < end:
-        time.sleep(0.5)
-        tree = cam.tree()   # shortcut: relists the whole card each poll; fine for a few hundred files
-        if "KPHB/AGENT.OUT" in tree:
-            text = cam.get("KPHB/AGENT.OUT", tree).decode("latin-1")
-            if text.startswith(f"id {batch}"):
-                return text
-    raise PtpError("no AGENT.OUT from the agent: launcher card with AGENT.KPHB? (or the camera does not show "
-                   "files it wrote itself over PTP until reconnected: unplug and plug the cable, then ./kp usb get "
-                   "KPHB/AGENT.OUT -)")
+def grab_screen_png(cam: Camera, layer: str = "composite") -> tuple[int, int, bytes]:
+    """Capture LCD framebuffers via KPHB_INFO + KPHB_PEEK and return (w, h, png_bytes)."""
+    inf = cam.kphb_info()
+    if inf is None:
+        raise PtpError("screen capture requires AGENT.KPHB (KPHB_INFO 0x9F00)")
+
+    W, H = 720, 480
+
+    def read_rgba(sa, isize, pitch):
+        w, h = isize & 0xFFFF, (isize >> 16) & 0xFFFF
+        if not sa or w == 0 or h == 0 or pitch < w * 4 or w > 1024 or h > 768:
+            return None
+        raw = cam.kphb_peek(sa, pitch * h)
+        if pitch == w * 4:
+            return w, h, raw
+        out = bytearray(w * h * 4)
+        row = w * 4
+        for y in range(h):
+            out[y * row:(y + 1) * row] = raw[y * pitch:y * pitch + row]
+        return w, h, bytes(out)
+
+    def read_lv():
+        if (inf["main_trg"] & 3) != 3 or inf["main_idt"] != 4 or not inf["main_ysa"]:
+            return None
+        w = inf["main_isize"] & 0xFFFF
+        h = (inf["main_isize"] >> 16) & 0xFFFF
+        yhga = inf["main_yhga"]
+        if w == 0 or h == 0 or yhga < w or w > 1024 or h > 768:
+            return None
+        y_raw = cam.kphb_peek(inf["main_ysa"], yhga * h)
+        c_raw = cam.kphb_peek(inf["main_csa"], yhga * (h // 2)) if inf["main_csa"] else None
+        out = bytearray(w * h * 4)
+        for row in range(h):
+            yo = row * yhga
+            co = (row >> 1) * yhga if c_raw is not None else 0
+            do = row * w * 4
+            for col in range(w):
+                yv = y_raw[yo + col]
+                if c_raw is not None:
+                    ci = co + (col & ~1)
+                    cb = c_raw[ci] - 128
+                    cr = c_raw[ci + 1] - 128
+                    r = yv + ((359 * cr) >> 8)
+                    g = yv - ((88 * cb + 183 * cr) >> 8)
+                    b = yv + ((454 * cb) >> 8)
+                    out[do]     = 0 if r < 0 else (255 if r > 255 else r)
+                    out[do + 1] = 0 if g < 0 else (255 if g > 255 else g)
+                    out[do + 2] = 0 if b < 0 else (255 if b > 255 else b)
+                else:
+                    out[do] = out[do + 1] = out[do + 2] = yv
+                out[do + 3] = 255
+                do += 4
+        return w, h, bytes(out)
+
+    if layer == "osd1":
+        res = read_rgba(inf["osd1_sa"], (inf["osd1_h"] << 16) | inf["osd1_w"], inf["osd1_pitch"])
+        if res is None:
+            raise PtpError("OSD1 layer is disabled or invalid")
+        w, h, buf = res
+        return w, h, encode_png_rgba(w, h, buf)
+    if layer == "osd0":
+        res = read_rgba(inf["osd0_sa"], inf["osd0_isize"], inf["osd0_pitch"])
+        if res is None:
+            raise PtpError("OSD0 layer is disabled or invalid")
+        w, h, buf = res
+        return w, h, encode_png_rgba(w, h, buf)
+    if layer == "lv":
+        res = read_lv()
+        if res is None:
+            raise PtpError("Main live-view layer is not active")
+        w, h, buf = res
+        return w, h, encode_png_rgba(w, h, buf)
+
+    # Composite: black -> LV main -> OSD0 (if AREN) -> OSD1
+    lv = read_lv()
+    if lv is not None and lv[:2] == (W, H):
+        canvas = bytearray(lv[2])
+    else:
+        canvas = bytearray(b"\x00\x00\x00\xff" * (W * H))
+
+    def blend(fg_res):
+        if fg_res is None or fg_res[:2] != (W, H):
+            return
+        fg = fg_res[2]
+        for i in range(0, len(fg), 4):
+            a = fg[i + 3]
+            if a == 0:
+                continue
+            if a == 255:
+                canvas[i:i + 3] = fg[i:i + 3]
+            else:
+                inv = 255 - a
+                canvas[i]     = (fg[i]     * a + canvas[i]     * inv) // 255
+                canvas[i + 1] = (fg[i + 1] * a + canvas[i + 1] * inv) // 255
+                canvas[i + 2] = (fg[i + 2] * a + canvas[i + 2] * inv) // 255
+
+    if inf["osd0_aren"] & 1:
+        blend(read_rgba(inf["osd0_sa"], inf["osd0_isize"], inf["osd0_pitch"]))
+    blend(read_rgba(inf["osd1_sa"], (inf["osd1_h"] << 16) | inf["osd1_w"], inf["osd1_pitch"]))
+    return W, H, encode_png_rgba(W, H, bytes(canvas))
+
+
+def find_msc_mount(explicit: str | None = None) -> Path:
+    if explicit:
+        p = Path(explicit)
+        if not p.is_dir():
+            raise PtpError(f"not a directory: {p}")
+        return p
+    for base in (Path("/run/media"), Path("/media"), Path("/mnt")):
+        if not base.exists():
+            continue
+        for cand in base.rglob("KPHB"):
+            if cand.is_dir():
+                return cand.parent
+    raise PtpError("no mounted KP SD card found (looked for KPHB/ under /run/media, /media, /mnt; pass path)")
+
+
+def msc_sync(mount: Path):
+    (mount / "KPHB/APPS").mkdir(parents=True, exist_ok=True)
+    for src_name, cam_dst in SYNC.items():
+        src = KPHB_DIR / src_name
+        if not src.exists():
+            continue
+        rel = cam_dst.replace("C:\\", "").replace("\\", "/")
+        dst = mount / rel
+        if dst.exists() and filecmp.cmp(src, dst, shallow=False):
+            print(f"same     {rel}")
+            continue
+        shutil.copy2(src, dst)
+        if not filecmp.cmp(src, dst, shallow=False):
+            raise PtpError(f"cmp mismatch after copying {rel}")
+        print(f"updated  {rel} ({src.stat().st_size} bytes, cmp ok)")
+    print("sync complete; run `sync && udisksctl unmount -b ... && udisksctl power-off -b ...` before unplugging")
+
+
+def msc_logs(mount: Path):
+    kphb = mount / "KPHB"
+    if not kphb.is_dir():
+        raise PtpError(f"no KPHB directory under {mount}")
+    for p in sorted(kphb.glob("*.LOG")) + sorted(kphb.glob("*.log")):
+        print(f"===== {p.name}")
+        print(p.read_bytes().decode("latin-1", errors="replace").rstrip())
 
 
 def selftest():
@@ -257,89 +634,314 @@ def selftest():
     assert c == bytes.fromhex("10000000 0100 0210 00000000 01000000".replace(" ", "")), c.hex()
     assert read_pstr(pstr("AB"), 0) == ("AB", 7)
     assert all(OP[n] not in (0x100F, 0x9002, 0x900A, 0x97FF, 0x1016) for n in OP)
-    try:
-        Camera.put(None, b"", "FWDC232B.BIN", tree={})
-        raise AssertionError("put outside KPHB/ must be refused")
-    except PtpError:
-        pass
+    assert norm_cam_path("KPHB/AGENT.KPHB") == "C:\\KPHB\\AGENT.KPHB"
+    assert norm_cam_path("a:/cmd_dc.txt") == "A:\\cmd_dc.txt"
+    assert check_write_path("KPHB/APPS/DOOM.KPHB") == "C:\\KPHB\\APPS\\DOOM.KPHB"
+    for bad in ("FWDC232B.BIN", "C:\\KPHB\\FWDC232B.BIN", "A:\\TEST.BIN", "DCIM/IMG.JPG"):
+        try:
+            check_write_path(bad, any_path=(bad == "C:\\KPHB\\FWDC232B.BIN"))
+            raise AssertionError(f"must refuse {bad}")
+        except PtpError:
+            pass
+    for bad_sh in ("MED_nfformat", "med_nfdriveformat", "SYS_WriteHwDefectMem", "SYS_vendor 0", "foo_fwup"):
+        try:
+            check_shell_cmd(bad_sh)
+            raise AssertionError(f"must refuse shell cmd {bad_sh}")
+        except PtpError:
+            pass
+    assert check_shell_cmd("USB_status") == "USB_status"
+    # KPHB_INFO round-trip
+    raw_info = struct.pack(INFO_FMT, KPHB_MAGIC, 1, 2, 1234, 74, 1, 1, 99,
+                           0x44000000, 720, 480, 2880, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 0x800000)
+    inf = parse_kphb_info(raw_info)
+    assert inf["gui_mode"] == 74 and inf["send_buf_max"] == 0x800000 and inf["ticks_ms"] == 1234
+    assert encode_png_rgba(2, 2, b"\xff\x00\x00\xff" * 4).startswith(b"\x89PNG\r\n\x1a\n")
     print("kp_usb selftest ok")
 
 
+def parse_hex_or_int(s: str) -> int:
+    return int(s, 0)
+
+
 def main():
+    cmds = [
+        "info", "ls", "get", "put", "rm", "mkdir", "sync", "logs", "fwlog",
+        "do", "key", "hold", "release", "dial", "shell", "setting", "run", "spawn",
+        "peek", "poke", "screen", "remote", "condition", "shoot", "focus",
+        "msc-sync", "msc-logs", "selftest",
+    ]
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["info", "ls", "get", "put", "logs", "do", "sync", "remote", "selftest"])
-    ap.add_argument("args", nargs="*")
+    ap.add_argument("cmd", choices=cmds)
+    ap.add_argument("args", nargs=argparse.REMAINDER)
     a = ap.parse_args()
+
     if a.cmd == "selftest":
         return selftest()
+    if a.cmd == "msc-sync":
+        return msc_sync(find_msc_mount(a.args[0] if a.args else None))
+    if a.cmd == "msc-logs":
+        return msc_logs(find_msc_mount(a.args[0] if a.args else None))
+
     try:
         with Camera() as cam:
             if a.cmd == "info":
                 d = cam.dev
-                print(f"USB {d.idVendor:04x}:{d.idProduct:04x}", cam.usb.util.get_string(d, d.iProduct))
+                prod = ""
+                try:
+                    prod = cam.usb.util.get_string(d, d.iProduct) or ""
+                except Exception:
+                    pass
+                print(f"USB {d.idVendor:04x}:{d.idProduct:04x} {prod}")
                 di = parse_device_info(cam.call("GetDeviceInfo")[1])
                 print(f"{di['model']} fw {di['version']}, vendor ext 0x{di['vendor_ext']:08x}")
-                print("operations:", " ".join(f"{o:04x}" for o in di["ops"]))
-                print("events:    ", " ".join(f"{o:04x}" for o in di["events"]))
-                print("properties:", " ".join(f"{o:04x}" for o in di["props"]))
+                print("stock ops :", " ".join(f"{o:04x}" for o in di["ops"]))
+                inf = cam.kphb_info()
+                if inf:
+                    mname = MODE_NAMES.get(inf["gui_mode"], f"Mode_{inf['gui_mode']}")
+                    print(f"KPHB agent: proto v{inf['proto_ver']}, api v{inf['api_ver']}, "
+                          f"uptime {inf['ticks_ms']} ms, mode {inf['gui_mode']} ({mname})")
+                    print(f"            usb_state={inf['usb_state']}, auto={inf['usb_auto']}, "
+                          f"board=0x{inf['board_ver']:x}, send_buf={inf['send_buf_max'] // 1024} KB, "
+                          f"log_seq={inf['log_seq']}")
+                    print(f"            OSD1 0x{inf['osd1_sa']:08x} ({inf['osd1_w']}x{inf['osd1_h']} p={inf['osd1_pitch']}), "
+                          f"OSD0 0x{inf['osd0_sa']:08x} (aren={inf['osd0_aren']}), "
+                          f"LV 0x{inf['main_ysa']:08x} (trg={inf['main_trg']:#x} idt={inf['main_idt']})")
+                else:
+                    print("KPHB agent: not active (stock PTP only)")
                 for sid in cam.storages():
                     _, s = cam.call("GetStorageInfo", (sid,))
-                    cap, free = struct.unpack_from("<QQ", s, 6)   # type, fs type, access: 3 x u16
+                    cap, free = struct.unpack_from("<QQ", s, 6)
                     print(f"storage 0x{sid:08x}: {cap / 1e9:.1f} GB, {free / 1e9:.1f} GB free")
+
             elif a.cmd == "ls":
-                pre = (a.args[0].upper().strip("/") + "/") if a.args else ""
-                for path, (_, inf) in sorted(cam.tree().items()):
-                    if path.startswith(pre):
-                        print(f"{'<dir>' if inf['format'] == FOLDER else inf['size']:>10}  {path}")
+                target = a.args[0] if a.args else "C:\\KPHB"
+                if cam.has_kphb():
+                    for kind, sz, name in cam.kphb_fs_ls(target):
+                        print(f"{'<dir>' if kind == 'D' else sz:>10}  {name}")
+                else:
+                    pre = (a.args[0].upper().strip("/") + "/") if a.args else ""
+                    for path, (_, inf) in sorted(cam.tree().items()):
+                        if path.startswith(pre):
+                            print(f"{'<dir>' if inf['format'] == FOLDER else inf['size']:>10}  {path}")
+
             elif a.cmd == "get":
-                data = cam.get(a.args[0])
-                dst = a.args[1] if len(a.args) > 1 else Path(a.args[0]).name
+                if not a.args:
+                    raise PtpError("usage: kp usb get REMOTE [LOCAL|-]")
+                remote = a.args[0]
+                dst = a.args[1] if len(a.args) > 1 else Path(remote.replace("\\", "/")).name
+                data = cam.kphb_fs_read(remote) if cam.has_kphb() else cam.stock_get(remote)
                 if dst == "-":
-                    sys.stdout.write(data.decode("latin-1"))
+                    sys.stdout.write(data.decode("latin-1", errors="replace"))
                 else:
                     Path(dst).write_bytes(data)
-                    print(f"{a.args[0]} -> {dst} ({len(data)} bytes)")
+                    print(f"{remote} -> {dst} ({len(data)} bytes)")
+
             elif a.cmd == "put":
-                src, dst = Path(a.args[0]), a.args[1]
-                tree = cam.tree()
-                cam.put(src.read_bytes(), dst, tree)
-                back = cam.get(dst)
-                assert back == src.read_bytes(), "read-back differs"
-                print(f"{src} -> {dst} ({len(back)} bytes, read back ok)")
+                sub = argparse.ArgumentParser(prog="kp usb put")
+                sub.add_argument("local", type=Path)
+                sub.add_argument("remote")
+                sub.add_argument("--any-path", action="store_true")
+                sa = sub.parse_args(a.args)
+                raw = sa.local.read_bytes()
+                if cam.has_kphb():
+                    cam.kphb_fs_write(sa.remote, raw, any_path=sa.any_path)
+                    back = cam.kphb_fs_read(sa.remote)
+                else:
+                    cam.stock_put(raw, sa.remote)
+                    back = cam.stock_get(sa.remote)
+                if back != raw:
+                    raise PtpError(f"read-back mismatch for {sa.remote} (wrote {len(raw)}, read {len(back)})")
+                print(f"{sa.local} -> {norm_cam_path(sa.remote)} ({len(back)} bytes, read back ok)")
+
+            elif a.cmd == "rm":
+                if not a.args:
+                    raise PtpError("usage: kp usb rm REMOTE")
+                cam.kphb_fs_delete(a.args[0])
+                print(f"deleted {norm_cam_path(a.args[0])}")
+
+            elif a.cmd == "mkdir":
+                if not a.args:
+                    raise PtpError("usage: kp usb mkdir REMOTE")
+                cam.kphb_fs_mkdir(a.args[0])
+                print(f"mkdir {norm_cam_path(a.args[0])}")
+
+            elif a.cmd == "sync":
+                if not cam.has_kphb():
+                    raise PtpError("sync over PTP requires AGENT.KPHB (for first deploy use ./kp usb msc-sync)")
+                # Ensure directories exist
+                for d in ("C:\\KPHB", "C:\\KPHB\\APPS"):
+                    try:
+                        cam.kphb_fs_mkdir(d)
+                    except PtpError:
+                        pass
+                for src_name, dst in SYNC.items():
+                    src = KPHB_DIR / src_name
+                    if not src.exists():
+                        continue
+                    data = src.read_bytes()
+                    exists, sz = cam.kphb_fs_stat(dst)
+                    if exists and sz == len(data) and cam.kphb_fs_read(dst) == data:
+                        print(f"same     {dst}")
+                        continue
+                    cam.kphb_fs_write(dst, data)
+                    if cam.kphb_fs_read(dst) != data:
+                        raise PtpError(f"{dst}: read-back differs!")
+                    print(f"updated  {dst} ({len(data)} bytes, read back ok)")
+                print("restart the camera to reload resident apps (loader/menu/agent/patcher)")
+
             elif a.cmd == "logs":
-                tree = cam.tree()
-                for path in sorted(p for p in tree if p.startswith("KPHB/") and p.endswith(".LOG")):
-                    print(f"===== {path}")
-                    print(cam.get(path, tree).decode("latin-1").rstrip())
+                if cam.has_kphb():
+                    for kind, _, name in sorted(cam.kphb_fs_ls("C:\\KPHB")):
+                        if kind == "F" and name.upper().endswith(".LOG"):
+                            print(f"===== C:\\KPHB\\{name}")
+                            print(cam.kphb_fs_read(f"C:\\KPHB\\{name}").decode("latin-1", errors="replace").rstrip())
+                else:
+                    tree = cam.tree()
+                    for path in sorted(p for p in tree if p.startswith("KPHB/") and p.endswith(".LOG")):
+                        print(f"===== {path}")
+                        print(cam.stock_get(path, tree).decode("latin-1", errors="replace").rstrip())
+
+            elif a.cmd == "fwlog":
+                sub = argparse.ArgumentParser(prog="kp usb fwlog")
+                sub.add_argument("--follow", "-f", action="store_true")
+                sa = sub.parse_args(a.args)
+                if not cam.has_kphb():
+                    raise PtpError("fwlog requires AGENT.KPHB")
+                seq, txt = cam.kphb_log(0)
+                if txt:
+                    sys.stdout.write(txt)
+                    sys.stdout.flush()
+                if sa.follow:
+                    try:
+                        while True:
+                            time.sleep(0.15)
+                            seq, txt = cam.kphb_log(seq)
+                            if txt:
+                                sys.stdout.write(txt)
+                                sys.stdout.flush()
+                    except KeyboardInterrupt:
+                        pass
+
+            elif a.cmd == "do":
+                if not a.args:
+                    raise PtpError('usage: kp usb do "press menu" "sleep 300" ...')
+                if not cam.has_kphb():
+                    raise PtpError("do requires AGENT.KPHB")
+                print(cam.kphb_cmd(a.args).rstrip())
+
+            elif a.cmd in ("key", "hold", "release"):
+                if not a.args:
+                    raise PtpError(f"usage: kp usb {a.cmd} KEY [MS]")
+                verb = "press" if a.cmd == "key" else a.cmd
+                line = " ".join([verb, *a.args])
+                print(cam.kphb_cmd([line]).rstrip())
+
+            elif a.cmd == "dial":
+                if len(a.args) < 2:
+                    raise PtpError("usage: kp usb dial fd|rd|md|sfd VAL")
+                print(cam.kphb_cmd([f"dial {a.args[0]} {a.args[1]}"]).rstrip())
+
+            elif a.cmd == "shell":
+                if not a.args:
+                    raise PtpError("usage: kp usb shell CMD [ARGS...]")
+                scmd = check_shell_cmd(" ".join(a.args))
+                print(cam.kphb_cmd(["shell " + scmd]).rstrip())
+
+            elif a.cmd == "setting":
+                if len(a.args) < 2:
+                    raise PtpError("usage: kp usb setting get ID | set ID VAL")
+                print(cam.kphb_cmd(["setting " + " ".join(a.args)]).rstrip())
+
+            elif a.cmd in ("run", "spawn"):
+                if not a.args:
+                    raise PtpError(f"usage: kp usb {a.cmd} PATH")
+                cp = norm_cam_path(a.args[0])
+                print(cam.kphb_cmd([f"{a.cmd} {cp}"], async_run=(a.cmd == "run")).rstrip())
+
+            elif a.cmd == "peek":
+                sub = argparse.ArgumentParser(prog="kp usb peek")
+                sub.add_argument("addr")
+                sub.add_argument("length")
+                sub.add_argument("-o", "--out", type=Path)
+                sa = sub.parse_args(a.args)
+                addr, length = parse_hex_or_int(sa.addr), parse_hex_or_int(sa.length)
+                data = cam.kphb_peek(addr, length)
+                if sa.out:
+                    sa.out.write_bytes(data)
+                    print(f"0x{addr:08x} ({len(data)} bytes) -> {sa.out}")
+                else:
+                    print(hexdump(data, addr))
+
+            elif a.cmd == "poke":
+                sub = argparse.ArgumentParser(prog="kp usb poke")
+                sub.add_argument("addr")
+                sub.add_argument("data", help="hex string (e.g. deadbeef), @file, or integer with --u32")
+                sub.add_argument("--u32", action="store_true")
+                sub.add_argument("--lcd", action="store_true", help="allow LCD MMIO 0x200Cxxxx")
+                sa = sub.parse_args(a.args)
+                addr = parse_hex_or_int(sa.addr)
+                if sa.u32:
+                    raw = struct.pack("<I", parse_hex_or_int(sa.data))
+                elif sa.data.startswith("@"):
+                    raw = Path(sa.data[1:]).read_bytes()
+                else:
+                    raw = bytes.fromhex(sa.data.replace(" ", ""))
+                flags = 1 | (2 if sa.lcd else 0)
+                cam.kphb_poke(addr, raw, flags=flags)
+                back = cam.kphb_peek(addr, len(raw))
+                print(f"poked {len(raw)} bytes at 0x{addr:08x} (readback {'match' if back == raw else 'DIFFERS'})")
+
+            elif a.cmd == "screen":
+                sub = argparse.ArgumentParser(prog="kp usb screen")
+                sub.add_argument("out", type=Path)
+                sub.add_argument("--layer", choices=("composite", "osd1", "osd0", "lv"), default="composite")
+                sa = sub.parse_args(a.args)
+                w, h, png = grab_screen_png(cam, sa.layer)
+                sa.out.write_bytes(png)
+                print(f"saved {sa.layer} {w}x{h} ({len(png)} bytes) -> {sa.out}")
+
             elif a.cmd == "remote":
-                # PtpSetPentaxVendorMode::Execute 0x40a231c4: P3 = on/off, P4 = 2 special, P5 != 1 also sends
-                # camera command (0, 9, 2); internal remote-mode commands only, undone by off or unplugging
                 on = 1 if a.args[:1] == ["on"] else 0
                 cam.call("SetPentaxVendorMode", (0, 0, on, 0, 0))
                 di = parse_device_info(cam.call("GetDeviceInfo")[1])
-                print(f"remote {'on' if on else 'off'}; operations now:", " ".join(f"{o:04x}" for o in di["ops"]))
-            elif a.cmd == "do":
-                print(agent_do(cam, a.args).rstrip())
-            elif a.cmd == "sync":
-                tree = cam.tree()
-                for src, dst in SYNC.items():
-                    data = (KPHB_DIR / src).read_bytes() if (KPHB_DIR / src).exists() else None
-                    if data is None or dst.rpartition("/")[0] not in tree:
-                        continue
-                    if dst in tree and tree[dst][1]["size"] == len(data) and cam.get(dst, tree) == data:
-                        print(f"same     {dst}")
-                        continue
-                    cam.put(data, dst, tree)
-                    tree = cam.tree()
-                    if cam.get(dst, tree) != data:
-                        raise PtpError(f"{dst}: read-back differs, fix it with a card reader before restarting")
-                    print(f"updated  {dst} ({len(data)} bytes, read back ok)")
-                print("restart the camera to load new resident apps (menu, agent, patcher); apps load on start")
+                print(f"remote {'on' if on else 'off'}; ops:", " ".join(f"{o:04x}" for o in di["ops"]))
+
+            elif a.cmd == "condition":
+                sub = argparse.ArgumentParser(prog="kp usb condition")
+                sub.add_argument("-o", "--out", type=Path)
+                sa = sub.parse_args(a.args)
+                _, data = cam.call("GetAllCondition")
+                if sa.out:
+                    sa.out.write_bytes(data)
+                    print(f"GetAllCondition: {len(data)} bytes -> {sa.out}")
+                else:
+                    print(f"GetAllCondition: {len(data)} bytes")
+                    print(hexdump(data[:256], 0))
+
+            elif a.cmd == "shoot":
+                if "--tether" in a.args:
+                    cam.call("InitiatePentaxCapture", (1, 0), timeout=30_000)
+                    print("InitiatePentaxCapture ok")
+                elif cam.has_kphb():
+                    print(cam.kphb_cmd(["hold sws", "sleep 400", "press swr 150", "release sws"]).rstrip())
+                else:
+                    raise PtpError("use --tether (after remote on) or start AGENT.KPHB")
+
+            elif a.cmd == "focus":
+                if not a.args:
+                    raise PtpError("usage: kp usb focus STEPS (signed int; positive=far, negative=near)")
+                steps = int(a.args[0])
+                direction = 1 if steps >= 0 else 0
+                cam.call("FocusControl", (abs(steps), direction))
+                print(f"FocusControl steps={abs(steps)} dir={direction} ok")
+
     except PtpError as e:
         sys.exit(f"kp usb: {e}")
-    except Exception as e:   # usb.core.USBError: access rights or a desktop daemon holding the camera
+    except Exception as e:
         if "Access denied" in str(e) or "Errno 13" in str(e):
-            sys.exit("kp usb: no access to the USB device; see README (udev rule) or close apps that grab cameras")
+            sys.exit("kp usb: no access to USB device; check udev rule or run `gio mount -u gphoto2://...`")
+        if "Resource busy" in str(e) or "Errno 16" in str(e):
+            sys.exit("kp usb: device busy (gvfsd-gphoto2?); run `gio mount -u gphoto2://...` and retry")
         raise
 
 

@@ -49,9 +49,8 @@ test)
 ./kp run [options]         boot headless for scripts (--until REGEX, --ms N, --screendump FILE.png)
 ./kp card SD_DIR --mode doom|dump|hello|patcher|launcher
                            make a zero-flash SD card for the REAL camera (--enable-script-mode: the one-time unlock card)
-./kp usb info|ls|get|put|logs|do|sync
-                           the REAL camera over USB (PTP): card files without taking the card out, and the test
-                           agent (launcher cards): ./kp usb do "press menu" "sleep 500" "press ok"
+./kp usb info|ls|get|put|sync|logs|fwlog|do|key|dial|shell|setting|peek|poke|screen|remote|...
+                           full control of the REAL camera over USB (PTP): auto-connects with AGENT.KPHB
 ./kp test [NAME]           run tests/test_*NAME*.py (logs in ext/)
 ./kp build                 rebuild QEMU after changes in qemu/
 EOF

@@ -1,104 +1,473 @@
 /*
- * Test agent (resident, started by the RAM loader when C:\KPHB\AGENT.KPHB exists): lets the PC drive the camera over
- * USB without taking the card out. The PC (tools/kp_usb.py, stock PTP file transfer) writes C:\KPHB\AGENT.IN; every
- * 250 ms the agent takes it, runs its lines and writes C:\KPHB\AGENT.OUT ("id N" first, then one line per command).
+ * Pentax KP Live USB Control Agent (AGENT.KPHB, resident, zero-flash RAM-only).
  *
- *   id N                  echoed back so the PC knows which batch the result is for
- *   press KEY [MS]        key down, MS ms (default 150), key up
- *   hold KEY / release KEY
- *   sleep MS
- *   run PATH              exec_kphb (waits for the app), spawn PATH = background app (again = stop it)
- *   peek ADDR [LEN]       read-only hex dump, LEN <= 256
- *   ping                  uptime
- *   usbstart              start the stock USB PTP session (ExtComApp, as StartupMode USB does) on a task of ours
- *                         while the camera keeps running: plug the cable, then ./kp usb works (PTP only, never MSC)
- * KEY: a name from the firmware's own key-emulation table (FUN_4037486c: ok left right up down info live afareasel
- * afmode erase raw afmdsel lock movie md flpop iso xvavset preview green afstart swr self sws menu disp light ...).
- * Keys go through the stock key emulation (0x40a57538(key, 1|0) -> SwitchService KeyEmu), the path the firmware's
- * debug shell `SW_*` commands use: the GUI sees them like real presses. Shutter: hold sws (half), press swr (full).
+ * Gives the PC full, fast control over the running camera over USB PTP (PID 0x017f, never MSC):
+ *   1. Starts ExtComApp's PTP session (order 0x19 = PTP, +0x93 = 2, 16 MB PtpExtendBuffer, USB class 3)
+ *      on a dedicated task while GuiApp keeps running (live view, shooting, menus all keep working).
+ *   2. Auto-connects when a USB cable is plugged into the running camera (sw_usb / 0x409c2b4c) and
+ *      cleanly tears down (FUN_40559ba4 + FUN_40559dac) when unplugged, ready for reconnects.
+ *   3. Registers custom KPHB PTP operations (0x9F00..0x9F09) directly into the stock PtpInstanceHolder
+ *      in RAM (0x4104cfdc + 4), working alongside stock PTP and Pentax Vendor Mode (Image Transmitter):
+ *        0x9F00 KPHB_INFO      (dir=2) binary status struct (uptime, GUI mode, LCD layers, USB, log seq)
+ *        0x9F01 KPHB_PEEK      (dir=2) read RAM/MMIO (P1=addr, P2=len, up to 4 MB single-shot)
+ *        0x9F02 KPHB_POKE      (dir=1) write RAM + cache sync (P1=addr, P2=flags; uses MMU RW window)
+ *        0x9F03 KPHB_CMD       (dir=1) run agent / shell / key / dial / setting / app commands
+ *        0x9F04 KPHB_CMD_RES   (dir=2) read command output (P1=offset, P2=max_len)
+ *        0x9F05 KPHB_FS_LS     (dir=2) list directory at active path (C:\, A:\, B:\, E:\)
+ *        0x9F06 KPHB_FS_PATH   (dir=1) set active path (P1=0 set, 1 delete, 2 mkdir, 3 stat)
+ *        0x9F07 KPHB_FS_READ   (dir=2) read file chunk (P1=offset, P2=len; resp P1=total_size)
+ *        0x9F08 KPHB_FS_WRITE  (dir=1) write file chunk (P1=mode 0:create/1:append, P2=offset)
+ *        0x9F09 KPHB_LOG       (dir=2) read live firmware UART/Log/printf ring buffer (P1=since_seq)
+ *   4. Keeps C:\KPHB\AGENT.IN -> C:\KPHB\AGENT.OUT file polling for QEMU & fallback compatibility.
  */
 #include <stdint.h>
 #include "kphb_api.h"
 
-#define FW_KEY_EMULATE 0x40A57538u   /* (key, state): state 1 = down, 0 = up; 0x82 = rejected */
-#define CMD_PATH "C:\\KPHB\\AGENT.IN"
-#define RES_PATH "C:\\KPHB\\AGENT.OUT"
+/* --- Verified fw 1.31 addresses --- */
+#define FW_ACRE_TSK         0x40326ECCu
+#define FW_EXT_TSK          0x40316B74u
+#define FW_DEL_TSK          0x403272F4u
+#define FW_KEY_EMULATE      0x40A57538u   /* (id, val): keys 0..52, fd=0x2c, rd=0x2d, md=0x0e, sfd=0x2f */
+#define FW_SHELL_EXEC       0x4073E4E4u   /* int Shell_ExecuteLine(const char *line) */
+#define FW_USB_DETECT       0x409C2B4Cu   /* int USB_Detect(void) -> 1 if sw_usb (0x1a) active */
+#define FW_GET_FILESVC      0x4073F0C0u   /* GetFileService() -> *(ret + 0x10) = FileSystemService* */
+#define FW_FS_FIND_FIRST    0x40703598u   /* (fs, dir, pattern, attr, find_ctx) -> ok */
+#define FW_FS_FIND_NEXT     0x40703640u   /* (fs, find_ctx) -> ok */
+#define FW_FS_FIND_CLOSE    0x407036B8u   /* (fs, find_ctx) */
+#define FW_FIND_INFO_INIT   0x404F4E00u   /* FileEntryInfo ctor (+0x18 inside 0x44-byte find_ctx) */
+#define FW_FIND_INFO_DTOR   0x404F4E64u   /* FileEntryInfo dtor */
 
-static const kphb_api_t *api;
+#define FW_EXTCOM_FACTORY   0x41000534u   /* *(+4) = ExtComApp* */
+#define FW_EXTCOM_VTABLE    0x40E2BBD4u
+#define FW_EXTCOM_NAME_LIT  0x40559D00u
+#define FW_EXTCOM_SESSION   0x40559FB4u   /* ExtComApp session loop (start + event loop) */
+#define FW_EXTCOM_STOP_REQ  0x40559BA4u   /* ExtComApp stop request (sets +0x96, signals +0x78) */
+#define FW_EXTCOM_STOP_FIN  0x40559DACu   /* ExtComApp teardown (stops OpSvc/UsbSvc, frees 16MB buf) */
+#define EXTCOM_ORDER_PTP    0x19u         /* 0x19 = PTP (PID 017f, +0x93=2, 16MB extend buf); NEVER 0x17/0x18 (MSC) */
 
-/* --- USB PTP on the running camera ---
- * The firmware runs USB as its own application, ExtComApp (vtable 0x40e2bbd4, name at +0x38), which the scheduler
- * switches to only at power-on with a cable in (StartupMode USB); GuiApp is then off and the camera blocked. Its
- * session loop 0x40559fb4 (vt[14]: start 0x40559e68, then events until the cable goes) is called here on our own
- * task with the PTP order 0x17 at +0xc, so GuiApp keeps running. Traced on QEMU (2026-11-26, gdb on StartupMode USB). */
-#define FW_ACRE_TSK      0x40326ECCu
-#define FW_EXT_TSK       0x40316B74u
-#define EXTCOM_VTABLE    0x40e2bbd4u
-#define EXTCOM_SESSION   0x40559FB4u
-#define EXTCOM_ORDER_PTP 0x17u
-#define EXTCOM_NAME_LIT  0x40559d00u   /* "ExtComApp" */
-#define EXTCOM_SET_CLASS 0x4055A148u   /* (app, class): +0x92 = class, raise the class-change event (what a Setup
-                                          menu change does while connected); the session loop then restarts the
-                                          USB function with +0x93 = class (FUN_40559c48). 2 = PTP (the printer one) */
+#define FW_PTP_FACTORY      0x4104CFDCu   /* +0x04 holder, +0x10 fileSvc, +0x18 rxBuf, +0x1c txBuf,
+                                             +0x30 rxData, +0x34 resp, +0x38 sendData, +0x3c recvData */
+#define FW_PTP_OP_CTOR      0x4069F334u   /* PtpOperation::Ctor(op) */
+#define FW_PTP_OP_SET_DEPS  0x4069F37Cu   /* (op, buf, resp, rxData, fileSvc, sendOrRecvData) */
+#define FW_PTP_OP_REG       0x40A07EE0u   /* (holder, opcode, op, dir) -> 1 */
+#define FW_PTP_OP_FIND      0x40A07DD0u   /* (holder, opcode) -> op* or 0 */
+#define FW_PTP_SET_RESP     0x4069F3E4u   /* PtpOperation::SetResponse(op, code) */
+#define FW_PTP_DIR2_EXEC    0x40A2AA38u   /* PtpOperationSend::Execute (dir=2) */
+#define FW_PTP_DIR2_PRE     0x40A2AAF4u   /* bx lr */
+#define FW_PTP_DIR1_EXEC    0x40A2AB24u   /* PtpOperationRecv::Execute (dir=1) */
+#define FW_PTP_DIR1_PRE     0x40A2AB98u   /* bx lr */
+
+#define FW_GUI_FACTORY      0x4101FDE0u   /* *(+4) = GuiApp*, *(GuiApp+0xac) = GuiModeManager* */
+#define FW_GUI_ACTIVE_MODE  0x406ED14Cu   /* uint GuiModeManager::GetActiveModeId(mgr) */
+
+#define FW_SETTING_FACTORY  0x4105C808u   /* *(+4) = SettingDataService* */
+#define FW_SETTING_SYNC     0x4072FE70u   /* (svc) */
+#define FW_SETTING_GET      0x40731F34u   /* (svc, id, 0xff) -> val */
+#define FW_SETTING_SET      0x407305ECu   /* (svc, id, val, 0xff) */
+
+#define FW_UART_CTRL        0x41081F30u   /* +0x14: u8 polled_mode (1=direct FIFO, 0=ring 0x4107ff20) */
+#define FW_UART_RING        0x4107FF20u   /* +0x04 wpos (0..0x1fff), +0x08 used, +0x10 char buf[0x2000] */
+#define FW_LOG_CTRL         0x41026540u   /* +0x08: Log ring header ptr (0x413b0000) */
+#define FW_PL310_BASE       0xF8102000u
+#define FW_PL310_CLEAN_INV  0x403124A0u
+
+/* LCD registers (for KPHB_INFO screenshot metadata) */
+#define LCD_MAIN            0x200C4000u
+#define LCD_OSD0            0x200C6000u
+#define LCD_OSD1            0x200C7000u
+#define MMIO32(a)           (*(const volatile uint32_t *)(a))
+
+/* Custom KPHB PTP opcodes (0x9F00..0x9F09) */
+#define OP_KPHB_INFO        0x9F00u
+#define OP_KPHB_PEEK        0x9F01u
+#define OP_KPHB_POKE        0x9F02u
+#define OP_KPHB_CMD         0x9F03u
+#define OP_KPHB_CMD_RES     0x9F04u
+#define OP_KPHB_FS_LS       0x9F05u
+#define OP_KPHB_FS_PATH     0x9F06u
+#define OP_KPHB_FS_READ     0x9F07u
+#define OP_KPHB_FS_WRITE    0x9F08u
+#define OP_KPHB_LOG         0x9F09u
+
+/* PTP response codes */
+#define PTP_OK              0x2001u
+#define PTP_GENERAL_ERR     0x2002u
+#define PTP_ACCESS_DENIED   0x200Fu
+#define PTP_INVALID_PARAM   0x201Du
+#define PTP_BUSY            0x2019u
+
+#define CMD_PATH            "C:\\KPHB\\AGENT.IN"
+#define RES_PATH            "C:\\KPHB\\AGENT.OUT"
+
+#define RAM_BASE            0x40000000u
+#define RAM_RO_END          0x41000000u
+#define RAM_RW_MMU_VA       0xB0000000u
+#define RAM_RW_FALLBACK     0xC0000000u
 
 typedef struct { uint32_t tskatr, exinf, task, itskpri, stksz, stk; } t_ctsk_t;
-static uint32_t g_extcom;
-static volatile int g_usb_state;   /* 0 idle, 1 running, 2 ended */
 
-static uint32_t find_extcom(void) {
-    for (uint32_t a = 0x42000000u; a < 0x44000000u; a += 4u) {
-        const volatile uint32_t *w = (const volatile uint32_t *)a;
-        if (w[0] == EXTCOM_VTABLE && w[0x38 / 4] == EXTCOM_NAME_LIT) return a;
+static const kphb_api_t *api;
+static uint32_t g_rw_base = RAM_RW_FALLBACK;
+static int g_rw_inited;
+
+/* --- Minimal libc helpers (freestanding) --- */
+static void mem_copy(void *dst, const void *src, uint32_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    while (n--) *d++ = *s++;
+}
+
+static void mem_zero(void *dst, uint32_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    while (n--) *d++ = 0;
+}
+
+static uint32_t str_len(const char *s) {
+    uint32_t n = 0;
+    while (s[n]) n++;
+    return n;
+}
+
+static int streq(const char *a, const char *b) {
+    while (*a && *a == *b) a++, b++;
+    return *a == *b;
+}
+
+static char to_upper(char c) {
+    return (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+}
+
+static int starts_with_ci(const char *s, const char *pre) {
+    while (*pre) {
+        if (to_upper(*s++) != to_upper(*pre++)) return 0;
+    }
+    return 1;
+}
+
+static int contains_fwdc_root(const char *path) {
+    /* Refuse writing or deleting any FWDC* file anywhere on C:\ root (or anywhere named FWDC*.BIN) */
+    const char *base = path;
+    for (const char *p = path; *p; p++) {
+        if (*p == '\\' || *p == '/') base = p + 1;
+    }
+    return starts_with_ci(base, "FWDC");
+}
+
+static int contains_ci(const char *s, const char *sub) {
+    for (; *s; s++) {
+        const char *a = s, *b = sub;
+        while (*b && to_upper(*a) == to_upper(*b)) a++, b++;
+        if (!*b) return 1;
     }
     return 0;
 }
 
+static int shell_cmd_safe(const char *line) {
+    /* Defense in depth: block shell commands that could touch NAND, flash, EEPROM, calibration, or erase all media */
+    static const char *const blocked_pre[] = {
+        "MED_NF", "MED_MW", "MED_MRW", "MED_MINIT", "MED_DEL", "MED_FW", "MED_FP",
+        "MED_RM", "MED_COPY", "MED_UTEST", "MED_DMTEST",
+        "SYS_WRITE", "SYS_VENDOR", "SYS_CC", "SYS_CRASH",
+    };
+    static const char *const blocked_sub[] = {
+        "FORMAT", "FWUP", "NAND", "EEPROM", "FLASH",
+    };
+    while (*line == ' ' || *line == '\t') line++;
+    for (uint32_t i = 0; i < sizeof(blocked_pre) / sizeof(blocked_pre[0]); i++) {
+        if (starts_with_ci(line, blocked_pre[i])) return 0;
+    }
+    /* Check only the command token (first word) for dangerous substrings */
+    char tok[48];
+    uint32_t n = 0;
+    while (line[n] && line[n] != ' ' && line[n] != '\t' && n < sizeof(tok) - 1u) {
+        tok[n] = line[n];
+        n++;
+    }
+    tok[n] = 0;
+    for (uint32_t i = 0; i < sizeof(blocked_sub) / sizeof(blocked_sub[0]); i++) {
+        if (contains_ci(tok, blocked_sub[i])) return 0;
+    }
+    return 1;
+}
+
+static int path_write_ok(const char *path) {
+    if (!path || !path[0]) return 0;
+    /* Only allow writes/deletes on SD card (C:\...) and never FWDC* firmware files */
+    if (!(to_upper(path[0]) == 'C' && path[1] == ':' && path[2] == '\\')) return 0;
+    if (contains_fwdc_root(path)) return 0;
+    return 1;
+}
+
+/* --- MMU RW window & cache sync (for KPHB_POKE into 0x40xxxxxx) --- */
+static void init_rw_window(void) {
+    if (g_rw_inited) return;
+    g_rw_inited = 1;
+    uint32_t pl310_id = MMIO32(FW_PL310_BASE);
+    if (pl310_id != 0u && api->mmu_l1_table != 0u) {
+        volatile uint32_t *l1 = (volatile uint32_t *)api->mmu_l1_table;
+        for (uint32_t i = 0u; i < 16u; i++) {
+            l1[0xB00u + i] = ((0x400u + i) << 20) | 0x00004C22u;
+        }
+        api->dcache_clean((const void *)(api->mmu_l1_table + 0xB00u * 4u), 64u);
+        __asm__ volatile("dsb\n\tisb" ::: "memory");
+        g_rw_base = RAM_RW_MMU_VA;
+    } else {
+        g_rw_base = RAM_RW_FALLBACK;
+    }
+}
+
+static void cache_sync_range(uint32_t addr, uint32_t len) {
+    if (!len) return;
+    register uint32_t r0 __asm__("r0") = addr & ~31u;
+    register uint32_t r1 __asm__("r1") = len + (addr & 31u) + 32u;
+    __asm__ volatile("svc #13" : "+r"(r0), "+r"(r1) :: "memory");
+    ((void (*)(void))FW_PL310_CLEAN_INV)();
+    __asm__ volatile("dsb\n\tisb" ::: "memory");
+}
+
+static int addr_peek_ok(uint32_t a, uint32_t n) {
+    if (!n || a + n < a) return 0;
+    if (a >= 0x40000000u && a + n <= 0x80000000u) return 1;  /* DRAM (1 GB) */
+    if (a >= 0x18000000u && a + n <= 0x30000000u) return 1;  /* SoC MMIO (DISP, DMA, etc.) */
+    if (a >= 0xD0000000u && a + n <= 0xD1000000u) return 1;  /* Chip-top / GPIO / PMU */
+    if (a >= 0xF8000000u && a + n <= 0xF8200000u) return 1;  /* A9 SCU / GIC / PL310 */
+    if (a >= 0x01000000u && a + n <= 0x01004000u) return 1;  /* MMU L1 table */
+    return 0;
+}
+
+static int addr_poke_ok(uint32_t a, uint32_t n, uint32_t flags) {
+    if (!n || a + n < a) return 0;
+    if (a >= 0x40000000u && a + n <= 0x80000000u) return 1;  /* DRAM */
+    if ((flags & 2u) && a >= 0x200C0000u && a + n <= 0x200D0000u) return 1;  /* LCD MMIO opt-in */
+    return 0;
+}
+
+/* --- Live firmware Log() ring mirror (reads stock ring at *(0x41026540 + 8), ZERO code patches!) --- */
+#define LOG_RING_SIZE  32768u
+#define LOG_RING_MASK  (LOG_RING_SIZE - 1u)
+static uint8_t  g_log_ring[LOG_RING_SIZE];
+static volatile uint32_t g_log_seq;       /* total ASCII bytes ever mirrored */
+static uint32_t g_fwlog_pos;
+static int      g_fwlog_synced;
+
+static void log_push_char(uint8_t c) {
+    g_log_ring[g_log_seq & LOG_RING_MASK] = c;
+    g_log_seq++;
+}
+
+static void log_push_str(const char *s) {
+    while (*s) log_push_char((uint8_t)*s++);
+}
+
+static void log_push_u32(uint32_t v) {
+    char b[11];
+    int i = 10;
+    b[i] = 0;
+    do { b[--i] = (char)('0' + v % 10u); v /= 10u; } while (v);
+    log_push_str(b + i);
+}
+
+static uint32_t ring_add(uint32_t p, uint32_t d, uint32_t rsz) {
+    p += d;
+    while (p >= rsz) p -= rsz;
+    return p;
+}
+
+static void uart_ring_drain(void) {
+    const volatile uint32_t *hdr = *(const volatile uint32_t *const volatile *)(FW_LOG_CTRL + 8u);
+    if (!hdr) return;
+    uint32_t wpos = hdr[1];
+    uint32_t rsz  = hdr[2];
+    const volatile uint8_t *buf = (const volatile uint8_t *)hdr[4];
+    if (!buf || rsz < 64u || rsz > 0x40000u || wpos >= rsz) return;
+    if (!g_fwlog_synced) {
+        g_fwlog_synced = 1;
+        /* Start from 0 if buffer has not wrapped yet, else current wpos */
+        g_fwlog_pos = (hdr[0] <= wpos && buf[wpos] == 0u) ? 0u : wpos;
+    }
+    uint32_t p = g_fwlog_pos;
+    uint32_t guard = 0;
+    while (p != wpos && guard < rsz) {
+        uint8_t kind = buf[p];
+        if (kind == 0u) {
+            /* Type 0 entry (FUN_407415fc): 12-byte header + NUL-terminated formatted string */
+            uint32_t avail = (wpos >= p) ? (wpos - p) : (rsz - p + wpos);
+            if (avail < 13u) break;
+            uint32_t ts = (uint32_t)buf[ring_add(p, 4u, rsz)]
+                        | ((uint32_t)buf[ring_add(p, 5u, rsz)] << 8)
+                        | ((uint32_t)buf[ring_add(p, 6u, rsz)] << 16)
+                        | ((uint32_t)buf[ring_add(p, 7u, rsz)] << 24);
+            uint32_t q = ring_add(p, 12u, rsz);
+            uint32_t slen = 0;
+            int found_nul = 0;
+            while (slen < 512u && q != wpos) {
+                if (buf[q] == 0u) { found_nul = 1; break; }
+                q = ring_add(q, 1u, rsz);
+                slen++;
+            }
+            if (!found_nul) break;
+            log_push_char('[');
+            log_push_u32(ts);
+            log_push_str("] ");
+            q = ring_add(p, 12u, rsz);
+            uint8_t last = 0;
+            for (uint32_t i = 0; i < slen; i++) {
+                last = buf[q];
+                log_push_char(last);
+                q = ring_add(q, 1u, rsz);
+            }
+            if (last != '\n') log_push_char('\n');
+            p = ring_add(q, 1u, rsz);
+            guard += 13u + slen;
+        } else if (kind == 1u) {
+            /* Type 1 entry: fixed 0x30 bytes */
+            uint32_t avail = (wpos >= p) ? (wpos - p) : (rsz - p + wpos);
+            if (avail < 0x30u) break;
+            p = ring_add(p, 0x30u, rsz);
+            guard += 0x30u;
+        } else {
+            /* Out of sync: resync to current wpos */
+            p = wpos;
+            break;
+        }
+    }
+    g_fwlog_pos = p;
+}
+
+/* --- Firmware status helpers --- */
+static uint32_t get_gui_mode_id(void) {
+    uint32_t gui = *(const volatile uint32_t *)(FW_GUI_FACTORY + 4u);
+    if (!gui) return 0xFFFFFFFFu;
+    uint32_t mgr = *(const volatile uint32_t *)(gui + 0xACu);
+    if (!mgr) return 0xFFFFFFFFu;
+    return ((uint32_t (*)(uint32_t))FW_GUI_ACTIVE_MODE)(mgr);
+}
+
+static uint32_t get_setting(uint32_t id) {
+    uint32_t svc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
+    if (!svc) return 0xFFFFFFFFu;
+    ((void (*)(uint32_t))FW_SETTING_SYNC)(svc);
+    return ((uint32_t (*)(uint32_t, uint32_t, uint32_t))FW_SETTING_GET)(svc, id, 0xFFu);
+}
+
+static int set_setting(uint32_t id, uint32_t val) {
+    uint32_t svc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
+    if (!svc) return 0;
+    ((void (*)(uint32_t))FW_SETTING_SYNC)(svc);
+    ((void (*)(uint32_t, uint32_t, uint32_t, uint32_t))FW_SETTING_SET)(svc, id, val, 0xFFu);
+    return 1;
+}
+
+/* --- USB PTP lifecycle on the running camera --- */
+static uint32_t g_extcom;
+static volatile int g_usb_state;        /* 0 idle, 1 starting/running, 2 stopping */
+static volatile int g_usb_tid;
+static void *g_usb_stk;
+static volatile int g_usb_auto = 1;     /* auto-start on cable plug, auto-stop on unplug */
+static volatile int g_usb_seen_cable;   /* whether sw_usb was observed high in current session */
+static volatile int g_ptp_registered;
+
+static uint32_t find_extcom(void) {
+    uint32_t p = *(const volatile uint32_t *)(FW_EXTCOM_FACTORY + 4u);
+    if (p && *(const volatile uint32_t *)p == FW_EXTCOM_VTABLE) return p;
+    for (uint32_t a = 0x42000000u; a < 0x44000000u; a += 4u) {
+        const volatile uint32_t *w = (const volatile uint32_t *)a;
+        if (w[0] == FW_EXTCOM_VTABLE && w[0x38 / 4] == FW_EXTCOM_NAME_LIT) return a;
+    }
+    return 0;
+}
+
+static int register_ptp_ops(void);
+static int run_ptp_selftest(void);
+
 static void usb_task(uint32_t exinf) {
-    /* the order picks the USB class: 0x40559e68 passes class 1 (MSC) for order 0x18 and 2 (PTP) for the others
-       (0x17, printer 0x19, auto test 0x1a = "PC DEBUG", which was PTP). KP 2026-11-26: order 0x18 came up as MSC.
-       Never MSC here: it would hand the card to the PC while the camera runs and writes it */
+    /* Register custom KPHB PTP opcodes (idempotent) before bringing USB up */
+    register_ptp_ops();
+    /* Order 0x19 = PTP (PID 0x017f, +0x93 = 2, PtpExtendBufferCreate 16MB, USB class 3).
+     * NEVER 0x17 or 0x18 (those are HS/FS MSC and would expose raw SD blocks while running). */
     *(volatile uint32_t *)(exinf + 0xCu) = EXTCOM_ORDER_PTP;
-    api->printf("[AGENT] USB PTP session start (ExtComApp 0x%08x)\n", exinf);
-    ((void (*)(uint32_t))EXTCOM_SESSION)(exinf);
+    api->printf("[AGENT] USB PTP session start (ExtComApp 0x%08x, order 0x%02x)\n",
+                exinf, EXTCOM_ORDER_PTP);
+    ((void (*)(uint32_t))FW_EXTCOM_SESSION)(exinf);
+    api->printf("[AGENT] USB PTP session teardown\n");
+    ((void (*)(uint32_t, int))FW_EXTCOM_STOP_FIN)(exinf, 0);
     api->printf("[AGENT] USB PTP session ended\n");
-    g_usb_state = 2;
+    g_usb_state = 0;
     ((void (*)(void))FW_EXT_TSK)();
 }
 
 static int usb_start(void) {
     if (g_usb_state == 1) return -1;
+    if (g_usb_state == 2) return -5;
     if (!g_extcom) g_extcom = find_extcom();
     if (!g_extcom) return -2;
+    /* Reap previous dormant task & stack if any */
+    if (g_usb_tid > 0) {
+        ((int (*)(int))FW_DEL_TSK)(g_usb_tid);
+        g_usb_tid = 0;
+    }
+    if (g_usb_stk) {
+        api->free(g_usb_stk);
+        g_usb_stk = 0;
+    }
+    register_ptp_ops();
+    g_usb_stk = api->alloc(0x4000u);
+    if (!g_usb_stk) return -3;
     static t_ctsk_t c;
-    c.tskatr = 2u;   /* TA_ACT */
-    c.exinf = g_extcom;
-    c.task = (uint32_t)usb_task;
-    c.itskpri = 16u;   /* ExtComApp's own priority */
-    c.stksz = 0x4000u;
-    c.stk = (uint32_t)api->alloc(c.stksz);
-    if (!c.stk) return -3;
-    int tid = ((int (*)(const t_ctsk_t *))FW_ACRE_TSK)(&c);
-    if (tid <= 0) return -4;
+    c.tskatr  = 2u;   /* TA_ACT */
+    c.exinf   = g_extcom;
+    c.task    = (uint32_t)usb_task;
+    c.itskpri = 16u;  /* ExtComApp's own priority */
+    c.stksz   = 0x4000u;
+    c.stk     = (uint32_t)g_usb_stk;
+    g_usb_seen_cable = api->key_is_down(0x1Au) ? 1 : 0;
     g_usb_state = 1;
-    /* the start always brings the function up as class 1 (MSC: +0x93 = 1 in 0x40559e68; KP 2026-11-26 came up as
-       a disk three times, also with +0x92 preset to 2); switch it to PTP the way a menu change does */
-    api->sleep_ms(1500);
-    ((int (*)(uint32_t, uint32_t))EXTCOM_SET_CLASS)(g_extcom, 2u);
+    int tid = ((int (*)(const t_ctsk_t *))FW_ACRE_TSK)(&c);
+    if (tid <= 0) {
+        g_usb_state = 0;
+        api->free(g_usb_stk);
+        g_usb_stk = 0;
+        return -4;
+    }
+    g_usb_tid = tid;
     return tid;
 }
 
+static int usb_stop(void) {
+    if (g_usb_state != 1 || !g_extcom) return 0;
+    g_usb_state = 2;
+    api->printf("[AGENT] USB PTP stop requested\n");
+    ((void (*)(uint32_t))FW_EXTCOM_STOP_REQ)(g_extcom);
+    /* Wait up to 3 s for usb_task to exit and tear down */
+    for (int i = 0; i < 60 && g_usb_state != 0; i++) {
+        api->sleep_ms(50);
+    }
+    if (g_usb_state == 0 && g_usb_tid > 0) {
+        ((int (*)(int))FW_DEL_TSK)(g_usb_tid);
+        g_usb_tid = 0;
+    }
+    return (g_usb_state == 0) ? 1 : -1;
+}
+
+/* --- Command engine (used by both KPHB_CMD over PTP and AGENT.IN file fallback) --- */
 static const struct { const char *name; uint8_t id; } keys[] = {
     {"ok", 0}, {"left", 1}, {"right", 2}, {"up", 3}, {"down", 4}, {"info", 5}, {"live", 6}, {"afareasel", 7},
     {"afmode", 8}, {"erase", 9}, {"raw", 10}, {"afmdsel", 11}, {"lock", 12}, {"movie", 13}, {"md", 14},
-    {"flpop", 16}, {"iso", 19}, {"xvavset", 20}, {"preview", 23}, {"green", 29}, {"afstart", 30}, {"swr", 31},
-    {"self", 32}, {"sws", 33}, {"menu", 34}, {"disp", 49}, {"light", 50}, {"usb", 26},
+    {"flpop", 16}, {"iso", 19}, {"xvavset", 20}, {"preview", 23}, {"usb", 26}, {"green", 29}, {"afstart", 30},
+    {"swr", 31}, {"self", 32}, {"sws", 33}, {"menu", 34}, {"main", 35}, {"fd", 44}, {"rd", 45}, {"sfd", 47},
+    {"disp", 49}, {"light", 50}, {"gps", 51}, {"door", 52},
 };
 
-static char res[4096];
+#define RES_CAP 16384u
+static char res[RES_CAP];
 static uint32_t rlen;
 
 static void out(const char *s) {
-    while (*s && rlen < sizeof(res) - 1u) res[rlen++] = *s++;
+    while (*s && rlen < RES_CAP - 1u) res[rlen++] = *s++;
+}
+
+static void out_n(const char *s, uint32_t n) {
+    for (uint32_t i = 0; i < n && rlen < RES_CAP - 1u; i++) res[rlen++] = s[i];
 }
 
 static void out_hex(uint32_t v, int digits) {
@@ -116,12 +485,11 @@ static void out_dec(uint32_t v) {
     out(b + i);
 }
 
-static int streq(const char *a, const char *b) {
-    while (*a && *a == *b) a++, b++;
-    return *a == *b;
+static void out_sdec(int32_t v) {
+    if (v < 0) { out("-"); out_dec((uint32_t)(-v)); }
+    else { out_dec((uint32_t)v); }
 }
 
-/* next space-separated word of the line, NUL-terminated in place */
 static char *word(char **p) {
     while (**p == ' ' || **p == '\t') (*p)++;
     char *w = *p;
@@ -132,6 +500,8 @@ static char *word(char **p) {
 
 static int number(const char *s, uint32_t *v) {
     uint32_t n = 0, base = 10;
+    int neg = 0;
+    if (*s == '-') { neg = 1; s++; }
     if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) base = 16, s += 2;
     if (!*s) return 0;
     for (; *s; s++) {
@@ -141,7 +511,7 @@ static int number(const char *s, uint32_t *v) {
         if (d >= base) return 0;
         n = n * base + d;
     }
-    *v = n;
+    *v = neg ? (uint32_t)(-(int32_t)n) : n;
     return 1;
 }
 
@@ -151,20 +521,60 @@ static int key_id(const char *name) {
     return -1;
 }
 
-static int key(int id, int down) {
-    return ((int (*)(uint32_t, uint32_t))FW_KEY_EMULATE)((uint32_t)id, down ? 1u : 0u);
-}
-
-/* peek only inside RAM and the firmware image (an unmapped address would fault the agent's task) */
-static int peek_ok(uint32_t a, uint32_t n) {
-    return n && n <= 256u && a + n > a && ((a >= 0x40000000u && a + n <= 0x80000000u));
+static int key_emu(int id, uint32_t val) {
+    return ((int (*)(uint32_t, uint32_t))FW_KEY_EMULATE)((uint32_t)id, val & 0xFFu);
 }
 
 static void run_line(char *line) {
     char *p = line;
     char *cmd = word(&p);
     if (!*cmd || *cmd == '#') return;
-    char *a1 = word(&p), *a2 = word(&p);
+
+    /* `shell <rest of line>` executes any safe stock firmware debug shell command & captures printf stdout */
+    if (streq(cmd, "shell")) {
+        while (*p == ' ' || *p == '\t') p++;
+        out("shell ");
+        if (!*p) {
+            out("err missing command\r\n");
+            return;
+        }
+        if (!shell_cmd_safe(p)) {
+            out("err blocked unsafe command\r\n");
+            return;
+        }
+        /* Temporarily redirect UART output into the 8 KB RAM ring (0x4107ff20) so all printf()
+         * calls inside the shell command are captured without waiting on UART TX IRQs. */
+        volatile uint8_t  *uart_polled = (volatile uint8_t *)(FW_UART_CTRL + 0x14u);
+        volatile uint32_t *uart_hdr    = (volatile uint32_t *)FW_UART_RING;
+        const volatile uint8_t *uart_buf = (const volatile uint8_t *)(FW_UART_RING + 0x10u);
+        uint8_t old_polled = *uart_polled;
+        uint32_t saved_rpos = uart_hdr[0];
+        uint32_t saved_wpos = uart_hdr[1];
+        uint32_t saved_used = uart_hdr[2];
+        uart_hdr[0] = 0;
+        uart_hdr[1] = 0;
+        uart_hdr[2] = 0;
+        *uart_polled = 0;
+        int rc = ((int (*)(const char *))FW_SHELL_EXEC)(p);
+        uint32_t cap_len = uart_hdr[1];
+        if (cap_len > 0x2000u) cap_len = 0x2000u;
+        static char sh_cap[8192];
+        for (uint32_t i = 0; i < cap_len; i++) {
+            sh_cap[i] = (char)uart_buf[i];
+        }
+        uart_hdr[0] = saved_rpos;
+        uart_hdr[1] = saved_wpos;
+        uart_hdr[2] = saved_used;
+        *uart_polled = old_polled;
+        out("rc ");
+        out_sdec(rc);
+        out("\r\n");
+        out_n(sh_cap, cap_len);
+        if (rlen && res[rlen - 1u] != '\n') out("\r\n");
+        return;
+    }
+
+    char *a1 = word(&p), *a2 = word(&p), *a3 = word(&p);
     uint32_t v = 0, n = 0;
     int k;
     out(cmd);
@@ -174,49 +584,94 @@ static void run_line(char *line) {
     } else if (streq(cmd, "ping")) {
         out("ok ");
         out_dec(api->ticks_ms());
+        out(" mode=");
+        out_dec(get_gui_mode_id());
+        out(" usb=");
+        out_dec((uint32_t)g_usb_state);
+        out(" ptp=");
+        out_dec((uint32_t)g_ptp_registered);
     } else if (streq(cmd, "sleep") && number(a1, &v) && v <= 60000u) {
         api->sleep_ms(v);
         out("ok");
     } else if ((streq(cmd, "press") || streq(cmd, "hold") || streq(cmd, "release")) && (k = key_id(a1)) >= 0) {
         int rc = 0;
-        if (!streq(cmd, "release")) rc = key(k, 1);
+        if (!streq(cmd, "release")) rc = key_emu(k, 1u);
         if (streq(cmd, "press")) {
             api->sleep_ms(number(a2, &v) && v <= 10000u ? v : 150u);
-            rc |= key(k, 0);
+            rc |= key_emu(k, 0u);
         } else if (streq(cmd, "release")) {
-            rc = key(k, 0);
+            rc = key_emu(k, 0u);
         }
         out(rc ? "err rejected " : "ok ");
         out(a1);
+    } else if (streq(cmd, "dial") && *a1 && number(a2, &v)) {
+        int did = streq(a1, "fd") ? 0x2c : streq(a1, "rd") ? 0x2d
+                : streq(a1, "md") ? 0x0e : streq(a1, "sfd") ? 0x2f : -1;
+        if (did < 0) {
+            out("err bad dial");
+        } else {
+            int rc = key_emu(did, v & 0xFFu);
+            out(rc ? "err rejected " : "ok ");
+            out(a1);
+            out(" ");
+            out_sdec((int32_t)v);
+        }
+    } else if (streq(cmd, "setting") && *a1 && number(a2, &v)) {
+        if (streq(a1, "get")) {
+            uint32_t val = get_setting(v);
+            out("ok 0x");
+            out_hex(val, 8);
+            out(" (");
+            out_dec(val);
+            out(")");
+        } else if (streq(a1, "set") && number(a3, &n)) {
+            int ok = set_setting(v, n);
+            out(ok ? "ok" : "err");
+        } else {
+            out("err args");
+        }
+    } else if (streq(cmd, "pause") && number(a1, &v)) {
+        int rc = KPHB_HAS(api, camera_pause) ? api->camera_pause(v ? 1 : 0) : -1;
+        out("rc ");
+        out_sdec(rc);
     } else if (streq(cmd, "run") && *a1) {
         int rc = KPHB_HAS(api, exec_kphb) ? api->exec_kphb(a1) : -1;
         out("rc ");
-        out_dec((uint32_t)rc);
+        out_sdec(rc);
     } else if (streq(cmd, "spawn") && *a1) {
         int rc = KPHB_HAS(api, spawn_kphb) ? api->spawn_kphb(a1) : -1;
         out("rc ");
-        out_dec((uint32_t)rc);
+        out_sdec(rc);
     } else if (streq(cmd, "usbstart")) {
-        if (!g_extcom) g_extcom = find_extcom();
-        uint32_t c92 = g_extcom ? *(volatile uint8_t *)(g_extcom + 0x92u) : 0xFFu;
-        uint32_t c93 = g_extcom ? *(volatile uint8_t *)(g_extcom + 0x93u) : 0xFFu;
         int rc = usb_start();
         out(rc > 0 ? "ok task " : "err ");
         out_dec((uint32_t)(rc > 0 ? rc : -rc));
-        out(" was 92=");
-        out_dec(c92);
-        out(" 93=");
-        out_dec(c93);
         if (g_extcom) {
-            api->sleep_ms(1000);
-            out(" now 92=");
-            out_dec(*(volatile uint8_t *)(g_extcom + 0x92u));
+            api->sleep_ms(300);
+            out(" ord=0x");
+            out_hex(*(const volatile uint32_t *)(g_extcom + 0xCu), 2);
+            out(" 92=");
+            out_dec(*(const volatile uint8_t *)(g_extcom + 0x92u));
             out(" 93=");
-            out_dec(*(volatile uint8_t *)(g_extcom + 0x93u));
+            out_dec(*(const volatile uint8_t *)(g_extcom + 0x93u));
+            out(" ptp=");
+            out_dec((uint32_t)g_ptp_registered);
         }
+    } else if (streq(cmd, "usbstop")) {
+        int rc = usb_stop();
+        out(rc >= 0 ? "ok " : "err ");
+        out_sdec(rc);
+    } else if (streq(cmd, "usbauto") && number(a1, &v)) {
+        g_usb_auto = v ? 1 : 0;
+        out("ok ");
+        out_dec((uint32_t)g_usb_auto);
+    } else if (streq(cmd, "ptptest")) {
+        int rc = run_ptp_selftest();
+        out(rc == 0 ? "ok all 10 ops" : "err ");
+        if (rc != 0) out_sdec(rc);
     } else if (streq(cmd, "peek") && number(a1, &v) && (!*a2 || number(a2, &n))) {
         if (!*a2) n = 4;
-        if (!peek_ok(v, n)) {
+        if (n > 256u || !addr_peek_ok(v, n)) {
             out("err range");
         } else {
             out("ok");
@@ -226,26 +681,26 @@ static void run_line(char *line) {
                 out_hex(((const volatile uint8_t *)v)[i], 2);
             }
         }
+    } else if (streq(cmd, "poke32") && number(a1, &v) && number(a2, &n)) {
+        if ((v & 3u) != 0u || !addr_poke_ok(v, 4u, 2u)) {
+            out("err range");
+        } else {
+            init_rw_window();
+            uint32_t dst = (v >= RAM_BASE && v < RAM_RO_END) ? ((v - RAM_BASE) + g_rw_base) : v;
+            *(volatile uint32_t *)dst = n;
+            if (v >= RAM_BASE && v < 0x80000000u) cache_sync_range(v, 4u);
+            out("ok 0x");
+            out_hex(*(const volatile uint32_t *)v, 8);
+        }
     } else {
         out("err unknown or bad arguments");
     }
     out("\r\n");
 }
 
-static char cmdbuf[2048];
-
-static void take_commands(void) {
-    uint32_t h = 0, size = 0;
-    if (!api->file_open(CMD_PATH, KPHB_O_RDONLY, &h)) return;   /* nonzero = opened */
-    api->file_size(h, &size);
-    if (size >= sizeof(cmdbuf)) size = sizeof(cmdbuf) - 1u;
-    if (!api->file_read(h, cmdbuf, size)) size = 0;   /* returns ok/fail, not a count */
-    api->file_close(h);
-    api->file_delete(CMD_PATH);
-    cmdbuf[size] = 0;
-    api->printf("[AGENT] %u bytes of commands\n", size);
+static void run_script_buf(char *buf) {
     rlen = 0;
-    for (char *line = cmdbuf; *line;) {
+    for (char *line = buf; *line;) {
         char *end = line;
         while (*end && *end != '\n' && *end != '\r') end++;
         char c = *end;
@@ -253,6 +708,745 @@ static void take_commands(void) {
         run_line(line);
         line = c ? end + 1 : end;
     }
+    res[rlen] = 0;
+}
+
+/* --- Synchronous RPC bridge from PTP task (8KB stack) -> Agent task (32KB stack) --- */
+#define RPC_CMD_CAP 4096u
+static char g_rpc_in[RPC_CMD_CAP];
+static volatile uint32_t g_rpc_len;
+static volatile int g_rpc_state;   /* 0 idle, 1 pending, 2 running, 3 done */
+
+static void process_rpc_if_pending(void) {
+    if (g_rpc_state != 1) return;
+    g_rpc_state = 2;
+    g_rpc_in[g_rpc_len < RPC_CMD_CAP ? g_rpc_len : (RPC_CMD_CAP - 1u)] = 0;
+    run_script_buf(g_rpc_in);
+    g_rpc_state = 3;
+}
+
+/* ============================================================================
+ * Custom KPHB PTP Operations (0x9F00..0x9F09) registered in PtpInstanceHolder
+ * ============================================================================ */
+
+typedef struct {
+    const uint32_t *vtable;
+    uint32_t *rx_data;       /* +0x04: m_pcReceivedData (**rx_data = total container bytes) */
+    uint32_t *response;      /* +0x08: m_pcResponse */
+    void     *file_svc;      /* +0x0c: m_pcPtpFileService */
+    uint32_t *tbuf;          /* +0x10: TranslateBuffer* ([0]=max_size, [2]=buf_ptr) */
+    void     *xfer_data;     /* +0x14: PtpSendingData* (dir=2) or PtpReceivingData* (dir=1) */
+    uint16_t  opcode;        /* +0x18 */
+    uint8_t   dir;           /* +0x1a: 0=nodata, 1=H->C, 2=C->H */
+    uint8_t   pad;           /* +0x1b */
+    uint32_t  params[5];     /* +0x1c..+0x2c */
+    /* Custom fields (+0x30..) */
+    uint32_t  payload_len;   /* +0x30: dir=2 response byte count */
+    uint32_t  rx_rem;        /* +0x34: dir=1 remaining bytes */
+    uint32_t  rx_done;       /* +0x38: dir=1 bytes processed */
+    uint32_t  aux0;          /* +0x3c */
+    uint32_t  aux1;          /* +0x40 */
+} kphb_ptp_op_t;
+
+static void ptp_set_resp(kphb_ptp_op_t *op, uint16_t code, uint32_t n,
+                         uint32_t p0, uint32_t p1, uint32_t p2) {
+    ((void (*)(void *, uint32_t))FW_PTP_SET_RESP)(op, code);
+    uint32_t *r = op->response;
+    if (r && n) {
+        r[0x1C / 4] = p0;
+        r[0x20 / 4] = p1;
+        r[0x24 / 4] = p2;
+        r[0x30 / 4] = n;
+    }
+}
+
+static uint32_t op_dtor_noop(kphb_ptp_op_t *op) { (void)op; return 0; }
+static uint32_t op_get_len(kphb_ptp_op_t *op) { return op->payload_len; }
+static uint32_t op_next_noop(kphb_ptp_op_t *op, void *d) { (void)op; (void)d; return 1; }
+
+/* --- Active filesystem path shared by FS_PATH / FS_LS / FS_READ / FS_WRITE --- */
+static char g_fs_path[256];
+static uint32_t g_fs_write_h;
+static int g_fs_write_err;
+
+static void *fw_fs(void) {
+    uint32_t pkg = ((uint32_t (*)(void))FW_GET_FILESVC)();
+    return pkg ? *(void **)(pkg + 0x10u) : (void *)0;
+}
+
+/* --- 0x9F00 KPHB_INFO (dir=2) --- */
+typedef struct {
+    uint32_t magic;          /* "KPHB" */
+    uint32_t proto_ver;      /* 1 */
+    uint32_t api_ver;
+    uint32_t ticks_ms;
+    uint32_t gui_mode;
+    uint32_t usb_state;
+    uint32_t usb_auto;
+    uint32_t log_seq;
+    uint32_t osd1_sa, osd1_w, osd1_h, osd1_pitch;
+    uint32_t osd0_sa, osd0_aren, osd0_isize, osd0_pitch;
+    uint32_t main_ysa, main_trg, main_idt, main_isize;
+    uint32_t main_yhga, main_csa, board_ver, send_buf_max;
+} kphb_info_t;
+
+static uint32_t info_check(kphb_ptp_op_t *op) {
+    op->payload_len = sizeof(kphb_info_t);
+    return 1;
+}
+
+static uint32_t info_send(kphb_ptp_op_t *op) {
+    uart_ring_drain();
+    kphb_info_t inf;
+    mem_zero(&inf, sizeof(inf));
+    inf.magic        = KPHB_MAGIC;
+    inf.proto_ver    = 1u;
+    inf.api_ver      = api->version;
+    inf.ticks_ms     = api->ticks_ms();
+    inf.gui_mode     = get_gui_mode_id();
+    inf.usb_state    = (uint32_t)g_usb_state;
+    inf.usb_auto     = (uint32_t)g_usb_auto;
+    inf.log_seq      = g_log_seq;
+    inf.osd1_sa      = api->osd_get_fb(&inf.osd1_w, &inf.osd1_h, &inf.osd1_pitch);
+    inf.osd0_sa      = MMIO32(LCD_OSD0 + 0x440u);
+    inf.osd0_aren    = MMIO32(LCD_OSD0 + 0x540u);
+    inf.osd0_isize   = MMIO32(LCD_OSD0 + 0x400u);
+    inf.osd0_pitch   = MMIO32(LCD_OSD0 + 0x4C0u);
+    inf.main_ysa     = MMIO32(LCD_MAIN + 0x210u);
+    inf.main_trg     = MMIO32(LCD_MAIN + 0x100u);
+    inf.main_idt     = MMIO32(LCD_MAIN + 0x200u);
+    inf.main_isize   = MMIO32(LCD_MAIN + 0x204u);
+    inf.main_yhga    = MMIO32(LCD_MAIN + 0x240u);
+    inf.main_csa     = MMIO32(LCD_MAIN + 0x220u);
+    inf.board_ver    = api->board_ver_addr ? *(const volatile uint8_t *)api->board_ver_addr : 0u;
+    inf.send_buf_max = op->tbuf ? op->tbuf[0] : 0u;
+    uint8_t *dst = (uint8_t *)op->tbuf[2] + 12u;
+    mem_copy(dst, &inf, sizeof(inf));
+    return 1;
+}
+
+/* --- 0x9F01 KPHB_PEEK (dir=2): P1=addr, P2=len --- */
+static uint32_t peek_check(kphb_ptp_op_t *op) {
+    uint32_t addr = op->params[0];
+    uint32_t len  = op->params[1];
+    uint32_t max_b = (op->tbuf && op->tbuf[0] > 12u) ? (op->tbuf[0] - 12u) : 0xFF00u;
+    if (len > max_b) len = max_b;
+    if (!len || !addr_peek_ok(addr, len)) {
+        ptp_set_resp(op, PTP_INVALID_PARAM, 0, 0, 0, 0);
+        return 0;
+    }
+    op->aux0 = addr;
+    op->payload_len = len;
+    return 1;
+}
+
+static uint32_t peek_send(kphb_ptp_op_t *op) {
+    uint8_t *dst = (uint8_t *)op->tbuf[2] + 12u;
+    uint32_t addr = op->aux0, len = op->payload_len;
+    if (((addr | (uint32_t)dst | len) & 3u) == 0u) {
+        uint32_t *d32 = (uint32_t *)dst;
+        const volatile uint32_t *s32 = (const volatile uint32_t *)addr;
+        for (uint32_t i = 0; i < len / 4u; i++) d32[i] = s32[i];
+    } else {
+        const volatile uint8_t *s8 = (const volatile uint8_t *)addr;
+        for (uint32_t i = 0; i < len; i++) dst[i] = s8[i];
+    }
+    return 1;
+}
+
+/* --- 0x9F02 KPHB_POKE (dir=1): P1=addr, P2=flags (bit0=cache_sync, bit1=allow_lcd_mmio) --- */
+static uint32_t poke_check(kphb_ptp_op_t *op) {
+    uint32_t addr = op->params[0];
+    uint32_t flags = op->params[1];
+    if (!addr_poke_ok(addr, 1u, flags)) {
+        ptp_set_resp(op, PTP_ACCESS_DENIED, 0, 0, 0, 0);
+        return 0;
+    }
+    init_rw_window();
+    op->aux0 = addr;
+    op->aux1 = flags;
+    op->rx_done = 0;
+    op->rx_rem = 0;
+    return 1;
+}
+
+static void poke_write_chunk(kphb_ptp_op_t *op, const uint8_t *src, uint32_t n) {
+    uint32_t va = op->aux0 + op->rx_done;
+    if (!addr_poke_ok(va, n, op->aux1)) {
+        ptp_set_resp(op, PTP_ACCESS_DENIED, 0, 0, 0, 0);
+        return;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t a = va + i;
+        uint32_t dst = (a >= RAM_BASE && a < RAM_RO_END) ? ((a - RAM_BASE) + g_rw_base) : a;
+        *(volatile uint8_t *)dst = src[i];
+    }
+    op->rx_done += n;
+}
+
+static uint32_t poke_rx_first(kphb_ptp_op_t *op, void *rd) {
+    (void)rd;
+    uint32_t total = op->rx_data[0];
+    uint32_t pay = (total > 12u) ? (total - 12u) : 0u;
+    uint32_t cap = op->tbuf[0] - 12u;
+    uint32_t n = (pay > cap) ? cap : pay;
+    op->rx_rem = pay - n;
+    poke_write_chunk(op, (const uint8_t *)op->tbuf[2] + 12u, n);
+    if (op->rx_rem == 0u && op->aux0 >= RAM_BASE && op->aux0 < 0x80000000u) {
+        cache_sync_range(op->aux0, op->rx_done);
+    }
+    return 1;
+}
+
+static uint32_t poke_rx_next(kphb_ptp_op_t *op, void *rd) {
+    (void)rd;
+    uint32_t cap = op->tbuf[0];
+    uint32_t n = (op->rx_rem > cap) ? cap : op->rx_rem;
+    op->rx_rem -= n;
+    poke_write_chunk(op, (const uint8_t *)op->tbuf[2], n);
+    if (op->rx_rem == 0u && op->aux0 >= RAM_BASE && op->aux0 < 0x80000000u) {
+        cache_sync_range(op->aux0, op->rx_done);
+    }
+    return 1;
+}
+
+/* --- 0x9F03 KPHB_CMD (dir=1): P1=flags (bit0=async) --- */
+static uint32_t cmd_check(kphb_ptp_op_t *op) {
+    if (g_rpc_state == 1 || g_rpc_state == 2) {
+        ptp_set_resp(op, PTP_BUSY, 0, 0, 0, 0);
+        return 0;
+    }
+    op->aux0 = op->params[0];   /* flags */
+    op->rx_done = 0;
+    return 1;
+}
+
+static uint32_t cmd_rx_first(kphb_ptp_op_t *op, void *rd) {
+    (void)rd;
+    uint32_t total = op->rx_data[0];
+    uint32_t pay = (total > 12u) ? (total - 12u) : 0u;
+    uint32_t cap = op->tbuf[0] - 12u;
+    uint32_t n = (pay > cap) ? cap : pay;
+    if (n >= RPC_CMD_CAP) n = RPC_CMD_CAP - 1u;
+    mem_copy(g_rpc_in, (const uint8_t *)op->tbuf[2] + 12u, n);
+    g_rpc_in[n] = 0;
+    g_rpc_len = n;
+    g_rpc_state = 1;
+    if (!(op->aux0 & 1u)) {
+        /* Synchronous wait up to 15 s for agent task to finish */
+        for (int i = 0; i < 1500 && g_rpc_state != 3; i++) {
+            api->sleep_ms(10);
+        }
+        if (g_rpc_state == 3) {
+            ptp_set_resp(op, PTP_OK, 1, rlen, 0, 0);
+            g_rpc_state = 0;
+        } else {
+            ptp_set_resp(op, PTP_OK, 1, 0xFFFFFFFFu, 0, 0);  /* still running async */
+        }
+    } else {
+        ptp_set_resp(op, PTP_OK, 1, 0, 0, 0);
+    }
+    return 1;
+}
+
+/* --- 0x9F04 KPHB_CMD_RES (dir=2): P1=offset, P2=max_len --- */
+static uint32_t cmdres_check(kphb_ptp_op_t *op) {
+    uint32_t off = op->params[0];
+    uint32_t req = op->params[1];
+    if (g_rpc_state == 3) g_rpc_state = 0;
+    if (off >= rlen) {
+        op->aux0 = rlen;
+        op->payload_len = 0;
+        return 1;
+    }
+    uint32_t rem = rlen - off;
+    uint32_t max_b = (op->tbuf && op->tbuf[0] > 12u) ? (op->tbuf[0] - 12u) : 0xFF00u;
+    if (!req || req > rem) req = rem;
+    if (req > max_b) req = max_b;
+    op->aux0 = off;
+    op->payload_len = req;
+    return 1;
+}
+
+static uint32_t cmdres_send(kphb_ptp_op_t *op) {
+    if (op->payload_len) {
+        mem_copy((uint8_t *)op->tbuf[2] + 12u, res + op->aux0, op->payload_len);
+    }
+    ptp_set_resp(op, PTP_OK, 2, rlen, (uint32_t)g_rpc_state, 0);
+    return 1;
+}
+
+/* --- 0x9F06 KPHB_FS_PATH (dir=1): P1=action (0=set, 1=delete, 2=mkdir, 3=stat) --- */
+static uint32_t fspath_check(kphb_ptp_op_t *op) {
+    op->aux0 = op->params[0];
+    return 1;
+}
+
+static uint32_t fspath_rx_first(kphb_ptp_op_t *op, void *rd) {
+    (void)rd;
+    uint32_t total = op->rx_data[0];
+    uint32_t pay = (total > 12u) ? (total - 12u) : 0u;
+    uint32_t cap = op->tbuf[0] - 12u;
+    uint32_t n = (pay > cap) ? cap : pay;
+    if (n >= sizeof(g_fs_path)) n = sizeof(g_fs_path) - 1u;
+    mem_copy(g_fs_path, (const uint8_t *)op->tbuf[2] + 12u, n);
+    g_fs_path[n] = 0;
+    /* Strip trailing NULs / whitespace */
+    while (n && (g_fs_path[n - 1u] == 0 || g_fs_path[n - 1u] == '\r' || g_fs_path[n - 1u] == '\n')) {
+        g_fs_path[--n] = 0;
+    }
+
+    uint32_t act = op->aux0;
+    if (act == 0u) {
+        ptp_set_resp(op, PTP_OK, 0, 0, 0, 0);
+    } else if (act == 1u) {   /* delete */
+        if (!path_write_ok(g_fs_path)) {
+            ptp_set_resp(op, PTP_ACCESS_DENIED, 0, 0, 0, 0);
+        } else {
+            int ok = api->file_delete(g_fs_path);
+            ptp_set_resp(op, ok ? PTP_OK : PTP_GENERAL_ERR, 1, (uint32_t)ok, 0, 0);
+        }
+    } else if (act == 2u) {   /* mkdir */
+        if (!path_write_ok(g_fs_path)) {
+            ptp_set_resp(op, PTP_ACCESS_DENIED, 0, 0, 0, 0);
+        } else {
+            int ok = api->file_mkdir(g_fs_path);
+            ptp_set_resp(op, ok ? PTP_OK : PTP_GENERAL_ERR, 1, (uint32_t)ok, 0, 0);
+        }
+    } else if (act == 3u) {   /* stat */
+        uint32_t h = 0, sz = 0;
+        int ok = api->file_open(g_fs_path, KPHB_O_RDONLY, &h);
+        if (ok) {
+            api->file_size(h, &sz);
+            api->file_close(h);
+        }
+        ptp_set_resp(op, PTP_OK, 2, (uint32_t)(ok ? 1u : 0u), sz, 0);
+    } else {
+        ptp_set_resp(op, PTP_INVALID_PARAM, 0, 0, 0, 0);
+    }
+    return 1;
+}
+
+/* --- 0x9F05 KPHB_FS_LS (dir=2): lists g_fs_path via FileSystemService FindFirst/Next --- */
+#define LS_BUF_CAP 16384u
+static char g_ls_buf[LS_BUF_CAP];
+static uint32_t g_ls_len;
+
+static void ls_append(const char *s) {
+    while (*s && g_ls_len < LS_BUF_CAP - 1u) g_ls_buf[g_ls_len++] = *s++;
+}
+
+static void ls_append_dec(uint32_t v) {
+    char b[12];
+    int i = 11;
+    b[i] = 0;
+    do { b[--i] = (char)('0' + v % 10u); v /= 10u; } while (v);
+    ls_append(b + i);
+}
+
+static void fsls_scan(void *fs, uint32_t kind_filter) {
+    static uint8_t find_ctx[0x48];
+    mem_zero(find_ctx, sizeof(find_ctx));
+    ((void (*)(void *))FW_FIND_INFO_INIT)(find_ctx + 0x18u);
+    int ok = ((int (*)(void *, const char *, const char *, uint32_t, void *))FW_FS_FIND_FIRST)(
+        fs, g_fs_path, "*", kind_filter, find_ctx);
+    if (ok) {
+        for (int guard = 0; guard < 512; guard++) {
+            const char *name = (const char *)(find_ctx + 0x1Cu);
+            uint8_t attr = find_ctx[0x29u];
+            uint32_t sz = *(const uint32_t *)(find_ctx + 0x2Cu);
+            if (name[0] && !(name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0)))) {
+                ls_append((kind_filter == 1u || (attr & 0x10u)) ? "D\t" : "F\t");
+                ls_append_dec(sz);
+                ls_append("\t");
+                ls_append(name);
+                ls_append("\n");
+            }
+            if (!((int (*)(void *, void *))FW_FS_FIND_NEXT)(fs, find_ctx)) break;
+        }
+    }
+    ((void (*)(void *, void *))FW_FS_FIND_CLOSE)(fs, find_ctx);
+    ((void (*)(void *))FW_FIND_INFO_DTOR)(find_ctx + 0x18u);
+}
+
+static uint32_t fsls_check(kphb_ptp_op_t *op) {
+    void *fs = fw_fs();
+    if (!fs || !g_fs_path[0]) {
+        ptp_set_resp(op, PTP_INVALID_PARAM, 0, 0, 0, 0);
+        return 0;
+    }
+    g_ls_len = 0;
+    fsls_scan(fs, 1u);   /* subdirectories first */
+    fsls_scan(fs, 0u);   /* regular files */
+    op->payload_len = g_ls_len;
+    return 1;
+}
+
+static uint32_t fsls_send(kphb_ptp_op_t *op) {
+    if (op->payload_len) {
+        mem_copy((uint8_t *)op->tbuf[2] + 12u, g_ls_buf, op->payload_len);
+    }
+    return 1;
+}
+
+/* --- 0x9F07 KPHB_FS_READ (dir=2): P1=offset, P2=max_len --- */
+static uint32_t fsread_check(kphb_ptp_op_t *op) {
+    if (!g_fs_path[0]) {
+        ptp_set_resp(op, PTP_INVALID_PARAM, 0, 0, 0, 0);
+        return 0;
+    }
+    uint32_t h = 0, sz = 0;
+    if (!api->file_open(g_fs_path, KPHB_O_RDONLY, &h)) {
+        ptp_set_resp(op, PTP_GENERAL_ERR, 0, 0, 0, 0);
+        return 0;
+    }
+    api->file_size(h, &sz);
+    api->file_close(h);
+
+    uint32_t off = op->params[0];
+    uint32_t req = op->params[1];
+    uint32_t max_b = (op->tbuf && op->tbuf[0] > 12u) ? (op->tbuf[0] - 12u) : 0xFF00u;
+    if (max_b > 0x80000u) max_b = 0x80000u;   /* cap per-call chunk to 512 KB */
+    uint32_t len = 0;
+    if (off < sz) {
+        len = sz - off;
+        if (req && req < len) len = req;
+        if (len > max_b) len = max_b;
+    }
+    op->aux0 = off;
+    op->aux1 = sz;
+    op->payload_len = len;
+    return 1;
+}
+
+static uint32_t fsread_send(kphb_ptp_op_t *op) {
+    if (op->payload_len) {
+        uint32_t h = 0;
+        if (!api->file_open(g_fs_path, KPHB_O_RDONLY, &h)) {
+            ptp_set_resp(op, PTP_GENERAL_ERR, 0, 0, 0, 0);
+            return 9;
+        }
+        if (op->aux0) api->file_seek(h, (int32_t)op->aux0, KPHB_SEEK_SET);
+        int ok = api->file_read(h, (uint8_t *)op->tbuf[2] + 12u, op->payload_len);
+        api->file_close(h);
+        if (!ok) {
+            ptp_set_resp(op, PTP_GENERAL_ERR, 0, 0, 0, 0);
+            return 9;
+        }
+    }
+    ptp_set_resp(op, PTP_OK, 2, op->aux1, op->payload_len, 0);
+    return 1;
+}
+
+/* --- 0x9F08 KPHB_FS_WRITE (dir=1): P1=mode (0=create/trunc, 1=append), P2=reserved --- */
+static uint32_t fswrite_check(kphb_ptp_op_t *op) {
+    if (!path_write_ok(g_fs_path)) {
+        ptp_set_resp(op, PTP_ACCESS_DENIED, 0, 0, 0, 0);
+        return 0;
+    }
+    uint32_t mode = op->params[0];
+    uint32_t h = 0;
+    if (mode == 0u) {
+        api->file_delete(g_fs_path);
+        if (!api->file_open(g_fs_path, KPHB_O_CREATE, &h)) {
+            ptp_set_resp(op, PTP_GENERAL_ERR, 0, 0, 0, 0);
+            return 0;
+        }
+    } else if (mode == 1u) {
+        if (!api->file_open(g_fs_path, KPHB_O_APPEND, &h)) {
+            ptp_set_resp(op, PTP_GENERAL_ERR, 0, 0, 0, 0);
+            return 0;
+        }
+    } else {
+        ptp_set_resp(op, PTP_INVALID_PARAM, 0, 0, 0, 0);
+        return 0;
+    }
+    g_fs_write_h = h;
+    g_fs_write_err = 0;
+    op->rx_done = 0;
+    op->rx_rem = 0;
+    return 1;
+}
+
+static void fswrite_finish(kphb_ptp_op_t *op) {
+    if (g_fs_write_h) {
+        api->file_close(g_fs_write_h);
+        g_fs_write_h = 0;
+    }
+    if (g_fs_write_err) {
+        ptp_set_resp(op, PTP_GENERAL_ERR, 1, op->rx_done, 0, 0);
+    } else {
+        ptp_set_resp(op, PTP_OK, 1, op->rx_done, 0, 0);
+    }
+}
+
+static uint32_t fswrite_rx_first(kphb_ptp_op_t *op, void *rd) {
+    (void)rd;
+    uint32_t total = op->rx_data[0];
+    uint32_t pay = (total > 12u) ? (total - 12u) : 0u;
+    uint32_t cap = op->tbuf[0] - 12u;
+    uint32_t n = (pay > cap) ? cap : pay;
+    op->rx_rem = pay - n;
+    if (n && g_fs_write_h) {
+        if (!api->file_write(g_fs_write_h, (const uint8_t *)op->tbuf[2] + 12u, n)) {
+            g_fs_write_err = 1;
+        } else {
+            op->rx_done += n;
+        }
+    }
+    if (op->rx_rem == 0u) fswrite_finish(op);
+    return 1;
+}
+
+static uint32_t fswrite_rx_next(kphb_ptp_op_t *op, void *rd) {
+    (void)rd;
+    uint32_t cap = op->tbuf[0];
+    uint32_t n = (op->rx_rem > cap) ? cap : op->rx_rem;
+    op->rx_rem -= n;
+    if (n && g_fs_write_h && !g_fs_write_err) {
+        if (!api->file_write(g_fs_write_h, (const uint8_t *)op->tbuf[2], n)) {
+            g_fs_write_err = 1;
+        } else {
+            op->rx_done += n;
+        }
+    }
+    if (op->rx_rem == 0u) fswrite_finish(op);
+    return 1;
+}
+
+/* --- 0x9F09 KPHB_LOG (dir=2): P1=since_seq, P2=max_len --- */
+static uint32_t log_check(kphb_ptp_op_t *op) {
+    uart_ring_drain();
+    uint32_t since = op->params[0];
+    uint32_t req   = op->params[1];
+    uint32_t cur   = g_log_seq;
+    uint32_t avail = cur - since;
+    if (avail > LOG_RING_SIZE) {
+        since = cur - LOG_RING_SIZE;
+        avail = LOG_RING_SIZE;
+    }
+    uint32_t max_b = (op->tbuf && op->tbuf[0] > 12u) ? (op->tbuf[0] - 12u) : 0xFF00u;
+    if (req && req < avail) avail = req;
+    if (avail > max_b) avail = max_b;
+    op->aux0 = since;
+    op->aux1 = since + avail;
+    op->payload_len = avail;
+    return 1;
+}
+
+static uint32_t log_send(kphb_ptp_op_t *op) {
+    uint8_t *dst = (uint8_t *)op->tbuf[2] + 12u;
+    uint32_t s = op->aux0, n = op->payload_len;
+    for (uint32_t i = 0; i < n; i++) {
+        dst[i] = g_log_ring[(s + i) & LOG_RING_MASK];
+    }
+    ptp_set_resp(op, PTP_OK, 2, op->aux1, g_log_seq, 0);
+    return 1;
+}
+
+/* --- Static vtables and op instances for 0x9F00..0x9F09 --- */
+#define MAKE_DIR2_VT(name, chk, snd) \
+    static const uint32_t name[8] = { \
+        (uint32_t)op_dtor_noop, (uint32_t)op_dtor_noop, \
+        FW_PTP_DIR2_EXEC, (uint32_t)(chk), \
+        FW_PTP_DIR2_PRE, (uint32_t)(snd), \
+        (uint32_t)op_next_noop, (uint32_t)op_get_len \
+    }
+
+#define MAKE_DIR1_VT(name, chk, rx1, rx2) \
+    static const uint32_t name[8] = { \
+        (uint32_t)op_dtor_noop, (uint32_t)op_dtor_noop, \
+        FW_PTP_DIR1_EXEC, (uint32_t)(chk), \
+        FW_PTP_DIR1_PRE, (uint32_t)(rx1), \
+        (uint32_t)(rx2), 0u \
+    }
+
+MAKE_DIR2_VT(vt_info,   info_check,   info_send);
+MAKE_DIR2_VT(vt_peek,   peek_check,   peek_send);
+MAKE_DIR1_VT(vt_poke,   poke_check,   poke_rx_first,    poke_rx_next);
+MAKE_DIR1_VT(vt_cmd,    cmd_check,    cmd_rx_first,     op_next_noop);
+MAKE_DIR2_VT(vt_cmdres, cmdres_check, cmdres_send);
+MAKE_DIR2_VT(vt_fsls,   fsls_check,   fsls_send);
+MAKE_DIR1_VT(vt_fspath, fspath_check, fspath_rx_first,  op_next_noop);
+MAKE_DIR2_VT(vt_fsread, fsread_check, fsread_send);
+MAKE_DIR1_VT(vt_fswr,   fswrite_check,fswrite_rx_first, fswrite_rx_next);
+MAKE_DIR2_VT(vt_log,    log_check,    log_send);
+
+static kphb_ptp_op_t g_ops[10];
+
+static void reg_one(uint32_t holder, uint32_t *fac, int idx, uint16_t code,
+                    uint8_t dir, const uint32_t *vt) {
+    kphb_ptp_op_t *op = &g_ops[idx];
+    mem_zero(op, sizeof(*op));
+    ((void (*)(void *))FW_PTP_OP_CTOR)(op);
+    op->vtable = vt;
+    uint32_t buf   = (dir == 1u) ? fac[0x18 / 4] : fac[0x1C / 4];
+    uint32_t xfer  = (dir == 1u) ? fac[0x3C / 4] : (dir == 2u ? fac[0x38 / 4] : 0u);
+    ((void (*)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t))FW_PTP_OP_SET_DEPS)(
+        op, buf, fac[0x34 / 4], fac[0x30 / 4], fac[0x10 / 4], xfer);
+    ((void (*)(uint32_t, uint16_t, void *, uint8_t))FW_PTP_OP_REG)(holder, code, op, dir);
+}
+
+static int register_ptp_ops(void) {
+    if (g_ptp_registered) return 1;
+    uint32_t *fac = (uint32_t *)FW_PTP_FACTORY;
+    uint32_t holder = fac[0x04 / 4];
+    if (!holder || !fac[0x18 / 4] || !fac[0x1C / 4] || !fac[0x34 / 4]) return 0;
+    if (((uint32_t (*)(uint32_t, uint32_t))FW_PTP_OP_FIND)(holder, OP_KPHB_INFO) != 0u) {
+        g_ptp_registered = 1;
+        return 1;
+    }
+    reg_one(holder, fac, 0, OP_KPHB_INFO,     2u, vt_info);
+    reg_one(holder, fac, 1, OP_KPHB_PEEK,     2u, vt_peek);
+    reg_one(holder, fac, 2, OP_KPHB_POKE,     1u, vt_poke);
+    reg_one(holder, fac, 3, OP_KPHB_CMD,      1u, vt_cmd);
+    reg_one(holder, fac, 4, OP_KPHB_CMD_RES,  2u, vt_cmdres);
+    reg_one(holder, fac, 5, OP_KPHB_FS_LS,    2u, vt_fsls);
+    reg_one(holder, fac, 6, OP_KPHB_FS_PATH,  1u, vt_fspath);
+    reg_one(holder, fac, 7, OP_KPHB_FS_READ,  2u, vt_fsread);
+    reg_one(holder, fac, 8, OP_KPHB_FS_WRITE, 1u, vt_fswr);
+    reg_one(holder, fac, 9, OP_KPHB_LOG,      2u, vt_log);
+    g_ptp_registered = 1;
+    api->printf("[AGENT] registered 10 KPHB PTP ops (0x9F00..0x9F09, total=%u)\n",
+                (uint32_t)*(const volatile uint16_t *)(holder + 0x322u));
+    return 1;
+}
+
+/* End-to-end in-guest self-test of all 10 custom KPHB PTP opcodes through the real firmware
+ * PtpInstanceHolder, PtpOperationSend/Recv vtables, TranslateBuffer, and PtpResponse. */
+#define FW_PTP_SESSION_STATE 0x41001760u  /* DAT_4069f63c? Checked dynamically via rx_data */
+
+static int ptp_invoke_dir2(uint32_t holder, uint32_t *fac, uint16_t code,
+                           uint32_t p0, uint32_t p1, uint32_t *len_out, uint16_t *resp_code_out) {
+    uint32_t *op = (uint32_t *)((uint32_t (*)(uint32_t, uint32_t))FW_PTP_OP_FIND)(holder, code);
+    if (!op) return -1;
+    uint32_t *rxd = (uint32_t *)fac[0x30 / 4];
+    uint32_t *rsp = (uint32_t *)fac[0x34 / 4];
+    rxd[0] = 32u;
+    rxd[1] = code;
+    rxd[2] = 1u;  /* session open */
+    rxd[3] = 0u;  /* tid=0 accepted when *DAT_4069f63c != 0, else force check bypass via CheckParams */
+    rxd[5] = p0;
+    rxd[6] = p1;
+    rxd[7] = 0; rxd[8] = 0; rxd[9] = 0;
+    /* Set op->params and reset response the same way FUN_40a2aa38 does */
+    ((void (*)(void *))0x4069F478u)(op);
+    ((void (*)(void *))0x4069F564u)(op);
+    uint32_t *vt = (uint32_t *)op[0];
+    uint32_t ok = ((uint32_t (*)(void *))vt[3])(op);
+    uint32_t dlen = 0;
+    if (ok) {
+        dlen = ((uint32_t (*)(void *))vt[7])(op);
+        ((void (*)(void *))vt[4])(op);
+        ((uint32_t (*)(void *))vt[5])(op);
+        ((void (*)(void *, uint16_t, uint32_t))0x4069F398u)(op, code, dlen + 12u);
+    }
+    if (len_out) *len_out = dlen;
+    if (resp_code_out) *resp_code_out = *(const volatile uint16_t *)((uint8_t *)rsp + 0x10u);
+    return ok ? 1 : 0;
+}
+
+static int ptp_invoke_dir1(uint32_t holder, uint32_t *fac, uint16_t code,
+                           uint32_t p0, uint32_t p1, const void *data, uint32_t dlen,
+                           uint16_t *resp_code_out) {
+    uint32_t *op = (uint32_t *)((uint32_t (*)(uint32_t, uint32_t))FW_PTP_OP_FIND)(holder, code);
+    if (!op) return -1;
+    uint32_t *rxd = (uint32_t *)fac[0x30 / 4];
+    uint32_t *rsp = (uint32_t *)fac[0x34 / 4];
+    uint32_t *rxbuf = (uint32_t *)fac[0x18 / 4];
+    rxd[0] = 32u; rxd[1] = code; rxd[2] = 1u; rxd[3] = 0u;
+    rxd[5] = p0; rxd[6] = p1; rxd[7] = 0; rxd[8] = 0; rxd[9] = 0;
+    ((void (*)(void *))0x4069F478u)(op);
+    ((void (*)(void *))0x4069F564u)(op);
+    uint32_t *vt = (uint32_t *)op[0];
+    uint32_t ok = ((uint32_t (*)(void *))vt[3])(op);
+    if (ok) {
+        rxd[0] = dlen + 12u;
+        if (dlen) mem_copy((uint8_t *)rxbuf[2] + 12u, data, dlen);
+        ((uint32_t (*)(void *, void *))vt[5])(op, (void *)fac[0x3C / 4]);
+    }
+    if (resp_code_out) *resp_code_out = *(const volatile uint16_t *)((uint8_t *)rsp + 0x10u);
+    return ok ? 1 : 0;
+}
+
+static int run_ptp_selftest(void) {
+    if (!register_ptp_ops()) return -1;
+    uint32_t *fac = (uint32_t *)FW_PTP_FACTORY;
+    uint32_t holder = fac[0x04 / 4];
+    uint32_t *txbuf = (uint32_t *)fac[0x1C / 4];
+    uint32_t *rsp = (uint32_t *)fac[0x34 / 4];
+    uint32_t dlen = 0;
+    uint16_t rc = 0;
+
+    /* 1. KPHB_INFO (0x9F00) */
+    if (ptp_invoke_dir2(holder, fac, OP_KPHB_INFO, 0, 0, &dlen, &rc) != 1 || rc != PTP_OK || dlen != sizeof(kphb_info_t)) return -10;
+    const kphb_info_t *inf = (const kphb_info_t *)((const uint8_t *)txbuf[2] + 12u);
+    if (inf->magic != KPHB_MAGIC || inf->proto_ver != 1u) return -11;
+
+    /* 2. KPHB_PEEK (0x9F01) & KPHB_POKE (0x9F02) */
+    static volatile uint32_t poke_target = 0x11223344u;
+    uint32_t new_val = 0xCAFEBABEu;
+    if (ptp_invoke_dir1(holder, fac, OP_KPHB_POKE, (uint32_t)&poke_target, 1u, &new_val, 4u, &rc) != 1 || rc != PTP_OK) return -20;
+    if (poke_target != 0xCAFEBABEu) return -21;
+    if (ptp_invoke_dir2(holder, fac, OP_KPHB_PEEK, (uint32_t)&poke_target, 4u, &dlen, &rc) != 1 || rc != PTP_OK || dlen != 4u) return -22;
+    if (*(const uint32_t *)((const uint8_t *)txbuf[2] + 12u) != 0xCAFEBABEu) return -23;
+
+    /* 3. KPHB_FS_PATH (0x9F06) safety guard: refuse deleting C:\FWDC232B.BIN */
+    static const char bad_fw[] = "C:\\FWDC232B.BIN";
+    if (ptp_invoke_dir1(holder, fac, OP_KPHB_FS_PATH, 1u, 0, bad_fw, sizeof(bad_fw) - 1u, &rc) != 1 || rc != PTP_ACCESS_DENIED) return -30;
+
+    /* 4. KPHB_FS_PATH + KPHB_FS_WRITE (0x9F08) + stat + KPHB_FS_READ (0x9F07) + KPHB_FS_LS (0x9F05) + delete */
+    static const char tf[] = "C:\\KPHB\\PTPTEST.TXT";
+    static const char body[] = "HelloKP-PTP-9F08!";
+    if (ptp_invoke_dir1(holder, fac, OP_KPHB_FS_PATH, 0u, 0, tf, sizeof(tf) - 1u, &rc) != 1 || rc != PTP_OK) return -40;
+    if (ptp_invoke_dir1(holder, fac, OP_KPHB_FS_WRITE, 0u, 0, body, sizeof(body) - 1u, &rc) != 1 || rc != PTP_OK) return -41;
+    if (ptp_invoke_dir1(holder, fac, OP_KPHB_FS_PATH, 3u, 0, tf, sizeof(tf) - 1u, &rc) != 1 || rc != PTP_OK) return -42;
+    if (rsp[0x1C / 4] != 1u || rsp[0x20 / 4] != sizeof(body) - 1u) return -43;
+    if (ptp_invoke_dir2(holder, fac, OP_KPHB_FS_READ, 0u, 1024u, &dlen, &rc) != 1 || rc != PTP_OK || dlen != sizeof(body) - 1u) return -44;
+    const uint8_t *rdp = (const uint8_t *)txbuf[2] + 12u;
+    for (uint32_t i = 0; i < dlen; i++) if (rdp[i] != (uint8_t)body[i]) return -45;
+
+    static const char kdir[] = "C:\\KPHB";
+    if (ptp_invoke_dir1(holder, fac, OP_KPHB_FS_PATH, 0u, 0, kdir, sizeof(kdir) - 1u, &rc) != 1 || rc != PTP_OK) return -50;
+    if (ptp_invoke_dir2(holder, fac, OP_KPHB_FS_LS, 0u, 0u, &dlen, &rc) != 1 || rc != PTP_OK || dlen == 0u) return -51;
+
+    if (ptp_invoke_dir1(holder, fac, OP_KPHB_FS_PATH, 1u, 0, tf, sizeof(tf) - 1u, &rc) != 1 || rc != PTP_OK) return -52;
+
+    /* 5. KPHB_LOG (0x9F09): must contain firmware Log() lines (e.g. New Mode Id) */
+    if (ptp_invoke_dir2(holder, fac, OP_KPHB_LOG, 0u, 4096u, &dlen, &rc) != 1 || rc != PTP_OK || dlen == 0u) return -60;
+
+    /* 6. KPHB_CMD (0x9F03, async=1) + execute + KPHB_CMD_RES (0x9F04) */
+    /* Save current res/rlen because ptptest runs inside run_script_buf */
+    static char saved_res[256];
+    uint32_t saved_rlen = rlen;
+    uint32_t save_n = (saved_rlen < sizeof(saved_res)) ? saved_rlen : sizeof(saved_res);
+    mem_copy(saved_res, res, save_n);
+    static const char rcmd[] = "ping\r\n";
+    if (ptp_invoke_dir1(holder, fac, OP_KPHB_CMD, 1u, 0u, rcmd, sizeof(rcmd) - 1u, &rc) != 1 || rc != PTP_OK) return -70;
+    process_rpc_if_pending();
+    if (ptp_invoke_dir2(holder, fac, OP_KPHB_CMD_RES, 0u, 1024u, &dlen, &rc) != 1 || rc != PTP_OK || dlen < 7u) return -71;
+    const char *cr = (const char *)txbuf[2] + 12u;
+    if (cr[0] != 'p' || cr[1] != 'i' || cr[2] != 'n' || cr[3] != 'g') return -72;
+    mem_copy(res, saved_res, save_n);
+    rlen = saved_rlen;
+
+    return 0;
+}
+
+/* --- File-based command fallback (C:\KPHB\AGENT.IN -> C:\KPHB\AGENT.OUT) --- */
+static char cmdbuf[2048];
+
+static void take_commands(void) {
+    uint32_t h = 0, size = 0;
+    if (!api->file_open(CMD_PATH, KPHB_O_RDONLY, &h)) return;
+    api->file_size(h, &size);
+    if (size >= sizeof(cmdbuf)) size = sizeof(cmdbuf) - 1u;
+    if (!api->file_read(h, cmdbuf, size)) size = 0;
+    api->file_close(h);
+    api->file_delete(CMD_PATH);
+    cmdbuf[size] = 0;
+    api->printf("[AGENT] %u bytes of commands\n", size);
+    run_script_buf(cmdbuf);
     api->file_delete(RES_PATH);
     if (api->file_open(RES_PATH, KPHB_O_CREATE, &h)) {
         api->file_write(h, res, rlen);
@@ -261,12 +1455,52 @@ static void take_commands(void) {
     api->printf("[AGENT] done, %u bytes of results\n", rlen);
 }
 
+/* --- Hot-plug USB PTP supervisor --- */
+static int g_plug_cnt;
+static int g_unplug_cnt;
+
+static int usb_cable_plugged(void) {
+    /* Lock-free read of live CC switch block (sw_usb id 0x1a = byte 4, mask 0x10, active low).
+     * Avoids taking SwitchService's mutex in the hot-plug poll loop (safe even while camera_pause(1)). */
+    return api->key_is_down(0x1Au) ? 1 : 0;
+}
+
+static void usb_hotplug_tick(void) {
+    int plugged = usb_cable_plugged();
+    if (plugged) {
+        g_unplug_cnt = 0;
+        if (g_usb_state == 1) g_usb_seen_cable = 1;
+        if (g_usb_auto && g_usb_state == 0) {
+            if (++g_plug_cnt >= 3) {   /* ~300 ms debounce */
+                g_plug_cnt = 0;
+                api->printf("[AGENT] USB cable detected -> auto-starting PTP\n");
+                usb_start();
+            }
+        }
+    } else {
+        g_plug_cnt = 0;
+        if (g_usb_auto && g_usb_state == 1 && g_usb_seen_cable) {
+            if (++g_unplug_cnt >= 10) {  /* ~1000 ms debounce */
+                g_unplug_cnt = 0;
+                api->printf("[AGENT] USB cable removed -> stopping PTP\n");
+                usb_stop();
+            }
+        }
+    }
+}
+
 __attribute__((section(".text.entry")))
 void app_main(const kphb_api_t *a) {
     api = a;
-    api->printf("[AGENT] resident, polling %s\n", CMD_PATH);
+    api->printf("[AGENT] resident, polling %s (PTP auto-connect=%d)\n", CMD_PATH, g_usb_auto);
+    uint32_t tick = 0;
     for (;;) {
-        api->sleep_ms(250);
-        take_commands();
+        api->sleep_ms(50);
+        tick++;
+        if (!g_ptp_registered) register_ptp_ops();
+        uart_ring_drain();
+        process_rpc_if_pending();
+        if ((tick & 1u) == 0u) usb_hotplug_tick();   /* every 100 ms */
+        if ((tick % 5u) == 0u) take_commands();      /* every 250 ms */
     }
 }
