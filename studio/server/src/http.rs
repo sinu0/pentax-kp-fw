@@ -397,7 +397,7 @@ async fn feed_loop(mut sock: WebSocket, app: Arc<App>) {
                 Some(Ok(Message::Text(t))) => {
                     let v: Value = serde_json::from_str(&t).unwrap_or_default();
                     if let Some(f) = v["flags"].as_u64() {
-                        hub.flags.store(f as u32 & 0xF, Relaxed);
+                        hub.flags.store(f as u32 & 0x2F, Relaxed); // LV 1, OSD0 2, OSD1 4, RLE 8, LV half size 0x20
                         sent = [None, None];
                     }
                     if let Some(p) = v["pause"].as_bool() {

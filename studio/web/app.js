@@ -11,9 +11,10 @@ import "./body.js";
 import "./dev.js";
 
 const FEED_FLAGS = { lvosd: 15, clean: 1, osd: 14 }; // KPHB_FRAME P1: LV 1, OSD0 2, OSD1 4, RLE 8
+const LV_HALF = 0x20; // KPHB_FRAME P1: LV at half size (lv_wh says the size; agents before it send it whole)
 const FEED_TABS = ["studio", "body"]; // tabs that show the live view; the feed pauses elsewhere
 // Studio live view: view is what gl.js draws (layer, tools, loupe, reference mode).
-const view = { layer: "lvosd", peak: false, zebra: false, falseColor: false, flip: false, refMode: 0, split: 0.5, zoom: 1, center: [0.5, 0.5] };
+const view = { layer: "lvosd", half: false, peak: false, zebra: false, falseColor: false, flip: false, refMode: 0, split: 0.5, zoom: 1, center: [0.5, 0.5] };
 let feed = null, renderer = null;
 
 // ---- top bar ----
@@ -68,7 +69,7 @@ function feedSend(msg) {
   else if (feed?.readyState === WebSocket.OPEN) feed.send(JSON.stringify(msg));
 }
 function sendFeedCtl() {
-  feedSend({ flags: S.tab === "body" ? FEED_FLAGS.lvosd : FEED_FLAGS[view.layer] });
+  feedSend({ flags: (S.tab === "body" ? FEED_FLAGS.lvosd : FEED_FLAGS[view.layer]) | (view.half ? LV_HALF : 0) });
   feedSend({ pause: !FEED_TABS.includes(S.tab) || document.hidden }); // no USB frame polling while nobody looks
 }
 document.addEventListener("visibilitychange", sendFeedCtl);
@@ -100,7 +101,7 @@ function onFrame(buf) {
   if (dt >= 1) {
     const osdBytes = f.bytes - KFRM_HDR - (f.lv ? (f.lv.w * f.lv.h * 3) / 2 : 0);
     $("#telemetry").textContent = [
-      f.lv ? `${f.lv.w}x${f.lv.h} NV12` : "no LV",
+      f.lv ? `${f.lv.w}x${f.lv.h} NV12${f.lv.half ? " (half)" : ""}` : "no LV",
       osdBytes ? `OSD ${(osdBytes / 1024).toFixed(0)} KB` : view.layer === "clean" ? "OSD not polled" : `OSD cache HIT ${Math.round((100 * tel.hits) / tel.frames)}%`,
       tel.sharp == null ? null : `Sharpness ${tel.sharp.toFixed(1)}`,
       `${(tel.frames / dt).toFixed(1)} fps`,
@@ -122,6 +123,7 @@ const toggle = (id, fn) => {
   const b = $(id);
   b.onclick = () => { const on = b.getAttribute("aria-pressed") !== "true"; if (fn(on) !== false) b.setAttribute("aria-pressed", on); };
 };
+toggle("#t-half", (on) => { view.half = on; sendFeedCtl(); });
 toggle("#t-peak", (on) => { view.peak = on; draw(); });
 toggle("#t-zebra", (on) => { view.zebra = on; draw(); });
 toggle("#t-false", (on) => { view.falseColor = on; $("#ire-legend").hidden = !on; draw(); });
@@ -395,7 +397,7 @@ shootBtn.onclick = async () => {
 
 // ---- Studio: keyboard shortcuts (shown as <kbd> on the controls) ----
 const KEYS = {
-  1: '[data-layer="lvosd"]', 2: '[data-layer="clean"]', 3: '[data-layer="osd"]',
+  1: '[data-layer="lvosd"]', 2: '[data-layer="clean"]', 3: '[data-layer="osd"]', 4: "#t-half",
   p: "#t-peak", z: "#t-zebra", f: "#t-false", g: "#t-grid", l: "#t-loupe", o: "#t-onion", b: "#t-split", h: "#t-flip",
   a: "#af-main", s: "#shoot", ",": '[data-focus="-25"]', ".": '[data-focus="25"]', "[": '[data-focus="-100"]', "]": '[data-focus="100"]',
 };

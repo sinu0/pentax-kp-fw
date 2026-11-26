@@ -36,6 +36,8 @@ pub struct State {
     pub usb: Option<String>,
     pub fps: Option<f64>,
     pub frame_ms: Option<u32>,
+    /// LV as the last frame carried it: "720x480" or "360x240 half" (KPHB_FRAME flags_out 0x80); null without LV.
+    pub lv: Option<String>,
     pub gui_mode: Option<u32>,
     pub gui_mode_name: Option<String>,
     pub uptime_ms: Option<u32>,
@@ -205,6 +207,11 @@ impl Hub {
     }
 }
 
+/// `State.lv` from a KFRM header: the LV size it carries and whether the agent halved it.
+pub fn lv_name(hdr: &[u32; 12]) -> Option<String> {
+    (hdr[5] != 0).then(|| format!("{}x{}{}", hdr[4] & 0xFFFF, hdr[4] >> 16, if hdr[1] & 0x80 != 0 { " half" } else { "" }))
+}
+
 pub fn mode_name(m: u32) -> String {
     match m {
         1 => "StatusScreen",
@@ -328,8 +335,9 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
                 Ok(f) => {
                     frames += 1;
                     st.frame_ms = Some(t0.elapsed().as_millis() as u32);
-                    if st.gui_mode.is_some_and(|m| m != f.hdr[3]) {
-                        (st.gui_mode, st.gui_mode_name) = (Some(f.hdr[3]), Some(mode_name(f.hdr[3])));
+                    let lv = lv_name(&f.hdr);
+                    if st.gui_mode.is_some_and(|m| m != f.hdr[3]) || st.lv != lv {
+                        (st.gui_mode, st.gui_mode_name, st.lv) = (Some(f.hdr[3]), Some(mode_name(f.hdr[3])), lv);
                         hub.state.send_replace(st.clone());
                     }
                     hub.frames.send_replace(Some(Arc::new(f)));

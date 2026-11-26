@@ -2,7 +2,8 @@
 - /api/state connected on the status screen; /ws/feed sends valid KFRM frames, and a later frame has 0 OSD bytes (the
   per-client OSD cache); /api/key menu -> GUI mode 74 and back to 1; /api/ls C:\\KPHB.
 - the lever: /api/key live down -> live view (mode 3; composition adjust is off in QEMU), still 3 after 10 s, in
-  State.held; live up -> 1. /api/dial md 4 (SW_md index) -> /api/exposure mode "Av"; md 255 gives the dial back.
+  State.held; a /ws/feed client asking {"flags": 0x2F} gets the LV at half size (360x240, flags_out 0x80, State.lv
+  "360x240 half"), and 15 brings it back whole; live up -> 1. /api/dial md 4 (SW_md index) -> /api/exposure mode "Av"; md 255 gives the dial back.
 - /api/shoot: the feed pauses while the shot runs, the answer names the new DCIM file, which is on the card; it is in
   /api/gallery, /api/thumb is a JPEG, /api/download saves it in the session folder.
 - a job (focus pull) starts, a second one is refused (409), cancel ends it as `cancelled` with no key held.
@@ -98,6 +99,11 @@ class Ws:
             n, = struct.unpack(">Q", self.f.read(8))
         return b0 & 0x0F, self.f.read(n)
 
+    def send_text(self, text):
+        data, mask = text.encode(), os.urandom(4)
+        assert len(data) < 126
+        self.sock.sendall(bytes([0x81, 0x80 | len(data)]) + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(data)))
+
     def frame(self):
         while True:
             op, data = self.recv()
@@ -182,6 +188,17 @@ def main():
                 st = api.state()
                 assert st["gui_mode"] == 3, f"live view ended after {time.time() - t:.1f} s with live held: {st}"
                 time.sleep(0.5)
+            # half size LV on request, whole again after
+            feed2 = Ws(port, "/ws/feed")
+            for flags, wh, half, name in ((0x2F, (240 << 16) | 360, 0x80, "360x240 half"), (15, (480 << 16) | 720, 0, "720x480")):
+                feed2.send_text(json.dumps({"flags": flags}))
+                end = time.time() + 10
+                while (h := kfrm(feed2.frame()))[4] != wh and time.time() < end:
+                    pass
+                assert h[4] == wh and h[1] & 0x81 == 0x01 | half and h[5] == (wh & 0xFFFF) * (wh >> 16) * 3 // 2, h
+                api.wait_state(lambda s: s["lv"] == name, 5, f"State.lv {name}")
+            feed2.close()
+            print("feed: LV half size on {\"flags\": 0x2F} (360x240, 129600 B), whole again on 15")
             assert api.post("/api/key", {"key": "live", "action": "up"}) == (200, {"ok": True})
             st = api.wait_state(lambda s: s["gui_mode"] == 1, 15, "status screen after live is released")
             assert st["held"] == [], st
