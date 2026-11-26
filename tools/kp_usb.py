@@ -407,7 +407,7 @@ class Camera:
     def _read_container(self, timeout=15_000):
         buf = self.link.recv(timeout)
         length, kind, code, tid = struct.unpack_from("<IHHI", buf, 0)
-        return kind, code, buf[12:length]
+        return kind, code, buf[12:length], tid
 
     def call(self, name, params=(), send=None, timeout=15_000):
         """Execute one PTP transaction; returns (response_params_tuple, received_data_bytes)."""
@@ -419,9 +419,15 @@ class Camera:
         self._write(container(CMD, code, self.tid, params), timeout=timeout)
         if send is not None:
             self._write(container(DATA, code, self.tid, payload=send), timeout=timeout)
-        data = b""
+        data, stale = b"", 0
         while True:
-            kind, rcode, body = self._read_container(timeout=timeout)
+            kind, rcode, body, tid = self._read_container(timeout=timeout)
+            if tid != self.tid and kind in (DATA, RESP):
+                # a leftover answer to an earlier, interrupted transaction: drop it so answers stay in step
+                stale += 1
+                if stale > 16:
+                    raise PtpError(f"{name}: PTP answers out of step (tid {tid}, want {self.tid})")
+                continue
             if kind == DATA:
                 data += body
             elif kind == RESP:
