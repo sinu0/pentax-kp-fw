@@ -125,6 +125,28 @@ static void mem_zero(void *dst, uint32_t n) {
     while (n--) *d++ = 0;
 }
 
+/* n words in 32-byte ldm/stm bursts: the LCD layers are written by the GUI and read by the display DMA, and a word
+ * loop over them costs one bus access per word (the KP's 67 ms per LV frame); a burst moves 8 words at once. */
+static void copy_words(uint32_t *d, const uint32_t *s, uint32_t n) {
+    for (; n >= 8u; n -= 8u)
+        __asm__ volatile("ldmia %0!, {r3-r6, r8-r11}\n\tstmia %1!, {r3-r6, r8-r11}"
+                         : "+r"(s), "+r"(d) :: "r3", "r4", "r5", "r6", "r8", "r9", "r10", "r11", "memory");
+    while (n--) *d++ = *s++;
+}
+
+/* One OSD row is read in bursts into this cached buffer, then hashed or encoded from there (w <= 1024) */
+static uint32_t g_row[1024];
+
+static const uint32_t *osd_row(uint32_t sa, uint32_t w) {
+    copy_words(g_row, (const uint32_t *)sa, w);
+    return g_row;
+}
+
+static uint32_t fnv_words(uint32_t hs, const uint32_t *s, uint32_t n) {
+    while (n--) hs = (hs ^ *s++) * 0x01000193u;   /* FNV-1a over 32-bit words */
+    return hs;
+}
+
 static uint32_t str_len(const char *s) {
     uint32_t n = 0;
     while (s[n]) n++;
@@ -387,6 +409,7 @@ static uint32_t find_extcom(void) {
 }
 
 static int register_ptp_ops(void);
+static void fswrite_close_leftover(void);
 static int run_ptp_selftest(void);
 
 static void usb_task(uint32_t exinf) {
@@ -400,6 +423,7 @@ static void usb_task(uint32_t exinf) {
     ((void (*)(uint32_t))FW_EXTCOM_SESSION)(exinf);
     api->printf("[AGENT] USB PTP session teardown\n");
     ((void (*)(uint32_t, int))FW_EXTCOM_STOP_FIN)(exinf, 0);
+    fswrite_close_leftover();
     api->printf("[AGENT] USB PTP session ended\n");
     g_usb_state = 0;
     ((void (*)(void))FW_EXT_TSK)();
@@ -456,6 +480,19 @@ static int usb_stop(void) {
         g_usb_tid = 0;
     }
     return (g_usb_state == 0) ? 1 : -1;
+}
+
+/* usbstop/usbstart sent over PTP: bit 0 stop, bit 1 start, run 500 ms after the command (the reply is out) */
+static int g_in_ptp;
+static volatile int g_usb_defer;
+static uint32_t g_usb_defer_at;
+
+static void usb_deferred_tick(void) {
+    if (!g_usb_defer || (int32_t)(api->ticks_ms() - g_usb_defer_at) < 0) return;
+    int d = g_usb_defer;
+    g_usb_defer = 0;
+    if (d & 1) api->printf("[AGENT] deferred usbstop rc %d\n", usb_stop());
+    if (d & 2) api->printf("[AGENT] deferred usbstart rc %d\n", usb_start());
 }
 
 /* --- Command engine (used by both KPHB_CMD over PTP and AGENT.IN file fallback) --- */
@@ -532,6 +569,83 @@ static int key_id(const char *name) {
 
 static int key_emu(int id, uint32_t val) {
     return ((int (*)(uint32_t, uint32_t))FW_KEY_EMULATE)((uint32_t)id, val & 0xFFu);
+}
+
+/* The mode dial (md, 0x0e) and the smart function dial (sfd, 0x2f) are positions: the CC's record for them (types 4
+ * and 5 in FUN_400d2220) stays in force until 0xFF and masks the physical dial, while fd/rd counts delete themselves.
+ * So the agent keeps a remote md/sfd position only until the physical dial moves: it watches the raw key-matrix rows
+ * the CC's MatrixSwitchService keeps (FUN_400d3958: vtable 0x4011c954 and 0x4011c990, rows 0..3 at +9; row 3 bits 4..7
+ * the mode dial, row 2 bits 0..2 the smart function dial; QEMU: 0x7ffdc164, in the CC's heap at the top of DRAM) and
+ * ends the record (0xFF) when they change. Without that object the position is ended at once (no lasting override). */
+#define CC_MATRIX_VT        0x4011C954u
+static const volatile uint8_t *g_cc_rows;
+static int g_cc_rows_tried;
+static struct { int id; uint8_t row, mask, raw; } g_dial_held[2] = { {-1, 3, 0xF0, 0}, {-1, 2, 0x07, 0} };
+
+static void find_cc_rows(void) {
+    if (g_cc_rows_tried) return;
+    g_cc_rows_tried = 1;
+    const volatile uint32_t *l1 = (const volatile uint32_t *)api->mmu_l1_table;
+    if (!l1) return;
+    for (uint32_t sec = 0x7FFu; sec >= 0x7F0u; sec--) {
+        if ((l1[sec] & 3u) != 2u) continue;   /* only 1 MB sections the firmware maps: never touch unmapped RAM */
+        for (uint32_t a = sec << 20, e = a + 0x100000u; a < e; a += 4u) {
+            const volatile uint32_t *w = (const volatile uint32_t *)a;
+            if (w[0] == CC_MATRIX_VT && w[1] == CC_MATRIX_VT + 0x3Cu && a + 0x24u <= e) {
+                g_cc_rows = (const volatile uint8_t *)(a + 9u);
+                return;
+            }
+        }
+    }
+}
+
+static void dial_watch(void) {
+    for (uint32_t i = 0; i < 2u; i++) {
+        if (g_dial_held[i].id < 0) continue;
+        if (!g_cc_rows || (g_cc_rows[g_dial_held[i].row] & g_dial_held[i].mask) != g_dial_held[i].raw) {
+            key_emu(g_dial_held[i].id, 0xFFu);
+            api->printf("[AGENT] dial 0x%02x: physical dial moved, emulation ended\n", (uint32_t)g_dial_held[i].id);
+            g_dial_held[i].id = -1;
+        }
+    }
+}
+
+/* --- Frame-path diagnostics for the real camera (read-only): `framebench`, `osdstat` --- */
+static volatile uint32_t g_bench_sink;
+static uint32_t g_diag_row[1024];   /* not g_row: the PTP task may be building a frame meanwhile */
+
+static const uint32_t *diag_row(uint32_t sa, uint32_t w) {
+    copy_words(g_diag_row, (const uint32_t *)sa, w);
+    return g_diag_row;
+}
+
+static int layer_ok(uint32_t sa, uint32_t w, uint32_t h, uint32_t pitch, uint32_t bpp) {
+    return sa && w && h && w <= 1024u && h <= 768u && pitch >= w * bpp && !((sa | pitch) & 3u);
+}
+
+/* ms for 8 hashed reads of `rows` rows of `words` words: word by word (the proto v2 agent's loop) or in bursts */
+static uint32_t bench_read(uint32_t sa, uint32_t words, uint32_t rows, uint32_t pitch, int burst) {
+    uint32_t t0 = api->ticks_ms(), hs = 0x811C9DC5u;
+    for (uint32_t pass = 0; pass < 8u; pass++) {
+        for (uint32_t y = 0, a = sa; y < rows; y++, a += pitch) {
+            if (burst) {
+                hs = fnv_words(hs, diag_row(a, words), words);
+            } else {
+                const volatile uint32_t *v = (const volatile uint32_t *)a;
+                for (uint32_t x = 0; x < words; x++) hs = (hs ^ v[x]) * 0x01000193u;
+            }
+        }
+    }
+    g_bench_sink = hs;
+    return api->ticks_ms() - t0;
+}
+
+static uint32_t osd0_regs(uint32_t *w, uint32_t *h, uint32_t *pitch) {
+    uint32_t sz = MMIO32(LCD_OSD0 + 0x400u);
+    *w = sz & 0xFFFFu;
+    *h = sz >> 16;
+    *pitch = MMIO32(LCD_OSD0 + 0x4C0u);
+    return (MMIO32(LCD_OSD0 + 0x540u) & 1u) ? MMIO32(LCD_OSD0 + 0x440u) : 0u;
 }
 
 static void run_line(char *line) {
@@ -625,6 +739,22 @@ static void run_line(char *line) {
             out(a1);
             out(" ");
             out_sdec((int32_t)v);
+            if (did == 0x0e || did == 0x2f) {   /* a position: held until the physical dial moves */
+                uint32_t i = did == 0x2f;
+                find_cc_rows();
+                g_dial_held[i].id = -1;
+                if ((v & 0xFFu) == 0xFFu) {
+                    out(" (physical dial)");
+                } else if (rc || !g_cc_rows) {
+                    if (!rc) api->sleep_ms(300);   /* the DC takes it, then the physical position is back */
+                    key_emu(did, 0xFFu);
+                    out(" (ended: no CC matrix rows)");
+                } else {
+                    g_dial_held[i].raw = g_cc_rows[g_dial_held[i].row] & g_dial_held[i].mask;
+                    g_dial_held[i].id = did;
+                    out(" (until the physical dial moves)");
+                }
+            }
         }
     } else if (streq(cmd, "setting") && *a1 && number(a2, &v)) {
         if (streq(a1, "get")) {
@@ -652,6 +782,11 @@ static void run_line(char *line) {
         int rc = KPHB_HAS(api, spawn_kphb) ? api->spawn_kphb(a1) : -1;
         out("rc ");
         out_sdec(rc);
+    } else if (g_in_ptp && (streq(cmd, "usbstart") || streq(cmd, "usbstop"))) {
+        /* over PTP the session cannot end while its own op waits for this reply: run it from the agent loop after */
+        g_usb_defer |= streq(cmd, "usbstop") ? 1 : 2;
+        g_usb_defer_at = api->ticks_ms() + 500u;
+        out("ok deferred");
     } else if (streq(cmd, "usbstart")) {
         int rc = usb_start();
         out(rc > 0 ? "ok task " : "err ");
@@ -702,6 +837,54 @@ static void run_line(char *line) {
             out("ok 0x");
             out_hex(*(const volatile uint32_t *)v, 8);
         }
+    } else if (streq(cmd, "framebench")) {
+        /* 8 reads of OSD1 and of the LV Y plane, word by word vs 32-byte bursts (the KP's real per-byte cost) */
+        uint32_t w = 0, h = 0, pitch = 0, sa = api->osd_get_fb(&w, &h, &pitch);
+        if (layer_ok(sa, w, h, pitch, 4u)) {
+            out("osd1 words ");
+            out_dec(bench_read(sa, w, h, pitch, 0));
+            out(" ms bursts ");
+            out_dec(bench_read(sa, w, h, pitch, 1));
+            out(" ms; ");
+        }
+        uint32_t isz = MMIO32(LCD_MAIN + 0x204u), yhga = MMIO32(LCD_MAIN + 0x240u), ysa = MMIO32(LCD_MAIN + 0x210u);
+        if ((MMIO32(LCD_MAIN + 0x100u) & 3u) == 3u && MMIO32(LCD_MAIN + 0x200u) == 4u
+            && layer_ok(ysa, (isz & 0xFFFFu) >> 2, isz >> 16, yhga, 4u)) {
+            out("lv_y words ");
+            out_dec(bench_read(ysa, (isz & 0xFFFFu) >> 2, isz >> 16, yhga, 0));
+            out(" ms bursts ");
+            out_dec(bench_read(ysa, (isz & 0xFFFFu) >> 2, isz >> 16, yhga, 1));
+            out(" ms");
+        } else {
+            out("lv off");
+        }
+    } else if (streq(cmd, "osdstat")) {
+        /* What changes in the OSD by itself: per layer its registers, then the 16-row bands that differ 100 ms apart */
+        static uint32_t band[48];
+        for (uint32_t i = 0; i < 2u; i++) {
+            uint32_t w = 0, h = 0, pitch = 0, sa = i ? api->osd_get_fb(&w, &h, &pitch) : osd0_regs(&w, &h, &pitch);
+            out(i ? "\r\n  osd1 0x" : "\r\n  osd0 0x");
+            out_hex(sa, 8);
+            out(" ");
+            out_dec(w);
+            out("x");
+            out_dec(h);
+            out(" pitch ");
+            out_dec(pitch);
+            if (!layer_ok(sa, w, h, pitch, 4u)) continue;
+            out(" changed bands:");
+            for (uint32_t pass = 0; pass < 2u; pass++) {
+                if (pass) api->sleep_ms(100);
+                for (uint32_t b = 0, y = 0; y < h; b++) {
+                    uint32_t hs = 0x811C9DC5u;
+                    for (uint32_t e = (y + 16u < h) ? y + 16u : h; y < e; y++) hs = fnv_words(hs, diag_row(sa + y * pitch, w), w);
+                    if (!pass) band[b] = hs;
+                    else if (band[b] != hs) { out(" "); out_dec(b); }
+                }
+            }
+            uint32_t sa2 = i ? api->osd_get_fb(&w, &h, &pitch) : osd0_regs(&w, &h, &pitch);
+            if (sa2 != sa) { out(" address now 0x"); out_hex(sa2, 8); }
+        }
     } else {
         out("err unknown or bad arguments");
     }
@@ -727,11 +910,20 @@ static char g_rpc_in[RPC_CMD_CAP];
 static volatile uint32_t g_rpc_len;
 static volatile int g_rpc_state;   /* 0 idle, 1 pending, 2 running, 3 done */
 
+/* The PTP result keeps its own copy: an AGENT.IN script run later reuses `res` and must not change what CMD_RES reads */
+static char g_rpc_res[RES_CAP];
+static volatile uint32_t g_rpc_rlen;
+
 static void process_rpc_if_pending(void) {
     if (g_rpc_state != 1) return;
     g_rpc_state = 2;
     g_rpc_in[g_rpc_len < RPC_CMD_CAP ? g_rpc_len : (RPC_CMD_CAP - 1u)] = 0;
+    int was = g_in_ptp;
+    g_in_ptp = 1;
     run_script_buf(g_rpc_in);
+    g_in_ptp = was;
+    mem_copy(g_rpc_res, res, rlen + 1u);
+    g_rpc_rlen = rlen;
     g_rpc_state = 3;
 }
 
@@ -806,7 +998,6 @@ static uint32_t info_check(kphb_ptp_op_t *op) {
 }
 
 static uint32_t info_send(kphb_ptp_op_t *op) {
-    uart_ring_drain();
     kphb_info_t inf;
     mem_zero(&inf, sizeof(inf));
     inf.magic        = KPHB_MAGIC;
@@ -874,24 +1065,30 @@ static uint32_t poke_check(kphb_ptp_op_t *op) {
     }
     init_rw_window();
     op->aux0 = addr;
-    op->aux1 = flags;
+    op->aux1 = flags & 3u;
     op->rx_done = 0;
     op->rx_rem = 0;
     return 1;
 }
 
+/* aux1 bit 31: the range was refused; nothing more is written for this op (flags use bits 0..1) */
+#define POKE_DENIED 0x80000000u
+
 static void poke_write_chunk(kphb_ptp_op_t *op, const uint8_t *src, uint32_t n) {
+    if (op->aux1 & POKE_DENIED) return;
     uint32_t va = op->aux0 + op->rx_done;
-    if (!addr_poke_ok(va, n, op->aux1)) {
-        ptp_set_resp(op, PTP_ACCESS_DENIED, 0, 0, 0, 0);
-        return;
-    }
     for (uint32_t i = 0; i < n; i++) {
         uint32_t a = va + i;
         uint32_t dst = (a >= RAM_BASE && a < RAM_RO_END) ? ((a - RAM_BASE) + g_rw_base) : a;
         *(volatile uint8_t *)dst = src[i];
     }
     op->rx_done += n;
+}
+
+static void poke_sync(kphb_ptp_op_t *op) {
+    if (op->rx_rem == 0u && op->rx_done && op->aux0 >= RAM_BASE && op->aux0 < 0x80000000u) {
+        cache_sync_range(op->aux0, op->rx_done);
+    }
 }
 
 static uint32_t poke_rx_first(kphb_ptp_op_t *op, void *rd) {
@@ -901,10 +1098,12 @@ static uint32_t poke_rx_first(kphb_ptp_op_t *op, void *rd) {
     uint32_t cap = op->tbuf[0] - 12u;
     uint32_t n = (pay > cap) ? cap : pay;
     op->rx_rem = pay - n;
-    poke_write_chunk(op, (const uint8_t *)op->tbuf[2] + 12u, n);
-    if (op->rx_rem == 0u && op->aux0 >= RAM_BASE && op->aux0 < 0x80000000u) {
-        cache_sync_range(op->aux0, op->rx_done);
+    if (pay && !addr_poke_ok(op->aux0, pay, op->aux1)) {   /* the whole range, before the first byte */
+        op->aux1 |= POKE_DENIED;
+        ptp_set_resp(op, PTP_ACCESS_DENIED, 0, 0, 0, 0);
     }
+    poke_write_chunk(op, (const uint8_t *)op->tbuf[2] + 12u, n);
+    poke_sync(op);
     return 1;
 }
 
@@ -914,9 +1113,7 @@ static uint32_t poke_rx_next(kphb_ptp_op_t *op, void *rd) {
     uint32_t n = (op->rx_rem > cap) ? cap : op->rx_rem;
     op->rx_rem -= n;
     poke_write_chunk(op, (const uint8_t *)op->tbuf[2], n);
-    if (op->rx_rem == 0u && op->aux0 >= RAM_BASE && op->aux0 < 0x80000000u) {
-        cache_sync_range(op->aux0, op->rx_done);
-    }
+    poke_sync(op);
     return 1;
 }
 
@@ -948,7 +1145,7 @@ static uint32_t cmd_rx_first(kphb_ptp_op_t *op, void *rd) {
             api->sleep_ms(10);
         }
         if (g_rpc_state == 3) {
-            ptp_set_resp(op, PTP_OK, 1, rlen, 0, 0);
+            ptp_set_resp(op, PTP_OK, 1, g_rpc_rlen, 0, 0);
             g_rpc_state = 0;
         } else {
             ptp_set_resp(op, PTP_OK, 1, 0xFFFFFFFFu, 0, 0);  /* still running async */
@@ -964,12 +1161,12 @@ static uint32_t cmdres_check(kphb_ptp_op_t *op) {
     uint32_t off = op->params[0];
     uint32_t req = op->params[1];
     if (g_rpc_state == 3) g_rpc_state = 0;
-    if (off >= rlen) {
-        op->aux0 = rlen;
+    if (off >= g_rpc_rlen) {
+        op->aux0 = g_rpc_rlen;
         op->payload_len = 0;
         return 1;
     }
-    uint32_t rem = rlen - off;
+    uint32_t rem = g_rpc_rlen - off;
     uint32_t max_b = (op->tbuf && op->tbuf[0] > 12u) ? (op->tbuf[0] - 12u) : 0xFF00u;
     if (!req || req > rem) req = rem;
     if (req > max_b) req = max_b;
@@ -980,9 +1177,9 @@ static uint32_t cmdres_check(kphb_ptp_op_t *op) {
 
 static uint32_t cmdres_send(kphb_ptp_op_t *op) {
     if (op->payload_len) {
-        mem_copy((uint8_t *)op->tbuf[2] + 12u, res + op->aux0, op->payload_len);
+        mem_copy((uint8_t *)op->tbuf[2] + 12u, g_rpc_res + op->aux0, op->payload_len);
     }
-    ptp_set_resp(op, PTP_OK, 2, rlen, (uint32_t)g_rpc_state, 0);
+    ptp_set_resp(op, PTP_OK, 2, g_rpc_rlen, (uint32_t)g_rpc_state, 0);
     return 1;
 }
 
@@ -1149,7 +1346,18 @@ static uint32_t fsread_send(kphb_ptp_op_t *op) {
 }
 
 /* --- 0x9F08 KPHB_FS_WRITE (dir=1): P1=mode (0=create/trunc, 1=append), P2=reserved --- */
+/* A handle left open by a write that never finished (cable pulled during put): closed at the next FS_WRITE and at
+ * the end of the PTP session */
+static void fswrite_close_leftover(void) {
+    if (g_fs_write_h) {
+        api->file_close(g_fs_write_h);
+        g_fs_write_h = 0;
+        api->printf("[AGENT] closed a leftover FS_WRITE handle\n");
+    }
+}
+
 static uint32_t fswrite_check(kphb_ptp_op_t *op) {
+    fswrite_close_leftover();
     if (!path_write_ok(g_fs_path)) {
         ptp_set_resp(op, PTP_ACCESS_DENIED, 0, 0, 0, 0);
         return 0;
@@ -1226,7 +1434,7 @@ static uint32_t fswrite_rx_next(kphb_ptp_op_t *op, void *rd) {
 
 /* --- 0x9F09 KPHB_LOG (dir=2): P1=since_seq, P2=max_len --- */
 static uint32_t log_check(kphb_ptp_op_t *op) {
-    uart_ring_drain();
+    /* the agent loop alone drains the firmware ring (every 50 ms): two tasks moving g_fwlog_pos garble lines */
     uint32_t since = op->params[0];
     uint32_t req   = op->params[1];
     uint32_t cur   = g_log_seq;
@@ -1270,31 +1478,50 @@ static void wr32(uint8_t *p, uint32_t v) {
 }
 
 static void copy_plane(uint8_t *dst, uint32_t src, uint32_t w, uint32_t stride, uint32_t rows) {
-    int words = !((((uint32_t)dst) | src | w | stride) & 3u);
-    for (uint32_t y = 0; y < rows; y++, src += stride, dst += w) {
-        if (words) {
-            const uint32_t *s = (const uint32_t *)src;
-            uint32_t *d = (uint32_t *)dst;
-            for (uint32_t i = 0; i < (w >> 2); i++) d[i] = s[i];
-        } else {
-            mem_copy(dst, (const void *)src, w);
-        }
+    if ((((uint32_t)dst) | src | w | stride) & 3u) {
+        for (uint32_t y = 0; y < rows; y++, src += stride, dst += w) mem_copy(dst, (const void *)src, w);
+        return;
     }
+    if (stride == w) { w *= rows; rows = 1u; }   /* no stride padding: one block */
+    for (uint32_t y = 0; y < rows; y++, src += stride, dst += w) copy_words((uint32_t *)dst, (const uint32_t *)src, w >> 2);
 }
 
-static uint32_t osd_hash(uint32_t sa, uint32_t w, uint32_t h, uint32_t pitch) {
-    uint32_t hs = 0x811C9DC5u;   /* FNV-1a over pixel words */
-    for (uint32_t y = 0; y < h; y++, sa += pitch) {
-        const uint32_t *s = (const uint32_t *)sa;
-        for (uint32_t x = 0; x < w; x++) hs = (hs ^ s[x]) * 0x01000193u;
+/* OSD change detection. A layer's hash is FNV-1a over 8 phase hashes; phase k is FNV-1a over the pixel words of rows
+ * k, k+8, k+16, ... Each frame re-reads one phase (1/8 of the layer); a full read (all 8 phases) runs when that phase
+ * or the layer's registers (address, size, pitch) changed, or the layer was inactive. A change at least 8 rows tall
+ * shows in every phase, so it is seen on the next frame; a shorter one within 8 frames. */
+typedef struct { uint32_t sa, w, h, pitch, hash, phase, ph[8]; } osd_state_t;
+static osd_state_t g_osd[2];
+
+static uint32_t osd_phase_hash(uint32_t sa, uint32_t w, uint32_t h, uint32_t pitch, uint32_t y) {
+    uint32_t hs = 0x811C9DC5u;
+    for (sa += y * pitch; y < h; y += 8u, sa += pitch << 3) hs = fnv_words(hs, osd_row(sa, w), w);
+    return hs;
+}
+
+static uint32_t osd_hash(osd_state_t *s, uint32_t sa, uint32_t w, uint32_t h, uint32_t pitch) {
+    int full = !s->hash || s->sa != sa || s->w != w || s->h != h || s->pitch != pitch;
+    if (!full) {
+        s->phase = (s->phase + 1u) & 7u;
+        full = osd_phase_hash(sa, w, h, pitch, s->phase) != s->ph[s->phase];
     }
-    return hs ? hs : 1u;         /* 0 is the client's "force send" */
+    if (full) {
+        s->sa = sa; s->w = w; s->h = h; s->pitch = pitch;
+        for (uint32_t k = 0; k < 8u; k++) s->ph[k] = osd_phase_hash(sa, w, h, pitch, k);
+        s->hash = fnv_words(0x811C9DC5u, s->ph, 8u);
+        if (!s->hash) s->hash = 1u;   /* 0 is the client's "force send" and "unknown" here */
+    }
+    return s->hash;
 }
 
 static void osd_copy(uint8_t *dst, uint32_t sa, uint32_t w, uint32_t h, uint32_t pitch) {
-    for (uint32_t y = 0; y < h; y++, sa += pitch) {
-        const uint32_t *s = (const uint32_t *)sa;
-        for (uint32_t x = 0; x < w; x++, dst += 4) wr32(dst, s[x]);
+    for (uint32_t y = 0; y < h; y++, sa += pitch, dst += w << 2) {
+        if (!((uint32_t)dst & 3u)) {
+            copy_words((uint32_t *)dst, (const uint32_t *)sa, w);
+        } else {
+            const uint32_t *s = osd_row(sa, w);
+            for (uint32_t x = 0; x < w; x++) wr32(dst + (x << 2), s[x]);
+        }
     }
 }
 
@@ -1303,7 +1530,7 @@ static uint32_t osd_rle(uint8_t *dst, uint32_t sa, uint32_t w, uint32_t h, uint3
     uint32_t capw = cap >> 2, o = 0, tag = 0, run = 0;
     int kind = -1;               /* -1 none, 0 zero run, 1 literal run */
     for (uint32_t y = 0; y < h; y++, sa += pitch) {
-        const uint32_t *s = (const uint32_t *)sa;
+        const uint32_t *s = osd_row(sa, w);
         for (uint32_t x = 0; x < w; x++) {
             uint32_t px = s[x];
             int k = (px & 0xFEFFFFFFu) ? 1 : 0;
@@ -1326,12 +1553,15 @@ static uint32_t osd_rle(uint8_t *dst, uint32_t sa, uint32_t w, uint32_t h, uint3
 
 static int frame_osd(uint32_t *hdr, uint8_t *base, uint32_t *off, uint32_t cap, uint32_t idx, uint32_t flags,
                      uint32_t client_hash, uint32_t sa, uint32_t w, uint32_t h, uint32_t pitch) {
-    if (!sa || !w || !h || w > 1024u || h > 768u || pitch < (w << 2) || ((sa | pitch) & 3u)) return 1;
+    if (!sa || !w || !h || w > 1024u || h > 768u || pitch < (w << 2) || ((sa | pitch) & 3u)) {
+        g_osd[idx].hash = 0;   /* inactive: read it whole when it comes back */
+        return 1;
+    }
     uint32_t *f = &hdr[6u + idx * 3u];   /* wh, hash, len */
     hdr[1] |= 0x20u << idx;
     f[0] = (h << 16) | w;
     if (!(flags & (2u << idx))) return 1;
-    f[1] = osd_hash(sa, w, h, pitch);
+    f[1] = osd_hash(&g_osd[idx], sa, w, h, pitch);
     if (f[1] == client_hash) return 1;
     uint32_t raw = (w * h) << 2;
     if (*off + raw > cap) return 0;
@@ -1857,6 +2087,8 @@ void app_main(const kphb_api_t *a) {
         if (!g_ptp_registered) register_ptp_ops();
         uart_ring_drain();
         process_rpc_if_pending();
+        dial_watch();
+        usb_deferred_tick();
         if (g_hl_on) hostlink_tick();
         if ((tick & 1u) == 0u) usb_hotplug_tick();   /* every 100 ms */
         if ((tick % 5u) == 0u) take_commands();      /* every 250 ms */

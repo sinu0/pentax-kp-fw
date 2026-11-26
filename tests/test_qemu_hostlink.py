@@ -4,7 +4,7 @@ the same containers as USB bulk on the real KP (docs/usb-live.md, "Emulator link
   the PTP session (order 0x19, 8 MB send buffer) as usbstart does.
 - Stock GetDeviceInfo through the PtpInstanceHolder; KPHB_INFO (proto v2); `ls C:\\KPHB`; KPHB_FRAME twice (the second
   with the returned hashes sends 0 OSD bytes); `key menu` -> GUI mode 74; put/get/rm read-back under C:\\KPHB.
-- In live view: prints the KPHB_FRAME rate over the link (raw OSD every frame, and RLE + hash cache).
+- In live view (`hold live`, the lever): prints the KPHB_FRAME rate over the link (raw OSD every frame, and RLE + hash cache).
 """
 import sys
 import tempfile
@@ -79,9 +79,12 @@ def main():
                           f"{nbytes / dt / 1e6:.1f} MB/s, {nbytes // frames} B/frame, LV in {lv}/{frames}")
                     return lv
 
-                cam.kphb_cmd(["press menu", "sleep 300", "press live", "sleep 1500"])   # menu off, live view on
+                # menu off; `live` is a lever position (a level): live view while it is held
+                cam.kphb_cmd(["press menu", "sleep 300", "hold live", "sleep 4000"])
                 feed(0x07, False)   # LV + raw OSD0/OSD1 every frame: the link's bandwidth
                 assert feed(0x0F, True), "live view did not come up"   # what KP Studio polls
+                assert cam.kphb_info()["gui_mode"] == 3, "not in live view"
+                cam.kphb_cmd(["release live"])
     print("qemu hostlink ok: GetDeviceInfo, KPHB_INFO v2, ls, KPHB_FRAME hash cache, key menu -> 74, put/get/rm, FWDC refused")
 
 
