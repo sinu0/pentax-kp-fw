@@ -123,6 +123,7 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [x] Find why tests/test_soc_homebrew.py fails (Doom does not exit on ERASE in the Python soc emulator): a 150 ms tap fell between Doom's per-frame key polls; the test holds ERASE now; it already failed before the fw-backport merge (5d9fb6a)
 - [ ] Try the backport mods and apps on the real KP one at a time (start with Custom Image looks and crop; AF, SR and astro last)
 - [x] Patcher: truncate `C:\KPHB\PATCHER.LOG` on write (a shorter log keeps the tail of the previous one): deleted before the write, as other apps do; `ASTRO3.CSV` too
+- [ ] Model the contrast-AF statistics (0x20042400 + 0x80i) and lens drive in QEMU, replacing the in-focus shortcut in `kp-stub-liveview.c` (`docs/usb-live.md`)
 
 - [x] Download fw 1.31 and identify the container format
 - [x] Write the unpacker `tools/pfw.py` with header self-checks
@@ -359,7 +360,7 @@ Rust (axum + nusb). `./kp studio --demo` runs without a camera, `./kp studio` wi
 - [ ] Check on the KP: `./kp usb do framebench` (OSD1 / LV Y reads, words vs bursts) and `bench-feed` (flags 0x6, 0x1, 0xf) with the burst + phase-hash agent; record in `docs/usb-live.md`
 - [ ] Check on the KP after a shot: `./kp usb do osdstat` on the status screen, to find the layer and rows that make KPHB_FRAME resend ~500 KB every frame
 - [x] Shoot from live view on the KP with the new agent (status screen is done; LV shot with Studio streaming OK on 2026-11-26 after the no-LV poll pacing)
-- [ ] Make LV capture write a file in QEMU (`dwBufferAddress` asserts on DspCore), so Studio shots from live view can be tested
+- [x] Make LV capture write a file in QEMU (`dwBufferAddress` asserts on DspCore), so Studio shots from live view can be tested: the cause was contrast AF never in focus (no AF statistics model); `tests/test_qemu_lv_capture.py`
 - [x] Decode exposure (shutter, aperture, ISO, EV, mode) from a source checked against the screen: AeInformationService + ModeInformationService by `KPHB_PEEK`, cached with the status tick; `./kp usb exposure`; `tests/test_studio_exposure.py`
 - [ ] Check `./kp usb exposure` and the Studio read-out against the KP's status screen and battery icon (battery levels never seen in QEMU, which runs on DC IN)
 - [ ] Find what program 3 and the U modes' ISO AUTO look like on the KP (`docs/usb-live.md` "Exposure and battery", not checked)

@@ -22,6 +22,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(KpLiveView, KP_LIVEVIEW)
 #define LV_DISPLAY 0x40671B58   /* display a frame (+0xaa4 = LiveViewServiceAeAfAwb, +0x6ac0 = AE ready) */
 #define WAIT_BIT8  0x406773C8   /* WaitForProcess(bit 8) in the frame loop */
 #define POLL_HW    0x40671D60   /* busy-poll of ColorProcess status 0x20060004 */
+#define CAF_RESULT 0x405C7C60   /* ContrastAfService (this): search result, +0xbf90 set -> +0x154 = 1 in focus, else 2 */
 
 #define IRQ_VSYNC 65
 #define IRQ_CP 81
@@ -220,6 +221,16 @@ static bool on_display(ARMCPU *cpu, void *opaque)
     return false;
 }
 
+/* shortcut: the AF detect unit (0x20042400 + 0x80i: H, V, Y per area) and the contrast-AF lens drive are not modelled,
+ * so every live-view search ends out of focus and focus priority blocks the shutter; the search is reported in focus
+ * at the lens position it ends on. Model the statistics (docs/af-loop-model.md, 6.1 item 4) to make it real. */
+static bool caf_in_focus(ARMCPU *cpu, void *opaque)
+{
+    kp_w8(cpu, kp_arg(cpu, 0) + 0xBF90, 1);
+    kp_log("liveview: contrast AF reported in focus\n");
+    return false;
+}
+
 static bool skip(ARMCPU *cpu, void *opaque)
 {
     return kp_return(cpu, 0);
@@ -302,4 +313,5 @@ void kp_stub_liveview_init(void)
     kp_hook(LV_DISPLAY, KP_DC, on_display, NULL);
     kp_hook(WAIT_BIT8, KP_DC, skip, NULL);
     kp_hook(POLL_HW, KP_DC, skip, NULL);
+    kp_hook(CAF_RESULT, KP_DC, caf_in_focus, NULL);
 }
