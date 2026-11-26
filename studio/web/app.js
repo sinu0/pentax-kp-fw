@@ -405,7 +405,7 @@ addEventListener("keydown", (e) => {
   e.preventDefault(); // also keeps Enter from clicking the focused button
 });
 
-// Focus position is counted here (relative steps since the page loaded); the API has no absolute position.
+// Focus position: the server's `focus_pos` (camctl_drivefocus steps since the server started; jobs move it too).
 let focusPos = 0, focusA = null, focusB = null, pullJob = null;
 const railPct = (p) => `${50 + Math.max(-50, Math.min(50, p / 40))}%`; // rail spans ±2000 steps
 function showFocus() {
@@ -425,10 +425,12 @@ function showFocus() {
 }
 for (const b of $$("[data-focus]")) b.onclick = async () => {
   const steps = Number(b.dataset.focus);
-  if (!(await api("/api/focus", { steps }))) return;
-  focusPos += steps;
+  const r = await api("/api/focus", { steps });
+  if (!r) return;
+  focusPos = Number.isInteger(r.pos) ? r.pos : focusPos + steps;
   showFocus();
 };
+on("state", (s) => { if (Number.isInteger(s.focus_pos) && s.focus_pos !== focusPos) { focusPos = s.focus_pos; showFocus(); } });
 $("#set-a").onclick = () => { focusA = focusPos; showFocus(); };
 $("#set-b").onclick = () => { focusB = focusPos; showFocus(); };
 $("#pull").onclick = async () => {

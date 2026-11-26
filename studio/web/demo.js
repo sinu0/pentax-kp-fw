@@ -120,7 +120,7 @@ export function createDemo({ onFrame, onEvent }) {
 
   const state = () => ({
     connected: true, demo: true, usb: null, fps, frame_ms: Math.round(buildMs), gui_mode: mode, gui_mode_name: GUI[mode] ?? `Mode_${mode}`, held: [...held],
-    uptime_ms: Math.round(performance.now() - t0), sd_total: 64e9, sd_free: sdFree, battery: null, board: 15, log_seq: seq, error: null,
+    uptime_ms: Math.round(performance.now() - t0), sd_total: 64e9, sd_free: sdFree, battery: null, board: 15, log_seq: seq, error: null, focus_pos: focus,
   });
   const setMode = (m) => {
     if (m === 3 && mode !== 3) lvSince = performance.now();
@@ -242,7 +242,7 @@ export function createDemo({ onFrame, onEvent }) {
         case "/api/exposure": return ok({ mode: MODES[exp.md] ?? null, shutter: SHUTTERS[exp.tv], aperture: APERTURES[exp.av], iso: exp.iso, ev: exp.ev, battery: null });
         case "/api/focus":
           if (Math.abs(focus + body.steps) > 1500) return fail("focus end stop (±1500 steps)");
-          focus += body.steps; renderLv(); return ok();
+          focus += body.steps; renderLv(); return ok({ pos: focus });
         case "/api/af":
           if (body.on) setTimeout(() => { focus = 0; renderLv(); log("AF locked"); }, 300);
           return ok();
