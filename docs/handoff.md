@@ -225,6 +225,7 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 Goal: check a mod or app on QEMU before it goes on the card, with the camera's own data instead of guesses.
 Reads from the camera go through zero-flash KPHB apps that only read RAM/registers and write `C:\KPHB\*.LOG`/`.BIN`.
 
+- [ ] Owner: shoot the test set with stock functions (files go to `camera-backup/shots/`, never committed): per lens 1 JPEG+PEF (zooms at both ends, aperture wide and stopped down, near and far focus); a face in LV face AF (`eye_af_side` 1 and 2); a 10-20 s LV movie with a face, a bright window and fine detail, with sound; phone photos of the LCD with the histogram, the menu and the debug dot
 - [ ] Write a `fwlog` KPHB app: copy the firmware's `Log()` output (ring buffer or a hook) to `C:\KPHB\FW.LOG`, so KP runs can be diffed against QEMU logs (also the way to catch the P-mode live-view reset)
 - [ ] Write a `snap` KPHB app: on a key, save the task list, LCD/OSD layer registers, AudioDriver/AudioService structs and GIC enable/pending bits to the card; compare with QEMU in the same state
 - [ ] Dump the lens ROM from RAM on the KP for every lens (no photo needed), then `--lens file:DUMP` in QEMU (with the tag 0x207 path as a fallback)
