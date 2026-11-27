@@ -1383,6 +1383,8 @@ def main():
                 if not a.args:
                     raise PtpError("usage: kp usb focus STEPS (signed int; positive=far, negative=near)")
                 steps = int(a.args[0])
+                if not steps:
+                    raise PtpError("focus: STEPS must not be 0 (the camera answers 0x201D); needs `remote on` first (else 0x2017)")
                 direction = 1 if steps >= 0 else 0
                 cam.call("FocusControl", (abs(steps), direction))
                 print(f"FocusControl steps={abs(steps)} dir={direction} ok")
