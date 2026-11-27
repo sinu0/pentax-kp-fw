@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 
 from emu.core import ROOT, load_symbols
+from emu.soc.devices.cc_keys import lens_arg
 
 QEMU = Path(os.environ.get("KP_QEMU", ROOT / "ext/qemu/build/qemu-system-arm"))  # KP_QEMU: another build
 
@@ -155,7 +156,7 @@ class Session:
         self.t0 = time.monotonic()
         self.names = self.qom_get("/machine/kp-keys", "key-names").split(",")
         self.keys = self.qom_get("/machine/kp-keys", "keys")
-        self.qom_set("/machine/kp-keys", "lens", self.lens)
+        self.qom_set("/machine/kp-keys", "lens", lens_arg(self.lens))
         self.qmp.call("cont")
         return self
 
@@ -277,7 +278,7 @@ def run(argv):
     ap.add_argument("--single", action="store_true", help="single-thread TCG (-accel tcg,thread=single) instead of MTTCG")
     ap.add_argument("--root", default=str(ROOT / "unpacked"), help="unpacked firmware: main.bin (default: unpacked)")
     ap.add_argument("--regs", action="store_true", help="print both cores' registers when the run ends")
-    ap.add_argument("--lens", choices=["none", "ka", "kaf"], help="lens contacts (kp-keys property; default none)")
+    ap.add_argument("--lens", help="lens contacts: none, ka, kaf or file:PHOTO (ROM from its MakerNote tag 0x207; default none)")
     ap.add_argument("--dial", help="mode dial: P, Av, M, ... (default P)")
     ap.add_argument("--sfd", type=int, help="smart function dial, 0..7 (default 7)")
     ap.add_argument("--sdcard", metavar="DIR|IMG", help="SD card: a host directory (served as drive C: in place, and a FAT32 image of its root files on the SDHCI) or an image file")
@@ -303,7 +304,7 @@ def run(argv):
         threading.Thread(target=lambda: [lines.put(b"qemu: " + raw) for raw in proc.stderr], daemon=True).start()
         qmp = Qmp(sock)
         from emu.soc.devices.cc_keys import parse_dial  # -S: the keys device is set before the first instruction
-        for prop, value in (("lens", opts.lens), ("dial", opts.dial and parse_dial(opts.dial)), ("sfd", opts.sfd)):
+        for prop, value in (("lens", opts.lens and lens_arg(opts.lens)), ("dial", opts.dial and parse_dial(opts.dial)), ("sfd", opts.sfd)):
             if value is not None:
                 reply = qmp.call("qom-set", path="/machine/kp-keys", property=prop, value=value)
                 if reply != {}:

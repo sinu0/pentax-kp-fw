@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from emu import png  # noqa: E402
-from emu.soc.devices.cc_keys import parse_dial  # noqa: E402
+from emu.soc.devices.cc_keys import lens_arg, parse_dial  # noqa: E402
 from emu.targets import qemu as q  # noqa: E402
 
 BACKEND = os.environ.get("KP_BACKEND", "python")
@@ -81,7 +81,7 @@ class Qemu:
         self.lines, self.log = queue.Queue(), []
         threading.Thread(target=lambda: [self.lines.put(raw.decode("latin-1").rstrip()) for raw in self.proc.stdout], daemon=True).start()
         self.qmp = q.Qmp(self.tmp / "qmp")
-        for prop, value in (("lens", lens), ("dial", dial and parse_dial(dial)), ("sfd", sfd)):
+        for prop, value in (("lens", lens and lens_arg(lens)), ("dial", dial and parse_dial(dial)), ("sfd", sfd)):
             if value is not None:
                 self.set(prop, value)
         self.qmp.call("cont")

@@ -26,7 +26,7 @@ keys start released.
    firmware shows Av for P, Sv, Tv, TAv and AUTO, as the camera does with the aperture ring off A.
 2. Port 1 of the same chip: bit 0 switch id 0x15, bit 1 id 0x19, bit 2 usb (debounced over 12
    scans), bit 3 xvavset, bit 5 green.
-   Port 25, bits 0..4 (0x400bad54, 0x4002dd50): the K-mount lens contacts (`--set lens=none|ka|kaf`).
+   Port 25, bits 0..4 (0x400bad54, 0x4002dd50): the K-mount lens contacts (`--set lens=none|ka|kaf|file:PHOTO`; a photo's MakerNote tag 0x207 gives the KAF ROM).
    - `none` (default): port 25 = 0x17 (bit 4 high = open / no lens, bit 3 low = non-digital).
    - `ka`: port 25 = 0x05 (bit 4 low = A-ring engaged, bit 3 low = non-digital; DC asks focal length
      at start-up in mode 120, then shows `P`).
@@ -53,6 +53,9 @@ keys start released.
 operate the dials at run time; emu/soc/keys.py is the front end.
 The names are the DC shell's `SW_*` commands without the prefix.
 """
+import struct
+from pathlib import Path
+
 from emu.soc.device import Device, reg
 
 PORT_WRITE = 0x4002D60C  # CC: PortChip::Modify(this, port, clear mask, set mask)
@@ -70,6 +73,43 @@ KAF_TEST_ROM = bytes([
     0x00, 0x00, 0x00,
 ])
 LENS_MODES = {"none": 0x17, "ka": 0x05, "kaf": 0x0D}
+LENS_TAG, LENS_ROM_AT = 0x207, 16   # MakerNote LensInfo: the ROM starts at byte 16 (what the CC kept at this+0xe4)
+
+
+def photo_lens_rom(path) -> bytes:
+    """The 19 lens ROM bytes of a Pentax JPEG/PEF: MakerNote tag 0x207, from byte 16."""
+    d = Path(path).read_bytes()
+    if d[:2] == b"\xff\xd8":                       # JPEG: the Exif APP1 holds the TIFF block
+        at = d.find(b"Exif\0\0") + 6
+        if at < 6:
+            raise SystemExit(f"{path}: no Exif block")
+        d = d[at:]
+    end = "<" if d[:2] == b"II" else ">"
+
+    def ifd(off, base=0):                            # tag -> (type, count, value offset); offsets from base
+        n = struct.unpack_from(end + "H", d, off)[0]
+        for i in range(n):
+            tag, typ, cnt = struct.unpack_from(end + "HHI", d, off + 2 + 12 * i)
+            val = off + 2 + 12 * i + 8
+            if cnt * {1: 1, 3: 2, 4: 4, 7: 1}.get(typ, 1) > 4:
+                val = base + struct.unpack_from(end + "I", d, val)[0]
+            yield tag, cnt, val
+
+    exif = next((v for t, c, v in ifd(struct.unpack_from(end + "I", d, 4)[0]) if t == 0x8769), None)
+    note = next((v for t, c, v in ifd(struct.unpack_from(end + "I", d, exif)[0]) if t == 0x927C), None) if exif else None
+    if note is None or d[note:note + 8] != b"PENTAX \0":
+        raise SystemExit(f"{path}: no Pentax MakerNote")
+    # shortcut: type 3 notes only ("PENTAX \0" + II/MM + IFD at +10, offsets from the note start), not AOC, no Exif-less JPEG
+    for t, c, v in ifd(note + 10, note):
+        if t == LENS_TAG and c >= LENS_ROM_AT + 19:
+            return d[v + LENS_ROM_AT:v + LENS_ROM_AT + 19]
+    raise SystemExit(f"{path}: no lens ROM (MakerNote tag 0x207) in it")
+
+
+def lens_arg(spec) -> str:
+    """`file:PHOTO` as the QEMU kp-keys `lens` property takes it (`kaf:` + ROM hex); other models unchanged."""
+    spec = str(spec)
+    return "kaf:" + photo_lens_rom(spec[5:]).hex() if spec.startswith("file:") else spec
 
 # name -> (source, index, mask); sources: "row" matrix row, "port" chip port, "wake" 0xD0004008, "gpio" PDR offset
 KEYS = {
@@ -114,9 +154,13 @@ class CcKeys(Device):
     def __init__(self, machine):
         super().__init__(machine)
         dial = parse_dial(machine.board.get("dial", "P"))
-        lens = str(machine.board.get("lens", "none")).lower()
+        lens = lens_arg(machine.board.get("lens", "none"))
+        rom = KAF_TEST_ROM
+        if lens.startswith("kaf:"):
+            lens, rom = "kaf", bytes.fromhex(lens[4:])
+        lens = lens.lower()
         if lens not in LENS_MODES:
-            raise SystemExit(f"--set lens={lens}: unknown lens model; use {', '.join(LENS_MODES)}")
+            raise SystemExit(f"--set lens={lens}: unknown lens model; use {', '.join(LENS_MODES)} or file:PHOTO")
         self.lens = lens
         # low nibble: a valid 3rd-dial code from the start; FUN_400d24f0 takes the first valid one as the rest
         # position (delta 0), so starting on code 0 (no position) lost the first turn
@@ -131,8 +175,9 @@ class CcKeys(Device):
             cc.tap(PORT_WRITE, self._port_write)
             cc.tap(PORT_BYTE, self._port_byte)
             cc.stub(EDIAL_READ, self._edial_read)
+            # shortcut: only the first 19 ROM bytes are served; no CC read of ROM bytes 0x13..0x2d (KAF2/3) found
             if lens == "kaf":
-                cc.stub(KAF_ROM_READ, lambda cpu: machine.write(cpu.arg(0) + 0xE4, KAF_TEST_ROM))
+                cc.stub(KAF_ROM_READ, lambda cpu: machine.write(cpu.arg(0) + 0xE4, rom))
         if machine.board.get("keys"):
             if len(machine.cpus) < 2:
                 raise SystemExit("--set keys=...: nothing scans the keys with one core; add --cores 2")

@@ -222,7 +222,8 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Owner: pick a launcher hotkey the stock GUI ignores (GREEN+INFO opens the control panel; candidates AF/AE-L, AF, AF-mode button)
 - [ ] Check on the KP: menu Info tab no longer flickers, `[MENU] close (OSD1 taken back N times)`, Mods tab save + restart
 - [ ] Owner: take one JPEG/PEF per lens on the KP (lens ROM is in MakerNote tag 0x207, `LensInfo5` from byte 20; checked on QEMU)
-- [ ] Add `--lens file:PHOTO` (ROM from tag 0x207) to `cc_keys.py` and `kp-stub-keys.c`; KAF2/3 bytes 0x13..0x2d too
+- [x] Add `--lens file:PHOTO` (ROM from tag 0x207) to `cc_keys.py` and `kp-keys.c` (QOM `lens=kaf:HEX`); `tests/test_lens_file.py`; round trip kaf shot -> file: shot gives the same tag 0x207 ROM; the ROM is tag bytes 16..34 (`lens_arg`, `photo_lens_rom`)
+- [ ] Serve KAF2/3 bytes 0x13..0x2d: no CC read of them found (`FUN_400bac2c` only clears this+0xf7..); find who reads them, then extend `KAF_ROM_READ` stub
 - Warning: never press OK on Development Menu5 `LENS CPU FWUP` (flashes the lens CPU, no product check); DAT SD/CAMERA lines are empty in fw 1.31
 - [ ] Use the real `NAND_B0.BIN` (62/64 pages, rc=-7) for the recovery plan: PAR values and the first-stage loader
 - [x] Port doomgeneric (OSD layer output, CC switch block input, SD files, 1 ms tick) and play it in `soc view`

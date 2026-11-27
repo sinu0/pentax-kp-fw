@@ -28,7 +28,7 @@ void kp_keys_port_write(unsigned port, uint32_t clear, uint32_t set);
 bool kp_keys_port_read(unsigned port, uint8_t *byte);
 uint8_t kp_keys_edial_read(unsigned ch);
 bool kp_keys_lens_kaf(void);
-extern const uint8_t kp_keys_kaf_rom[19];
+extern uint8_t kp_keys_kaf_rom[19];
 
 /* RX113 buttons (disp, light, gps; rx113.py SWITCH_BUTTONS): switch byte 0 as the RX113 reports it (door closed |
  * released buttons). `notify` runs when a button changes: the hook then sends CMD_SWITCH. */

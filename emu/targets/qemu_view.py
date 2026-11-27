@@ -1,6 +1,6 @@
 """`kpemu.py qemu view`: the browser viewer (emu/soc/viewer.py, the same page and endpoints) on a running QEMU.
 
-    kpemu.py qemu view [--port 8765] [--dial P|Av|..] [--sfd N] [--lens none|ka|kaf] [--single] [--root DIR]
+    kpemu.py qemu view [--port 8765] [--dial P|Av|..] [--sfd N] [--lens none|ka|kaf|file:PHOTO] [--single] [--root DIR]
                        [--machine NAME] [--qemu-arg ARG ...]
 
 QEMU runs in real time (MTTCG) with the display off (`--window`: QEMU's own GTK window). Frames do not go through QMP:
@@ -25,7 +25,7 @@ import threading
 import time
 from pathlib import Path
 
-from emu.soc.devices.cc_keys import DIAL_POSITIONS, LENS_MODES, parse_dial
+from emu.soc.devices.cc_keys import DIAL_POSITIONS, lens_arg, parse_dial
 from emu.soc.viewer import Viewer
 from emu.targets import qemu as q
 
@@ -215,7 +215,7 @@ def main(argv):
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--dial", default="P", help="mode dial at start (default P)")
     ap.add_argument("--sfd", type=int, default=7, help="smart function dial at start, 0..7 (default 7)")
-    ap.add_argument("--lens", default="none", choices=LENS_MODES, help="lens contacts at start (default none)")
+    ap.add_argument("--lens", default="none", help="lens contacts at start: none, ka, kaf or file:PHOTO (default none)")
     ap.add_argument("--single", action="store_true", help="single-thread TCG instead of MTTCG")
     ap.add_argument("--root", default=str(q.ROOT / "unpacked"), help="unpacked firmware: main.bin (default: unpacked)")
     ap.add_argument("--machine", default="kp", help="QEMU machine (default kp; kp-devtest has only the UI devices)")
@@ -243,7 +243,7 @@ def main(argv):
             if "kp-keys" not in [e["name"] for e in qmp.call("qom-list", path="/machine")]:
                 raise SystemExit(f"-M {opts.machine} has no kp-keys: the board must call kp_keys_create and kp_disp_create "
                                  "(qemu/hw/misc/kp-ui.h)")
-            for prop, value in (("dial", parse_dial(opts.dial)), ("sfd", opts.sfd), ("lens", opts.lens)):
+            for prop, value in (("dial", parse_dial(opts.dial)), ("sfd", opts.sfd), ("lens", lens_arg(opts.lens))):
                 reply = qmp.call("qom-set", path=KEYS, property=prop, value=value)
                 if reply != {}:
                     raise SystemExit(f"--{prop} {value}: {reply.get('desc', reply)}")
