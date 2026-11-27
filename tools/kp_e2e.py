@@ -387,6 +387,19 @@ def saturation(path):
     return float(m.group(1)) if m else None
 
 
+def colour(path):
+    """(mean saturation, mean U, mean V) of the picture, rounded (ffmpeg signalstats)."""
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vf", "scale=800:-1,signalstats,metadata=print:file=-",
+                        "-f", "null", "-"], capture_output=True, text=True)
+    v = [re.search(rf"{k}=([\d.]+)", r.stdout) for k in ("SATAVG", "UAVG", "VAVG")]
+    return tuple(round(float(m.group(1)), 2) for m in v) if all(v) else None
+
+
+def look_differs(on, off):
+    """Two pictures of the same still scene look different: mean saturation or chroma apart by more than shot noise."""
+    return on is not None and off is not None and max(abs(a - b) for a, b in zip(on, off)) > 1.0
+
+
 def jpg_size(f):
     m = media(f, "width", "height")
     return m.get("width"), m.get("height")
@@ -396,9 +409,10 @@ def jpg_size(f):
 # and the two JPEGs are measured. The camera settings they need are set once by the owner (MODS_SETUP): the tool does
 # not change settings. (what it needs, measure, expected with the mod on, expected off)
 MOD_SHOT = {
-    "custom_image_mono": ("Custom Image Blady (Muted)", saturation, lambda v: v is not None and v < 1.5,
-                          lambda v: v is not None and v >= 1.5),
-    "crop_43_mode": ("aspect 4:3, size L", jpg_size, lambda v: v == (3520, 2352), lambda v: v == (5312, 3984)),
+    "custom_image_mono": ("Custom Image Blady (Muted)", saturation,
+                          lambda on, off: on is not None and off is not None and on < 1.5 <= off),
+    "crop_43_mode": ("aspect 4:3, size L", jpg_size, lambda on, off: on == (3520, 2352) and off == (5312, 3984)),
+    "custom_image_radiant": ("Custom Image Promienny (Radiant)", colour, look_differs),
 }
 MODS_SETUP = ("Custom Image Blady (Muted), aspect ratio 4:3, JPEG size L (JPEG or RAW+JPEG), MF, a still colourful "
               "scene, status screen")
@@ -427,14 +441,13 @@ def shot_jpg(key, tag):
 
 
 def mod_shots(key, patches):
-    _, measure, on_ok, off_ok = MOD_SHOT[key]
+    needs, measure, ok = MOD_SHOT[key]
     mod_set(patches, True)
     on = measure(shot_jpg(key, "on"))
     mod_set(patches, False)
     off = measure(shot_jpg(key, "off"))
     print(f"    mod on: {on}; mod off: {off} (pictures in ext/e2e/mods/)")
-    need(off_ok(off), f"mod off gives {off}: are the settings for it set ({MOD_SHOT[key][0]})?")
-    need(on_ok(on), f"mod on gives {on}, the same kind as off ({off}): the mod does nothing live")
+    need(ok(on, off), f"mod on {on}, off {off}: not the expected difference (is the camera set to {needs}?)")
     return f"on {on}, off {off}"
 
 
