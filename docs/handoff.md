@@ -337,6 +337,7 @@ Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0
 
 - [x] Studio: after auto power-off the camera is off and only a button on the camera wakes it (agent keys cannot, on the KP the agent is off too; QEMU cuts the supply the same way and wakes on a key in its view). Studio now says so after 3 s in mode 0 (with the QEMU view link under `--emu`); the demo no longer wakes on a lever release (2026-11-27)
 - [x] Fix the Studio feed freezing after a shot from live view (QEMU, 2026-11-27): Studio resumes KPHB_FRAME after 5 s even if the camera is still in the capture (GUI 259/4); the agent's LV HW JPEG encode then took the codec from the capture, the camera hung in WaitProcessMode (7) with no file. The agent now encodes only in GUI mode 3; `tests/test_qemu_lv_shot_feed.py`
+- [x] Deploy the new `AGENT.KPHB` and `PATCHER.KPHB` to the KP (2026-11-27, `./kp usb sync`): HW-JPEG LV feed in GUI 12 at 56 FPS, 51 KB/frame; `PATCHER.LOG` without the old tail
 - [ ] KP: with the new `AGENT.KPHB`, shoot 5 times from live view in Studio with LV JPG on; each shot must write a file and live view must come back (the old agent could hang the camera in mode 7 this way)
 - [ ] Studio `--emu`: live-view contrast AF often ends out of focus under MTTCG (the DC's lens-drive loop starves; tests use icount), so focus priority drops the shot; run the emu-link QEMU under icount or make the drive loop robust
 - [ ] Gallery: the `P` key badge inside the green Pick button is hard to see when Pick is on (2026-11-27 demo screenshot)
