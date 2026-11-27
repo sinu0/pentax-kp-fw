@@ -31,7 +31,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="kp-lvcap-") as td:
         sd = Path(td) / "sd"
         sd.mkdir()
-        with Session(sdcard=sd, lens="kaf") as q:
+        with Session(sdcard=sd, lens="kaf", mode="icount") as q:   # the CAF drive loop (50 us) starves under MTTCG on a busy host
             assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
             q.run(1700, turbo=True)                                     # the CC scans keys from about 1.5 s of guest time
             q.hold("live")
