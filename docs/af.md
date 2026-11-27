@@ -184,7 +184,7 @@ Notes:
 - **The thresholds were not found.** The code that turns a temperature into status 0..4 is not in the functions above. The CC image has `ThermistorAdService` and the command `CPU_tempad`, so the decision may be on the CC or RX113 side (inferred). `CardTemperatureMonitor` (0x404f33b4) and `WlanTemperatureMonitor` (0x40461498) are separate monitors for the card and the Wi-Fi module.
 - No link between temperature and the 25-minute cap of `docs/bitrate.md` was seen.
 
-**Movie menu lists (setting 0x21b): partly done.** Size and fps lists decoded, quality still open; see `docs/bitrate.md`.
+**Movie menu lists (setting 0x21b): done statically.** Size and fps lists decoded; 0x21b has no menu line, default 0; see `docs/bitrate.md`.
 
 ## Open questions
 

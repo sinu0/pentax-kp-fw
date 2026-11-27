@@ -168,7 +168,8 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [x] Level 2 M6: fake photo — shutter/mirror/AF report OK, sensor read-out serves a host image, host JPEG encode, file lands on the emulated SD card (`emu/soc/stubs/capture.py`, `mech.py`, `jpeg.py`, `dma.py`; `tests/test_soc_capture.py`)
 - [x] Map the contrast/movie AF parameters (`docs/af.md`; 3 patch proposals verified in the emulator)
 - [x] Find the overheating stop for movie recording (`docs/temperature.md`: no movie-specific stop; status 4 or a hot card / Wi-Fi module shuts the camera down, cause 6)
-- [ ] Confirm the movie menu's quality list (setting 0x21b); size {1080, 720} and fps {60/50/30/25/24, 720p only 60/50} are decoded in `docs/bitrate.md`
+- [x] Confirm the movie menu's quality list (setting 0x21b): no menu line or writer exists; default is 0 (3 stars), only reader is `FUN_4070b674`; see `docs/bitrate.md`
+- [ ] Confirm on a real KP that the movie menu has no star-quality line (photo of menu or settings dump, array index 0x6d)
 - [x] Read the board version from the real KP (`board=0xf`, confirmed via `KPHB_INFO` over live USB PTP, 2026-11-26)
 - [x] Rate the Sony-style features by feasibility (`docs/features.md`)
 - [x] Recover CC-image symbols (392 from CC asserts, 275 Af* functions)
