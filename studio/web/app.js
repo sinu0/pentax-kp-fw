@@ -16,7 +16,14 @@ const LV_JPEG = 0x40; // KPHB_FRAME P1: LV hardware JPEG compressed on camera (s
 const FEED_TABS = ["studio", "body"]; // tabs that show the live view; the feed pauses elsewhere
 // Studio live view: default to Studio HUD + HW JPEG (60 FPS clean LV in Mode 3, native OSD auto-enabled in Menu/Playback).
 const view = { layer: "hud", half: false, jpeg: true, level: true, peak: false, peakThr: 0.45, peakColor: [0.133, 0.773, 0.369], onion: 0.5, zebra: false, falseColor: false, flip: false, refMode: 0, split: 0.5, zoom: 1, center: [0.5, 0.5] };
-let feed = null, renderer = null, lastHudInLv = null;
+let feed = null, renderer = null, lastHudInLv = null, lvNow = false;
+// HUD is live view only: outside LV (status screen, menu, playback) Studio shows the camera OSD and goes back to HUD in LV.
+const shown = () => (view.layer === "hud" && !lvNow ? { ...view, layer: "osd" } : view);
+function markLayer() {
+  const eff = shown().layer;
+  for (const x of $$("[data-layer]")) x.setAttribute("aria-pressed", x.dataset.layer === eff);
+  $('[data-layer="hud"]').classList.toggle("armed", eff !== view.layer);
+}
 
 // ---- top bar ----
 const fmt = (x, digits, unit) => (x == null ? "—" : `${x.toFixed(digits)}${unit}`);
@@ -107,6 +114,7 @@ function onFrame(buf) {
     $("#h-hi").textContent = pct(hist.hi);
   }
   const inLv = f.guiMode === 3 || f.guiMode === 12;
+  if (inLv !== lvNow) { lvNow = inLv; markLayer(); }
   if (view.layer === "hud" && inLv !== lastHudInLv) {
     lastHudInLv = inLv;
     sendFeedCtl();
@@ -130,17 +138,18 @@ function onFrame(buf) {
     Object.assign(tel, { frames: 0, bytes: 0, hits: 0, t0: now });
   }
 }
-const draw = () => { if (S.tab === "studio") renderer?.draw(view); };
+const draw = () => { if (S.tab === "studio") renderer?.draw(shown()); };
 
 // ---- Studio: layer and GPU tools ----
 for (const b of $$("[data-layer]")) b.onclick = () => {
   view.layer = b.dataset.layer;
-  for (const x of $$("[data-layer]")) x.setAttribute("aria-pressed", x === b);
+  markLayer();
   lastHudInLv = null;
   updateHud();
   sendFeedCtl();
   draw();
 };
+markLayer();
 const toggle = (id, fn) => {
   const b = $(id);
   b.onclick = () => { const on = b.getAttribute("aria-pressed") !== "true"; if (fn(on) !== false) b.setAttribute("aria-pressed", on); };
@@ -535,7 +544,7 @@ $("#fullscreen").onclick = () => (document.fullscreenElement ? document.exitFull
 // ---- start ----
 try {
   renderer = createRenderer($("#lv"));
-  renderers.push({ r: renderer, tab: "studio", view: () => view });
+  renderers.push({ r: renderer, tab: "studio", view: shown });
 } catch (e) { showError(`Live view: ${e.message}`); }
 if (new URLSearchParams(location.search).has("demo")) {
   S.demo = createDemo({ onFrame, onEvent: emit });

@@ -356,6 +356,8 @@ Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0
 - [x] Peaking colour/threshold controls, onion-skin opacity (under Peak and Onion while they are on)
 - [x] Keyboard rating in Gallery (1-5, 0, P, X)
 - [ ] Check KP Body key hold and the shutter progress on the real KP (and QEMU via `--emu`)
+- [x] HUD is live view only: outside LV Studio shows the camera OSD (OSD button lit, HUD dashed) and goes back to HUD in LV
+- [ ] Draw Studio's own status screen outside LV from the camera's exposure/settings read-out instead of the camera OSD (a base for an own on-camera UI later)
 
 ### KP Studio server (`studio/server`, Stage 2 of `docs/kp-studio-plan.md`)
 
@@ -398,6 +400,7 @@ Rust (axum + nusb). `./kp studio --demo` runs without a camera, `./kp studio` wi
 - [ ] KP: shoot from live view in dim light through Studio and count dropped shots: the server holds the half press only 400 ms (`jobs.rs` `SHOT`) and the full press 150 ms, while QEMU's contrast-AF search takes ~950 ms and focus priority drops an early full press; if the KP drops shots too, hold `swr` until the file or GUI mode 259 appears
 - [x] Decode exposure (shutter, aperture, ISO, EV, mode) from a source checked against the screen: AeInformationService + ModeInformationService by `KPHB_PEEK`, cached with the status tick; `./kp usb exposure`; `tests/test_studio_exposure.py`
 - [ ] Check `./kp usb exposure` and the Studio read-out against the KP's status screen and battery icon (battery levels never seen in QEMU, which runs on DC IN)
+- [ ] Keep feed flags and pause per WebSocket client: today the last tab wins (`http.rs` `feed_loop`), so a hidden second Studio tab pauses the feed for all
 - [ ] Find what program 3 and the U modes' ISO AUTO look like on the KP (`docs/usb-live.md` "Exposure and battery", not checked)
 - [x] Trim the thumb cache (`ext/studio-session/thumbs`): oldest files go above 512 MB (`files.rs` `trim`)
 - [ ] Tether: the camera's own shots are found by listing DCIM every 2 s while the GUI rests; check on the KP that this listing never overlaps a card write

@@ -98,13 +98,12 @@ export function createRenderer(canvas) {
     } else gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, x.fmt[1], gl.UNSIGNED_BYTE, data);
   };
 
-  let hasLv = false, hasRef = false, inLv = false;
+  let hasLv = false, hasRef = false;
   const haveOsd = [false, false], osdActive = [false, false];
   return {
     // Upload what the frame carries; an OSD the frame did not send (cache hit) keeps its last texture.
     frame(f) {
       hasLv = !!f.lv;
-      inLv = f.guiMode === 3 || f.guiMode === 12; // the LCD keeps the LV layer on after LV/movie ends: GUI mode says where we are
       if (f.lv) { upload(0, f.lv.w, f.lv.h, f.lv.y); upload(1, f.lv.w / 2, f.lv.h / 2, f.lv.uv); }
       f.osd.forEach((o, i) => { if (o) { upload(2 + i, o.w, o.h, o.rgba); haveOsd[i] = true; } });
       osdActive[0] = f.osdActive[0]; osdActive[1] = f.osdActive[1];
@@ -120,7 +119,7 @@ export function createRenderer(canvas) {
     // peakThr: Sobel edge level 0..1 (lower = more edges), peakColor [r, g, b] 0..1; onion: reference opacity 0..1.
     draw({ layer, peak, zebra, falseColor = false, flip = false, refMode = 0, split = 0.5, zoom = 1, center = [0.5, 0.5],
            peakThr = 0.45, peakColor = [0.133, 0.773, 0.369], onion = 0.5 }) {
-      const showCamOsd = layer === "lvosd" || layer === "osd" || (layer === "hud" && !(hasLv && inLv));
+      const showCamOsd = layer === "lvosd" || layer === "osd" || (layer === "hud" && !hasLv);
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.uniform1i(U("uLv"), hasLv && layer !== "osd");
       gl.uniform1i(U("uO0on"), showCamOsd && haveOsd[0] && osdActive[0]);
