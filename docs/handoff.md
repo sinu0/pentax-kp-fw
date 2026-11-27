@@ -426,6 +426,7 @@ at most for the health check), a few KB of code and stack in its own region; the
 checked before the write and read back after, as `./kp e2e mods` does from the host today.
 - [ ] Measure on the KP which mods work live (`./kp e2e mods`): it decides how many mods the daemon can switch without a restart
 - [x] KP live: `custom_image_mono` (data words) takes at once both ways without a restart: Muted (PL "Blady") shot mean saturation 0.42 with the mod, 4.9 without (2026-11-27)
+- [x] KP live: `debug_banner` shows no change live (off live: no 'DebugMode' box after INFO panel and MENU round trip; words read back fine); boot-only in `./kp e2e`
 - [ ] Review what each mod gives on the KP: `custom_image_mono` only reweights Muted into B&W while the KP has its own Monochrome with filters (drop it, or move it onto Monochrome?)
 - [ ] `crop_43_mode`: the KP's still menu has no aspect ratio (only JPEG L/M/S/XS), so the 4:3 L entry it patches is never used when shooting; check whether playback Crop (4:3 choice) reads the same table; then drop or rework the mod
 - [ ] KP hang 2026-11-27 ~20:00 during `./kp e2e` mono A/B (Studio shots, DNG only, mono words on): two shots fine, the third: firmware log `PH OFF->ON` (keys woke it), no `New Mode Id 259`, `PH ON->OFF` 9 s later, then nothing; USB link lost; battery pull needed; CRASH.TXT unchanged (no caught fault). Same shape as the first Studio LV hang (`docs/usb-live.md`: idle `PH ON->OFF`, then a shot). Find in QEMU what a shutter key sequence does when it lands on a PowerHold transition

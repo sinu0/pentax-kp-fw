@@ -349,7 +349,9 @@ def c_crash():
 # --- mods: one at a time, over USB (Studio stopped) ---
 
 # Not turned on live: the USB mode would cut Studio's link (tests/test_qemu_mods_each.py checks it at boot).
-BOOT_ONLY = {"usb_normal": "changes what the camera offers on USB: live it would cut Studio's link; boot-tested in QEMU"}
+BOOT_ONLY = {"usb_normal": "changes what the camera offers on USB: live it would cut Studio's link; boot-tested in QEMU",
+             "debug_banner": "the status screen keeps the label it built at boot: turned off live on the KP, the "
+                             "'DebugMode' box did not come back after an INFO panel and a MENU round trip (2026-11-27)"}
 MOD_LOOK = {
     "bitrate_factor_pct": "Record 10 s of movie: the MOV should be about 1.5x the stock size for the same scene.",
     "no_25min_limit": "Not checkable quickly (a recording past 25 min); patches only.",
