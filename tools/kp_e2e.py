@@ -408,6 +408,87 @@ def mods_backup(cam):
             print(f"    the card's MODS.INI saved to {keep.relative_to(ROOT)}")
 
 
+def card_dcim(cam):
+    out = {}
+    for kind, _, d in cam.kphb_fs_ls("C:\\DCIM"):
+        if kind == "D" and not d.startswith("."):
+            out.update({f"{d}/{n}": s for k, s, n in cam.kphb_fs_ls(f"C:\\DCIM\\{d}") if k != "D"})
+    return out
+
+
+def media(path, *entries):
+    """ffprobe's first video stream fields (width, height, field_order, ...) and the format's bit_rate, duration."""
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                        f"stream={','.join(entries)}:format=bit_rate,duration", "-of", "json", str(path)],
+                       capture_output=True, text=True)
+    j = json.loads(r.stdout or "{}")
+    return {**(j.get("streams") or [{}])[0], **j.get("format", {})}
+
+
+def saturation(path):
+    """Mean saturation of the picture (ffmpeg signalstats SATAVG; 0 for a grey picture)."""
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vf", "scale=800:-1,signalstats,metadata=print:file=-",
+                        "-f", "null", "-"], capture_output=True, text=True)
+    m = re.search(r"SATAVG=([\d.]+)", r.stdout + r.stderr)
+    return float(m.group(1)) if m else None
+
+
+def p_mono(f):
+    sat = saturation(f)
+    need(sat is not None, "no saturation read")
+    need(sat < 1.5, f"mean saturation {sat:.1f}: the picture has colour (Muted should be monochrome)")
+    return f"monochrome (mean saturation {sat:.2f})"
+
+
+def p_crop(f):
+    m = media(f, "width", "height")
+    w, h = m.get("width"), m.get("height")
+    need((w, h) == (3520, 2352), f"{w}x{h}, not 3520x2352 (1.7x); stock 4:3 L is 5312x3984")
+    return f"{w}x{h} (1.7x)"
+
+
+def p_progressive(f):
+    m = media(f, "width", "height", "field_order", "r_frame_rate")
+    need(m.get("field_order") == "progressive", f"field order {m.get('field_order')} ({m.get('r_frame_rate')})")
+    return f"{m.get('width')}x{m.get('height')} {m.get('r_frame_rate')} progressive"
+
+
+def p_bitrate(f):
+    m = media(f, "width", "height", "r_frame_rate")
+    mbit = int(m.get("bit_rate") or 0) / 1e6
+    need(mbit > 22, f"{mbit:.1f} Mbit/s over {float(m.get('duration') or 0):.0f} s: within stock (top tier 21)")
+    return f"{mbit:.1f} Mbit/s ({m.get('width')}x{m.get('height')} {m.get('r_frame_rate')}; stock top tier 21)"
+
+
+# Mods whose effect a program can measure from a file the owner makes with the camera's own controls (Studio is
+# stopped for the mods group): (what to do, file extension, check).
+MOD_PROBE = {
+    "custom_image_mono": ("Custom Image Muted, JPEG; take one picture with the shutter button.", ".JPG", p_mono),
+    "crop_43_mode": ("Aspect ratio 4:3, JPEG size L; take one picture with the shutter button.", ".JPG", p_crop),
+    "movie_progressive": ("Movie 1920x1080 60i/50i setting; record about 10 s (lever to movie by hand, then back).",
+                          ".MOV", p_progressive),
+    "bitrate_factor_pct": ("Movie 1080 at the best quality (3 stars), a detailed scene; record about 10 s "
+                           "(lever to movie by hand, then back).", ".MOV", p_bitrate),
+}
+
+
+def mod_probe(key):
+    todo, ext, check = MOD_PROBE[key]
+    before = usb_retry(card_dcim, 10)
+    print(f"    Now: {todo}")
+    input("    Enter when done ")
+    def fetch(cam):
+        new = sorted(p for p in set(card_dcim(cam)) - set(before) if p.upper().endswith(ext))
+        need(new, f"no new {ext} on the card")
+        dst = ROOT / "ext/e2e/mods" / f"{key}-{new[-1].replace('/', '-')}"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(cam.kphb_fs_read("C:\\DCIM\\" + new[-1].replace("/", "\\")))
+        return dst
+    f = usb_retry(fetch, 30)
+    print(f"    {f.relative_to(ROOT)}")
+    return check(f)
+
+
 def mod_case(key, line):
     def run():
         if studio_running():
@@ -432,6 +513,9 @@ def mod_case(key, line):
             need(not bad, "; ".join(bad))
             return ok
         n = usb_retry(check)
+        if key in MOD_PROBE:
+            print(f"    {n} patches applied and read back in RAM.")
+            return f"{line}: {n} patches in RAM; {mod_probe(key)}"
         print(f"    {n} patches applied and read back in RAM. Look: {MOD_LOOK.get(key, 'no visible check known')}")
         seen = ask("Is the effect there?", can_skip=True)
         need(seen is not False, f"{n} patches in RAM, but the effect is not there")

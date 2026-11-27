@@ -26,7 +26,7 @@ The feed and shoot cases share one live view block (entered once, ended by the H
 entry works the mirror and the shutter.
 | launcher | KPHB menu, its tabs, the Crash tab | opens and closes the menu |
 | catcher | `crashtest`: blue screen, the camera runs on, `CRASH.TXT` | reads the LCD (last: it parks a test task) |
-| mods | per mod of the menu's Mods tab: MODS.INI with only that mod, power cycle, every patch read back in RAM, the effect by eye; at the end the card's own MODS.INI back (a copy is kept in `ext/e2e/`) | power-cycles, checks the effect |
+| mods | per mod of the menu's Mods tab: MODS.INI with only that mod, power cycle, every patch read back in RAM, then the effect: measured from a file the owner makes with the camera's own controls for `custom_image_mono` (JPEG saturation ~0), `crop_43_mode` (3520x2352), `movie_progressive` (field order progressive), `bitrate_factor_pct` (> 22 Mbit/s, stock top tier 21; the file is kept in `ext/e2e/mods/`), by eye for the rest; at the end the card's own MODS.INI back (a copy is kept in `ext/e2e/`) | power-cycles, checks the effect |
 
 The mods group talks USB itself (`tools/kp_usb.py`), so Studio must be stopped. `usb_normal` runs last: it changes what
 the camera offers on USB, and if this tool loses the link, the mod is turned off in the KPHB menu (GREEN+INFO, Mods).
