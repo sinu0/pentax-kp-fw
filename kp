@@ -41,6 +41,7 @@ studio)
 emu-link) ready; exec "$PY" -I "$ROOT/tools/kp_usb.py" emu-link "$@" ;;
 card)  [ -x "$PY" ] || { echo "run ./kp setup" >&2; exit 1; }; exec "$PY" -I "$ROOT/tools/zeroflash_sd.py" "$@" ;;
 test)  ready; exec "$PY" -I "$ROOT/tests/run.py" "$@" ;;
+e2e)   [ -x "$PY" ] || { echo "run ./kp setup" >&2; exit 1; }; exec "$PY" -I "$ROOT/tools/kp_e2e.py" "$@" ;;
 *)
     cat <<'EOF'
 ./kp setup                 install everything the emulator needs (re-runnable)
@@ -57,6 +58,8 @@ test)  ready; exec "$PY" -I "$ROOT/tests/run.py" "$@" ;;
 ./kp studio [--demo | --emu [SOCKET]] [--port N]
                            KP Studio web app for the REAL camera over USB: http://127.0.0.1:8732/ (--demo: no camera;
                            --emu: QEMU over ./kp emu-link, started too unless SOCKET is given)
+./kp e2e [GROUP|mods:KEY ...] [--list]
+                           end-to-end checks on the REAL camera with the owner, through Studio (docs/kp-e2e.md)
 ./kp test [NAME|quick] [-j N] [--no-turbo | --turbo K]
                            run tests/test_*NAME*.py, N at a time (logs in ext/, table in ext/test-report.txt);
                            quick: boot, launcher, agent, hostlink, patcher, mods; turbo (default): firmware timer

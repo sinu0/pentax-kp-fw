@@ -407,6 +407,10 @@ Rust (axum + nusb). `./kp studio --demo` runs without a camera, `./kp studio` wi
 - [x] Catch faults in tasks without hanging the camera: agent exception catcher parks the task, `[CRASH]` record, `CRASH.TXT`, blue screen in the menu (`docs/usb-live.md` "Exception catcher"; QEMU `test_qemu_exc_catch`)
 - [x] KP: deploy the catcher (`./kp usb sync`, restart), run `crashtest` and `crashtest fw` once, check the blue screen, `CRASH.TXT` and that the camera keeps working (2026-11-27: both caught, blue screen shown, agent answered, `CRASH.TXT` written)
 - [x] KP: repeat the Studio LV shot that hung the camera (2026-11-27, first shot, RAW DNG, MF) with the catcher and the log on disk: 6 shots fine on a full battery; the hang came right after the battery read 66% -> 33%, so a battery sag is the likely cause
+- [x] Add `./kp e2e`: KP checks with the owner at milestones, through Studio; one runtime mod at a time (`docs/kp-e2e.md`); QEMU twin `tests/test_qemu_mods_each.py` (17 mods alone, all pass)
+- [ ] KP: deploy the agent with app_main back at the load address, then `./kp e2e smoke`
+- [ ] KP: `./kp e2e levers feed shoot launcher catcher` and record the report
+- [ ] KP: `./kp e2e mods` (Studio stopped), one mod at a time; each bug found goes KP -> QEMU repro -> fix (`docs/kp-e2e.md`)
 - [ ] Keep feed flags and pause per WebSocket client: today the last tab wins (`http.rs` `feed_loop`), so a hidden second Studio tab pauses the feed for all
 - [ ] Find what program 3 and the U modes' ISO AUTO look like on the KP (`docs/usb-live.md` "Exposure and battery", not checked)
 - [x] Trim the thumb cache (`ext/studio-session/thumbs`): oldest files go above 512 MB (`files.rs` `trim`)
