@@ -127,7 +127,6 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [x] Model the contrast-AF statistics (0x20042400 + 0x80i) and lens drive in QEMU, replacing the in-focus shortcut in `kp-stub-liveview.c` (`docs/af-loop-model.md` 4.1, `tests/test_qemu_lv_af.py`)
 - [ ] Find why counting UDC ch 3 in the CC's phase-AF drives stops the CC from ending its drive (QEMU counts ch 3 only in DC drives)
 - [ ] Check what `MicromotionFocus` from the viewfinder does on the camera (the DC drives without its interrupts; QEMU ignores it)
-- [ ] Model lens backlash in QEMU (the contrast-AF search stops 80..100 pulses past the subject: the firmware's backlash allowance on a lens without backlash)
 - [ ] Decode the AF unit's high-pass filter and noise table (`FUN_40917174`, `DAT_40917370`) to replace the guessed x 32 gain of the QEMU AF values
 
 - [x] Download fw 1.31 and identify the container format

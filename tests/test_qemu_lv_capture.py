@@ -38,6 +38,7 @@ def main():
             assert q.wait(r"New Mode Id 3$", 20_000), q.text()[-1500:]
             q.run(1500)
             q.qom_set("/machine/kp-af", "target", q.qom_get("/machine/kp-af", "pos") + 400)
+            q.run(200)   # the subject moves before the half press, not in the same frame (test_qemu_lv_af.py)
             at, t0 = len(q.log), q.guest_ms()
             q.hold("sws")
             while not (done := [line for _, line in q.log[at:] if "liveview: contrast AF" in line]):   # not q.wait: `qemu: `

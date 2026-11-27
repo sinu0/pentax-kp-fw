@@ -52,6 +52,7 @@ struct KpLiveView {
     GBytes *filled[MAX_RECIPES][2];  /* last frame written per recipe and channel */
     int fw[MAX_RECIPES][2], fh[MAX_RECIPES][2];
     KpRegs af_regs;
+    double af_d;                     /* defocus at the previous VSYNC: the frame whose values come out now */
     char *reported;                  /* last frame source error logged */
 };
 
@@ -104,7 +105,9 @@ static const KpReg af_table[] = {
  * values, 4 x the 8-bit frame, and a high-pass gain AF_HP_GAIN). The firmware takes a noise floor off H (FUN_40917174, from Y, the gain and the
  * pixel count; measured: about 4 % of Y in still live view): below it an area has no contrast.
  * Defocus d = |kp_af.target - kp_af.pos| pulses scales H and V by 1 / (1 + (d / kp_af.depth)^2), so they peak where the
- * lens sees the subject; Y does not change. A flat frame has no H or V at any lens position.
+ * lens sees the subject; Y does not change. A flat frame has no H or V at any lens position. The values a VSYNC brings
+ * are those of the frame before (d at the previous VSYNC): [G] exposure, then read-out and statistics. The firmware
+ * expects that lag: without it the search stopped one frame of travel short (80..160 pulses, 15..20 with it).
  * shortcut: the blur is that factor on the sharp frame's sums, not an optical model, and the high-pass filter is a plain
  * difference (its coefficients were not found); upgrade if a contrast threshold or a scene's own blur matters.
  */
@@ -113,7 +116,7 @@ static void af_stats(KpLiveView *s)
     const uint32_t *r = s->af_regs.v;
     GBytes *frame = NULL;
     int w = 0, h = 0;
-    double g, d = kp_af.target > kp_af.pos ? kp_af.target - kp_af.pos : kp_af.pos - kp_af.target;
+    double g, d = s->af_d;
 
     for (int i = 0; i < s->nrecipes; i++) {   /* the smallest frame filled */
         for (int ch = 0; ch < 2; ch++) {
@@ -122,6 +125,7 @@ static void af_stats(KpLiveView *s)
             }
         }
     }
+    s->af_d = kp_af.target > kp_af.pos ? kp_af.target - kp_af.pos : kp_af.pos - kp_af.target;
     if (!frame || !r[0x28] || !r[0x24]) {
         return;
     }

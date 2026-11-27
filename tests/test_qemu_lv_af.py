@@ -16,12 +16,13 @@ sys.path.insert(0, str(ROOT))
 from emu.targets.qemu import QEMU, Session  # noqa: E402
 
 AF = "/machine/kp-af"
-TOLERANCE = 150   # pulses; the depth (/machine/kp-af depth) is 300
+TOLERANCE = 100   # pulses; the depth (/machine/kp-af depth) is 300; the search ends 15..25 off
 
 
 def search(q, target, ms=15_000):
     """Half press with the subject at `target`; (result line, lens position once it stopped)."""
     q.qom_set(AF, "target", target)
+    q.run(200)   # a few frames: the subject must not move between the AF unit's last frame and the half press
     at, t0 = len(q.log), q.guest_ms()
     q.hold("sws")
     while not (done := [line for _, line in q.log[at:] if "liveview: contrast AF" in line]):   # a `qemu: ` line
@@ -43,7 +44,7 @@ def main():
                         "-frames:v", "1", str(grey)], check=True)
         sd = Path(td) / "sd"
         sd.mkdir()
-        with Session(sdcard=sd, lens="kaf") as q:
+        with Session(sdcard=sd, lens="kaf", mode="icount") as q:   # deterministic: the drive loop runs every 50 us
             assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
             q.run(1700, turbo=True)
             q.hold("live")
