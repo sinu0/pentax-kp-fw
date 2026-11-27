@@ -179,7 +179,7 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Name the `Wobbling` states and thresholds
 - [ ] Check whether the highlight alarm (zebra), histogram and tracking run in movie mode
 - [x] Find where temperature status 0..4 is computed (CC/RX113 side): on the DC, `FUN_4063057c` (`docs/temperature.md`); the CC only samples the thermistors
-- [ ] Find who produces temperature statuses 2 and 3 (`FUN_4063057c` makes only 0, 1, 4; `docs/temperature.md` open questions)
+- [x] Find who produces temperature statuses 2 and 3 (`FUN_4063057c` makes only 0, 1, 4; `docs/temperature.md` open questions): nobody; `+0x889e` is the card level
 - [x] Write mods: movie AF speed cap, movie AF wobble
 - [x] Write a zebra-threshold mod (`mods/zebra.py`, 254 → 235; alarm modelled in the L2 renderer)
 - [x] Re-check zebra in real live view once the sensor/live-view input works (verified: `emu/soc/stubs/liveview.py` drives VSYNC + ColorProcess + AE-ready; stock sets `YWTH=0xfeff`, `mods/zebra.py` sets `YWTH=0xebff` in LiveViewMode mode 3)
@@ -268,7 +268,7 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [ ] KP: watch for back-LCD stutter or GUI lag while Studio streams with the boosted PTP tasks
 - [x] Studio: pace frame polls without LV at ~25/s (back-to-back ~316/s held a LV shot in mode 259 for 15+ s on the KP)
 - [ ] Research: an agent encode job through the LV JPEG queue (`FUN_4067145c(lvs, 4, ...)`) with its own reply object, encoding the LCD's LV plane; first check how it shares the codec with a still capture
-- [ ] Decode the values of `camctl_rlvresoS`/`camctl_rlvfpsS` (remote-LV size and fps)
+- [x] Decode the values of `camctl_rlvresoS`/`camctl_rlvfpsS` (remote-LV size and fps): JPEG size class 0/1/2 (70/30/10 KB) at a fixed 720x480, fps byte 1 = every 2nd frame; nothing above the defaults (`docs/usb-live.md` "Remote live view size and fps")
 - [ ] KP: check whether the GUI comes back after vendor mode off without `camctl_setcammode 0` (in QEMU it stays in mode 0)
 - [ ] Check on the KP that OSD layers are cleared to `0x01000000` as in QEMU (else KPHB_FRAME RLE falls back to raw)
 - [x] Agent: KPHB_POKE validates the whole range up front and stops all later chunks after a denied one (`poke_write_chunk`; `tests/test_qemu_agent_ctl.py`)

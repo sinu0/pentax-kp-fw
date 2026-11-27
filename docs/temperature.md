@@ -63,8 +63,23 @@ Inputs: sensor temperature x10 (the event value, r1), body thermistor = Temperat
 | otherwise (sensor 60.0..64.9, or body 60..64) | 1 |
 
 - No hysteresis, no debounce, no counter. [F] It re-evaluates every second and notifies only when the value changes (`this+0x174`).
-- Status 2 and 3 are never produced here. Who produces them is open (see Open questions). `FUN_406ce8e4` (0x406ce8e4) takes the maximum of two bytes, `+0x889d` and `+0x889e`, for the icon; `+0x889e` has no writer in the decompile.
+- Status 2 and 3 are never produced here. Nobody produces them: see "Statuses 2 and 3" below. [F]
 - Status 4 is the only one that does anything but draw the icon (icon users: `FUN_4051bbd8`, `FUN_40786694`). No movie code reads the status. [F]
+
+## Statuses 2 and 3 (resolved)
+
+Checked 2026-11-27 by reading the code and by scanning the whole image for accesses to offsets 0x89d and 0x89e. Marks as above.
+
+- **Nobody produces 2 or 3.** `GuiApplicationBase::OnNotifyTemperatureStatus` (0x404d10ac) has `case 2` and `case 3` that copy the value, but its only producer found, `CaptureProcessService` (FUN_4063057c), passes 0, 1 or 4. The other writer (below) passes 0, 1 or 4 too. They look like unused levels of the same 0..4 scale. [F for the code, G that no other virtual caller exists: the call is a virtual call and the image was not searched for every `blx` on slot +0xf8]
+- **Writer of `LiveViewUiState+0x889d`:** 0x406ce510 (code that Ghidra did not make a function; it is the tail-branch target at 0x404d1138). It adds 0x8000, stores the byte, and if it changed sends event 8 to the listener at `LiveViewUiState+0x8cd0` (same event as for 0x889e). [F]
+- **Writer of `LiveViewUiState+0x889e`:** 0x406ce53c (also missing in Ghidra, same shape, tail-branch target at 0x404d1164). Its only caller is the Ghidra-missed function at **0x404d1144**, which is **vtable slot +0xfc** of `GuiApplicationBase` (vtable 0x40e11d6c, slot value at 0x40e11e68; also 0x40e06d74 in the GuiApplication vtable). [F]
+  - 0x404d1144 maps its argument: 1 -> 1, 2 -> **4**, anything else -> 0. [F]
+  - Zeroed at init by 0x406cc318 / 0x406cc31c (both bytes). [F]
+- **Who calls slot +0xfc:** the GUI's command listener (`GuiApplicationBase`+4, vtable 0x40e11f84, OnNotify at 0x404d0f94 -> FUN_404d0768). Event **0x290000** gives `iVar5 = 0x290000 - 0x1e000b - 0x8fff7 + (-0x1fffe) = 0` and takes the branch `(**(vtable + 0xfc))(this, value)` (line 218 of FUN_404d0768). The listener is registered in `GuiApplicationBase::Initialize` (0x404cdae4, `CardTemperatureMonitor::SetCommandListener(.., this+4)`). [F]
+- **So `+0x889e` is the SD card level:** `CardTemperatureMonitor` (FUN_404f3718, every 5 s) sends event 0x290000 with FUN_404f34f8: 0 = below warning, 1 = 68 C or more (57 C on a Wi-Fi card), 2 = 72 C or more (60 C). The GUI turns that into 0, 1 or 4. [F]
+- **What the GUI does:** `FUN_406ce8e4` returns the larger of `+0x889d` (sensor/body) and `+0x889e` (card). The two users, `FUN_4051bbd8` (0x4051bbd8) and `FUN_40786694` (0x40786694), only test the result for non-zero: one shows or hides the thermometer component, with no difference between 1, 2, 3 and 4. So for the icon, 2 and 3 would look the same as 1 or 4. [F]
+- A card at 72 C shows the icon at "4" level but does **not** reach the shutdown through this path: the shutdown comes from the separate event 0x290001 (FUN_404f3718 sends it at 72 C / 60 C, then `FUN_404a84d4`). Only `OnNotifyTemperatureStatus` sends 0x130001, and it does so only for the sensor/body status 4. [F]
+- Wi-Fi has no icon: `WlanTemperatureMonitor` sends only the stop event 0x600001. [F]
 
 ## Sensors
 
@@ -137,7 +152,7 @@ Do not change these words without the owner's review. Mods are out of scope here
 
 ## Open questions
 
-- [ ] Find who produces statuses 2 and 3 and the writer of `LiveViewUiState+0x889e` (the card event 0x290000 with values 0..2 is a candidate [G]; consumer not found).
+- [x] Find who produces statuses 2 and 3 and the writer of `LiveViewUiState+0x889e`: nobody produces 2 or 3; `+0x889e` is the card level (0/1/4) written via `GuiApplicationBase` slot +0xfc, see "Statuses 2 and 3".
 - [ ] Prove that `(CaptureProcessService+0x54)->vtable[+0x54]` is `GuiApplication` slot +0xf8 (0x404d10ac). Status 4 has no other caller found.
 - [ ] Find what `FUN_404e597c` (info id 1 of the object at Scheduler+0xc0 +0x4c equals 0x29) means. When true, cause-6 shutdowns are skipped.
 - [ ] Find the CC trigger that samples ADC when idle (pending code 0x17, `FUN_400af758`, who posts it), and the real ADC bit width.

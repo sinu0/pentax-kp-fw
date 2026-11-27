@@ -310,7 +310,7 @@ The camera has a "remote live view": the live-view pipeline encodes each frame t
 **Without vendor mode (agent)** [QEMU]
 - The firmware's debug shell has the remote-control commands `camctl_*` (0x40a35de0..). They are allowed by the agent's denylist.
   - `camctl_setcammode N` sends SetCameraMode N (`FUN_40a36fdc(0xc, N)`). It is the same call the vendor LV start makes.
-  - `camctl_rlvresoS` / `camctl_rlvfpsS` / `camctl_rlvresoM` / `camctl_rlvfpsM` set the remote-LV size and fps for still and movie (CameraControl commands 0 and 1). Their values are not decoded.
+  - `camctl_rlvresoS` / `camctl_rlvfpsS` / `camctl_rlvresoM` / `camctl_rlvfpsM` set the remote-LV size and fps for still and movie (CameraControl commands 0 and 1). Their values are decoded in the section "Remote live view size and fps" below.
 - **[QEMU]** The sequence works from mode 1 with Wi-Fi off and no vendor mode:
   1. Set dispatcher sink 2. ExtComApp already does this, but a vendor LV stop sets 0.
   2. `PtpFileService`+0x324 = 1, before the first post.
@@ -359,3 +359,70 @@ The full frame test needs the agent op from (b), or a poke of +0x324 = 1 before 
 - Never MSC while the camera runs: `agent.c` exclusively uses `order = 0x19` (PTP).
 - Never write or delete `FWDC*` files from USB tools (enforced in both `agent.c` and `tools/kp_usb.py`).
 - Power cycle undoes everything in RAM; zero NAND writes.
+
+## Remote live view size and fps
+
+Checked 2026-11-27 in the pseudo-C and the disassembly. Nothing was run. Marks: **[F]** read in code. **[G]** guess.
+
+**Short answer**
+- The "reso" value is not a width x height. It picks one of three JPEG **size classes** (70, 30 or 10 KB per frame). The pixel size stays the LV frame size, 720x480 in remote LV. [F]
+- The "fps" value is a **frame divisor** switch: 0 = encode every LV frame, 1 = every 2nd frame (every 4th for some movie settings). It cannot raise the rate above the LV frame rate. [F]
+- The values are bytes in a settings object. No code range-checks them, but only 0 and 1 (fps) and 0, 1 and "2 or more" (reso) mean anything. [F]
+
+**Path of a value** [F]
+1. Shell: `camctl_rlvresoS <n>` (0x40a36214) reads `<n>` with a base-10 string-to-int (`FUN_40a35dc4`, `strtol(s, 0, 10)`; 0 if the argument is missing). A first argument starting with `h` prints the usage instead. It sends a CameraControl command with one parameter and waits for event bit 4 (reso) or 8 (fps) of its EventFlag.
+2. Command code (set by `FUN_40703d08`, read by `FUN_40703d10`): 0 = reso still, 1 = fps still, 2 = reso movie, 3 = fps movie. (4 is `SetRemoteLvZoom`, 5 `StartRemoteLvAf`, 6 `SetRemoteLvAfArea`.) Codes 0..0x14 go to `CameraActionController::OnCameraControl` 0x40429168, which passes them on (vtable +8 of its +0x10 object).
+3. The handler is `FUN_404d2344` (GuiCameraControlListener). Cases 0..3 take parameter 0 as a byte and store it in the settings singleton (`FUN_4070a264()`) by the setters below. It then replies with one parameter = 1.
+
+| Command | Shell | Byte in settings object | Setter | Getter | Default |
+|---|---|---|---|---|---|
+| 0 | `camctl_rlvresoS` | +0x3bd | 0x4071c304 | 0x4071c2fc | **1** |
+| 1 | `camctl_rlvfpsS` | +0x3bf | 0x4071c33c | 0x4071c334 | **0** |
+| 2 | `camctl_rlvresoM` | +0x3c0 | 0x4071c34c | 0x4071c344 | **0** |
+| 3 | `camctl_rlvfpsM` | +0x3c1 | 0x4071c35c | 0x4071c354 | **0** |
+
+Defaults are set at 0x4070990c (+0x3bd = 1) and 0x40709908..0x4070991c (the rest 0), inside `FUN_407097f0`, which has one caller [not traced; probably settings reset at boot]. The bytes are not saved by the code read here. [G]
+
+**Resolution value (still)** [F]
+- Reader: `FUN_40937000` (0x40937000) maps the byte to an LV mode byte: 0 -> 0x15, 1 -> 0x16, anything else -> 0x17. `FUN_4093703c` stores it in `(LiveViewService+0xa78)+6` when the LV output is 720x480 (0x2d0 x 0x1e0), remote LV is on, and `FUN_4072ba14` is 0. `FUN_4067a884` re-reads it every frame and calls `FUN_4093703c` again if it changed. So the size can be changed while the stream runs. [F]
+- `FUN_409c8b98` (the encode step) maps the mode byte to a size index, and `JpegCodeSizeTranslator::GetTargetRemoteLiveViewSize` 0x408e294c / `GetMaxRemoteLiveViewSize` 0x408e29b8 turn it into bytes:
+
+| Shell value | Mode byte | Size index | Target (rate control) | Max (buffer) |
+|---|---|---|---|---|
+| 0 | 0x15 | 0 | 0x11800 = 70 KB | 0x1d940 = 121,152 B |
+| 1 (default) | 0x16 | 1 | 0x7800 = 30 KB | 0xcad0 = 51,920 B |
+| 2 or more | 0x17 | 2 | 0x2800 = 10 KB | 0x4e00 = 19,968 B |
+
+  The "max" column follows the code (`target*13/10`, then `*13/10` or `*3>>1`, then `+0xf & ~0xf`). [F]
+- Other LV output sizes do not use the setting. Mode byte 0x14 (1920x1080), 8 (1280x720), 6 (720x576) and 4 (`FUN_4072ba14` set) land on the 30 KB class, and 1 is the non-remote value. In remote LV the frame is 720x480 [QEMU]. [F, QEMU]
+- Movie: `FUN_40937000` takes its argument `param_2` but **ignores it**, and always reads the still byte (+0x3bd). The movie reso getter 0x4071c344 has **no caller** in a scan of every direct branch in the image. So `camctl_rlvresoM` stores a value that nothing reads. Indirect or Thumb callers were not excluded. [F for the scan, G that it is dead]
+- Pixel size: not changed by any of these values. [F] (`FUN_409c8b98` takes the size from `(recipe+0x8c)+0x114/0x116`, the LV frame.)
+
+**FPS value** [F]
+- Reader `FUN_4067a770` (0x4067a770): returns 1 only if the byte is exactly 1 (still: +0x3bf, movie: +0x3c1 via `FUN_4071c354`); any other value, 0 included, gives 0.
+- `FUN_4067a7a8` (per LV frame, called from `FUN_4067a884`) keeps a 16-bit frame counter at `[DAT_4067a924]+0x1a`. It sets the "encode this frame" flag `LiveViewService+0x94ba` when `counter % divisor == 0`:
+
+| LV kind | fps byte 0 | fps byte 1 |
+|---|---|---|
+| remote still | divisor 1 (every frame) | divisor 2 |
+| remote movie, movie setting `FUN_4070b5c8` (id 0x1b1 or 0x1b2) value 0, 1 or 2 | 1 | 2 |
+| remote movie, same setting value 3 or 4 | 2 | 4 |
+
+- The output rate is therefore LV frame rate / divisor. The LV frame rate is set by the sensor drive and is not changed here. One frame in flight at a time (see "Release" above) can lower it further. [F]
+- The movie setting values 3 and 4 are probably the high-rate movie modes (50p or 60p), so the divisor of 2 keeps the encoder near 30 fps [G].
+
+**Who reads the values**
+- Remote-LV JPEG path only: `FUN_4067a884` (per frame) -> `FUN_4093703c` / `FUN_40937000` (size) and `FUN_4067a7a8` / `FUN_4067a770` (rate) -> `FUN_409c8b98` (encode step, sets target and max). The frame then goes to Wi-Fi or USB PTP (`GetLiveViewFrameData` 0x9006, PTP event 0xC101 when a frame is ready [G: event code not re-checked here]). [F for the chain up to the frame hand-off]
+- Lever LV (no remote kind) returns at the top of `FUN_4067a884`, so it does not read them. [F]
+- `camctl_rlvzoom` is command 4 (`SetRemoteLvZoom`), a separate setting; not decoded here.
+
+**Larger size or higher fps than stock?**
+- Size: the largest class is value 0 (70 KB target, 121,152 B buffer). Nothing larger exists in `GetTarget...`: its switch asserts on an index above 7. Values above 2 just act as 2 (10 KB), so a big number gives the **smallest** frame. The 30 KB default is the stock tether value only if the stock sender never sends 0; which value the stock senders (Image Transmitter, Image Sync) send was **not found** (no literal `FUN_40703d08(.., 0..3)` call outside the shell). [F, G for stock]
+- fps: 0 is already the maximum (every LV frame). Nothing accepts a higher rate. The default is already 0, so no gain over default. [F]
+- To get more image data per frame without a firmware patch: `camctl_rlvresoS 0` (70 KB class, better quality at 720x480). More pixels are not possible through this setting. [G, not run]
+- No bandwidth limit was found in these code paths. The agent's static buffer (128 KB) holds the 70 KB class (max 121,152 B). [F]
+
+**Not checked**
+- Whether the values survive power off, and what `FUN_407097f0` is exactly.
+- The stock senders of commands 0..3 and their values.
+- Whether the PTP property or vendor operation exists that sets these values (no 0xD0xx handler in `FUN_40a21c04` was matched to them).
