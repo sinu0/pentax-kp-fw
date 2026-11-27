@@ -403,6 +403,10 @@ Rust (axum + nusb). `./kp studio --demo` runs without a camera, `./kp studio` wi
 - [ ] KP: shoot from live view in dim light through Studio and count dropped shots: the server holds the half press only 400 ms (`jobs.rs` `SHOT`) and the full press 150 ms, while QEMU's contrast-AF search takes ~950 ms and focus priority drops an early full press; if the KP drops shots too, hold `swr` until the file or GUI mode 259 appears
 - [x] Decode exposure (shutter, aperture, ISO, EV, mode) from a source checked against the screen: AeInformationService + ModeInformationService by `KPHB_PEEK`, cached with the status tick; `./kp usb exposure`; `tests/test_studio_exposure.py`
 - [ ] Check `./kp usb exposure` and the Studio read-out against the KP's status screen and battery icon (battery levels never seen in QEMU, which runs on DC IN)
+- [x] Keep the camera log on disk in Studio (`ext/studio-session/<date>/camera.log`), so a hang leaves the lines up to it
+- [x] Catch faults in tasks without hanging the camera: agent exception catcher parks the task, `[CRASH]` record, `CRASH.TXT`, blue screen in the menu (`docs/usb-live.md` "Exception catcher"; QEMU `test_qemu_exc_catch`)
+- [ ] KP: deploy the catcher (`./kp usb sync`, restart), run `crashtest` and `crashtest fw` once, check the blue screen, `CRASH.TXT` and that the camera keeps working
+- [ ] KP: repeat the Studio LV shot that hung the camera (2026-11-27, first shot, RAW DNG, MF) with the catcher and the log on disk
 - [ ] Keep feed flags and pause per WebSocket client: today the last tab wins (`http.rs` `feed_loop`), so a hidden second Studio tab pauses the feed for all
 - [ ] Find what program 3 and the U modes' ISO AUTO look like on the KP (`docs/usb-live.md` "Exposure and battery", not checked)
 - [x] Trim the thumb cache (`ext/studio-session/thumbs`): oldest files go above 512 MB (`files.rs` `trim`)

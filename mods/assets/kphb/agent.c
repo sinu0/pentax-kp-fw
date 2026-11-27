@@ -743,6 +743,8 @@ static uint32_t osd0_regs(uint32_t *w, uint32_t *h, uint32_t *pitch) {
 static uint32_t hw_jpeg_encode_lv(uint32_t ysa, uint32_t csa, uint32_t w, uint32_t h,
                                   uint32_t pitch, uint8_t *dst, uint32_t dst_cap, uint32_t target_sz);
 
+static int crash_test(int fw);
+
 static void run_line(char *line) {
     char *p = line;
     char *cmd = word(&p);
@@ -797,6 +799,15 @@ static void run_line(char *line) {
     int k;
     out(cmd);
     out(" ");
+    if (streq(cmd, "crashtest")) {
+        /* `crashtest [fw]`: a throwaway task reads address 0x34 (in agent code, or with `fw` inside a firmware function)
+         * so the exception catcher can be checked: the task is parked, [CRASH] lines and C:\KPHB\CRASH.TXT follow */
+        int t = crash_test(streq(a1, "fw"));
+        out(t > 0 ? "ok task " : "err ");
+        out_dec((uint32_t)(t > 0 ? t : -t));
+        out("\r\n");
+        return;
+    }
     if (streq(cmd, "pri")) {
         /* `pri [N [TID]]`: the PTP (KPHB_FRAME) task's priority; N (4..22) changes it live, for feed experiments */
         if (g_ptp_tid <= 0) {
@@ -2650,10 +2661,167 @@ static void usb_hotplug_tick(void) {
 }
 
 __attribute__((section(".text.entry")))
+/* --- Exception catcher (RAM hook on the firmware's handler pointer; docs/usb-live.md "Exception catcher") ---
+ * The undef/prefetch/data-abort vectors (VBAR 0x01004000) push a 24-word frame on the abort stack and call
+ * *(0x41011B80)(frame) in ABT mode with IRQ/FIQ off (stub at 0x4043DF78); the stock handler FUN_404757A8 prints a dump
+ * and spins, so the whole camera hangs. Frame: [0] usr sp, [1] usr lr, [2] DFSR, [3] IFSR, [4] DFAR, [5] IFAR, [6] SPSR,
+ * [7] CPSR, [8] cause (4 undef, 12 prefetch, 16 data), [9] CPSR, [10..20] r2..r12, [21] lr_abt, [22] r0, [23] r1.
+ * A fault in a task (SPSR mode USR or SYS) is written to g_crash and that task is parked: an exception return into
+ * exc_park, which sleeps forever, so the rest of the camera (USB, the agent) runs on. app_main logs the record and
+ * writes C:\KPHB\CRASH.TXT. Faults outside a task (IRQ, SVC) and a fault while one is being handled go to the stock
+ * handler. Only RAM changes: the pointer is set again by nothing but this agent. */
+#define FW_EXC_HANDLER_PTR  0x41011B80u
+#define FW_EXC_STOCK        0x404757A8u   /* fw 1.31; another value: not installed */
+#define FW_TASK_NAME        0x407402C8u   /* const char *(int tid), as the stock dump uses it */
+#define EXC_FRAME_BYTES     0x60u
+#define CRASH_PATH          "C:\\KPHB\\CRASH.TXT"
+#define CRASH_MARK          0x48FFFFE0u   /* shared with menu.c: magic, sequence, g_crash; below HL_MARK_ADDR */
+#define CRASH_MAGIC         0x5352434Bu   /* "KCRS" */
+
+static uint32_t g_exc_orig;
+static volatile uint32_t g_exc_busy, g_crash_full;
+static char g_crash[1024];
+static uint32_t g_crash_len;
+
+static void cr_str(const char *s) {
+    while (*s && g_crash_len < sizeof(g_crash) - 1u) g_crash[g_crash_len++] = *s++;
+}
+
+static void cr_hex(uint32_t v) {
+    char b[9];
+    for (int i = 7; i >= 0; i--, v >>= 4) b[i] = "0123456789abcdef"[v & 15u];
+    b[8] = 0;
+    cr_str(b);
+}
+
+static void cr_dec(uint32_t v) {
+    char b[11];
+    int i = 10;
+    b[i] = 0;
+    do { b[--i] = (char)('0' + v % 10u); v /= 10u; } while (v);
+    cr_str(b + i);
+}
+
+static void exc_park(void) {
+    for (;;) api->sleep_ms(60000u);
+}
+
+/* Exception return to `pc` (Thumb, bit 0 clear) with `spsr`, the abort stack back where the vector found it. */
+__attribute__((naked)) static void exc_return(uint32_t pc, uint32_t spsr, uint32_t sp_abt) {
+    __asm__ volatile("clrex\n\tmsr spsr_cxsf, r1\n\tmov sp, r2\n\tmov lr, r0\n\tsubs pc, lr, #0\n");
+}
+
+static void exc_hook(uint32_t *f) {
+    uint32_t cause = f[8], spsr = f[6], mode = spsr & 0x1Fu, sp = f[0];
+    uint32_t pc = f[21] - (cause == 16u ? 8u : cause == 12u ? 4u : (spsr & 0x20u) ? 2u : 4u);
+    if (g_exc_busy || !(cause == 4u || cause == 12u || cause == 16u) || !(mode == 0x10u || mode == 0x1Fu)
+        || sp < 0x40000000u || sp > 0x7FFFFF00u || (sp & 3u))
+        ((void (*)(uint32_t *))g_exc_orig)(f);   /* never returns */
+    g_exc_busy = 1;
+    short tid = 0;
+    ((void (*)(short *))FW_GET_TID)(&tid);
+    if (!g_crash_full) {
+        g_crash_len = 0;
+        cr_str("[CRASH] ");
+        cr_str(cause == 16u ? "data abort" : cause == 12u ? "prefetch abort" : "undefined instruction");
+        cr_str(" at ");
+        cr_hex(pc);
+        cr_str(pc >= 0x48000000u && pc < 0x4A000000u ? " (KPHB module)" : " (firmware)");
+        cr_str(" task ");
+        cr_dec((uint32_t)tid);
+        const char *name = ((const char *(*)(int))FW_TASK_NAME)(tid);
+        if ((uint32_t)name >= 0x40000000u && (uint32_t)name < 0x7FFFFF00u) {
+            cr_str(" ");
+            for (int i = 0; i < 24 && name[i] >= ' ' && name[i] < 127; i++) { char c[2] = { name[i], 0 }; cr_str(c); }
+        }
+        cr_str(cause == 12u ? " ifar " : " dfar ");
+        cr_hex(f[cause == 12u ? 5 : 4]);
+        cr_str(cause == 12u ? " ifsr " : " dfsr ");
+        cr_hex(f[cause == 12u ? 3 : 2]);
+        cr_str("\n[CRASH] r0 ");
+        cr_hex(f[22]);
+        cr_str(" r1 ");
+        cr_hex(f[23]);
+        for (uint32_t i = 0; i < 11u; i++) {
+            cr_str(i == 2u || i == 8u ? "\n[CRASH] r" : " r");
+            cr_dec(i + 2u);
+            cr_str(" ");
+            cr_hex(f[10u + i]);
+        }
+        cr_str("\n[CRASH] sp ");
+        cr_hex(sp);
+        cr_str(" lr ");
+        cr_hex(f[1]);
+        cr_str(" cpsr ");
+        cr_hex(spsr);
+        cr_str("\n[CRASH] stack");
+        for (uint32_t i = 0; i < 16u; i++) {
+            cr_str(i == 8u ? "\n[CRASH]      " : " ");   /* two rows of 8: the blue screen is 90 columns wide */
+            cr_hex(((const volatile uint32_t *)sp)[i]);
+        }
+        cr_str("\n[CRASH] task ");
+        cr_dec((uint32_t)tid);
+        cr_str(" parked; the camera runs on without it, power-cycle it when done\n");
+        g_crash[g_crash_len] = 0;
+        __asm__ volatile("dmb" ::: "memory");
+        g_crash_full = 1;
+        ((volatile uint32_t *)CRASH_MARK)[1]++;   /* the resident menu shows the record on the LCD */
+    }
+    g_exc_busy = 0;
+    exc_return((uint32_t)exc_park & ~1u, (spsr & ~0x0600FC00u) | 0x20u, (uint32_t)f + EXC_FRAME_BYTES);
+}
+
+static void exc_install(void) {
+    volatile uint32_t *p = (volatile uint32_t *)FW_EXC_HANDLER_PTR;
+    if (*p != FW_EXC_STOCK) {
+        api->printf("[AGENT] exception catcher off: handler 0x%08x is not the fw 1.31 one\n", *p);
+        return;
+    }
+    volatile uint32_t *m = (volatile uint32_t *)CRASH_MARK;
+    m[1] = 0;
+    m[2] = (uint32_t)g_crash;
+    m[0] = CRASH_MAGIC;
+    g_exc_orig = *p;
+    *p = (uint32_t)exc_hook;
+    __asm__ volatile("dsb" ::: "memory");
+    api->printf("[AGENT] exception catcher on\n");
+}
+
+static void crash_drain(void) {   /* app_main only */
+    if (!g_crash_full) return;
+    __asm__ volatile("dmb" ::: "memory");
+    log_push_str(g_crash);
+    api->printf("%s", g_crash);
+    frame_dump(CRASH_PATH, g_crash, g_crash_len);
+    g_crash_full = 0;
+}
+
+static void crash_task(uint32_t fw) {
+    if (fw) ((uint32_t (*)(uint32_t))FW_GUI_ACTIVE_MODE)(0x30u);   /* GuiModeManager* 0x30: the firmware reads near 0 */
+    else (void)*(volatile uint32_t *)0x34u;
+    exc_park();
+}
+
+static int crash_test(int fw) {
+    static t_ctsk_t c;
+    void *stk = api->alloc(0x1000u);
+    if (!stk) return -1;
+    c.tskatr = 2u;   /* TA_ACT */
+    c.exinf = (uint32_t)fw;
+    c.task = (uint32_t)crash_task;
+    c.itskpri = 20u;
+    c.stksz = 0x1000u;
+    c.stk = (uint32_t)stk;
+    int t = ((int (*)(const t_ctsk_t *))FW_ACRE_TSK)(&c);
+    if (t <= 0) api->free(stk);
+    return t;
+}
+
 void app_main(const kphb_api_t *a) {
     api = a;
     api->printf("[AGENT] resident, polling %s (PTP auto-connect=%d)\n", CMD_PATH, g_usb_auto);
     g_hl_on = hostlink_enabled();
+    exc_install();
     uint32_t tick = 0;
     for (;;) {
         api->sleep_ms(50);
@@ -2661,6 +2829,7 @@ void app_main(const kphb_api_t *a) {
         if (!g_ptp_registered) register_ptp_ops();
         uart_ring_drain();
         diag_drain();
+        crash_drain();
         process_rpc_if_pending();
         dial_watch();
         usb_deferred_tick();

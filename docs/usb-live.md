@@ -356,6 +356,36 @@ The camera has a "remote live view": the live-view pipeline encodes each frame t
 ```
 The full frame test needs the agent op from (b), or a poke of +0x324 = 1 before mode 6 plus `tests/test_qemu_lvjpeg.py`'s steps over USB. That second route needs a host-side allowance for 0x1016/0x9006 and the vendor flag poke, so it is not for the KP.
 
+## Exception catcher (2026-11-27)
+
+The stock fault path hangs the whole camera: the undefined-instruction, prefetch-abort and data-abort vectors (VBAR
+`0x01004000`, copied there at boot) push a 24-word frame on the abort stack and call `*(0x41011B80)(frame)` in ABT mode
+with IRQ/FIQ off (stub at `0x4043DF78`, which spins if the call returns). The pointer is set by `FUN_4043DFA0`; its
+stock value `FUN_404757A8` prints the "Exception detected ... System Dump" text and loops. After a battery pull nothing
+of it is left.
+
+`AGENT.KPHB` replaces the pointer in RAM at start (only when it still holds the fw 1.31 handler; log line
+`[AGENT] exception catcher on`). Its `exc_hook`:
+
+- frame words: `[0]` usr sp, `[1]` usr lr, `[2]` DFSR, `[3]` IFSR, `[4]` DFAR, `[5]` IFAR, `[6]` SPSR, `[7]` CPSR,
+  `[8]` cause (4 undef, 12 prefetch, 16 data), `[9]` CPSR, `[10..20]` r2..r12, `[21]` lr_abt, `[22]` r0, `[23]` r1;
+- a fault in a task (SPSR mode USR or SYS, sane sp) is written to a text record (`[CRASH]` lines: kind, PC and whether
+  it is in a KPHB module or firmware, task id and name, fault address and status, r0..r12, sp, lr, cpsr, 16 stack
+  words), and that task alone is parked: an exception return (abort sp back to frame + 0x60, SPSR Thumb, IT bits
+  cleared) into `exc_park`, which sleeps forever. The rest of the camera, USB and the agent run on;
+- anything else (IRQ or SVC context, a fault while one is handled) goes to the stock handler as before.
+
+`app_main` then puts the record in the log ring (so Studio's `ext/studio-session/<date>/camera.log` has it), prints it
+on the UART and writes `C:\KPHB\CRASH.TXT` (the last record). It also bumps a sequence at `0x48FFFFE0` (magic `KCRS`,
+sequence, pointer to the record); the resident `MENU.KPHB` sees it within 50 ms and shows a blue screen with the record
+(MENU back to the camera, INFO to the menu). The menu's Crash tab shows `CRASH.TXT` later; OK there deletes it.
+
+A parked firmware task can leave the camera half working (live view stuck, say); power-cycle it after reading the
+screen. RAM only: nothing is written to NAND, and the pointer is back to stock after a restart without the agent.
+`crashtest` (agent command) starts a task that faults in agent code, `crashtest fw` one that faults inside a firmware
+function; `tests/test_qemu_exc_catch.py` runs both. In QEMU the LV -> movie -> LV run that used to hang (the emulator's
+pool over the KPHB slots, `docs/stage4-stage6.md`) now parks MENU and the camera goes on to live view and movie.
+
 ## Rules kept
 - Never MSC while the camera runs: `agent.c` exclusively uses `order = 0x19` (PTP).
 - Never write or delete `FWDC*` files from USB tools (enforced in both `agent.c` and `tools/kp_usb.py`).

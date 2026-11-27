@@ -9,6 +9,8 @@
  *   Mods tab: the runtime mods of C:\KPHB\MODS.INI (patcher.kphb applies them at the next boot): OK turns one
  *   on/off, LEFT/RIGHT change its value, "Save" writes the file; lines it does not know (patch32=...) are kept.
  *   Info tab: board version, uptime and the keys held now (a live key tester).
+ *   Crash tab: the last record of the agent's exception catcher (C:\KPHB\CRASH.TXT); OK deletes it. When the agent
+ *   catches a fault (it parks the faulting task, the camera runs on) the menu opens on this tab by itself.
  * INFO goes to the next tab.
  * Needs KPHB API v2 (loader_ram.bin).
  */
@@ -45,6 +47,13 @@ typedef struct {
 static app_t apps[MAX_APPS];
 static int n_apps;
 static char status[48];
+static char crash[1024];   /* the last [CRASH] record */
+static int bsod;           /* the menu was opened by a caught fault: a blue screen until a key */
+#define C_BSOD   0xFFAA0000u   /* 0xAABBGGRR: the classic #0000AA */
+
+/* Set by AGENT.KPHB's exception catcher: magic, sequence (bumped per caught fault), pointer to its record text */
+#define CRASH_MARK  0x48FFFFE0u
+#define CRASH_MAGIC 0x5352434Bu
 
 static const struct { uint8_t id; const char *name; } KEYS[] = {
     {KPHB_KEY_OK, "OK"}, {KPHB_KEY_LEFT, "LEFT"}, {KPHB_KEY_RIGHT, "RIGHT"}, {KPHB_KEY_UP, "UP"},
@@ -290,15 +299,79 @@ static int has_patcher(void) {
     return 1;
 }
 
+static void load_crash(void) {
+    uint32_t h = 0, size = 0;
+    crash[0] = 0;
+    if (!api->file_open("C:\\KPHB\\CRASH.TXT", KPHB_O_RDONLY, &h)) return;
+    api->file_size(h, &size);
+    if (size > sizeof(crash) - 1u) size = sizeof(crash) - 1u;
+    if (!api->file_read(h, crash, size)) size = 0;
+    api->file_close(h);
+    crash[size] = 0;
+}
+
+/* A new fault caught by the agent since the last call: copy its record. */
+static int crash_new(void) {
+    static uint32_t seen;
+    const volatile uint32_t *m = (const volatile uint32_t *)CRASH_MARK;
+    uint32_t seq = m[1], txt = m[2];
+    if (m[0] != CRASH_MAGIC || !seq || seq == seen || txt < 0x48D00000u || txt >= 0x48E00000u) return 0;
+    seen = seq;
+    uint32_t i = 0;
+    for (const volatile char *t = (const volatile char *)txt; i < sizeof(crash) - 1u && t[i]; i++) crash[i] = t[i];
+    crash[i] = 0;
+    return 1;
+}
+
 /* --- screens --- */
 
+/* The record's lines one by one ("[CRASH] " stripped, at most n-1 chars); returns the next line or 0. */
+static const char *crash_line(const char *l, char *row, uint32_t n) {
+    if (!*l) return 0;
+    uint32_t k = 0;
+    if (l[0] == '[' && l[1] == 'C') l += 8;
+    while (*l && *l != '\n' && k < n - 1u) row[k++] = *l++;
+    row[k] = 0;
+    while (*l && *l != '\n') l++;
+    return *l ? l + 1 : l;
+}
+
+/* Blue screen for a fault the agent caught: what happened, then the record as it is in CRASH.TXT. */
+static void draw_bsod(void) {
+    fb = shown == bufs[0] ? bufs[1] : bufs[0];
+    fill(0, 0, W, H, C_BSOD);
+    text(40, 24, ":(", C_TEXT, 4);
+    text(40, 100, "KPHB caught an error", C_TEXT, 2);
+    char row[92];
+    const char *l = crash_line(crash, row, sizeof(row));
+    int fw = 0;
+    for (const char *q = row; *q; q++) if (q[0] == '(' && q[1] == 'f') fw = 1;
+    text(40, 140, fw ? "in firmware code (a mod may have caused it)." : "in a KPHB module (one of our mods).", C_TEXT, 1);
+    text(40, 158, "That task is stopped; the camera runs on. Power-cycle it soon.", C_TEXT, 1);
+    int y = 196;
+    for (int first = 1; l && y < (int)H - 64; first = 0) {
+        if (!first) l = crash_line(l, row, sizeof(row));
+        if (!l || !row[0]) break;
+        if (row[0] == 't' && row[1] == 'a') continue;   /* "task N parked ...": said above */
+        text(40, y, row, first ? C_TEXT : 0xFFE0C0C0u, 1);
+        y += 18;
+    }
+    text(40, H - 56, "Saved to C:\\KPHB\\CRASH.TXT (and the Studio camera log).", C_TEXT, 1);
+    text(40, H - 34, "MENU: back to the camera    INFO: KPHB menu", C_TEXT, 1);
+    show();
+}
+
 static void draw(int tab, int sel) {
+    if (bsod) {
+        draw_bsod();
+        return;
+    }
     fb = shown == bufs[0] ? bufs[1] : bufs[0];
     fill(0, 0, W, H, C_BG);
     fill(0, 0, W, 48, C_BAR);
     text(16, 8, "KPHB", C_TEXT, 2);
-    static const char *const TABS[3] = {"Apps", "Mods", "Info"};
-    for (int i = 0; i < 3; i++) {
+    static const char *const TABS[4] = {"Apps", "Mods", "Info", "Crash"};
+    for (int i = 0; i < 4; i++) {
         if (i == tab) fill(120 + i * 128, 4, 120, 40, C_SEL);
         text(136 + i * 128, 8, TABS[i], i == tab ? C_DARK : C_TEXT, 2);
     }
@@ -342,6 +415,14 @@ static void draw(int tab, int sel) {
         if (sel < n_apps) text(24, H - 76, apps[sel].desc, C_DIM, 1);
         text(24, H - 56, status, C_TEXT, 1);
         text(24, H - 32, "UP/DOWN choose  OK run  INFO next tab  MENU close", C_DIM, 1);
+    } else if (tab == 3) {
+        if (!crash[0]) text(24, 80, "no crash caught", C_DIM, 2);
+        int y = 60;
+        char row[92];
+        for (const char *l = crash; (l = crash_line(l, row, sizeof(row))) && y < (int)H - 60; y += 20)
+            text(8, y, row, y == 60 ? C_SEL : C_TEXT, 1);
+        text(24, H - 56, status, C_TEXT, 1);
+        text(24, H - 32, "OK delete CRASH.TXT  INFO next tab  MENU close", C_DIM, 1);
     } else {
         char line[64], *p;
         p = put_s(line, "board ver 0x");
@@ -378,15 +459,17 @@ static void wait_release(void) {
     for (int i = 0; i < 200 && any_menu_key(); i++) api->sleep_ms(25);
 }
 
-static void menu_session(void) {
+static void menu_session(int tab) {
     uint32_t ow, oh, op, ofb = api->osd_get_fb(&ow, &oh, &op);
     int main_on = api->key_is_down(KPHB_KEY_MAIN) != 0;
     /* Read MODS.INI before pausing stock tasks to avoid contending on FileSystemService locks */
     load_mods();
+    bsod = tab == 3;   /* opened by a caught fault: crash_new() just copied the record from the agent */
+    if (!bsod) load_crash();
     api->camera_pause(1);
     api->printf("[MENU] open\n");
     status[0] = 0;
-    int tab = 0, sel = 0;
+    int sel = 0;
     uint32_t info = 0;
     retakes = 0;
     shown = 0;
@@ -404,13 +487,20 @@ static void menu_session(void) {
         }
         for (int k = 0; k < 6; k++) {
             uint8_t down = (uint8_t)api->key_is_down(nav[k]);
+            if (down && !prev[k] && bsod) {   /* a key on the blue screen: the menu, on the Crash tab */
+                bsod = 0;
+                dirty = 1;
+                down = 1;
+                prev[k] = 1;
+                continue;
+            }
             if (down && !prev[k]) {
                 dirty = 1;
                 int rows = tab == 0 ? n_apps : (tab == 1 ? N_MODS + 1 : 0);
                 if (k == 0 && sel > 0) sel--;
                 if (k == 1 && sel + 1 < rows) sel++;
                 if (k == 5) {
-                    tab = (tab + 1) % 3;
+                    tab = (tab + 1) % 4;
                     sel = 0;
                     status[0] = 0;
                 }
@@ -420,6 +510,11 @@ static void menu_session(void) {
                     mod_val[sel] = (int16_t)(v < m->min ? m->min : (v > m->max ? m->max : v));
                 }
                 if (tab == 1 && k == 4 && sel < N_MODS) mod_on[sel] ^= 1u;
+                if (tab == 3 && k == 4 && crash[0]) {
+                    int ok = api->file_delete("C:\\KPHB\\CRASH.TXT");
+                    crash[0] = 0;
+                    put_s(status, ok ? "CRASH.TXT deleted" : "no CRASH.TXT on the card");
+                }
                 if (tab == 1 && k == 4 && sel == N_MODS) {
                     int ok = save_mods();
                     put_s(status, !ok ? "could not write MODS.INI"
@@ -479,7 +574,11 @@ void app_main(const kphb_api_t *a) {
         held = combo ? held + 50u : 0u;
         if (held >= HOLD_MS) {
             held = 0;
-            menu_session();
+            menu_session(0);
+        }
+        if (crash_new()) {
+            api->printf("[MENU] showing a caught crash\n");
+            menu_session(3);
         }
     }
 }

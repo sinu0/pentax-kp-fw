@@ -68,7 +68,7 @@ def main():
             ini = (sd / "KPHB/MODS.INI").read_text().splitlines()
             assert ini[1:4] == ["bitrate_factor_pct=150", "#no_25min_limit=1", "#zebra_high=235"], ini
             assert len(ini) == n + 1 and ini[-1].startswith("#debug_banner="), ini
-            for _ in range(2):   # Info, then back to Apps
+            for _ in range(3):   # Info, Crash, then back to Apps
                 q.press("info", 150)
                 q.run(300)
 
