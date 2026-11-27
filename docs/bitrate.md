@@ -32,13 +32,27 @@ More facts that the emulator checks:
 - **GOP.** `GetGopSize` 0x408e71d8 returns 12 at 24, 25 and 50 fps, and 15 at 30 and 60 fps. Interlaced modes double it.
 - **Interlace.** 0x408e71a4 `(this, size, fpsEnum)` returns 1 only for size 1 at 50 or 60 fps. 1080 at 50/60 is therefore **1080i50/1080i60**, which is why the size-1 formula halves the fps above 30.
 - **Size setting.** The user setting behind the size, `ImageResolutionTranslator::GetMovieResolution` 0x4050766c, is a different enum: 0 = 3840x2160 (4K, interval movie), 1 = 1920x1080, 2 = 1280x720, 3 = 640x480. `LiveViewService::SetupMovieConfig` 0x406729f0 translates the resolution-manager value into `size`: 0 becomes 2, 1 becomes 1, 2 becomes 3.
-- **Frame-rate settings (inferred).** There are two: 0x1b1 when the size setting is 1 (FHD) and 0x1b2 otherwise. This is consistent with the KP spec sheet, which lists 1080 60i/50i/30p/25p/24p and 720 60p/50p (recalled from memory, not checked against the firmware). The 720p24–30 rows and the 480 rows exist in the code but are probably not offered in the menu.
+- **Frame-rate settings.** Two settings feed `fps`: 0x1b1 when the size setting 0x1b0 is 1 (FHD), 0x1b2 otherwise (`FUN_4070b5c8`, `FUN_4070b5b8` 0x4070b5b8). The menu lists are in the table below.
 
 The quality labels are **inferred** from two pieces of evidence:
 - Playback restores setting 0x21b from a file's metadata (0x40994cfc) with the mapping 3 → 0, 2 → 1, 1 → 2, 6 → 3. That looks like a star count, with 6 as the ★★★★/Premium code.
 - `JpegCodeSizeTranslator::GetQualityIndex` 0x408e2638 orders the still-JPEG quality enum the same way: 0 compresses least, with divisor 350, 800 and 1600 for 0, 1 and 2.
 
 Which star levels the KP movie menu actually offers has not been checked.
+
+## Movie menu lists (static read of the settings table)
+
+The settings table at 0x40a8cf94..0x40a8d3dc has one record per setting: `1, id, 0x130000, count, ptrA, ptrB, ptrC`. `ptrA` is a byte array of the allowed values. `ptrB` and `ptrC` are `(value u16, label id u16)` lists that end with label 0x4d8. Label ids are bitmap-text records (`0x40d90970 + id*0x14`, reader `FUN_4099cfa8`), not strings, so the on-screen words are **not** in the firmware as text. Checked against `unpacked/main.bin`: 0x40a8d0b8 (size), 0x40a8d118 (fps), 0x40a8d150 (0x1b5, matches the 0xfd/0xff test in `FUN_4070b5ec`).
+
+| Setting | Record | Allowed values | Meaning |
+|---|---|---|---|
+| 0x1b0 movie size | 0x40a8d0b8 | 1, 2 | 1 = 1920x1080, 2 = 1280x720. Only two sizes; 640x480 and 4K are not in the menu. |
+| 0x1b1 frame rate | 0x40a8d118 | 4, 3, 2, 1, 0 | enum 4..0 = 60, 50, 30, 25, 24. With FHD all five are offered (60i, 50i, 30p, 25p, 24p). |
+| 0x1b1 / 0x1b2 for 720p | `ptrC` 0x40a8d0fe | 4, 3 only have a label (ids 0x104, 0x103) | 720p offers 60p and 50p only [G: the ptrC list is the HD label set; 0x1b2 has no record of its own]. |
+
+fps label ids: FHD list `ptrB` 0x40a8d0e6 = 0xf3, 0xf2, 0x102, 0x101, 0x100 for 60, 50, 30, 25, 24 [G on which label is which].
+
+**Quality (0x21b) is still open.** There is no record for 0x21b in the table, no code writes it except the playback restore, and `SetupMovieConfig` 0x406729f0 only reads it (`FUN_4070b674`). Values 0..3 stay inferred from the file-metadata mapping at 0x40994cac (file code 1/2/3/6 gives 2/1/0/3). The nearest 3-value list is 0x1bc = {6, 4, 5} (record 0x40a8cfd0, labels 0x439, 0x441, 0x442) [G: could be the quality line on the menu, since 6 is also the Premium file code; not proven]. Next step: find who copies a menu choice into 0x21b, or read the menu line that owns `MovieMenuLineParts` entry 0 (0x40a8cb9c, ids 0x1d0 and 0x1bc).
 
 ## Formula
 
