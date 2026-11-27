@@ -10,9 +10,10 @@ NAND or flash; the shots write files to the card. Results go to ext/e2e/<date>-<
     ./kp e2e --list           the groups and their cases
 
 Live view is entered once for all the cases that need it (feed, shoot): each entry works the mirror and shutter.
-Groups (milestones): smoke (after every deploy), levers (only when named), feed, shoot, launcher, catcher (last: it parks a test task),
-mods (one runtime mod at a time: MODS.INI with only that mod, a power cycle, the patches checked in RAM, the effect by
-eye; then the card's own MODS.INI back). The mods group talks USB itself, so Studio must be stopped for it:
+Groups (milestones): smoke (after every deploy), levers (only when named), feed, shoot, launcher, catcher (last: it
+parks a test task), mods (one runtime mod at a time, turned on live in RAM through the agent: no MODS.INI, no power
+cycle; each word is checked to hold stock first and put back after; the effect is measured from a file the owner makes,
+or checked by eye; the patch table is tools/mods_patches.json, made in QEMU by tests/test_qemu_mods_each.py --save):
     ./kp e2e mods                     every mod
     ./kp e2e mods:zebra_high          one mod
 A bug found here is first made to show in QEMU (fix the emulator if it hides it), then fixed in the mod, with a QEMU
@@ -30,7 +31,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools import kp_usb, mods_ini  # noqa: E402
+from tools import mods_ini  # noqa: E402
 STUDIO = "http://127.0.0.1:8732"
 LV_MODES = (3, 12)   # live view (and movie standby) 3; 12 is composition adjustment before live view (setting on)
 
@@ -347,6 +348,8 @@ def c_crash():
 
 # --- mods: one at a time, over USB (Studio stopped) ---
 
+# Not turned on live: the USB mode would cut Studio's link (tests/test_qemu_mods_each.py checks it at boot).
+BOOT_ONLY = {"usb_normal": "changes what the camera offers on USB: live it would cut Studio's link; boot-tested in QEMU"}
 MOD_LOOK = {
     "bitrate_factor_pct": "Record 10 s of movie: the MOV should be about 1.5x the stock size for the same scene.",
     "no_25min_limit": "Not checkable quickly (a recording past 25 min); patches only.",
@@ -363,59 +366,8 @@ MOD_LOOK = {
     "custom_image_mono": "Custom Image Muted: pictures come out monochrome (Hard).",
     "crop_43_mode": "Crop menu: the 4:3 entry gives a 1.7x crop.",
     "movie_progressive": "Movie 1080 60: the file is 1080p60 (progressive), not 1080i.",
-    "usb_normal": "Replug USB: the camera offers MSC/PTP, not 'PC DEBUG'. If the USB link to this tool breaks, turn the "
-                  "mod off in the KPHB menu (GREEN+INFO, Mods) and power-cycle.",
     "debug_banner": "Status screen: the red 'DebugMode' box is gone, a '.' sits in the bottom-right corner.",
 }
-_mods_backup = {}
-
-
-def studio_running():
-    try:
-        urllib.request.urlopen(STUDIO + "/api/state", timeout=2)
-        return True
-    except OSError:
-        return False
-
-
-def usb_cam():
-    for line in subprocess.run(["gio", "mount", "-l"], capture_output=True, text=True).stdout.splitlines():
-        m = re.search(r"(gphoto2://\S+)", line)
-        if m:
-            subprocess.run(["gio", "mount", "-u", m.group(1)], capture_output=True)
-    return kp_usb.Camera()
-
-
-def usb_retry(fn, secs=60):
-    end, err = time.monotonic() + secs, None
-    while time.monotonic() < end:
-        try:
-            with usb_cam() as cam:
-                return fn(cam)
-        except Exception as e:   # the camera is still booting or the cable session is not up yet
-            err = e
-            time.sleep(2)
-    raise Fail(f"no USB link to the camera in {secs} s: {err}")
-
-
-def mods_backup(cam):
-    if not _mods_backup:
-        exists, _ = cam.kphb_fs_stat("C:\\KPHB\\MODS.INI")
-        _mods_backup["data"] = cam.kphb_fs_read("C:\\KPHB\\MODS.INI") if exists else None
-        if exists:
-            keep = ROOT / "ext/e2e" / f"MODS.INI.before-{time.strftime('%Y-%m-%d-%H%M')}"
-            keep.write_bytes(_mods_backup["data"])
-            print(f"    the card's MODS.INI saved to {keep.relative_to(ROOT)}")
-
-
-def card_dcim(cam):
-    out = {}
-    for kind, _, d in cam.kphb_fs_ls("C:\\DCIM"):
-        if kind == "D" and not d.startswith("."):
-            out.update({f"{d}/{n}": s for k, s, n in cam.kphb_fs_ls(f"C:\\DCIM\\{d}") if k != "D"})
-    return out
-
-
 def media(path, *entries):
     """ffprobe's first video stream fields (width, height, field_order, ...) and the format's bit_rate, duration."""
     r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
@@ -460,8 +412,8 @@ def p_bitrate(f):
     return f"{mbit:.1f} Mbit/s ({m.get('width')}x{m.get('height')} {m.get('r_frame_rate')}; stock top tier 21)"
 
 
-# Mods whose effect a program can measure from a file the owner makes with the camera's own controls (Studio is
-# stopped for the mods group): (what to do, file extension, check).
+# Mods whose effect a program can measure from a file the owner makes with the camera's own controls: (what to do,
+# file extension, check).
 MOD_PROBE = {
     "custom_image_mono": ("Custom Image Muted, JPEG; take one picture with the shutter button.", ".JPG", p_mono),
     "crop_43_mode": ("Aspect ratio 4:3, JPEG size L; take one picture with the shutter button.", ".JPG", p_crop),
@@ -472,68 +424,66 @@ MOD_PROBE = {
 }
 
 
+def poke(va, size, val):
+    if size == 2:   # poke32 is word-wide: merge the half-word into its word
+        a, sh = va & ~3, (va & 2) * 8
+        w = int.from_bytes(peek(a, 4), "little")
+        va, val = a, (w & ~(0xFFFF << sh)) | (val << sh)
+    out = cmd(f"poke32 {va:#x} {val:#x}")
+    need(" ok 0x" in f" {out}", f"poke32 {va:#x}: {out.strip()}")
+
+
+def mod_state(patches):
+    """'on' when every patched word holds the mod's value, 'off' when every one holds stock, else Fail."""
+    got = [int.from_bytes(peek(va, size), "little") for _, va, size, _, _ in patches]
+    if all(g == new for g, (*_, new) in zip(got, patches)):
+        return "on"
+    if all(g == old for g, (*_, old, _) in zip(got, patches)):
+        return "off"
+    raise Fail("RAM holds neither stock nor the mod: " + "; ".join(
+        f"{t} @{va:#x}={g:#x} (stock {o:#x}, mod {n:#x})" for g, (t, va, _, o, n) in zip(got, patches) if g not in (o, n)))
+
+
+def mod_set(patches, on):
+    """Turn a mod on or off in RAM, live (the patcher's own words, checked before and read back after)."""
+    if mod_state(patches) == ("on" if on else "off"):
+        return
+    for tag, va, size, old, new in patches:
+        poke(va, size, new if on else old)
+    need(mod_state(patches) == ("on" if on else "off"), "the words did not all take")
+
+
 def mod_probe(key):
     todo, ext, check = MOD_PROBE[key]
-    before = usb_retry(card_dcim, 10)
+    before = dcim_files()
     print(f"    Now: {todo}")
     input("    Enter when done ")
-    def fetch(cam):
-        new = sorted(p for p in set(card_dcim(cam)) - set(before) if p.upper().endswith(ext))
-        need(new, f"no new {ext} on the card")
-        dst = ROOT / "ext/e2e/mods" / f"{key}-{new[-1].replace('/', '-')}"
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_bytes(cam.kphb_fs_read("C:\\DCIM\\" + new[-1].replace("/", "\\")))
-        return dst
-    f = usb_retry(fetch, 30)
-    print(f"    {f.relative_to(ROOT)}")
-    return check(f)
+    new = sorted(f for f in set(dcim_files()) - set(before) if f.upper().endswith(ext))
+    need(new, f"no new {ext} on the card")
+    dst = ROOT / "ext/e2e/mods" / f"{key}-{new[-1].replace('/', '-')}"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(card_file("C:\\DCIM\\" + new[-1].replace("/", "\\")))
+    print(f"    {dst.relative_to(ROOT)}")
+    return check(dst)
 
 
-def mod_case(key, line):
+def mod_case(key, line, patches):
     def run():
-        if studio_running():
-            raise Fail("stop Studio first: the mods group needs the USB link itself")
-        def write(cam):
-            mods_backup(cam)
-            cam.kphb_fs_write("C:\\KPHB\\MODS.INI", f"# kp e2e: {key} alone\r\n{line}\r\n".encode())
-        usb_retry(write, 10)
-        input("    MODS.INI now has only this mod. Power-cycle the camera; Enter when the status screen is back ")
-        def check(cam):
-            log = cam.kphb_fs_read("C:\\KPHB\\PATCHER.LOG").decode(errors="replace")
-            total = re.findall(r"TOTAL ok=(\d+) err=(\d+)", log)
-            need(len(total) == 1, f"PATCHER.LOG has {len(total)} TOTAL lines")
-            ok, err = map(int, total[0])
-            need(err == 0, f"patcher errors: {[l for l in log.splitlines() if l.startswith('ERR')]}")
-            need(ok >= 1, "the patcher applied nothing")
-            bad = []
-            for tag, va, size, new in mods_ini.patch_lines(log):
-                got = int.from_bytes(cam.kphb_peek(va, size), "little")
-                if got != new:
-                    bad.append(f"{tag} @{va:#x} = {got:#x}, not {new:#x}")
-            need(not bad, "; ".join(bad))
-            return ok
-        n = usb_retry(check)
-        if key in MOD_PROBE:
-            print(f"    {n} patches applied and read back in RAM.")
-            return f"{line}: {n} patches in RAM; {mod_probe(key)}"
-        print(f"    {n} patches applied and read back in RAM. Look: {MOD_LOOK.get(key, 'no visible check known')}")
-        seen = ask("Is the effect there?", can_skip=True)
-        need(seen is not False, f"{n} patches in RAM, but the effect is not there")
-        return f"{line}: {n} patches in RAM" + ("" if seen else ", effect not checked")
+        if key in BOOT_ONLY:
+            raise Skip(BOOT_ONLY[key])
+        was = mod_state(patches)
+        mod_set(patches, True)
+        try:
+            print(f"    {line}: {len(patches)} words on in RAM, live" + (" (already on from boot)" if was == "on" else ""))
+            if key in MOD_PROBE:
+                return f"{len(patches)} words; {mod_probe(key)}"
+            print(f"    Look: {MOD_LOOK.get(key, 'no visible check known')}")
+            seen = ask("Is the effect there?", can_skip=True)
+            need(seen is not False, "the words are on in RAM, but the effect is not there")
+            return f"{len(patches)} words" + ("" if seen else ", effect not checked")
+        finally:
+            mod_set(patches, was == "on")
     return run
-
-
-def c_mods_restore():
-    if not _mods_backup:
-        raise Skip("no mod case ran")
-    def put(cam):
-        if _mods_backup["data"] is None:
-            cam.kphb_fs_delete("C:\\KPHB\\MODS.INI")
-        else:
-            cam.kphb_fs_write("C:\\KPHB\\MODS.INI", _mods_backup["data"])
-    usb_retry(put, 10)
-    input("    The card's own MODS.INI is back. Power-cycle the camera; Enter when done ")
-    return "MODS.INI restored"
 
 
 CASES = [
@@ -554,10 +504,8 @@ CASES = [
     ("feed", "HUD in LV, camera OSD outside (ends live view)", "Watch Studio.", c_hud),
     ("launcher", "KPHB menu (GREEN+INFO)", "You open and close the menu.", c_menu),
     ("catcher", "crashtest: blue screen, camera runs on", "Watch the camera's LCD.", c_crash),
-] + [("mods", f"mod {key} alone ({label})", "You power-cycle the camera, then check the effect.", mod_case(key, line))
-     for key, label, line in sorted(mods_ini.defaults(), key=lambda m: m[0] == "usb_normal")] + [
-    ("mods", "MODS.INI back as it was", "You power-cycle the camera.", c_mods_restore),
-]
+] + [("mods", f"mod {key} ({label}) on, live", "Watch the camera; you make the file or look.", mod_case(key, line, patches))
+     for key, label, line, patches in mods_ini.live()]
 GROUPS = list(dict.fromkeys(g for g, *_ in CASES))
 ON_REQUEST = ("levers",)   # lever switching wears the camera (mirror, shutter): only when named
 
@@ -577,8 +525,8 @@ def main(argv):
     if bad:
         raise SystemExit(f"unknown {bad}; groups: {' '.join(GROUPS)}; mods: {' '.join(k for k, *_ in mods_ini.defaults())}")
     run = [c for c in CASES if c[0] in want]
-    if one:   # mods:KEY: only those mods, then the restore
-        run = [c for c in run if c[0] != "mods" or c[3] is c_mods_restore or any(f"mod {k} alone" in c[1] for k in one)]
+    if one:   # mods:KEY: only those mods
+        run = [c for c in run if c[0] != "mods" or any(f"mod {k} (" in c[1] for k in one)]
     stamp = time.strftime("%Y-%m-%d-%H%M")
     report = ROOT / "ext/e2e" / f"{stamp}.md"
     report.parent.mkdir(parents=True, exist_ok=True)

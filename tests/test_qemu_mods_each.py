@@ -3,8 +3,10 @@ value), with C:\\KPHB\\MODS.INI holding only that mod, as `./kp e2e mods` does o
 at least one patch and no error, PATCHER.LOG has one TOTAL line, every patched word reads back its new value, and the
 camera still reaches the status screen (mode 1), live view (3), takes a picture (instant review 4, one JPG) and opens
 MENU (74). What a mod changes in a recording, the AF or a cable plug is not modelled here (docs/kp-e2e.md, "QEMU and
-the KP"). Debug mode is on, as on an unlocked camera. Run: .venv/bin/python -I tests/test_qemu_mods_each.py [KEY...].
+the KP"). Debug mode is on, as on an unlocked camera. Run: .venv/bin/python -I tests/test_qemu_mods_each.py [--save] [KEY...] (--save writes tools/mods_patches.json, the table
+`./kp e2e mods` turns the mods on live with).
 Skips without a QEMU build."""
+import json
 import re
 import shutil
 import struct
@@ -44,7 +46,7 @@ def boot(key, line, base):
         assert len(re.findall(r"TOTAL ok=", log)) == 1 and f"TOTAL ok={ok} err=0" in log, f"{key}: {log}"
         patches = mods_ini.patch_lines(log)
         assert len(patches) == ok, f"{key}: {len(patches)} OK lines for ok={ok}"
-        for tag, va, size, new in patches:
+        for tag, va, size, _, new in patches:
             got = word(q, va, size)
             assert got == new, f"{key}: {tag} @{va:#x} = {got:#x}, not {new:#x}"
         at = len(q.log)
@@ -68,10 +70,10 @@ def boot(key, line, base):
         assert q.wait(r"New Mode Id 74$", 8000, at), f"{key}: MENU did not open"
     jpgs = list(sd.rglob("*.JPG"))
     assert len(jpgs) == 1, f"{key}: {jpgs}"
-    return key, ok
+    return key, ok, line, patches
 
 
-def main(keys):
+def main(keys, save=False):
     if not QEMU.exists():
         print(f"skip: needs {QEMU}")
         return
@@ -80,10 +82,13 @@ def main(keys):
     with tempfile.TemporaryDirectory(prefix="kp-modeach-") as td:
         with ThreadPoolExecutor(3) as pool:
             res = list(pool.map(lambda m: boot(m[0], m[2], Path(td) / m[0]), mods))
-    for key, ok in res:
+    for key, ok, *_ in res:
         print(f"  {key}: {ok} patches, read back; mode 1, live view, shot, MENU")
+    if save:   # the live patch table of ./kp e2e mods (tools/mods_ini.live)
+        mods_ini.PATCHES.write_text(json.dumps({k: {"line": line, "patches": p} for k, _, line, p in res}, indent=1) + "\n")
+        print(f"saved {mods_ini.PATCHES.relative_to(ROOT)}")
     print(f"qemu mods each ok: {len(res)} mods, each alone")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    main([a for a in sys.argv[1:] if a != "--save"], "--save" in sys.argv)
