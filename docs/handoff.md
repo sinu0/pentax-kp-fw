@@ -124,6 +124,7 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [x] Find why tests/test_soc_homebrew.py fails (Doom does not exit on ERASE in the Python soc emulator): a 150 ms tap fell between Doom's per-frame key polls; the test holds ERASE now; it already failed before the fw-backport merge (5d9fb6a)
 - [ ] Try the backport mods and apps on the real KP one at a time (start with Custom Image looks and crop; AF, SR and astro last)
 - [x] Patcher: truncate `C:\KPHB\PATCHER.LOG` on write (a shorter log keeps the tail of the previous one): deleted before the write, as other apps do; `ASTRO3.CSV` too
+- [ ] KP: boot with the new `patcher.kphb` and check `C:\KPHB\PATCHER.LOG` ends with the `TOTAL` line (no tail of an older log)
 - [x] Model the contrast-AF statistics (0x20042400 + 0x80i) and lens drive in QEMU, replacing the in-focus shortcut in `kp-stub-liveview.c` (`docs/af-loop-model.md` 4.1, `tests/test_qemu_lv_af.py`)
 - [ ] Find why counting UDC ch 3 in the CC's phase-AF drives stops the CC from ending its drive (QEMU counts ch 3 only in DC drives)
 - [ ] Check what `MicromotionFocus` from the viewfinder does on the camera (the DC drives without its interrupts; QEMU ignores it)
