@@ -369,6 +369,7 @@ Rust (axum + nusb). `./kp studio --demo` runs without a camera, `./kp studio` wi
 - [ ] Check on the KP after a shot: `./kp usb do osdstat` on the status screen, to find the layer and rows that make KPHB_FRAME resend ~500 KB every frame
 - [x] Shoot from live view on the KP with the new agent (status screen is done; LV shot with Studio streaming OK on 2026-11-26 after the no-LV poll pacing)
 - [x] Make LV capture write a file in QEMU (`dwBufferAddress` asserts on DspCore), so Studio shots from live view can be tested: the cause was contrast AF never in focus (no AF statistics model); `tests/test_qemu_lv_capture.py`
+- [x] Model lens backlash in QEMU (the contrast-AF search stopped 80..100 pulses past the subject): not backlash, the AF values were one frame too fresh; fixed in 8da0b8b
 - [ ] KP: shoot from live view in dim light through Studio and count dropped shots: the server holds the half press only 400 ms (`jobs.rs` `SHOT`) and the full press 150 ms, while QEMU's contrast-AF search takes ~950 ms and focus priority drops an early full press; if the KP drops shots too, hold `swr` until the file or GUI mode 259 appears
 - [x] Decode exposure (shutter, aperture, ISO, EV, mode) from a source checked against the screen: AeInformationService + ModeInformationService by `KPHB_PEEK`, cached with the status tick; `./kp usb exposure`; `tests/test_studio_exposure.py`
 - [ ] Check `./kp usb exposure` and the Studio read-out against the KP's status screen and battery icon (battery levels never seen in QEMU, which runs on DC IN)
