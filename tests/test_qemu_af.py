@@ -20,10 +20,13 @@ POINTS = re.compile(r"af: (\d+) ns (pass|integrate|algorithm|decide_ok|decision|
 
 
 def half_press(q, delta):
-    """Set the lens target `delta` pulses from where the lens is, half press with the guest stopped (exact press time), run until
-    focus OK; return (pulses error, timing points in ms from the press)."""
+    """Set the lens target `delta` pulses from where the lens is, let the idle measurement see it, half press with the guest stopped
+    (exact press time), run until focus OK; return (pulses error, timing points in ms from the press)."""
     pos = q.qom_get(AF, "pos")
     q.qom_set(AF, "target", pos + delta)
+    # The AF.S pass decides on the last idle measurement (every ~5 ms, and the CC sometimes stalls ~5 ms): a subject moved at the
+    # press gave focus OK at once on a measurement of the old one (no drive, error -delta), so the subject moves well before.
+    q.run(30)
     q.qom_set(AF, "log", 1)
     q.qmp.call("stop")
     press = q.guest_ms() * 1e6
