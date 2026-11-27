@@ -122,7 +122,7 @@ function onFrame(buf) {
     const lvKb = S.state?.lv_usb_kb;
     $("#telemetry").textContent = [
       f.lv ? `${f.lv.w}x${f.lv.h} ${f.lv.jpeg ? `HW-JPEG${lvKb ? ` ${lvKb} KB` : ""}` : `NV12${f.lv.half ? " (half)" : ""}`}` : "no LV",
-      osdBytes ? `OSD ${(osdBytes / 1024).toFixed(0)} KB` : (view.layer === "clean" || (view.layer === "hud" && f.lv)) ? (view.layer === "hud" ? "Studio HUD" : "OSD not polled") : `OSD cache HIT ${Math.round((100 * tel.hits) / tel.frames)}%`,
+      osdBytes ? `OSD ${(osdBytes / 1024).toFixed(0)} KB` : (view.layer === "clean" || (view.layer === "hud" && f.lv && inLv)) ? (view.layer === "hud" ? "Studio HUD" : "OSD not polled") : `OSD cache HIT ${Math.round((100 * tel.hits) / tel.frames)}%`,
       tel.sharp == null ? null : `Sharpness ${tel.sharp.toFixed(1)}`,
       `${(tel.frames / dt).toFixed(1)} fps`,
       usbMbps != null ? `USB ${usbMbps.toFixed(1)} MB/s` : `${(tel.bytes / dt / 1e6).toFixed(1)} MB/s`,
