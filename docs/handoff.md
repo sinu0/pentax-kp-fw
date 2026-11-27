@@ -232,7 +232,11 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Compare Samsung NX mini (M7MU) `sdram_param`/`nand_param` with our PAR layouts
 - [ ] Read stubby's `SD.DAT` format and what the M8M ROM loads from the card
 - [ ] Read qemu-expeed and the Z6 II Doom loader; reuse what fits stage 6 and the L2 emulator
-- [ ] Check our USIO/SDHCI/timer models against the mainline Linux Milbeaut M10V drivers
+- [x] Check our USIO/SDHCI/timer models against the mainline Linux Milbeaut M10V drivers (`docs/linux-m10v-compare.md`)
+- [ ] Check whether the KP firmware reads SD PRESENT_STATE bit 19 (Linux: write-protect is inverted on this controller; our model returns bit 19 = 1)
+- [ ] Run a card boot with the bus report and see if the firmware touches SD +0x100..+0x230 (F_SDH30 and bridge words) or +0x158; add rows if it does
+- [ ] Model USIO SCR.TBIE (bit 2) in the TX irq and UPCL / FCR FCL2 clearing the RX FIFO count if a driver needs them (Python and QEMU)
+- [ ] Map GIC ids for USIO channels 0..4 if the firmware uses interrupt-driven output there
 - [x] Trace who reads `C:\SYSPARAM.TXT`, `Debug.txt`, `FTest*.txt`, `NANDFS.IMG`, `SDPTBL.bin` and what each does (`docs/sysparam.md`, `debug-txt.md`, `ftest-txt.md`, `sdptbl.md`, `nandfs-img.md`)
 - [ ] Find how the mode-set file `C:\%08ld.%03ld` is read and the Developers menu entered (`SAVE_NANDFS` dumps NAND sectors to `C:\NANDFS.IMG`: a possible stock read-only dump path)
 - [x] Find how the "Development Menu1/2" is reached: card files + door open, or `SW_DEBUG_MENU` + OK/Playback at power-on, then Playback x2, INFO, MENU (`docs/developers-mode.md`, Summary; Menu1 to Menu2 key not traced)
