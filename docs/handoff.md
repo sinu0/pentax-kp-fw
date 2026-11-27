@@ -430,7 +430,7 @@ checked before the write and read back after, as `./kp e2e mods` does from the h
 - [ ] `crop_43_mode`: the KP's still menu has no aspect ratio (only JPEG L/M/S/XS), so the 4:3 L entry it patches is never used when shooting; check whether playback Crop (4:3 choice) reads the same table; then drop or rework the mod
 - [ ] KP hang 2026-11-27 ~20:00 during `./kp e2e` mono A/B (Studio shots, DNG only, mono words on): two shots fine, the third: firmware log `PH OFF->ON` (keys woke it), no `New Mode Id 259`, `PH ON->OFF` 9 s later, then nothing; USB link lost; battery pull needed; CRASH.TXT unchanged (no caught fault). Same shape as the first Studio LV hang (`docs/usb-live.md`: idle `PH ON->OFF`, then a shot). Find in QEMU what a shutter key sequence does when it lands on a PowerHold transition
 - [ ] Find what the second number of the firmware's `[DRAM] 0: 649863168(N)` line is: it fell with each Studio shot in a session (531 -> 414 MB, 211 -> 168 MB); a leak would explain hangs after a few shots
-- [ ] Studio's camera.log stopped being written once Studio was restarted in the same day folder? (last line 19:59, the hang was ~20:00: check it is not lost)
+- [x] Studio's camera.log kept up to the hang (last line 19:59, the hang was at 19:59-20:00 by the kernel log): nothing lost
 - [ ] Give the AI a cheaper way to drive the camera menus: a Studio endpoint that returns the composed screen as PNG (today a browser screenshot per key press), and a map of the menu pages
 - [ ] Generate the per-mod word table from one source (today the values live in `patcher.c`; `tools/mods_patches.json` is read back from QEMU boots)
 - [ ] Write the daemon task with its mailbox (on, off, state, all off) in QEMU; the patcher becomes its boot client
