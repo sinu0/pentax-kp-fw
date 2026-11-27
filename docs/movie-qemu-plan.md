@@ -160,3 +160,54 @@ Open questions:
 8. Can `-icount shift=0,sleep=off` warp an idle recording fast enough for the 25 min cap test, or must that limit be tested by value only (patching `0x408e7524` and `0x408e910c`)?
 9. Does the audio record DMA done id 0x93 map to a GIC line, and is it the same line family as the play id 0x91 ("GIC 145?" in `docs/handoff.md`)?
 10. In-camera movie playback: wanted at all? It needs a decoder model and is a different codec boot (`PlaybackMovService::BootH264Codec`).
+
+## S0 results (2026-11-27)
+
+Stage 0 was run in QEMU (icount, `lens=kaf`, `hold movie`, gdb breakpoints through `tools/qemu_movie_probe.py`) plus static reading. Result in one line: **REC does not start today, and it stops before any movie code runs: the codec was never reached, so no 0xD0010000 sequence was recorded.** The codec IRQ is found. Tags as above: [F] seen in a run or in code, [G] guess.
+
+### Movie standby, as it runs today
+
+- [F] `hold movie` gives `New Mode Id 2`, then `3`. The live view recipe becomes 2000x1126 (16:9; still LV is 2000x1334 / 2000x800 in the same stub), `LiveViewService::UpdateMovieSequence` 0x40672d04 is called about once per frame (about 50 calls per second in the log), `DspMainStateService::SetMovieMode` 0x4034af54 runs. No `[MS]`, `H264CS` or `MovieService` log line appears, and `BootH264Codec`, `StartH264Encode`, `SetupMovieMain`, `fn_408ea01c`, `ConvertH264FormatResolution` and `SetRequestInterrupt` are never hit, with any key.
+- [F] At the first movie LV frames the firmware logs `ColorProcessWriteUnit.cpp:63 EnableOutputCh2()` and `AhipService.cpp:185/572/575` asserts (`[AS] FdStart ERROR: Buffer`). They are non-fatal. Cause of the first: `EnableOutputCh2` asserts that bit 0 of the register 0x20061204 is set (base from the literal at 0x4037d7d4), but 0x20061xxx is only the unimplemented device (reads 0; `kp-stub-liveview.c` models just 0x20061080/84). The movie LV path enables output channel 2 (the H.264 branch of the colour process), still LV does not. This register block must become plain storage in the movie stage. [F] code, [G] that it is enough.
+
+### The REC key path
+
+- [F] Keys reach the GUI as event codes at `FUN_405275cc` (the mode-3 handler, called through a vtable from `FUN_404989fc` 0x404989fc, which turns switch-block changes into codes). Observed in QEMU, movie standby:
+  - `sws` (half press) and `afstart`: code 0 -> `FUN_40526414(this, 0)` -> `OnActionRequest(9)` (contrast AF start), and code 7 on release -> `OnActionRequest(0xc)`. Movie contrast AF works on the existing AF model.
+  - `swr` (full press): code 0xa -> `FUN_4052663c(this, 0)` -> `FUN_406cd708` -> `LiveViewUiState::OnActionRequest(7)`, which sends command 0x1110013 to `CaptureProcessService::OnNotifyCommand` 0x40632454 (returns 1) and then **waits for event flag 0x40 with an infinite timeout** (breakpoint at 0x406ccb78: flag object 0x42f9e7f4, bits 0x40). The flag is set by completion 0x111000f (case 9 of `OnNotifyCompletion` 0x406ce030; completion id = 0x1110006 + case) or 0x1110021 (case 0x1b). Neither comes: the only completion seen after `swr` is 0x1110027 (case 0x21: AF result). The firmware then idles (both cores sampled in the WFI hook at 0x4041334c). In still LV the same key gives `OnActionRequest(5)` and completion 0x1110016, which starts `ReleaseSequence` 0x40637eb0.
+  - `green`, `ok`, `info`, `erase`: nothing movie-related (`ok` gives `OnActionRequest(6)`).
+- [F] The REC start itself is at the end of `FUN_4052663c`: `FUN_4070e4a4(...) == 2` -> `FUN_40526414(this, 2)` -> `LiveViewUiState::StartContrastAfMovieRec` 0x406cd8c4 -> `OnActionRequest(0xb)` (REC start with contrast AF; request 0xa is the same without AF, 9 is AF start). So the REC key is the shutter release (`swr`) in movie mode, as guessed. [F] code; [G] that the `swr` path is the only one: the `SW_movie` / `StartMovieRecording` (0x40428eac, remote/Wi-Fi) path was not run.
+- [F] With the wait at 0x406ccb78 jumped over (gdb `set $pc = 0x406ccb7c`, so `OnActionRequest(7)` returns 1), the code reaches 0x40526924, and `FUN_4070e4a4` (`ModeInformationService::GetInformation_2(info, 4)`) returns **1, not 2**, also 15 s after entering movie standby. So `FUN_40526414(this, 2)` is not called: the DC thinks the live view kind is 1 although the LV recipe is the movie one. What sets mode-information field 4 to 2 is not found: it comes from the CC's mode block or from the DC after the lever edge, [G] a field the CC fills from the lever (`FUN_400d2600`, byte 0 bit 7 / byte 1 bit 7 of the switch block) that the QEMU CC does not report as movie. This is the first thing to look at in S1.
+
+### The codec interrupt (found)
+
+- [F] `FUN_406fc64c` 0x406fc64c is the interrupt-controller dispatcher; its `param_2` is the **GIC interrupt number** (the stub's VSYNC 65 = case 0x41 reads 0x2004002C with mask 0x1111, ColorProcess 81 = 0x51; case 0x46 asserts line 0x91, which is the audio "IRQ 0x91" of `docs/handoff.md`, i.e. GIC 70 = 0x46 for the audio play line, [G]).
+- [F] **H.264 codec: GIC 194 (0xC2) and GIC 195 (0xC3)**, both on the 0xD0010000 block (16-bit registers):
+  - GIC 194, part 1 (`FUN_406fb6e4`): `st = R16(+0x34)`; `W16(+0x34, st)` (acknowledge, write the bits back); `en = R16(+0x44)`; if `st & en` then call the registered handler with id **0x8000004a** and bits `st & en`.
+  - GIC 194, part 2 (`FUN_406fb694`): if `(R16(+0x38) & 0x1ff) >> 8` (bit 8) and the same bit in `R16(+0x48)`: `W16(+0x38, 0x100)`, handler id **0x8000004b**, bits 1 (parameter error: logs `[H264CS] IRQ PARAM H264 ERROR`, reads +0x4c / +0x50 words of the error info).
+  - GIC 195 (`FUN_406fb688`): handler id **0x8000004c**, bits 1: `[H264S] IRQ PARAM H264 WATCH DOG`, sets the movie service flag 0x40.
+- [F] The handler is `FUN_408e3500` 0x408e3500 (`H264CodecService`'s notify callback, `this` = the service, +0x34 = MovieService queue, +0x3c = its event flag). For id 0x8000004a it acts on the bits of `+0x34 & +0x44`: **0x1000 sends message 0x4040005** (stream encoded: `UpdateStream`) and **0x2000 sends 0x4040006** (free VRAM info) to the MovieService queue; 0x100 / 0x400 / 0x800 post three other messages to the service at +0x18; 0x200 sets flag 0x20; 0x1, 0x2, 0x4, 0x8 set service flags 1, 2, 4, 8 (encode start/end, frame done). Then `thunk_FUN_403c3950` (the "clear" of the codec). So the emulated codec raises GIC 194 with `+0x34` bit 0x1000 set (and +0x44 bit 0x1000 enabled by the firmware), per encoded frame. The meaning of the other bits is [G] (0x1 / 0x2 for start / done of an input).
+- [F] Register helpers (`0x40416744..0x40416870`, base 0xD0010000): +0x34 / +0x38 status A / B (read, write), +0x44 / +0x48 enable A / B, +0x50 / +0x54 16-bit reads, +0x80 / +0x84 / +0x88 / +0x8c, +0x100, +0x120, +0x130, +0x134 (32-bit), and the 16-bit array at +0x8000 + 2n. 0xD0010000 is inside the unimplemented device 0xD0000000..0xD00FFFFF (`kp.c`), so it reads 0: any poll on it would hang.
+
+### What stops where (the first blocking waits)
+
+1. **Wait 1, `OnActionRequest(7)` flag 0x40 (infinite)**: needs completion case 9 / 0x1b from `CaptureProcessService`. Its command 0x1110013 is handled in `OnNotifyCommand` through the compare tree (index 0x12 after 0x1110001: it sets event bit 0x2000000 on the flag at +700; the consumer of that bit in the CPS task was not found, and the LV service flag 0x42feb4fc also gets 0x2000000 at 0x406711f0). Why the movie variant never completes is not understood; [G] a state of the CPS task (mirror / shutter model of the still release sequence) that the still path leaves differently.
+2. Behind it, **mode information field 4 = 1 instead of 2**, which blocks `StartContrastAfMovieRec`.
+3. Not reached, therefore not known: the 0xD0010000 sequence, `ConvertH264FormatResolution`, `SetMemoryMap`, the wait on `SetRequestInterrupt`.
+
+### Revised S1 plan
+
+The stage was meant to feed a canned stream; the real first cost is to get REC to run the firmware's own start. New order:
+
+1. **Make REC start** (about 0.5 day, no new device): find the writer of mode information 4 (set it to 2 in movie standby: check the CC's mode block in `emu/soc/devices/cc_keys.py` and the DC reader `FUN_40732e2c`; if it is a CC byte, let `kp-keys` report it) and the completer of wait 1 (breakpoints at the CPS task entry for bit 0x2000000, the event consumer; the movie variant of the release sequence). A hack for the probe only: `SKIP=0x406ccb78:0x406ccb7c` in `tools/qemu_movie_probe.py` jumps the wait; then look at `OnActionRequest(0xb)` and the queue message 0x4010007.
+2. **ColorProcess regs as storage**: map `kp-plain` over 0x20061000..0x20061FFF (size 0x1000) with `kp-liveview`'s 0x20061080 window kept on top (priority 1 already), so that `EnableOutputCh2` and its siblings stop asserting. Check that the still LV tests stay green.
+3. **`kp-h264` skeleton with the registers above** (0xD0010000, 0x1000 bytes + the 16-bit array at +0x8000..), reads/writes as storage, `+0x34` / `+0x38` as write-to-clear status, IRQ out to GIC 194 and 195, and logging of every access. First target: `BootH264Codec` and `StartH264Encode` run to the end with the log showing the real register sequence (this is the S0 deliverable that is still missing).
+4. Only then the frame-in hook and the canned stream as in section 4 (stage 1).
+
+Probe usage: `.venv/bin/python -I tools/qemu_movie_probe.py /tmp/out swr` (breakpoint list inside; `BPS=`, `SKIP=`, `LEVER=`, `PRE=`).
+
+- [ ] Find what sets mode information field 4 (`FUN_4070e4a4`) to 2 in movie standby
+- [ ] Find why completion 0x111000f / 0x1110021 never follows command 0x1110013 in movie standby
+- [ ] Map the ColorProcess register block 0x20061000 as storage and re-run the still LV tests
+- [ ] Add `kp-h264` (0xD0010000, GIC 194 and 195) with an access log and run `BootH264Codec` to its first wait
+- [ ] Record the 0xD0010000 sequence and the last log lines after REC (needs the items above)
