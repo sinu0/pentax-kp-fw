@@ -71,7 +71,7 @@ Other `--set` keys: `dial=P|Sv|Tv|Av|TAv|M|B|AUTO|U1..U5|N` (mode dial at start;
 ### The red `E000` status-bar warning
 
 The red `E000` shown at the bottom-left of the status screen (in place of `JPEG 35`) is returned by `FUN_405f0994` (`0x405f0994`, string `"E000"` at `0x405f0a54`), enabled at boot by `DebugServiceFactory::vfunc_5` (`0x403ee2ac`, setting `*(debug + 0x5c) = 1`). It checks two factory-adjustment items:
-1. `AdjustMemoryService` record `0x57` (`E:\Adjust.bin`, `ADJUST_GENERAL`) starts with the factory-calibrated magic `0xa55a5aa5` (`FUN_4073a838` / `FUN_405ed140`).
+1. `AdjustMemoryService` record `0x57` (`E:\Adjust.bin`, `ADJUST_GENERAL`) reports state 1 (`FUN_4073a838` calls the record's vfunc +0x14; `FUN_405ed140`); the blank template does not, the owner's backup (records start with `0xa55a5aa5`) does.
 2. `WirelessLanAdjustInformation` (`0x41012d10`, from `E:\WLan.bin`, `WIRELESS_LAN`) has its calibration-valid word `*(+4) != 0` (`FUN_403681bc`).
 
 In the firmware update package (`unpacked/res/E/`), both `Adjust.bin` and `WLan.bin` are blank `0xffffffff` templates, so both checks fail and the camera warns that factory adjustment data has not been written. Stubbing `0x405F0994` to return `0` clears `E000` and reveals the normal `JPEG [SD] 35` counter.
