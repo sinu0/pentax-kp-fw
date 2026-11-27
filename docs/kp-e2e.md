@@ -17,7 +17,7 @@ Results go to `ext/e2e/<date>-<time>.md`; the camera log is kept by Studio in `e
 | group | what | the owner |
 |---|---|---|
 | smoke | connected, agent up, exception catcher on, AGENT/MENU in RAM = card files, PATCHER.LOG clean, camera log on disk, exposure read-out | looks at the status screen |
-| levers | LV and movie through the agent, LV <-> movie x3 with the modules intact, the camera's own lever and MENU afterwards | uses the lever and MENU |
+| levers | LV and movie through the agent (on the composition adjustment screen, mode 12, the tool presses OK), LV <-> movie x3 with the modules intact, the camera's own lever and MENU afterwards | uses the lever and MENU |
 | feed | LV feed HW JPEG >= 30 FPS; HUD in LV, camera OSD outside | watches Studio |
 | shoot | shot from the status screen, 3 from LV (MF), 1 from LV with AF | sets MF/AF |
 | launcher | KPHB menu, its tabs, the Crash tab | opens and closes the menu |
@@ -42,7 +42,6 @@ view, a shot, MENU); `tests/test_qemu_mods.py` runs them all together.
 
 ### QEMU and the KP: known differences
 
-- [ ] Live view is GUI mode 3 in QEMU and 12 on the KP (agent lever hold, 2026-11-27); the agent and Studio accept both
 - [ ] After movie standby QEMU's Pool 0 reaches down over the KPHB slots and LV after movie overwrites the modules; the KP keeps them (`docs/stage4-stage6.md`)
 - [ ] No viewfinder metering in QEMU (AeSensorControl stub): Tv/Av stay empty on the status screen (`docs/qemu-plan.md` Q8)
 - [ ] QEMU runs on DC IN: no battery levels, no battery sag under load

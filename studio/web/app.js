@@ -325,13 +325,14 @@ for (const b of $$("#view-studio [data-dial]")) b.onclick = () => api("/api/dial
 // lever counts again (docs/usb-live.md "Keys, levers and dials"). So LV and Movie are toggles that hold the key.
 const LEVER = { live: $("#t-lv"), movie: $("#t-movie") };
 let lever = null, leverT = 0, leverLv = false, leverBusy = 0; // leverLv: GUI mode 3 seen since the lever went on
+let leverOffSince = 0; // since when the GUI sits in 0/1 after live view (a lever switch passes through 0 for seconds on the KP)
 function leverNote(text) {
   $("#lever-note").textContent = text;
   $("#lever-note").hidden = !text;
   if (text) log(text);
 }
 function showLever(k) {
-  if (k !== lever) [lever, leverT, leverLv] = [k, performance.now(), false];
+  if (k !== lever) [lever, leverT, leverLv, leverOffSince] = [k, performance.now(), false, 0];
   for (const [key, b] of Object.entries(LEVER)) b.setAttribute("aria-pressed", lever === key);
 }
 function setLever(k) {
@@ -362,10 +363,14 @@ on("state", (s) => {
   if (!leverBusy && Array.isArray(s.held)) showLever(s.held.includes("live") ? "live" : s.held.includes("movie") ? "movie" : null);
   const m = s.gui_mode, name = lever === "movie" ? "Movie" : "LV";
   if (!lever || m == null) return;
-  if (m === 3) leverLv = true;
+  if (m === 3 || m === 12) { leverLv = true; leverOffSince = 0; }
   // Auto power-off ends a held live view; a key then wakes the camera to mode 1, and only a new lever edge brings LV
-  // back. Not defeated on purpose: the toggle goes off and says so. (Mode 0 before LV is QEMU's mode 12 quirk.)
-  else if (leverLv && (m === 0 || m === 1)) { setLever(null); leverNote(m === 0 ? offNote(s) : `Camera went to sleep (auto power-off); turn ${name} on again`); }
+  // back. Not defeated on purpose: the toggle goes off and says so, once the GUI has stayed in 0/1 for 8 s (switching
+  // LV <-> movie on the KP passes through mode 0 for several seconds).
+  else if (leverLv && (m === 0 || m === 1)) {
+    if (!leverOffSince) leverOffSince = performance.now();
+    else if (performance.now() - leverOffSince > 8000) { setLever(null); leverNote(m === 0 ? offNote(s) : `Camera went to sleep (auto power-off); turn ${name} on again`); }
+  }
   else if (!leverLv && m === 1 && performance.now() - leverT > 8000) { setLever(null); leverNote(`${name} did not start (camera on the status screen); turn ${name} on again`); }
 });
 

@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools import kp_usb, mods_ini  # noqa: E402
 STUDIO = "http://127.0.0.1:8732"
-LV_MODES = (3, 12)   # QEMU's live view is 3, the KP's 12
+LV_MODES = (3, 12)   # live view (and movie standby) 3; 12 is composition adjustment before live view (setting on)
 
 
 class Fail(Exception):
@@ -77,6 +77,33 @@ def wait_mode(modes, secs=15):
             return m
         time.sleep(0.3)
     raise Fail(f"GUI mode {m}, expected one of {modes} within {secs} s")
+
+
+def wait_change(old, secs=20):
+    end = time.monotonic() + secs
+    while time.monotonic() < end:
+        if state().get("gui_mode") != old:
+            return
+        time.sleep(0.2)
+    raise Fail(f"GUI mode stayed {old} for {secs} s")
+
+
+def enter(key):
+    """Hold the lever at `key` (live, movie) and wait for live view or movie standby (mode 3); on the composition
+    adjustment screen (12) press OK, as the owner does."""
+    old = state().get("gui_mode")
+    lever(key, True)
+    if old in LV_MODES:
+        wait_change(old)
+    if wait_mode(LV_MODES, 25) == 12:
+        api("/api/key", {"key": "ok"})
+        wait_mode((3,), 10)
+    return 3
+
+
+def leave(key):
+    lever(key, False)
+    wait_mode((1,), 20)
 
 
 def peek(addr, n):
@@ -178,30 +205,29 @@ def c_exposure():
 
 
 def c_lv_lever():
+    old = state()["gui_mode"]
     lever("live", True)
-    m = wait_mode(LV_MODES)
-    lever("live", False)
-    wait_mode((1,))
-    return f"live view in mode {m}, back to 1"
+    m = wait_mode(LV_MODES, 25)
+    if m == 12:
+        api("/api/key", {"key": "ok"})
+        wait_mode((3,), 10)
+    leave("live")
+    return f"{'composition adjustment (12), OK, ' if m == 12 else ''}live view (3), back to 1 (from {old})"
 
 
 def c_movie_lever():
-    lever("movie", True)
-    m = wait_mode(LV_MODES)
-    lever("movie", False)
-    wait_mode((1,))
-    return f"movie standby in mode {m}, back to 1"
+    enter("movie")
+    leave("movie")
+    return "movie standby (3), back to 1"
 
 
 def c_lv_movie_cycles():
-    lever("live", True)
-    wait_mode(LV_MODES)
-    for _ in range(3):
-        lever("live", False); lever("movie", True); time.sleep(4)
-        lever("movie", False); lever("live", True); time.sleep(4)
-    m = wait_mode(LV_MODES)
-    lever("live", False)
-    wait_mode((1,))
+    enter("live")
+    for _ in range(3):   # each switch passes through mode 0 for seconds on the KP
+        lever("live", False); enter("movie"); time.sleep(1)
+        lever("movie", False); enter("live"); time.sleep(1)
+    m = state()["gui_mode"]
+    leave("live")
     for name, f in (("AGENT", "AGENT.KPHB"), ("MENU", "MENU.KPHB")):
         ok, where = module_intact(name, f)
         need(ok, f"{where} changed in RAM after LV/movie cycles")
@@ -218,12 +244,10 @@ def c_physical_after():
 
 
 def c_feed():
-    lever("live", True)
-    wait_mode(LV_MODES)
+    enter("live")
     time.sleep(4)
     s = state()
-    lever("live", False)
-    wait_mode((1,))
+    leave("live")
     fps, kb = s.get("fps") or 0, s.get("lv_usb_kb")
     need(fps >= 30, f"{fps} FPS in live view (expected >= 30; is the Studio tab open on Studio?)")
     need(kb is not None and kb < 200, f"{kb} KB per LV frame: not HW JPEG")
@@ -256,8 +280,7 @@ def c_shot_status():
 
 
 def c_shot_lv():
-    lever("live", True)
-    wait_mode(LV_MODES)
+    enter("live")
     out = []
     try:
         for _ in range(3):
@@ -265,22 +288,20 @@ def c_shot_lv():
             m = wait_mode(LV_MODES, 20)
             out.append(f"{','.join(new)} {dt:.1f}s")
     finally:
-        lever("live", False)
-    wait_mode((1,))
+        leave("live")
     return "; ".join(out)
 
 
 def c_shot_lv_af():
     print("    Set AF (not MF) on the lens/body, aim at something with contrast.")
     input("    Enter when ready ")
-    lever("live", True)
-    wait_mode(LV_MODES)
+    enter("live")
     try:
         new, dt = shoot_once()
     except Fail as e:
         raise Fail(f"{e} (known: Studio holds the full press 150 ms; contrast AF may need longer)")
     finally:
-        lever("live", False)
+        leave("live")
     return f"{','.join(new)} in {dt:.1f} s"
 
 
