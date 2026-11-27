@@ -16,6 +16,7 @@
  */
 #include "qemu/osdep.h"
 #include "qemu/units.h"
+#include "qemu/timer.h"
 #include "exec/icount.h"
 #include "qapi/visitor.h"
 #include "system/cpu-timers.h"
@@ -99,6 +100,47 @@ static bool kp_cc_ring_wait(ARMCPU *cpu, void *opaque)
     uint32_t ring = kp_r32(cpu, KP_CC_RING_PTR);
 
     return !(ring && kp_r32(cpu, ring + 0x10)) && kp_wait(cpu, KP_CC_RING_WRITE);
+}
+
+/*
+ * The DC's Log task (FUN_407434d0) polls that ring without the inter-core lock, and the CC's writer (FUN_40029EAC)
+ * moves the write index before it stores each byte. On the SoC the CC writes an entry in well under a microsecond;
+ * a vCPU stopped inside one (its time slice under thread=single, a host preemption under MTTCG) let the DC format a
+ * half-written entry: strcmp(NULL, "OVF") at 0x4074867c on its task name, or a stale pointer as DFAR. While the CC
+ * holds the lock (IPCU mailbox 2 SRC = 0x8000, the CC's value; the DC's is 0x4000) the Log task takes its own
+ * empty-ring path, a 10 ms sleep and a new poll (a spin here would starve the DC's lower tasks).
+ */
+#define KP_DC_LOG_POLL 0x40743524    /* ldrd of the ring's read and write index */
+#define KP_DC_LOG_SLEEP 0x40743514   /* mov r0, #10; bl FUN_4074036c (dly_tsk); back to the poll */
+#define KP_IPCU_LOCK 0xFFF50200
+#define KP_CC_LOCKED 0x8000
+
+static bool kp_dc_log_wait(ARMCPU *cpu, void *opaque)
+{
+    return kp_r32(cpu, KP_IPCU_LOCK) == KP_CC_LOCKED && kp_jump(cpu, KP_DC_LOG_SLEEP);
+}
+
+/*
+ * qom-set /machine cc-log-stall MS (tests/test_qemu_log_ring.py): the CC's next log entry stops for MS of guest
+ * time between moving the ring's write index and storing its first byte, as a vCPU descheduled there would.
+ */
+#define KP_CC_RING_BYTE 0x40029FE4   /* strb of a header byte, after the str of the write index */
+static uint32_t kp_cc_log_stall;
+static int64_t kp_cc_log_stall_end;
+
+static bool kp_cc_log_stall_wait(ARMCPU *cpu, void *opaque)
+{
+    if (kp_cc_log_stall) {
+        kp_log("cc-log-stall: %u ms\n", kp_cc_log_stall);
+        kp_cc_log_stall_end = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + kp_cc_log_stall * SCALE_MS;
+        kp_cc_log_stall = 0;
+    }
+    return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) < kp_cc_log_stall_end && kp_wait(cpu, KP_CC_RING_BYTE);
+}
+
+static void kp_visit_stall(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    visit_type_uint32(v, name, &kp_cc_log_stall, errp);  /* get and set */
 }
 
 static void kp_cpu_reset(void *opaque)
@@ -308,6 +350,8 @@ static void kp_init(MachineState *machine)
     kp_hooks_init(gic, exiu);
     kp_hook(KP_LOG_PREPARE_RET, KP_DC, kp_log_to_uart, NULL);
     kp_hook(KP_CC_RING_WRITE, KP_CC, kp_cc_ring_wait, NULL);
+    kp_hook(KP_CC_RING_BYTE, KP_CC, kp_cc_log_stall_wait, NULL);
+    kp_hook(KP_DC_LOG_POLL, KP_DC, kp_dc_log_wait, NULL);
     kp_stub_nand_init();
     kp_stub_flash_init();
     if (machine->kernel_filename) {
@@ -358,6 +402,7 @@ static void kp_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_str(oc, "sdcard", kp_get_sdcard, kp_set_sdcard);
     object_class_property_add_str(oc, "photo", kp_get_photo, kp_set_photo);
     object_class_property_add(oc, "turbo", "uint32", kp_get_turbo, kp_set_turbo, NULL, NULL);
+    object_class_property_add(oc, "cc-log-stall", "uint32", kp_visit_stall, kp_visit_stall, NULL, NULL);
 }
 
 static const TypeInfo kp_machine_type = {
