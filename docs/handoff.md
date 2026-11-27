@@ -233,8 +233,8 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Read stubby's `SD.DAT` format and what the M8M ROM loads from the card
 - [ ] Read qemu-expeed and the Z6 II Doom loader; reuse what fits stage 6 and the L2 emulator
 - [x] Check our USIO/SDHCI/timer models against the mainline Linux Milbeaut M10V drivers (`docs/linux-m10v-compare.md`)
-- [ ] Check whether the KP firmware reads SD PRESENT_STATE bit 19 (Linux: write-protect is inverted on this controller; our model returns bit 19 = 1)
-- [ ] Run a card boot with the bus report and see if the firmware touches SD +0x100..+0x230 (F_SDH30 and bridge words) or +0x158; add rows if it does
+- [x] Check whether the KP firmware reads SD PRESENT_STATE bit 19 (Linux: write-protect is inverted on this controller; our model returns bit 19 = 1)
+- [x] Run a card boot with the bus report and see if the firmware touches SD +0x100..+0x230 (F_SDH30 and bridge words) or +0x158; add rows if it does
 - [ ] Model USIO SCR.TBIE (bit 2) in the TX irq and UPCL / FCR FCL2 clearing the RX FIFO count if a driver needs them (Python and QEMU)
 - [ ] Map GIC ids for USIO channels 0..4 if the firmware uses interrupt-driven output there
 - [x] Trace who reads `C:\SYSPARAM.TXT`, `Debug.txt`, `FTest*.txt`, `NANDFS.IMG`, `SDPTBL.bin` and what each does (`docs/sysparam.md`, `debug-txt.md`, `ftest-txt.md`, `sdptbl.md`, `nandfs-img.md`)
