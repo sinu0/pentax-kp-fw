@@ -1,7 +1,8 @@
 """A shutter press from live view (mode 3, AF lens `kaf`) on the QEMU `kp` machine writes a valid 6016x4000 Exif JPEG to
 the SD card, goes through instant review (mode 4) and comes back to live view with frames flowing; the live-view twin
-of test_qemu_capture.py. The half press runs the firmware's contrast-AF search; the live-view stub reports its end in
-focus (kp-stub-liveview.c, CAF_RESULT; without it focus priority ignored the full press). Skips without a QEMU build."""
+of test_qemu_capture.py. The half press runs the firmware's contrast-AF search on the modelled AF values and lens drive
+(the subject 400 pulses away); it must end in focus, as focus priority ignores the full press otherwise
+(tests/test_qemu_lv_af.py). Skips without a QEMU build."""
 import re
 import sys
 import tempfile
@@ -36,11 +37,13 @@ def main():
             q.hold("live")
             assert q.wait(r"New Mode Id 3$", 20_000), q.text()[-1500:]
             q.run(1500)
+            q.qom_set("/machine/kp-af", "target", q.qom_get("/machine/kp-af", "pos") + 400)
             at, t0 = len(q.log), q.guest_ms()
             q.hold("sws")
-            while not any("contrast AF reported in focus" in line for _, line in q.log[at:]):   # a `qemu: ` line: not q.wait
-                assert q.guest_ms() - t0 < 5000, f"no AF result\n{q.text()[-1500:]}"
+            while not (done := [line for _, line in q.log[at:] if "liveview: contrast AF" in line]):   # not q.wait: `qemu: `
+                assert q.guest_ms() - t0 < 10_000, f"no AF result\n{q.text()[-1500:]}"
                 q.run(50)
+            assert "in focus" in done[0] and "out of" not in done[0], done[0]
             af_ms = q.guest_ms() - t0
             q.hold("swr")
             q.run(300)
@@ -61,7 +64,7 @@ def main():
         assert sof(data)[:2] == (6016, 4000), sof(data)
         assert modes[:3] == [259, 4, 3], modes
         assert frames, "no live-view frames after the return to mode 3"
-        print(f"AF in focus after {af_ms} guest ms; modes {modes}; {jpgs[0].name} {len(data)} bytes; "
+        print(f"{done[0].removeprefix('qemu: ')} after {af_ms} guest ms; modes {modes}; {jpgs[0].name} {len(data)} bytes; "
               f"{frames} frame fills after the return")
     print("qemu lv capture ok")
 

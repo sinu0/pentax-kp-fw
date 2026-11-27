@@ -21,7 +21,7 @@ Read next:
 - Playback zoom (rear dial in mode 190 -> 191) used to hang the DC: ResizePipeService's rectangle op (message 0x708003, `FUN_403b51c0`) calls `ResolutionConvertService::ConvertResolution` and waits for a resizer interrupt nobody raised. `kp-stub-capture.c` `zoom_convert` (hook on the call at 0x403b5428) scales the window itself; the unused wait at 0x403be020 is skipped. `tests/test_qemu_playback_zoom.py`. Not modelled: the navigator thumbnail in the corner stays grey/black; the Python emulator hangs the same way (not fixed). Test: zoom from the viewer with `/dial rd 1`.
 - The LCD going dark on a half press is the firmware's own doing (`UiService::DoSwitch` sets FDOEN and clears OSD0/1 AREN after ~195 ms); Python does the same; QEMU matches it.
 - Browser lag fixed (2026-11-25): Chrome paints a multipart part only when the next part's headers arrive, so a still picture showed up with the 1 s repeat (key to paint ~1100 ms). `/stream.mjpg` now sends the boundary and headers of the next part right after each JPEG: key to paint 83–149 ms. What is left is the firmware itself (key to new LCD frame 57–165 ms: the DC's switch scan every 85–130 ms; key to CC switch block 6–50 ms, what Doom polls); our path adds ~10 ms (run loop 10 ms sleep, ffmpeg ~5 ms).
-- Next: Q6 switch-over (QEMU as default), AF calibration against the real camera (R_max), contrast AF statistics in live view, smoother Doom (~20 fps ceiling now).
+- Next: Q6 switch-over (QEMU as default), AF calibration against the real camera (R_max), smoother Doom (~20 fps ceiling now).
 - The Python/Unicorn emulator (`soc run`/`soc view`) stays as the reference.
 - Tests (2026-11-26): `./kp test quick` (boot, launcher, agent, hostlink, patcher, mods: ~20 s) before a card goes to the camera; `./kp test qemu` runs the QEMU suite (47 tests on 2026-11-27) 4 at a time; `./kp test` runs all 70 in ~8 min. Under -j 4, `test_qemu_liveview` (frame drops), `test_qemu_shutter` (two captures), `test_qemu_astro3` (calibration over 15 s) and `test_qemu_sdwriter_entry` (one of 128 boots never reaches mode 1) can fail from load alone: rerun them with `-j 1` before looking for a bug; the table is in `ext/test-report.txt`. `tests/test_qemu_mods.py` boots every MODS.INI key on and off; screen checks cover the DebugMode label, the LV histogram box and the launcher menu. Known emulator issues the tests work around or show: RX113 buttons (disp) lose about 1 press in 15; single-thread TCG sometimes crashes the DC's Log task (open tasks below).
 
@@ -124,7 +124,11 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [x] Find why tests/test_soc_homebrew.py fails (Doom does not exit on ERASE in the Python soc emulator): a 150 ms tap fell between Doom's per-frame key polls; the test holds ERASE now; it already failed before the fw-backport merge (5d9fb6a)
 - [ ] Try the backport mods and apps on the real KP one at a time (start with Custom Image looks and crop; AF, SR and astro last)
 - [x] Patcher: truncate `C:\KPHB\PATCHER.LOG` on write (a shorter log keeps the tail of the previous one): deleted before the write, as other apps do; `ASTRO3.CSV` too
-- [ ] Model the contrast-AF statistics (0x20042400 + 0x80i) and lens drive in QEMU, replacing the in-focus shortcut in `kp-stub-liveview.c` (`docs/usb-live.md`)
+- [x] Model the contrast-AF statistics (0x20042400 + 0x80i) and lens drive in QEMU, replacing the in-focus shortcut in `kp-stub-liveview.c` (`docs/af-loop-model.md` 4.1, `tests/test_qemu_lv_af.py`)
+- [ ] Find why counting UDC ch 3 in the CC's phase-AF drives stops the CC from ending its drive (QEMU counts ch 3 only in DC drives)
+- [ ] Check what `MicromotionFocus` from the viewfinder does on the camera (the DC drives without its interrupts; QEMU ignores it)
+- [ ] Model lens backlash in QEMU (the contrast-AF search stops 80..100 pulses past the subject: the firmware's backlash allowance on a lens without backlash)
+- [ ] Decode the AF unit's high-pass filter and noise table (`FUN_40917174`, `DAT_40917370`) to replace the guessed x 32 gain of the QEMU AF values
 
 - [x] Download fw 1.31 and identify the container format
 - [x] Write the unpacker `tools/pfw.py` with header self-checks

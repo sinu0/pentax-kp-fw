@@ -3,8 +3,14 @@
  * observe its PWM commands (direction and duty) and answer with encoder pulses: lens position +-1, reload timer 2
  * counts (event mode, kp-timer32.c), EXIU pin 16 latches the edge. The lens "sees" a subject at `target` (pulses);
  * the sensor model (kp-stub-afsensor.c) turns target - pos into a pair of line images.
+ * In live view the DC's FocusService drives the same motor (docs/af-loop-model.md, 4): its PWM call FUN_409198e0 gives
+ * direction and duty, and the pulses also count on up/down counter ch 3 (0x2c014060, GIC 95), which the DC reads as
+ * the lens position and whose compare match ends a drive. The contrast-AF statistics (kp-stub-liveview.c) blur with
+ * |target - pos|, so both AF systems focus on the same subject.
  * QOM, /machine/kp-af: target (pulses, writable), pos (read only), rmax (pulses/s at full duty, writable),
- * trace (1: log every PWM call), poke (write only: addr << 32 | word into guest memory).
+ * depth (pulses of defocus that halve the contrast-AF values, writable), range (end stops at 100000 +- range,
+ * writable; [G] 4000, the lens travel is not known), trace (1: log every PWM call), poke (write
+ * only: addr << 32 | word into guest memory).
  */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
@@ -13,6 +19,7 @@
 #include "kp-regs.h"
 #include "system/reset.h"
 #include "qapi/visitor.h"
+#include "system/address-spaces.h"
 
 #define PWM_START 0x4005E874   /* FUN_4005e874(drv, dir, on_us, off_us): dir 0 = half-bridge A, else B */
 #define PWM_A 0x4005E7B0       /* FUN_4005e7b0(drv, on_us, off_us) */
@@ -24,10 +31,24 @@
 #define COAST_B 0x4005E81C
 #define COAST_A 0x4005E848
 #define STOP 0x4006DA98        /* FUN_4006da98(motor, ...): all outputs off */
+#define FS_PWM 0x409198E0     /* DC FocusService (this): PWM at this+0xf4 % (sign: forward/reverse), this+0xb9 direction */
+#define FS_COAST 0x40919A14   /* DC (this): both channels off */
+#define DC_PWM_MODE 0x40444528 /* DC PwmDriver (ch, mode): 1 PWM, 0 off, 2/3 held */
 #define EXIU_PIN 16
-#define ORIGIN 100000          /* pos and target start here (unsigned QOM ints) */
+#define IRQ_EXIU16 188
+#define GICD_ITARGETSR 0xF8101800  /* GIC distributor (PERIPHBASE 0xF8100000 + 0x1000) + 0x800: one byte per interrupt */
+#define UDC_BASE 0x2C014060   /* up/down counter ch 3: UDCR +0, RCR +4, CSR +0xc, CCR +0x14 (from the DC driver) */
+#define UDC_IRQ 95
+#define CSTR 0x80              /* CSR: count enable, compare / under-overflow interrupt enable, flags, last direction */
+#define CITE 0x40
+#define UDIE 0x20
+#define CMPF 0x10
+#define OVFF 0x08
+#define UDFF 0x04
+#define UDCC 0x08              /* CCR: written 0, clears the count (Fujitsu UDC, [G] from the call order in FUN_40919b60) */
+#define ORIGIN 100000          /* pos and target start here (unsigned QOM ints); the end stops are ORIGIN +- range */
 
-KpAf kp_af = { .pos = ORIGIN, .target = ORIGIN, .rmax = 3000 };
+KpAf kp_af = { .pos = ORIGIN, .target = ORIGIN, .rmax = 3000, .depth = 300, .range = 4000 };
 /* Which way the lens moves for each half-bridge is the model's convention (calibrated with the sensor model's sign: the
  * firmware drives half-bridge B when the defocus is positive, so B must move the lens toward the subject, +1). */
 #define DIR_A (-1)
@@ -36,12 +57,80 @@ static int dir;                /* DIR_A, DIR_B or 0 stopped */
 static double duty;
 static QEMUTimer *pulse_timer;
 static uint32_t trace, t_on, t_off, t_lr;   /* t_*: the last PWM call, for the trace */
+static uint32_t dc_ch[2];      /* the DC FocusService's two PWM channel drivers, once it drove */
+static bool dc_drive;          /* the last drive came from the DC (live view), not the CC's AfMotor */
+static KpRegs udc_regs;
+static uint32_t udcr, rcr, csr, ccr;
+
+static void udc_update(void)
+{
+    qemu_set_irq(kp_irq(UDC_IRQ), (csr & CMPF && csr & CITE) || (csr & (OVFF | UDFF) && csr & UDIE));
+}
+
+/* One encoder pulse on ch 3: CCR.CMS 2 (x2 phase difference, the DC's mode) counts 2 per pulse, [G] 3 counts 4, else 1 */
+static void udc_count(int d)
+{
+    int n = ((ccr >> 10) & 3) == 3 ? 4 : ((ccr >> 10) & 3) == 2 ? 2 : 1;
+
+    /* shortcut: counts only in the DC's drives. Counting in the CC's phase-AF drives too, the CC never ends its drive
+     * (test_qemu_af, reason not traced): read how AfMotor uses ch 3 (AfAccessor+0xec, GIC 95) before sharing it. */
+    if (!(csr & CSTR) || !d || !dc_drive) {
+        return;
+    }
+    csr = (csr & ~3) | (d > 0 ? 2 : 1);
+    while (n--) {
+        csr |= d > 0 ? (udcr == 0xFFFF ? OVFF : 0) : (udcr == 0 ? UDFF : 0);
+        udcr = (udcr + d) & 0xFFFF;
+        if (udcr == rcr) {
+            csr |= CMPF;
+            if (trace) {
+                kp_log("udc: %lld ns compare %04x csr %02x\n", (long long)kp_now_ns(), udcr, csr);
+            }
+        }
+    }
+    udc_update();
+}
+
+static uint64_t udc_read(void *o, hwaddr off)
+{
+    return off == 0 ? udcr : off == 4 ? rcr : off == 0xC ? csr : ccr;
+}
+
+static void udc_write(void *o, hwaddr off, uint64_t v)
+{
+    if (trace) {
+        kp_log("udc: %lld ns write +%x %08x count %04x cpu %d\n", (long long)kp_now_ns(), (int)off, (uint32_t)v, udcr,
+               current_cpu ? current_cpu->cpu_index : -1);
+    }
+    if (off == 0) {
+        udcr = v & 0xFFFF;
+    } else if (off == 4) {
+        rcr = v & 0xFFFF;
+    } else if (off == 0xC) {
+        csr = (v & ~(CMPF | OVFF | UDFF | 3)) | (csr & v & (CMPF | OVFF | UDFF)) | (csr & 3);   /* flags clear by 0 */
+    } else {
+        if (!(v & UDCC)) {
+            udcr = 0;
+        }
+        ccr = v | UDCC;
+    }
+    udc_update();
+}
+
+static const KpReg udc_table[] = {
+    { 0x0, "UDCR", .read = udc_read, .write = udc_write },
+    { 0x4, "RCR", .read = udc_read, .write = udc_write },
+    { 0xC, "CSR", .read = udc_read, .write = udc_write },
+    { 0x14, "CCR", .read = udc_read, .write = udc_write },
+};
 
 static void arm(void)
 {
     int64_t ns = dir && duty > 0 ? (int64_t)(1e9 / (duty * kp_af.rmax)) : 0;
 
-    if (ns) {
+    if (ns && dc_drive) {   /* a pulse already due sooner stays: the DC's speed loop sets the duty every 100 us */
+        timer_mod_anticipate(pulse_timer, kp_now_ns() + ns);
+    } else if (ns) {
         timer_mod(pulse_timer, kp_now_ns() + ns);
     } else {
         timer_del(pulse_timer);
@@ -50,7 +139,12 @@ static void arm(void)
 
 static void pulse_cb(void *opaque)
 {
+    if (kp_af.pos + dir < ORIGIN - kp_af.range || kp_af.pos + dir > ORIGIN + kp_af.range) {
+        arm();   /* the end stop: the motor stalls, no pulse */
+        return;
+    }
     kp_af.pos += dir;
+    udc_count(dir);
     kp_timer32_count(1);
     qemu_irq_pulse(kp_ext_irq(EXIU_PIN));
     arm();
@@ -71,6 +165,7 @@ static bool pwm_start(ARMCPU *cpu, void *opaque)
     double on = kp_arg(cpu, 2), off = kp_arg(cpu, 3);
 
     t_on = on, t_off = off, t_lr = cpu->env.regs[14];
+    dc_drive = false;
     drive(kp_arg(cpu, 1) ? DIR_B : DIR_A, on / (on + off), "start");
     return false;
 }
@@ -80,6 +175,7 @@ static bool pwm_ch(ARMCPU *cpu, void *opaque)
     double on = kp_arg(cpu, 1), off = kp_arg(cpu, 2);
 
     t_on = on, t_off = off, t_lr = cpu->env.regs[14];
+    dc_drive = false;
     drive(opaque ? DIR_B : DIR_A, on / (on + off), "pwm");
     return false;
 }
@@ -87,6 +183,7 @@ static bool pwm_ch(ARMCPU *cpu, void *opaque)
 static bool full(ARMCPU *cpu, void *opaque)
 {
     t_on = t_off = 0, t_lr = cpu->env.regs[14];
+    dc_drive = false;
     drive(opaque ? DIR_B : DIR_A, 1, "full");
     return false;
 }
@@ -113,6 +210,45 @@ static bool stop(ARMCPU *cpu, void *opaque)
     return false;
 }
 
+/* The DC's drive: this+0xf4 is the power in % (negative: reverse, the brake), this+0xb9 the direction (1: UDC counts
+ * up). The firmware's own speed loop sets the power; the lens moves at duty x rmax like the CC's drive. Live view
+ * routes GIC 95, 130, 133 and 188 to the DC (ITARGETSR 1); outside it they stay with the CC (2), so a DC drive there
+ * (ContrastAfService::MicromotionFocus from the viewfinder, tests/test_qemu_focstack.py) runs without its pulse, speed
+ * and compare interrupts and would only stop on its 1.5 s timeout. */
+static bool fs_pwm(ARMCPU *cpu, void *opaque)
+{
+    uint32_t t = kp_arg(cpu, 0);
+    int pct = kp_r32(cpu, t + 0xF4);
+    uint8_t up, tg;
+
+    kp_read(cpu, t + 0xB9, &up, 1);
+    kp_read(cpu, GICD_ITARGETSR + IRQ_EXIU16, &tg, 1);
+    if (!(tg & 1)) {
+        return false;   /* shortcut: [G] the DC's drive moves the lens only while the motor's interrupts go to the DC */
+    }
+    dc_ch[0] = kp_r32(cpu, t + 0x6C);
+    dc_ch[1] = kp_r32(cpu, t + 0x70);
+    t_on = pct, t_off = up, t_lr = cpu->env.regs[14];
+    dc_drive = true;
+    drive(pct ? (pct > 0) == !!up ? 1 : -1 : 0, MIN(abs(pct), 100) / 100.0, "dc");
+    return false;
+}
+
+/* The DC's coast (opaque set) or a channel leaving PWM mode stops a DC drive; the DC's idle FocusService coasts on its
+ * timer-2 interrupt during the CC's drives too, so those are left alone. */
+static bool dc_off(ARMCPU *cpu, void *opaque)
+{
+    uint32_t ch = kp_arg(cpu, 0);
+
+    if (!dc_drive) {
+        return false;
+    }
+    if (opaque || ((ch == dc_ch[0] || ch == dc_ch[1]) && ch && kp_arg(cpu, 1) != 1)) {
+        drive(0, 0, "dc stop");
+    }
+    return false;
+}
+
 /* poke = addr << 32 | word: write a 32-bit guest word at run time (the parameter sweep, docs/af-loop-model.md 8; the image
  * file is never touched, like a MODS.INI patch32). */
 static void poke_set(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
@@ -129,6 +265,8 @@ static void reset(void *opaque)   /* a power cycle: the motor stops, the lens st
     dir = 0;
     duty = 0;
     arm();
+    udcr = rcr = csr = ccr = 0;
+    udc_update();
 }
 
 void kp_stub_afmotor_init(void)
@@ -139,9 +277,13 @@ void kp_stub_afmotor_init(void)
     object_property_add_uint32_ptr(obj, "target", &kp_af.target, OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "pos", &kp_af.pos, OBJ_PROP_FLAG_READ);
     object_property_add_uint32_ptr(obj, "rmax", &kp_af.rmax, OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint32_ptr(obj, "depth", &kp_af.depth, OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint32_ptr(obj, "range", &kp_af.range, OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "trace", &trace, OBJ_PROP_FLAG_READWRITE);
     object_property_add(obj, "poke", "uint64", NULL, poke_set, NULL, NULL);
     pulse_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, pulse_cb, NULL);
+    kp_regs_init(&udc_regs, obj, "kp-udc3", NULL, udc_table, ARRAY_SIZE(udc_table), 0x18);
+    memory_region_add_subregion_overlap(get_system_memory(), UDC_BASE, &udc_regs.iomem, 1);
     qemu_register_reset(reset, NULL);
     kp_hook(PWM_START, KP_CC, pwm_start, NULL);
     kp_hook(PWM_A, KP_CC, pwm_ch, NULL);
@@ -153,4 +295,7 @@ void kp_stub_afmotor_init(void)
     kp_hook(COAST_A, KP_CC, coast, NULL);
     kp_hook(COAST_B, KP_CC, coast, (void *)1);
     kp_hook(STOP, KP_CC, stop, NULL);
+    kp_hook(FS_PWM, KP_DC, fs_pwm, NULL);
+    kp_hook(FS_COAST, KP_DC, dc_off, (void *)1);
+    kp_hook(DC_PWM_MODE, KP_DC, dc_off, NULL);
 }

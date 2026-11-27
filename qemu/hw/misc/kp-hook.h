@@ -39,8 +39,9 @@ void kp_stub_keys_init(void);       /* the CC taps of cc_keys.py, over kp-keys.c
 void kp_stub_afsensor_init(void);
 void kp_stub_afmotor_init(void);
 void kp_stub_aflog_init(void);
-/* The AF lens (kp-stub-afmotor.c): focus position and the position the subject needs, in encoder pulses. */
-typedef struct KpAf { uint32_t pos, target, rmax; } KpAf;
+/* The AF lens (kp-stub-afmotor.c): focus position and the position the subject needs, in encoder pulses; depth: the
+ * defocus in pulses that halves the contrast-AF values (kp-stub-liveview.c); range: the end stops either side. */
+typedef struct KpAf { uint32_t pos, target, rmax, depth, range; } KpAf;
 extern KpAf kp_af;
 void kp_stub_dma_init(void);
 void kp_stub_jpeg_init(void);

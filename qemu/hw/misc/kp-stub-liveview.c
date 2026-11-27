@@ -2,6 +2,8 @@
  * Live view (port of emu/soc/stubs/liveview.py): sensor VSYNC (0x2004002C enable / 0x20040030 status, GIC 65) every
  * 33.3 ms while live view runs, ColorProcess frame done (0x20061080 / 0x20061084, GIC 81) 5 ms later, the two
  * unmodelled hardware waits skipped, and the ring buffers of the live-view recipe filled from kp-framesrc.
+ * The AF detect unit (CProAfDetectUnit, 0x20042000) gets per-area focus values from the same frames at every VSYNC,
+ * so the DC's contrast-AF search (ContrastAfService) runs on them: see af_stats().
  * The file is named kp-stub-* so that tools/qemu/build.sh builds it with the hooks (ARM CPU state).
  */
 #include "qemu/osdep.h"
@@ -23,6 +25,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(KpLiveView, KP_LIVEVIEW)
 #define WAIT_BIT8  0x406773C8   /* WaitForProcess(bit 8) in the frame loop */
 #define POLL_HW    0x40671D60   /* busy-poll of ColorProcess status 0x20060004 */
 #define CAF_RESULT 0x405C7C60   /* ContrastAfService (this): search result, +0xbf90 set -> +0x154 = 1 in focus, else 2 */
+#define AF_BASE 0x20042000      /* AF detect unit: control, windows; results at +0x400 + 0x80 i */
+#define AF_SIZE 0x1600
+#define AF_AREAS 35             /* ContrastAfService reads +0xac of them (FUN_405c787c) */
+#define AF_HP_GAIN 32           /* [G] 4 (10 bit) x 8 (filter): the sharp test picture's H is ~9 x the noise floor */
 
 #define IRQ_VSYNC 65
 #define IRQ_CP 81
@@ -44,6 +50,8 @@ struct KpLiveView {
     uint32_t recipes[MAX_RECIPES];   /* recipes whose ring buffers are fed */
     int nrecipes;
     GBytes *filled[MAX_RECIPES][2];  /* last frame written per recipe and channel */
+    int fw[MAX_RECIPES][2], fh[MAX_RECIPES][2];
+    KpRegs af_regs;
     char *reported;                  /* last frame source error logged */
 };
 
@@ -83,6 +91,68 @@ static const KpReg cp_table[] = {
     { 0x0, "CP_IEN", .read = r_cp_en, .write = w_cp_en },
     { 0x4, "CP_IST", .read = r_cp_st, .write = w_cp_st },
 };
+static const KpReg af_table[] = {
+    { 0x0, "AF", .count = AF_SIZE / 4 },   /* plain storage; af_stats() writes the results */
+};
+
+/*
+ * The AF detect unit's results for one frame. Area i is the block at 0x20042400 + 0x80 i: the firmware sets its window
+ * (+0x0c top, +0x10 left, +0x14 height, +0x18 width, inside the unit's gate AFGHW x AFGVW at +0x28 / +0x24: 2008 x 586
+ * in still live view, 15 areas of 236 x 126), and reads Y (luma sum) at +0x1c, H and V (sums of the horizontal and
+ * vertical luma steps) at +0x28 and +0x34 (FUN_405c787c; CAF_AfValueTest prints them). The sums are taken on the
+ * smallest live-view frame over the same part of the picture and scaled to the window's pixel count ([G]: 10-bit
+ * values, 4 x the 8-bit frame, and a high-pass gain AF_HP_GAIN). The firmware takes a noise floor off H (FUN_40917174, from Y, the gain and the
+ * pixel count; measured: about 4 % of Y in still live view): below it an area has no contrast.
+ * Defocus d = |kp_af.target - kp_af.pos| pulses scales H and V by 1 / (1 + (d / kp_af.depth)^2), so they peak where the
+ * lens sees the subject; Y does not change. A flat frame has no H or V at any lens position.
+ * shortcut: the blur is that factor on the sharp frame's sums, not an optical model, and the high-pass filter is a plain
+ * difference (its coefficients were not found); upgrade if a contrast threshold or a scene's own blur matters.
+ */
+static void af_stats(KpLiveView *s)
+{
+    const uint32_t *r = s->af_regs.v;
+    GBytes *frame = NULL;
+    int w = 0, h = 0;
+    double g, d = kp_af.target > kp_af.pos ? kp_af.target - kp_af.pos : kp_af.pos - kp_af.target;
+
+    for (int i = 0; i < s->nrecipes; i++) {   /* the smallest frame filled */
+        for (int ch = 0; ch < 2; ch++) {
+            if (s->filled[i][ch] && (!frame || s->fw[i][ch] * s->fh[i][ch] < w * h)) {
+                frame = s->filled[i][ch], w = s->fw[i][ch], h = s->fh[i][ch];
+            }
+        }
+    }
+    if (!frame || !r[0x28] || !r[0x24]) {
+        return;
+    }
+    g = AF_HP_GAIN / (1 + (d / MAX(kp_af.depth, 1)) * (d / MAX(kp_af.depth, 1)));
+    for (int a = 0; a < AF_AREAS; a++) {
+        uint32_t *res = &s->af_regs.v[0x400 + 0x80 * a];
+        int x0 = (uint64_t)res[0x10] * w / r[0x28], x1 = (uint64_t)(res[0x10] + res[0x18]) * w / r[0x28];
+        int y0 = (uint64_t)res[0x0C] * h / r[0x24], y1 = (uint64_t)(res[0x0C] + res[0x14]) * h / r[0x24];
+        const uint8_t *y = g_bytes_get_data(frame, NULL);
+        double sh = 0, sv = 0, sy = 0, n;
+
+        x1 = MIN(x1, w), y1 = MIN(y1, h);
+        if (x1 - x0 < 2 || y1 - y0 < 2) {
+            res[0x1C] = res[0x28] = res[0x34] = 0;
+            continue;
+        }
+        for (int row = y0; row < y1; row++) {
+            for (int c = x0; c < x1; c++) {
+                const uint8_t *p = y + row * w + c;
+
+                sy += *p;
+                sh += c + 1 < x1 ? abs(p[1] - p[0]) : 0;
+                sv += row + 1 < y1 ? abs(p[w] - p[0]) : 0;
+            }
+        }
+        n = (double)res[0x14] * res[0x18] / ((x1 - x0) * (y1 - y0));
+        res[0x1C] = MIN(sy * 4 * n, UINT32_MAX);
+        res[0x28] = MIN(sh * g * n, UINT32_MAX);
+        res[0x34] = MIN(sv * g * n, UINT32_MAX);
+    }
+}
 
 static void fill_recipe(KpLiveView *s, ARMCPU *cpu, int idx)
 {
@@ -138,6 +208,7 @@ static void fill_recipe(KpLiveView *s, ARMCPU *cpu, int idx)
             g_bytes_unref(s->filled[idx][ch]);
         }
         s->filled[idx][ch] = frame;
+        s->fw[idx][ch] = w, s->fh[idx][ch] = h;
     }
 }
 
@@ -155,6 +226,7 @@ static void vsync_tick(void *opaque)
     for (int i = 0; i < s->nrecipes; i++) {
         fill_recipe(s, ARM_CPU(first_cpu), i);
     }
+    af_stats(s);
     kp_time_start();
     now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     s->vsync_st |= 1;
@@ -221,13 +293,13 @@ static bool on_display(ARMCPU *cpu, void *opaque)
     return false;
 }
 
-/* shortcut: the AF detect unit (0x20042400 + 0x80i: H, V, Y per area) and the contrast-AF lens drive are not modelled,
- * so every live-view search ends out of focus and focus priority blocks the shutter; the search is reported in focus
- * at the lens position it ends on. Model the statistics (docs/af-loop-model.md, 6.1 item 4) to make it real. */
-static bool caf_in_focus(ARMCPU *cpu, void *opaque)
+/* The end of a contrast-AF search, for the log and the tests: in focus (+0xbf90 set) or not, and where the lens is. */
+static bool caf_result(ARMCPU *cpu, void *opaque)
 {
-    kp_w8(cpu, kp_arg(cpu, 0) + 0xBF90, 1);
-    kp_log("liveview: contrast AF reported in focus\n");
+    uint8_t found;
+
+    kp_read(cpu, kp_arg(cpu, 0) + 0xBF90, &found, 1);
+    kp_log("liveview: contrast AF %s at %u (subject %u)\n", found ? "in focus" : "out of focus", kp_af.pos, kp_af.target);
     return false;
 }
 
@@ -269,6 +341,7 @@ static void liveview_realize(DeviceState *dev, Error **errp)
 
     kp_regs_realize(sbd, &s->vsync_regs, "kp-lv-vsync", s, vsync_table, ARRAY_SIZE(vsync_table), 8);
     kp_regs_realize(sbd, &s->cp_regs, "kp-lv-cp", s, cp_table, ARRAY_SIZE(cp_table), 8);
+    kp_regs_realize(sbd, &s->af_regs, "kp-lv-af", s, af_table, ARRAY_SIZE(af_table), AF_SIZE);
     sysbus_init_irq(sbd, &s->vsync_irq);
     sysbus_init_irq(sbd, &s->cp_irq);
     s->vsync_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, vsync_tick, s);
@@ -305,6 +378,7 @@ void kp_stub_liveview_init(void)
     sysbus_realize_and_unref(sbd, &error_fatal);
     sysbus_mmio_map_overlap(sbd, 0, 0x2004002C, 1);
     sysbus_mmio_map_overlap(sbd, 1, 0x20061080, 1);
+    sysbus_mmio_map_overlap(sbd, 2, AF_BASE, 1);
     sysbus_connect_irq(sbd, 0, kp_irq(IRQ_VSYNC));
     sysbus_connect_irq(sbd, 1, kp_irq(IRQ_CP));
     kp_hook(SETUP_DEV, KP_DC, on_setup_dev, KP_LIVEVIEW(dev));
@@ -313,5 +387,5 @@ void kp_stub_liveview_init(void)
     kp_hook(LV_DISPLAY, KP_DC, on_display, NULL);
     kp_hook(WAIT_BIT8, KP_DC, skip, NULL);
     kp_hook(POLL_HW, KP_DC, skip, NULL);
-    kp_hook(CAF_RESULT, KP_DC, caf_in_focus, NULL);
+    kp_hook(CAF_RESULT, KP_DC, caf_result, NULL);
 }
