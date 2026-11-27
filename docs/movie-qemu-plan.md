@@ -206,8 +206,38 @@ The stage was meant to feed a canned stream; the real first cost is to get REC t
 
 Probe usage: `.venv/bin/python -I tools/qemu_movie_probe.py /tmp/out swr` (breakpoint list inside; `BPS=`, `SKIP=`, `LEVER=`, `PRE=`).
 
-- [ ] Find what sets mode information field 4 (`FUN_4070e4a4`) to 2 in movie standby
-- [ ] Find why completion 0x111000f / 0x1110021 never follows command 0x1110013 in movie standby
+- [x] Find what sets mode information field 4 (`FUN_4070e4a4`) to 2 in movie standby
+- [x] Find why completion 0x111000f / 0x1110021 never follows command 0x1110013 in movie standby
 - [ ] Map the ColorProcess register block 0x20061000 as storage and re-run the still LV tests
 - [ ] Add `kp-h264` (0xD0010000, GIC 194 and 195) with an access log and run `BootH264Codec` to its first wait
 - [ ] Record the 0xD0010000 sequence and the last log lines after REC (needs the items above)
+
+## S1a results (2026-11-27)
+
+Result in one line: **REC starts.** A full press (`swr`) in movie standby now runs the firmware's own start into `MovieService`: `SetupMovieMain`, `AllocateMovieBuffer`, `IMGP0001.MOV` created on the card, `BootH264Codec`. It then waits for the codec's boot interrupt, which nothing raises yet. Test: `tests/test_qemu_movie_start.py` (icount). Tags as above.
+
+### Blocker 1: the wait in `OnActionRequest(7)` was the microphone monitor
+
+- [F] Command 0x1110013 is CPS command index 0x12: `OnNotifyCommand` sets bit 0x2000000, `OnMultiPurposeOperation` 0x4063cfd8 runs `FUN_406386f8` (remaining shots / time, it ran fine). The UI's flag 0x40 comes from a different place: CPS turns LiveViewService notices into UI completions in `FUN_40631418` 0x40631418 (table at 0x40632208): notice **0x4010007** (movie sequence start) gives completion 0x111000f, 0x4010015 gives 0x1110021. So `OnActionRequest(7)` is the REC start itself, and it waits until LiveViewService has started the movie sequence.
+- [F] `LiveViewService::UpdateMovieSequence` 0x40672d04 gets the start request (event bit 0x20) every frame after the press. It sends the movie config to MovieService (`SetupMovieConfigForRemainigTime` -> `FUN_408ea8f0`, MovieService flag 0x80 -> `FUN_408e7ecc` -> notice 0x30a0005, both OK in QEMU), then stopped at 0x40672dd8: `FUN_406e46f0(audio) == 0`, i.e. the AudioService state byte +0x3e was not 1.
+- [F] In movie standby the AudioService runs the microphone monitor: lever -> `FUN_4049ddcc` -> `FUN_406e478c` (state 1 -> 0xb, message 6) -> `FUN_406e5828` (`AudioDriver::StartRecCodecCh` 0x4055f358, state 0xc). The full press calls `FUN_406e47bc` from `FUN_4052663c` (state -> 0xd, message 7) and the state goes back to 1 only on driver event 0x10 (`FUN_406e5550` 0x406e5550, dispatch table 0x406e5b9c), which `AudioDriver::OnInterrupt` 0x4055f034 sends when the last record chunk is done (id 0x93 with no next buffer).
+- [F] Id 0x93 is GIC **147**: the record DMA is HDMAC0 channel 4 (registers 0x2C020050..0x5C, set up by `FUN_4055ecf0` 0x4055ecf0), whose interrupt handler 0x4036e01c gets the GIC number in r1 (the DMA row of `docs/mmio.md`: 143..158 = HDMAC channels). By the same table the play id 0x91 is GIC 145, which fits the "GIC 145?" guess in `docs/handoff.md`. QEMU had no HDMAC, so the chunk never ended.
+- Fix: `qemu/hw/misc/kp-stub-audio.c`: a hook at `FUN_4055ecf0` sets a timer for the chunk length at 192000 B/s (0x1680 B = 30 ms) that raises GIC 147; a tap at 0x4036e01c (r1 == 147) lowers it. shortcut: the buffer is not written and the HDMAC registers stay unimplemented (the handler reads stop status 0, which the audio driver ignores). With it the monitor runs in standby (one IRQ per 30 ms) and REC passes.
+
+### Blocker 2: mode information field 4 is the movie AF setting, not a REC condition
+
+- [F] Field 4 is byte +0x269 of the capture-condition object (0x430574dc in QEMU), copied by `FUN_404ea964` and computed by `FUN_404eaad4`. In movie mode (+0x213 = movie lever, from switch 0x0d) it is `UserDataInformationService` item **0xb0** (+0x2b3, a user setting) when the lens reports `LensInformationService` item 0x13 (+0x209), else 1. In QEMU +0x2b3 = 1, so field 4 = 1.
+- [F] It only decides whether `FUN_4052663c` adds `StartContrastAfMovieRec` (contrast AF at REC start, `OnActionRequest(0xb)`) after `OnActionRequest(7)` has returned. The recording itself starts from request 7, so nothing in the model needs changing. [G] item 0xb0 is the movie AF mode menu entry (AF at REC start on when 2).
+
+### Codec boot and the next wait
+
+- [F] Sequence seen after the press: `SetupMovieConfig` -> MovieService flag 0x100 -> `SetupMovieMain` 0x408e772c -> `AllocateMovieBuffer` -> `files: open C:\DCIM\100_0101\IMGP0001.MOV (create)` -> `BootH264Codec` 0x408e6420 -> `FUN_408e3b28`: `SetMemoryMap` 0x403a2a08, interrupt enables (id 0x8000004a with 0x800, 0x8000004b with 1), `FUN_404140b4` (codec CPU start), `FUN_40414148` (codec firmware load), `FUN_40414260`.
+- [F] `FUN_404140b4` writes 0xD0010000 +0x100 = 0x20120910, +0x120 = 7, +0x130 = 0x599ec728, +0x134 = 0x6c677f70, then the control word 0xD0020000: bit 24 = 0, bit 31 = 1, bit 16 = 1, and **spins without yielding until bits 1..0 of 0xD0020000 read 3** (0x404140f8). That spin starved every lower DC task (the DC went silent). `qemu/hw/misc/kp-stub-h264.c` returns 3 from the getter `FUN_40426b38` (shortcut: the codec CPU reports ready at once and does nothing).
+- [F] `FUN_40414148` then copies the codec firmware in six pieces (tables 0x40e4019c / 0x40e401dc, at most 0xbbf4 bytes each) through the window 0xD0030000 (bank select 0xD0020010), plus two DRAM pieces at `*0x41012aa0 + 0x517000 / 0x597000`, then `svc #0xa`. `FUN_40414260` writes 16-bit 0xD0010000+8 = 0xa680, codec register 0x1f = 2, register 0 = 0.
+- **Next wait** [F]: `BootH264Codec` waits for MovieService flag 0x200 with an infinite timeout (`EventFlag::WaitOr_2` after `FUN_408e3b28`). `MovieService::OnMessage` 0x408e5e84 sets 0x200 on messages 0x4040001..0x4040004, which the H.264 handler `FUN_408e3500` posts for status bits 0x100 / 0x400 / 0x800 of the GIC 194 status 0xD0010000+0x34 (masked by +0x44). Only 0x800 is enabled before the boot, so [G] the codec signals "booted" with GIC 194, +0x34 bit 0x800 (-> 0x4040004). `StartH264Encode` then enables 0x3100 and waits for flag 0x200 again, [G] on bit 0x100 (-> 0x4040001, encode started).
+- In that wait the camera is alive: both cores run, the CC logs, the guest clock advances; the DC only logs rarely in standby anyway.
+- Probe note: `-d unimp` (in `tools/qemu_movie_probe.py`) fills the Python log with millions of lines once the codec firmware copy runs (MMIO writes to the unimplemented 0xD0030000 window) and the host kills the probe for memory; run the probe without it from REC on.
+
+- [ ] Add `kp-h264` (0xD0010000 status +0x34 / enable +0x44, GIC 194): raise bit 0x800 after the firmware load so `BootH264Codec` passes, then bit 0x100 after `StartH264Encode`
+- [ ] Model the HDMAC0 registers (stop status, enable bit) instead of the record-DMA timer once real audio data is wanted
+- [ ] Find the play DMA channel behind GIC 145 (id 0x91) the same way and drain the Doom sound queue

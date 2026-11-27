@@ -44,6 +44,8 @@ void kp_stub_aflog_init(void);
 typedef struct KpAf { uint32_t pos, target, rmax, depth, range; } KpAf;
 extern KpAf kp_af;
 void kp_stub_dma_init(void);
+void kp_stub_audio_init(void);
+void kp_stub_h264_init(void);
 void kp_stub_jpeg_init(void);
 void kp_stub_rawcodec_init(void);
 void kp_stub_mech_init(void);
