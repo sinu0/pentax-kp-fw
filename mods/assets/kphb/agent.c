@@ -2660,7 +2660,6 @@ static void usb_hotplug_tick(void) {
     }
 }
 
-__attribute__((section(".text.entry")))
 /* --- Exception catcher (RAM hook on the firmware's handler pointer; docs/usb-live.md "Exception catcher") ---
  * The undef/prefetch/data-abort vectors (VBAR 0x01004000) push a 24-word frame on the abort stack and call
  * *(0x41011B80)(frame) in ABT mode with IRQ/FIQ off (stub at 0x4043DF78); the stock handler FUN_404757A8 prints a dump
@@ -2817,6 +2816,7 @@ static int crash_test(int fw) {
     return t;
 }
 
+__attribute__((section(".text.entry")))
 void app_main(const kphb_api_t *a) {
     api = a;
     api->printf("[AGENT] resident, polling %s (PTP auto-connect=%d)\n", CMD_PATH, g_usb_auto);
