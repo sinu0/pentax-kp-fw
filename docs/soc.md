@@ -76,6 +76,14 @@ The red `E000` shown at the bottom-left of the status screen (in place of `JPEG 
 
 In the firmware update package (`unpacked/res/E/`), both `Adjust.bin` and `WLan.bin` are blank `0xffffffff` templates, so both checks fail and the camera warns that factory adjustment data has not been written. Stubbing `0x405F0994` to return `0` clears `E000` and reveals the normal `JPEG [SD] 35` counter.
 
+#### The camera's own calibration (`--adjust`)
+
+Developers Menu 2 `DSP ADJ DAT CAMERA=>SD` (`docs/developers-mode.md`) writes the camera's adjustment data to `C:\KBnnn.ADJ`, and `SD=>CAMERA` (`FUN_405e9cdc`) puts it back: it reads the whole file and writes fixed slices of it to the `E:` files, from `Adjust.bin` at offset 0 (16 bytes) to `SwExPixl.bin` at `0xD49FD4`, so the file is `0x18BBADC` bytes. The table is `RESTORE` in `emu/adjust.py`. The restore also writes `B:\Mode.bin` (offset `0x70`) and flash record `0x70` (offset `0x1E000`); the emulator leaves both out. `CPU ADJ DAT SD=>CAMERA` (`FUN_405e77f8`) writes the 16 KB `KBnnnCPU.ADJ` to `E:\CpuAdj.bin` and `E:\TestAdj.bin`, the same bytes as `KBnnn.ADJ` at `0x18000`. The Wi-Fi restore (`FUN_405e74e0`) copies `KBnnnWiF.DAT` to `E:\WifiInfo.bin`. `KBnnnNF.ADJ` has no restore in Menu 2 and is not used.
+
+`kpemu.py qemu run --adjust DIR`, `soc run --adjust DIR`, `Session(adjust=DIR)` (or `KP_ADJUST=DIR`) boot with the E: files built from the backup in `DIR` the same way. `qemu view` (so `./kp view`, `./kp emu-link` and `./kp studio --emu`) does this by default when `camera-backup/` holds a `KBnnn.ADJ`; `--adjust none` gives the blank templates. The built files are cached in `ext/adjust/` and never go into the repository: they hold the camera's serial number and Wi-Fi name. Tests use the blank templates unless `KP_ADJUST` is set.
+
+With the owner's backup the red `E000` is gone and the status screen shows `JPEG [SD] 35`, in QEMU and in the Python emulator. The firmware now reads about 60 E: files at boot instead of about 40 (with the templates it skips the ones behind records it finds blank). Nothing else changed on the status screen; the capture and live-view tests pass with it too.
+
 ## QEMU
 
 The level-2 emulator is moving to QEMU (see `docs/qemu-plan.md`). Build it with `tools/qemu/build.sh`: it clones the latest stable tag into `ext/qemu`, copies `qemu/` into it, applies `qemu/patches/*.patch` and builds `ext/qemu/build/qemu-system-arm` (about 1 minute from clean, seconds when re-run). Check with `python3 tests/test_qemu_build.py`; `qemu-system-arm -M kp` is the board.

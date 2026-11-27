@@ -1,6 +1,6 @@
 """`kpemu.py qemu view`: the browser viewer (emu/soc/viewer.py, the same page and endpoints) on a running QEMU.
 
-    kpemu.py qemu view [--port 8765] [--dial P|Av|..] [--sfd N] [--lens none|ka|kaf|file:PHOTO] [--single] [--root DIR]
+    kpemu.py qemu view [--port 8765] [--dial P|Av|..] [--sfd N] [--lens none|ka|kaf|file:PHOTO] [--single] [--root DIR] [--adjust DIR|none]
                        [--machine NAME] [--qemu-arg ARG ...]
 
 QEMU runs in real time (MTTCG) with the display off (`--window`: QEMU's own GTK window). Frames do not go through QMP:
@@ -25,6 +25,7 @@ import threading
 import time
 from pathlib import Path
 
+from emu.adjust import BACKUP, adj_file, firmware_root
 from emu.soc.devices.cc_keys import DIAL_POSITIONS, lens_arg, parse_dial
 from emu.soc.viewer import Viewer
 from emu.targets import qemu as q
@@ -218,6 +219,8 @@ def main(argv):
     ap.add_argument("--lens", default="none", help="lens contacts at start: none, ka, kaf or file:PHOTO (default none)")
     ap.add_argument("--single", action="store_true", help="single-thread TCG instead of MTTCG")
     ap.add_argument("--root", default=str(q.ROOT / "unpacked"), help="unpacked firmware: main.bin (default: unpacked)")
+    ap.add_argument("--adjust", default=None, metavar="DIR|none", help="factory calibration on E: from a CAMERA=>SD backup "
+                    "(default: camera-backup when it holds KBnnn.ADJ; none: the blank templates)")
     ap.add_argument("--machine", default="kp", help="QEMU machine (default kp; kp-devtest has only the UI devices)")
     ap.add_argument("--media-dir", help="folder of live-view videos and pictures, also where uploads go (default: a temporary one)")
     ap.add_argument("--sdcard", help="SD card: a folder (photos land in it) or a FAT image, as `kpemu.py qemu run --sdcard`")
@@ -226,7 +229,10 @@ def main(argv):
     opts = ap.parse_args(argv)
     if not q.QEMU.exists():
         raise SystemExit(f"{q.QEMU} is missing: run tools/qemu/build.sh")
-    kernel = ["-kernel", str(Path(opts.root) / "main.bin")] if opts.machine == "kp" else []
+    if opts.adjust is None:
+        opts.adjust = adj_file(BACKUP) and BACKUP
+    root = firmware_root(None if opts.adjust == "none" else opts.adjust, opts.root)
+    kernel = ["-kernel", str(root / "main.bin")] if opts.machine == "kp" else []
     with tempfile.TemporaryDirectory(prefix="kpemu-view-") as tmp:
         sock = Path(tmp) / "qmp"
         media = opts.media_dir or str(Path(tmp) / "media")

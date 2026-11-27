@@ -1,6 +1,6 @@
 """Level-2 emulator on QEMU: boot the firmware on the `kp` machine in C (docs/qemu-plan.md).
 
-    kpemu.py qemu run [--ms N] [--until REGEX [--after MS]] [--single] [--root DIR] [--regs] [--lens L] [--dial D] [--sfd N]
+    kpemu.py qemu run [--ms N] [--until REGEX [--after MS]] [--single] [--root DIR] [--adjust DIR] [--regs] [--lens L] [--dial D] [--sfd N]
                       [--screendump FILE.png] [--qemu-arg ARG ...]
     kpemu.py qemu view [--port N] [--dial POS] [--sfd N] [--lens L] ...     browser viewer (emu/targets/qemu_view.py)
 
@@ -23,6 +23,7 @@ import threading
 import time
 from pathlib import Path
 
+from emu.adjust import firmware_root
 from emu.core import ROOT, load_symbols
 from emu.soc.devices.cc_keys import lens_arg
 
@@ -134,8 +135,9 @@ class Session:
     the CPUs are not faster, so only waits where the firmware idles may ask for it (a boot at K >= 8 trips the CC's
     timeouts). With icount, K rounds down to a power of two (ns per instruction times K)."""
 
-    def __init__(self, sdcard=None, photo=None, mode="mttcg", root=ROOT / "unpacked", lens="none", args=(), turbo=None):
-        self.sdcard, self.photo, self.mode, self.root, self.lens, self.args = sdcard, photo, mode, Path(root), lens, list(args)
+    def __init__(self, sdcard=None, photo=None, mode="mttcg", root=ROOT / "unpacked", lens="none", args=(), turbo=None, adjust=None):
+        self.sdcard, self.photo, self.mode, self.lens, self.args = sdcard, photo, mode, lens, list(args)
+        self.root = firmware_root(adjust or os.environ.get("KP_ADJUST"), root)  # a CAMERA=>SD backup for drive E: (emu/adjust.py); default $KP_ADJUST
         self.log, self.proc = [], None
         self.turbo = int(os.environ.get("KP_TURBO", 1)) if turbo is None else turbo
         self.scale = 1 if mode == "mttcg" else 6  # host ms per guest ms, about (icount: 4 to 5, and magick runs on top)
@@ -287,6 +289,7 @@ def run(argv):
     ap.add_argument("--after", type=float, default=0, metavar="MS", help="with --until: run MS more host ms after the match")
     ap.add_argument("--single", action="store_true", help="single-thread TCG (-accel tcg,thread=single) instead of MTTCG")
     ap.add_argument("--root", default=str(ROOT / "unpacked"), help="unpacked firmware: main.bin (default: unpacked)")
+    ap.add_argument("--adjust", metavar="DIR", help="factory calibration on E: from a Developers Menu 2 CAMERA=>SD backup (KBnnn.ADJ), e.g. camera-backup")
     ap.add_argument("--regs", action="store_true", help="print both cores' registers when the run ends")
     ap.add_argument("--lens", help="lens contacts: none, ka, kaf or file:PHOTO (ROM from its MakerNote tag 0x207; default none)")
     ap.add_argument("--dial", help="mode dial: P, Av, M, ... (default P)")
@@ -304,7 +307,7 @@ def run(argv):
     with tempfile.TemporaryDirectory() as tmp:
         sock = Path(tmp) / "qmp"
         machine = "kp" + (f",photo={opts.photo}" if opts.photo else "")
-        cmd = [str(QEMU), "-M", machine, "-kernel", str(Path(opts.root) / "main.bin"), "-display", display(opts.window), "-monitor", "none",
+        cmd = [str(QEMU), "-M", machine, "-kernel", str(firmware_root(opts.adjust, opts.root) / "main.bin"), "-display", display(opts.window), "-monitor", "none",
                "-serial", "stdio", "-S", "-qmp", f"unix:{sock},server=on,wait=off",
                "-accel", "tcg,thread=single" if opts.single else "tcg,thread=multi", *card_args(opts.sdcard, tmp), *opts.qemu_arg]
         proc = spawn(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

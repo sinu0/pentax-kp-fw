@@ -1,6 +1,6 @@
 """Level-2 full-system emulator: boot the firmware from the reset vector (docs/soc.md).
 
-    kpemu.py soc run [--root DIR | --fw FILE] [--cores N] [--ms N] [--until X] [--mips N]
+    kpemu.py soc run [--root DIR | --fw FILE] [--adjust DIR] [--cores N] [--ms N] [--until X] [--mips N]
                      [--board-ver N] [--set KEY=VALUE] [--patch ADDR:HEX] [--stubs a,b]
                      [--break ADDR] [--poll-limit N] [--mmio-report] [--quiet]
                      [--trace OUT.tsv [--trace-window A:B]]   function entries (emu/soc/trace.py)
@@ -14,6 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from emu.adjust import firmware_root
 from emu.core import ROOT
 from emu.soc.machine import SYSTEM_TIME, Machine
 
@@ -26,6 +27,7 @@ def run(argv, view=False):
     ap = argparse.ArgumentParser(prog="kpemu.py soc run", description="Boot the firmware and run until a stop condition.")
     ap.add_argument("--root", default=str(ROOT / "unpacked"), help="unpacked firmware: main.bin and res/ (default: unpacked)")
     ap.add_argument("--fw", help="packed firmware file; unpacked to a temporary directory first")
+    ap.add_argument("--adjust", metavar="DIR", help="factory calibration on E: from a Developers Menu 2 CAMERA=>SD backup (KBnnn.ADJ), e.g. camera-backup")
     ap.add_argument("--cores", type=int, default=1, help="1 = DC only, 2 = DC and CC")
     ap.add_argument("--ms", type=float, default=10_000, help="guest time limit in ms (default 10000)")
     ap.add_argument("--until", help='"idle", an address, or a regex matched against new log lines')
@@ -62,6 +64,7 @@ def run(argv, view=False):
             with contextlib.redirect_stdout(io.StringIO()):  # it lists every resource
                 pfw.unpack(Path(opts.fw), Path(tmp))
             root = tmp
+        root = firmware_root(opts.adjust, root)
         board = {} if opts.board_ver is None else {"board_ver": opts.board_ver}
         for setting in opts.settings:
             key, _, value = setting.partition("=")
