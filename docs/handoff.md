@@ -338,7 +338,7 @@ Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0
 - [x] Studio: after auto power-off the camera is off and only a button on the camera wakes it (agent keys cannot, on the KP the agent is off too; QEMU cuts the supply the same way and wakes on a key in its view). Studio now says so after 3 s in mode 0 (with the QEMU view link under `--emu`); the demo no longer wakes on a lever release (2026-11-27)
 - [x] Fix the Studio feed freezing after a shot from live view (QEMU, 2026-11-27): Studio resumes KPHB_FRAME after 5 s even if the camera is still in the capture (GUI 259/4); the agent's LV HW JPEG encode then took the codec from the capture, the camera hung in WaitProcessMode (7) with no file. The agent now encodes only in GUI mode 3; `tests/test_qemu_lv_shot_feed.py`
 - [x] Deploy the new `AGENT.KPHB` and `PATCHER.KPHB` to the KP (2026-11-27, `./kp usb sync`): HW-JPEG LV feed in GUI 12 at 56 FPS, 51 KB/frame; `PATCHER.LOG` without the old tail
-- [ ] KP: with the new `AGENT.KPHB`, shoot 5 times from live view in Studio with LV JPG on; each shot must write a file and live view must come back (the old agent could hang the camera in mode 7 this way)
+- [x] KP: with the new `AGENT.KPHB`, shoot 5 times from live view in Studio with LV JPG on; each shot must write a file and live view must come back (the old agent could hang the camera in mode 7 this way) (2026-11-27: 6 RAW DNG shots in a row with MF, each wrote a file, live view came back; no [CRASH])
 - [ ] Studio `--emu`: live-view contrast AF often ends out of focus under MTTCG (the DC's lens-drive loop starves; tests use icount), so focus priority drops the shot; run the emu-link QEMU under icount or make the drive loop robust
 - [ ] Gallery: the `P` key badge inside the green Pick button is hard to see when Pick is on (2026-11-27 demo screenshot)
 - [x] Restyle the web UI after `docs/mockups/studio-main.jpg`: one top bar on all 5 tabs, amber/green accents only; Gallery, Automation, KP Body, Dev are shells
@@ -406,7 +406,7 @@ Rust (axum + nusb). `./kp studio --demo` runs without a camera, `./kp studio` wi
 - [x] Keep the camera log on disk in Studio (`ext/studio-session/<date>/camera.log`), so a hang leaves the lines up to it
 - [x] Catch faults in tasks without hanging the camera: agent exception catcher parks the task, `[CRASH]` record, `CRASH.TXT`, blue screen in the menu (`docs/usb-live.md` "Exception catcher"; QEMU `test_qemu_exc_catch`)
 - [x] KP: deploy the catcher (`./kp usb sync`, restart), run `crashtest` and `crashtest fw` once, check the blue screen, `CRASH.TXT` and that the camera keeps working (2026-11-27: both caught, blue screen shown, agent answered, `CRASH.TXT` written)
-- [ ] KP: repeat the Studio LV shot that hung the camera (2026-11-27, first shot, RAW DNG, MF) with the catcher and the log on disk
+- [x] KP: repeat the Studio LV shot that hung the camera (2026-11-27, first shot, RAW DNG, MF) with the catcher and the log on disk: 6 shots fine on a full battery; the hang came right after the battery read 66% -> 33%, so a battery sag is the likely cause
 - [ ] Keep feed flags and pause per WebSocket client: today the last tab wins (`http.rs` `feed_loop`), so a hidden second Studio tab pauses the feed for all
 - [ ] Find what program 3 and the U modes' ISO AUTO look like on the KP (`docs/usb-live.md` "Exposure and battery", not checked)
 - [x] Trim the thumb cache (`ext/studio-session/thumbs`): oldest files go above 512 MB (`files.rs` `trim`)
