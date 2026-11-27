@@ -202,7 +202,7 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [x] Find free RAM at run time (allocator pools, unused regions) and the RAM size (`docs/stage4-stage6.md` free-RAM proof in QEMU; the real KP's L1 table maps 1 GB of DRAM, `docs/mmio.md`)
 - [ ] Owner: decide whether to build movie recording in QEMU (`docs/movie-qemu-plan.md`: a `kp-h264` device at 0xD0010000 plus an x264 stream source; stages S0..S7, about 10–14 agent-days; the MOV muxer and file writes already run as firmware code)
 - [x] Movie in QEMU S0: find the REC key path and the codec IRQ, probe what the movie pipeline waits for (`docs/movie-qemu-plan.md`): REC = `swr` in movie mode, codec IRQ GIC 194/195; REC does not start yet (open items in the plan)
-- [ ] Measure the lowest IMAGE-pool address during movie recording in QEMU (the free-RAM proof covers live view and stills only; KPHB app slots are 0x48000000..0x49C00000)
+- [ ] Measure the lowest IMAGE-pool address during movie recording in QEMU (the free-RAM proof covers live view and stills only; KPHB app slots are 0x48000000..0x49C00000); REC start measured 2026-11-27: lowest 0x5B6E9800 (`docs/stage4-stage6.md`); remeasure once the encoder runs (S1 step 3)
 - [x] Write an SD-card code loader mod (load a binary into RAM, start it as a task); test in the emulator (`mods/assets/kphb/loader.c`, zero-flash)
 - [x] Live-view histogram overlay (`lvhist.kphb`, background app from the menu, OSD0 under the GUI; QEMU only)
 - [x] Check the histogram on the KP: works in photo live view (owner, 2026-11-26); movie live view drew nothing (the GUI keeps its own OSD0 buffer there) -> now drawn into that buffer
