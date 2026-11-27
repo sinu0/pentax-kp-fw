@@ -225,6 +225,16 @@ pub fn lv_name(hdr: &[u32; 12]) -> Option<String> {
     })
 }
 
+/// Append camera log text to ext/studio-session/<date>/camera.log (errors ignored: the log is a debugging aid).
+fn keep_log(text: &str) {
+    use std::io::Write;
+    let dir = crate::files::session_dir(std::path::Path::new(crate::ROOT));
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("camera.log")) {
+        let _ = f.write_all(text.as_bytes());
+    }
+}
+
 pub fn mode_name(m: u32) -> String {
     match m {
         1 => "StatusScreen",
@@ -308,11 +318,12 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
             hub.leave();
             match r {
                 Ok(t) => {
-                    if hub.logs.receiver_count() > 0 && t.log_seq != log_seq {
+                    if t.log_seq != log_seq {
                         match cam.log(log_seq) {
                             Ok((seq, text)) => {
                                 log_seq = seq;
                                 if !text.is_empty() {
+                                    keep_log(&text); // on disk as it comes: after a camera hang this is all that is left
                                     let _ = hub.logs.send((seq, text));
                                 }
                             }
