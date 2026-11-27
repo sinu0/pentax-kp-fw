@@ -213,7 +213,7 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [x] Owner: listen to Doom on the KP: sound works (2026-11-26); SOUND.LOG: 16 restarts in 53 s (the play IRQ came before the next buffer was set)
 - [ ] Check on the KP: Doom with 43 ms buffers and the DMA kick (0x4055f584) has no gaps (SOUND.LOG kicks/stalls)
 - [ ] Doom music (MUS -> OPL) if wanted
-- [ ] QEMU audio: hook 0x4055ee40 (source r1, bytes r2), play through a QEMU voice, raise the DMA-done IRQ (GIC 145?) so the queue drains
+- [ ] QEMU audio: hook 0x4055ee40 (source r1, bytes r2), play through a QEMU voice, raise the DMA-done IRQ (GIC 145?) so the queue drains (record side done at function level in `kp-stub-audio.c`: GIC 147 = HDMAC0 ch 4; playback id 0x91 is GIC 145 by the same rule)
 - [ ] Owner earlier: "mods stopped working" after a Mods-tab save (the card's files boot fine on QEMU: patcher 22 ok) and no histogram in live view (it must be started from the menu after every power-on); recheck
 - [x] Eye AF side choice: `eye_af_side=1|2` (stock already does eye AF in LV face detection; docs/features.md 6)
 - [ ] Test eye AF on the KP: AF area = face detection in live view, `eye_af_side` 1 and 2, which physical eye is which
