@@ -24,7 +24,7 @@ def half_press(q, delta):
     (exact press time), run until focus OK; return (pulses error, timing points in ms from the press)."""
     pos = q.qom_get(AF, "pos")
     q.qom_set(AF, "target", pos + delta)
-    # The AF.S pass decides on the last idle measurement (every ~5 ms, and the CC sometimes stalls ~5 ms): a subject moved at the
+    # The AF.S pass decides on the last idle measurement (every ~5 ms, and the CC's flash exchange stops it ~5 ms every ~128 ms): a subject moved at the
     # press gave focus OK at once on a measurement of the old one (no drive, error -delta), so the subject moves well before.
     q.run(30)
     q.qom_set(AF, "log", 1)

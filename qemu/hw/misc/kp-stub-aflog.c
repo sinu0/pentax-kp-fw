@@ -31,6 +31,8 @@ static const struct { uint32_t addr; const char *name; unsigned level; } points[
     { 0x4005A3CC, "af_start_check", 2 },
     { 0x4005BC20, "af_service", 1 },
     { 0x400CDE40, "cc_service", 1 },
+    /* CMainApplication::WaitFlashCom: the flash exchange; while it waits (4.5 ms) only GIC 27 is enabled, no tick */
+    { 0x40021B54, "flash_com", 1 },
     { 0x4005F520, "s1_pin", 2 },
     { 0x40020424, "af_command", 1 },       /* (this, command block) */
     { 0x4004B558, "af_reset", 1 },
