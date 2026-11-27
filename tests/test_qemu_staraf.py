@@ -63,7 +63,7 @@ def main():
         clip = Path(td) / "star_vcurve.mp4"
         make_star_vcurve_mp4(clip)
 
-        with Session(sdcard=sd, root=root, lens="kaf") as q:
+        with Session(sdcard=sd, root=root, lens="kaf", mode="icount") as q:   # the LV focus drive loop (50 us) starves under MTTCG on a busy host
             assert q.wait(r"New Mode Id 1$", 15_000), q.text()[-1500:]
             q.run(1800)
             q.qom_set("/machine/kp-framesrc", "source", str(clip))
