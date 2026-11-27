@@ -178,7 +178,7 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [x] Add function-entry tracing to the L2 emulator (`--trace`, `tools/trace_diff.py`; `docs/scenarios.md`)
 - [x] Name mode-74 menu class (ctor FUN_407bd08c) and the CreateMode id→class table (~260 cases) (`docs/gui-modes.md`; 74 has no name string: unnamed `MenuModeBase` page)
 - [ ] Decode the control-panel item enum and menu line tables to name popups 32..73 and dialogs 92..189
-- [ ] Find how the service modes are reached (15 AE-sensor AFE adjust, 182 AfTestMode, 183 CapSysTestMode, 184, 185)
+- [x] Find how the service modes are reached (15 AE-sensor AFE adjust, 182 AfTestMode, 183 CapSysTestMode, 184, 185): 182..185 via hidden MENU tab 4 (Mode 91) when `DEBUG_MODE` is on; 15 has no caller (`docs/developers-mode.md`, Summary)
 - [x] Put a JPEG in --sdcard and trace playback mode (mode 190 verified in `tests/test_soc_playback.py`, documented in `docs/scenarios.md`)
 - [x] Map phase AF-C (viewfinder): chain, thresholds, hold times, 3 patch proposals (`docs/af.md`, `kpemu.py afc`)
 - [ ] Write AF-C mods (motion threshold W+10, AF hold High 2000 ms) once a full AF-C loop can be checked
@@ -235,7 +235,7 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Check our USIO/SDHCI/timer models against the mainline Linux Milbeaut M10V drivers
 - [x] Trace who reads `C:\SYSPARAM.TXT`, `Debug.txt`, `FTest*.txt`, `NANDFS.IMG`, `SDPTBL.bin` and what each does (`docs/sysparam.md`, `debug-txt.md`, `ftest-txt.md`, `sdptbl.md`, `nandfs-img.md`)
 - [ ] Find how the mode-set file `C:\%08ld.%03ld` is read and the Developers menu entered (`SAVE_NANDFS` dumps NAND sectors to `C:\NANDFS.IMG`: a possible stock read-only dump path)
-- [ ] Find how the "Development Menu1/2" is reached
+- [x] Find how the "Development Menu1/2" is reached: card files + door open, or `SW_DEBUG_MENU` + OK/Playback at power-on, then Playback x2, INFO, MENU (`docs/developers-mode.md`, Summary; Menu1 to Menu2 key not traced)
 - [ ] Plan the QEMU + Rust level-2 emulator (decision #27) from a recon of qemu-expeed and QEMU's Rust device support
 - [x] Feed the laptop webcam (`/dev/video0` via ffmpeg) into live view and capture
 - [x] Fix docs/af-loop-model.md sections 2.3 and 5.1: table 0x40103a3a is the slow-down distance (100/200/300 pulses), not a brake time (section 8 is right)

@@ -108,3 +108,18 @@ All addresses are in main.bin (base 0x40000000). Pseudo-C is in `unpacked/decomp
      - Line 2 -> **Mode 185 (`0xb9`, `BV LIGHT SOURCE ADJUST`)** — live `BVAD F4/F3/F5/D4/H4` AF-sensor readout.
      - Line 3 -> **Mode 184 (`0xb8`, `DEBUG MODE DISABLE`)** — OK calls `CaptureAssociatedDataHelper::EnableDebugMode(0)` (`0x4071c3f8`), clearing all 6 `CAMERA_MODE` flags in NAND sector `0x1108`.
    - **Mode 15 (`0xf`, `AeSensorAfePhaseAdjustMode`):** registered in `GuiModeManager::CreateMode` (`FUN_40791800`) and exits cleanly to `0x106` on OK/MENU, but has **no caller** anywhere in fw 1.31 (`FUN_406e34bc`, `FUN_405524a0`, `FUN_404d06c0`, menu/control-panel tables, or debug shell commands) — orphaned factory screen.
+
+## Summary: how service modes and Development Menus are reached
+
+Re-checked in the decomp and `main.bin` (static only). Nothing new contradicts the sections above.
+
+**Development Menu1/2 (Developers application)**
+- Entry A, door open: `FUN_404aa170` -> `FUN_404e1770` -> `FUN_404ddf60` -> `FUN_40532028` -> `FUN_4055491c` (needs `C:\00078380.581` + valid `C:\DEVELOP.MOD`) -> `BuildOrderDevelopers(..,0)` -> `ModeSetOperation` (`FUN_405548b4`). Token `[OPEN_DEBUG_MENU]` then opens Menu1 (`FUN_408ce8a4`).
+- Entry B, no card files: set `SW_DEBUG_MENU` once. Then at power-on hold OK + Playback: `FUN_404e1770` -> `FUN_404e66f0` + `FUN_404ddf90` -> `BuildOrderDevelopers(..,1)` -> `DisplayVersion` (`FUN_405529a0`) -> keys Playback, Playback, INFO, MENU (`FUN_40552830`) -> Menu1.
+- Menu2 (`FUN_405565e0`) is the next state in the Menu ring built by `BuildPackage` (0x4053252c). Which key steps from Menu1 to Menu2 was not traced [G: the same ring keys used on the camera to reach Menus 2..9].
+- Gate at the top of `FUN_404e1770`, spot-checked: it returns early unless `SCRIPT_EN_MODE`, `DEBUG_MODE` or card door (`0x34`) is set.
+
+**Service modes**
+- 182, 183, 185 and 184: `DEBUG_MODE` on -> `FUN_4071c3d8` (IsDebugMode) -> MENU tab step `FUN_406ed554` no longer skips tab 4 -> Mode 91 (`0x5b`) -> line 0/1/2/3 -> 183/182/185/184.
+- Spot-check: in `FUN_406ed554`, tab 4 is skipped only when its `param_6` (debug flag) is 0. The tab table at `main.bin` 0x40a5f940 (10-byte entries) holds mode ids `4a 4f 51 52 5b 57`, so entry 4 = `0x5b` = Mode 91.
+- 15 (`AeSensorAfePhaseAdjustMode`): no caller found in fw 1.31 [G: unused factory screen; a call through a data table that was not recognised cannot be excluded].
