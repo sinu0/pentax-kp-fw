@@ -178,6 +178,30 @@ Design and results: `docs/af-loop-model.md` (section 7 has the constants, the pr
 - [x] LCD dark on a half press: the firmware blanks it itself (FDOEN), Python does too; tests/test_qemu_af.py checks it (docs/af-loop-model.md 8)
 - [ ] End stops, acceleration and brake pulses in the lens model; the real `R_max`
 
+### Q8: viewfinder metering (AE sensor), investigation only (2026-11-27)
+
+Problem: with `lens=kaf` in P the status screen never shows shutter and aperture, not even after a half press; live view shows them (`1/100 F2.8 ISO AUTO`). No model was written yet; this is what was found, so the next step can start from it.
+
+What QEMU does today: `kp-stub-capture.c` clears `AeSensorControl`+0xc ("valid AE sensor") in `AeSensorControl::Initialize` (0x40936760, tap 0x40936778), as the firmware itself does on board version 0. With valid = 0 `CommandToAeSensor` (0x40936b04) answers each command at once through its listener and never touches the sensor. In the traces below `AeSensorControl` did not run at all after boot.
+
+The viewfinder chain in the firmware (all DC, read in the pseudo-C, not run):
+- `AeSensorService` (object from `AeSensorServiceFactory`, `ASS::fn_4066c3e8` is its state step) owns the RGB sensor: front-end driver (AFE, 10 phase registers, `AeSensorAfePhaseAdjustMode`), `m_pcPortAfeVd` / `m_pcExtIntPortAfeVd` (the sensor's VD interrupt), `m_pcPortPpuInt0`, a PRO pass with PR4/PR5 DMA (`IRQ_PRO_PR4_DMA_ERR`), wave detect (`AeSensorWaveDetectService`, the hardware statistics block), `AeSensorPPUControlService`. Errors it can log: `ASS: VSYNC ERROR`, `ASS: START METERING ERROR`.
+- `AeSensorPipeService` message handler `FUN_409dd4e8`: message 0x80000003 runs `FUN_409dd218`, which calls the photometry `FUN_409d62cc` and waits on its flag bit 4.
+- `FUN_409d62cc` runs `AeSensorExposureAlgorithm::PhotometryModeCalcAverage256` (0x409d3058) on the wave-detect data, works out the brightness (`FUN_409d45d8`, `FUN_409d4558`) and sets the AE context's +0x4a.
+- `AeSensorTransferService::vfunc_5` (0x409c1824) puts the result into `ExposureInformationService` (registry +0x60) or `BvdInformationService` (+0x2c) and tells `CameraInstructionService` (`FUN_406cfd20`, `FUN_406cfc30`).
+- The AE program runs on the DC all the time, sensor or not: `FUN_409132c0` (calc object 0x42fddf60 in QEMU) -> `FUN_4090f494` (program diagram) -> `FUN_409108f0`, which writes `AeInformationService` (registry +0x14; ids 2/3/4 = Tv/Av/Sv, id 0x16 = calc object +0x4a). Id table at 0x40aa4d48 (8 bytes per id: data offset, mask, shift); getter `FUN_4071cfa8`, setter `FUN_4071d0b4`, commit `FUN_4071cd68`.
+
+Measured in QEMU (memory dumps with `pmemsave`, exec and `in_asm` logs with `-dfilter`):
+- Idle and after a half press the AE data is the same: Tv 124 (1/125), Av 92 (F2.8), Sv 32 (ISO 100), that is Bv 5, a default; the half press runs no AE code that idle does not.
+- In live view: Tv 121, Sv 48; and ids 0x16, 0x1e, 0x23, 0x2b, 0x2f, 0x31 become 1.
+- `ExposureInformationService` and `BvdInformationService` stay all zero, in live view too (live view meters by another path).
+- Forcing calc +0x4a = 1, or forcing all six flags above into every `AeInformationService` commit, does not change the status screen at all (same PNG). So the status screen does not hide Tv/Av on these AE flags; the gate is somewhere else.
+
+Next steps:
+- [ ] Find the status screen's gate for the Tv/Av boxes (GUI class `0x405b06d8`; `FUN_405bff2c` reads AE id 0x23/0x24, `+0x3c3` of the capture helper and `StateInformationService` id 4: a lead, not checked)
+- [ ] Decide the level: either feed the AE sensor (valid = 1, AFE VD and PPU interrupts, PRO DMA done, wave-detect data from the scene) or a `shortcut:` that hands the photometry result to `FUN_409d62cc`'s caller
+- [ ] Then: scene EV knob (QOM), `tests/test_qemu_ae.py` (half press in P -> Tv/Av on the status screen, brighter scene -> faster shutter or smaller aperture)
+
 ## Risks
 
 - **Hook volume.** About 70 hook sites, many in the middle of functions, and many need device state. A TCG plugin alone cannot reach devices. The Q1 prototype decides.
