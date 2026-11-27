@@ -2119,8 +2119,9 @@ static uint32_t frame_check(kphb_ptp_op_t *op) {
             d_wait = hdr[2];
         }
         /* The JPEG codec is the capture's too: an encode during a shot (GUI 259 capture, 4 review) took the codec from
-         * it, the camera hung in WaitProcessMode (7) and wrote no file (QEMU, 2026-11-27). Encode only in live view. */
-        uint32_t jn = ((flags & 0x40u) && hdr[3] == 3u)
+         * it, the camera hung in WaitProcessMode (7) and wrote no file (QEMU, 2026-11-27). Encode only in live view:
+         * GUI 3, or 12 (the KP's live view, 2026-11-27). */
+        uint32_t jn = ((flags & 0x40u) && (hdr[3] == 3u || hdr[3] == 12u))
             ? hw_jpeg_encode_lv(ysa, csa, w, h, yhga, base + off, cap - off, JPG_TARGET_SIZE)
             : 0u;
         d_enc = api->ticks_ms();
