@@ -408,10 +408,27 @@ Rust (axum + nusb). `./kp studio --demo` runs without a camera, `./kp studio` wi
 - [x] KP: deploy the catcher (`./kp usb sync`, restart), run `crashtest` and `crashtest fw` once, check the blue screen, `CRASH.TXT` and that the camera keeps working (2026-11-27: both caught, blue screen shown, agent answered, `CRASH.TXT` written)
 - [x] KP: repeat the Studio LV shot that hung the camera (2026-11-27, first shot, RAW DNG, MF) with the catcher and the log on disk: 6 shots fine on a full battery; the hang came right after the battery read 66% -> 33%, so a battery sag is the likely cause
 - [x] Add `./kp e2e`: KP checks with the owner at milestones, through Studio; one runtime mod at a time (`docs/kp-e2e.md`); QEMU twin `tests/test_qemu_mods_each.py` (17 mods alone, all pass)
-- [ ] KP: deploy the agent with app_main back at the load address, then `./kp e2e smoke`
-- [ ] KP: `./kp e2e levers feed shoot launcher catcher` and record the report
-- [ ] KP: `./kp e2e mods` (Studio stopped), one mod at a time; each bug found goes KP -> QEMU repro -> fix (`docs/kp-e2e.md`)
+- [x] KP: deploy the agent with app_main back at the load address, then `./kp e2e smoke` (2026-11-27: all pass, exposure read-out matches the screen)
+- [x] KP: `./kp e2e levers feed` (2026-11-27: LV/movie through the agent, physical lever and MENU after, 60 FPS 31 KB/frame, HUD in LV and OSD outside)
+- [ ] KP: `./kp e2e shoot launcher catcher` and record the report (levers only on the owner's request from now on)
+- [ ] KP: `./kp e2e mods`, one mod at a time turned on live (no power cycle); note which ones do nothing live (read at boot) or lag (I-cache); each bug found goes KP -> QEMU repro -> fix (`docs/kp-e2e.md`)
+- [ ] KP: Studio did not reconnect after it was stopped mid-transfer (kernel resets the device every ~18 s, PTP times out); find whether the agent's PTP session needs a reset op, and stop Studio cleanly
 - [ ] Keep feed flags and pause per WebSocket client: today the last tab wins (`http.rs` `feed_loop`), so a hidden second Studio tab pauses the feed for all
 - [ ] Find what program 3 and the U modes' ISO AUTO look like on the KP (`docs/usb-live.md` "Exposure and battery", not checked)
 - [x] Trim the thumb cache (`ext/studio-session/thumbs`): oldest files go above 512 MB (`files.rs` `trim`)
 - [ ] Tether: the camera's own shots are found by listing DCIM every 2 s while the GUI rests; check on the KP that this listing never overlaps a card write
+
+### Mod daemon (plan 2026-11-27, owner's idea; RAM and card files only, no NAND)
+One small resident task that alone writes firmware RAM for the mods, so mods turn on and off without a restart and a
+failure is traced to a mod. A low-priority µITRON task blocked on a mailbox / event flag (no polling; one wake a second
+at most for the health check), a few KB of code and stack in its own region; the agent, the menu and the boot
+(MODS.INI) are its clients. Each mod is a list of words (address, stock, mod value, data or code, read at boot only),
+checked before the write and read back after, as `./kp e2e mods` does from the host today.
+- [ ] Measure on the KP which mods work live (`./kp e2e mods`): it decides how many mods the daemon can switch without a restart
+- [ ] Generate the per-mod word table from one source (today the values live in `patcher.c`; `tools/mods_patches.json` is read back from QEMU boots)
+- [ ] Write the daemon task with its mailbox (on, off, state, all off) in QEMU; the patcher becomes its boot client
+- [ ] Make the menu's Mods tab and Studio (through the agent) clients: a change takes at once, MODS.INI only remembers it for the next boot
+- [ ] Add a safe mode: a BOOTING mark on the card at start, cleared after a stable start; found at boot -> start without mods
+- [ ] Show the mods that were on in the blue screen and CRASH.TXT; name the mod whose words hold the faulting PC (the catcher only sets a flag; the daemon acts)
+- [ ] Invalidate the I-cache after a code word changes, from the exception handler's privileged mode (user mode cannot ICIALLU)
+- [ ] Measure the daemon's CPU cost in QEMU (instructions per second while idle) and the KP's LV frame rate with it running
