@@ -47,7 +47,18 @@ Done: `mods/zebra.py` (one constant, `HIGH = 235`). The display block has a hard
 - Off: 0x40522a44 (display state 5/6), 0x405258ac (mode end), 0x406cd2b0 (live view stops), 0x4052b824.
 - Playback uses the same shared bytes: instant review `ImageViewMode` 0x407501e0 and the playback modes 0x40873ca4, 0x40875c68.
 
-**Movie mode does not disable it.** It reads its own setting, 0x1c7, which is the movie menu's Highlight Alert. Not checked: whether `LiveViewMode` stays in display state 1 while a clip is recorded (the off path 0x40522a44 runs on display states 5 and 6, which were not identified).
+**Movie mode does not disable it.** It reads its own setting, 0x1c7, which is the movie menu's Highlight Alert. Display states 5 and 6 are traced below.
+
+### Movie standby and recording: alarm, histogram, tracking (read, static)
+
+`LiveViewMode` keeps a display state byte at +0x43. Writers: 0x40522228 sets 1 (live view shown), 0x40522850 sets 2, 0x4052265c sets 3, 0x40526ef4 / 0x405254c0 set 4, 0x40522a44 sets 5 or 6, and 0 means not started. The movie flag is +0x41 (1 = movie live view, from `FUN_4070b1e8` = shooting mode 0x1e).
+
+- **Display states 5 and 6 are "live view not shown" states, not recording states.** 0x40522a44 sets 6 if the live view is running (`FUN_406cd2a0`), else 5 when called at mode start. It clears the overlay flags (+0x20, +0x21 of the draw block), calls `ScreenControl` 0x4072e964 (alarm off), and arms a 60 s timer (60000 at +0x3c). So yes: they switch the alarm off.
+- **Nothing in the REC path calls it.** The only callers are the mode start 0x40524a44 (start reason 1, 2 or 6) and GUI message 0x3e9 with parameter 6 in 0x40526944. No code in `OnActionRequest(7)` or `UpdateMovieSequence` writes +0x43. So while a clip is recorded the state stays 1 and the alarm stays on. [G] reasons 1, 2, 6 are "enter without live view" cases (for example the viewfinder is in use); the callers of the message were not traced.
+- **Alarm.** On only in state 1 with +0x104 = 1 (0x40522228, event 7 of 0x405270bc). Movie standby and REC are state 1 with +0x41 = 1, so setting 0x1c7 decides. Off at 0x40522a44 (states 5/6), 0x405258ac (mode end), 0x406cd2b0 (live view stops). Correction to the list above: 0x4052b824 belongs to `WLanLiveViewMode`.
+- **Histogram.** The on-screen histogram is refreshed by 0x4051d9f8, called from the big refresh 0x40520ae8. It shows when the state is 1, 5 or 6 (`FUN_4051ab80` 0x4051ab80) and `FUN_40713928` is true: setting 0x8d in still mode, 0x1c6 in movie mode (movie menu's own histogram item). The 256 bins come from `LiveViewUiState` + 0x88bc (`FUN_406cdd6c`). So movie mode has it, it follows its own setting, and states 5/6 do not hide it. 0x40520ae8 returns early when the movie flag +0x41 does not match the shooting mode.
+- **Tracking.** The tracking sequence is `LiveViewService::UpdateTrackObjectSequence` 0x4067941c, called per frame from 0x4067ab78 with no movie check. Its state byte (object +0x5d90) goes to 1 in 0x40697f40, which is called from `LiveViewServiceAeAfAwb::ActionRelatedToContrastAf` 0x406980d8 when the AF area mode (+0x5d6d) is 1 and the AF-start check `FUN_409d0778` is 0. 0x40697f40 only starts it when `FUN_409ac690` (setting 0x1bc, the movie AF mode, equals 3 and +0x38f9 = 0) or +0x67d8 is set. So movie tracking is gated by settings, not by the REC flag. [G] 0x1bc = 3 means tracking AF in movie; the menu text was not checked.
+- **Not done:** no run on the camera or in QEMU (REC does not start there yet, `docs/movie-qemu-plan.md`). The claim "state stays 1 during REC" comes from the absence of writers, not from a trace.
 
 **The mod.** It replaces the two `ldrb r2` that load the high threshold with `movw r2, #HIGH`: 0x4052255c (`00 20 d0 e5`) and 0x40527260 (`00 20 d1 e5`). The bytes at 0x40d97950/51 are shared with playback and other code, so the data stays. `verify` runs event 7 of 0x405270bc through the real `ScreenControl` and both controllers and checks +0x310 = 0xebff, the enable bit and a blink of 29/29 on HDMI and LCD; the other site's loads run alone. The camera's Highlight Alert menu items stay the on/off switch. The low threshold (`ldrb r3`, one instruction earlier at each site) could give a second band, for example crushed blacks below 16, in yellow.
 
@@ -182,7 +193,7 @@ Rating L, medium risk (if shipped as a `.kphb` app rather than flashing): cannot
 
 ## Not checked
 
-- Whether the highlight alarm, the live-view histogram and object tracking are active in movie mode and during recording.
+- Done in the section "Movie standby and recording" (static only): alarm and histogram follow movie settings 0x1c7 / 0x1c6, tracking follows 0x1bc; a run during REC is still missing.
 - The meaning of image-tuning sets 5 and 13 (peaking) and the location of the gamma tables.
 - The menu option lists and their texts (needed for items 5 and 10).
 - The MOV writer's offset size (item 9).

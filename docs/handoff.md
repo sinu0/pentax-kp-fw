@@ -183,13 +183,13 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [x] Map phase AF-C (viewfinder): chain, thresholds, hold times, 3 patch proposals (`docs/af.md`, `kpemu.py afc`)
 - [ ] Write AF-C mods (motion threshold W+10, AF hold High 2000 ms) once a full AF-C loop can be checked
 - [ ] Name the `Wobbling` states and thresholds
-- [ ] Check whether the highlight alarm (zebra), histogram and tracking run in movie mode
+- [x] Check whether the highlight alarm (zebra), histogram and tracking run in movie mode (static: yes, each by its own movie setting 0x1c7 / 0x1c6 / 0x1bc; `docs/features.md`, "Movie standby and recording")
 - [x] Find where temperature status 0..4 is computed (CC/RX113 side): on the DC, `FUN_4063057c` (`docs/temperature.md`); the CC only samples the thermistors
 - [x] Find who produces temperature statuses 2 and 3 (`FUN_4063057c` makes only 0, 1, 4; `docs/temperature.md` open questions): nobody; `+0x889e` is the card level
 - [x] Write mods: movie AF speed cap, movie AF wobble
 - [x] Write a zebra-threshold mod (`mods/zebra.py`, 254 → 235; alarm modelled in the L2 renderer)
 - [x] Re-check zebra in real live view once the sensor/live-view input works (verified: `emu/soc/stubs/liveview.py` drives VSYNC + ColorProcess + AE-ready; stock sets `YWTH=0xfeff`, `mods/zebra.py` sets `YWTH=0xebff` in LiveViewMode mode 3)
-- [ ] Trace LiveViewMode display states 5/6 (do they switch the alarm off while recording?)
+- [x] Trace LiveViewMode display states 5/6 (they are "live view not shown" states set by 0x40522a44 and switch the alarm off, but nothing in the REC path enters them; static only)
 - [ ] Owner: decide whether to flash a first, minimal mod (e.g. ×1.5 bitrate) after reviewing `docs/mods.md` (after a recovery path, decision #24)
 - [x] Decode the SD Writer file formats (`SDRAM.PAR`, `NAND.PAR`, `DATA.BIN`) (`docs/sdwriter.md`)
 - [x] Run the SD Writer in the emulator with a modelled SD card and raw NAND (stage 1 model; `tests/test_soc_sdwriter.py`)
