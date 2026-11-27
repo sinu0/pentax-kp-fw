@@ -385,18 +385,62 @@ def saturation(path):
     return float(m.group(1)) if m else None
 
 
-def p_mono(f):
-    sat = saturation(f)
-    need(sat is not None, "no saturation read")
-    need(sat < 1.5, f"mean saturation {sat:.1f}: the picture has colour (Muted should be monochrome)")
-    return f"monochrome (mean saturation {sat:.2f})"
-
-
-def p_crop(f):
+def jpg_size(f):
     m = media(f, "width", "height")
-    w, h = m.get("width"), m.get("height")
-    need((w, h) == (3520, 2352), f"{w}x{h}, not 3520x2352 (1.7x); stock 4:3 L is 5312x3984")
-    return f"{w}x{h} (1.7x)"
+    return m.get("width"), m.get("height")
+
+
+# Mods checked fully by the tool: Studio takes a picture with the mod on and one with it off (live, no power cycle)
+# and the two JPEGs are measured. The camera settings they need are set once by the owner (MODS_SETUP): the tool does
+# not change settings. (what it needs, measure, expected with the mod on, expected off)
+MOD_SHOT = {
+    "custom_image_mono": ("Custom Image Blady (Muted)", saturation, lambda v: v is not None and v < 1.5,
+                          lambda v: v is not None and v >= 1.5),
+    "crop_43_mode": ("aspect 4:3, size L", jpg_size, lambda v: v == (3520, 2352), lambda v: v == (5312, 3984)),
+}
+MODS_SETUP = ("Custom Image Blady (Muted), aspect ratio 4:3, JPEG size L (JPEG or RAW+JPEG), MF, a still colourful "
+              "scene, status screen")
+
+
+def shot_jpg(key, tag):
+    """A picture through Studio; its JPG, or with RAW only the DNG's embedded preview (720x480, Custom Image applied)."""
+    wait_mode((1,))
+    before = dcim_files()
+    new, _ = shoot_once()
+    end = time.monotonic() + 8   # with RAW+JPEG the JPG lands after the DNG Studio reports
+    while not (jpg := [f for f in new if f.upper().endswith(".JPG")]) and time.monotonic() < end:
+        time.sleep(1)
+        new = sorted(set(dcim_files()) - set(before))
+    pick = (jpg or [f for f in new if f.upper().endswith(".DNG")] or [None])[-1]
+    need(pick, f"no JPG or DNG among {new}")
+    dst = ROOT / "ext/e2e/mods" / f"{key}-{tag}-{pick.replace('/', '-')}"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(card_file("C:\\DCIM\\" + pick.replace("/", "\\")))
+    if dst.suffix.upper() == ".DNG":
+        prev = dst.with_suffix(".preview.jpg")
+        prev.write_bytes(subprocess.run(["exiftool", "-b", "-PreviewImage", str(dst)], capture_output=True).stdout)
+        need(prev.stat().st_size, f"{dst.name}: no embedded preview")
+        return prev
+    return dst
+
+
+def mod_shots(key, patches):
+    _, measure, on_ok, off_ok = MOD_SHOT[key]
+    mod_set(patches, True)
+    on = measure(shot_jpg(key, "on"))
+    mod_set(patches, False)
+    off = measure(shot_jpg(key, "off"))
+    print(f"    mod on: {on}; mod off: {off} (pictures in ext/e2e/mods/)")
+    need(off_ok(off), f"mod off gives {off}: are the settings for it set ({MOD_SHOT[key][0]})?")
+    need(on_ok(on), f"mod on gives {on}, the same kind as off ({off}): the mod does nothing live")
+    return f"on {on}, off {off}"
+
+
+def c_mods_setup():
+    print(f"    Set once on the camera: {MODS_SETUP}.")
+    input("    Enter when set ")
+    need(state()["gui_mode"] == 1, "not on the status screen")
+    return MODS_SETUP
 
 
 def p_progressive(f):
@@ -412,11 +456,8 @@ def p_bitrate(f):
     return f"{mbit:.1f} Mbit/s ({m.get('width')}x{m.get('height')} {m.get('r_frame_rate')}; stock top tier 21)"
 
 
-# Mods whose effect a program can measure from a file the owner makes with the camera's own controls: (what to do,
-# file extension, check).
+# Mods whose effect a program measures from a movie the owner records: (what to do, file extension, check).
 MOD_PROBE = {
-    "custom_image_mono": ("Custom Image Muted, JPEG; take one picture with the shutter button.", ".JPG", p_mono),
-    "crop_43_mode": ("Aspect ratio 4:3, JPEG size L; take one picture with the shutter button.", ".JPG", p_crop),
     "movie_progressive": ("Movie 1920x1080 60i/50i setting; record about 10 s (lever to movie by hand, then back).",
                           ".MOV", p_progressive),
     "bitrate_factor_pct": ("Movie 1080 at the best quality (3 stars), a detailed scene; record about 10 s "
@@ -475,6 +516,8 @@ def mod_case(key, line, patches):
         mod_set(patches, True)
         try:
             print(f"    {line}: {len(patches)} words on in RAM, live" + (" (already on from boot)" if was == "on" else ""))
+            if key in MOD_SHOT:
+                return f"{len(patches)} words; {mod_shots(key, patches)}"
             if key in MOD_PROBE:
                 return f"{len(patches)} words; {mod_probe(key)}"
             print(f"    Look: {MOD_LOOK.get(key, 'no visible check known')}")
@@ -504,7 +547,8 @@ CASES = [
     ("feed", "HUD in LV, camera OSD outside (ends live view)", "Watch Studio.", c_hud),
     ("launcher", "KPHB menu (GREEN+INFO)", "You open and close the menu.", c_menu),
     ("catcher", "crashtest: blue screen, camera runs on", "Watch the camera's LCD.", c_crash),
-] + [("mods", f"mod {key} ({label}) on, live", "Watch the camera; you make the file or look.", mod_case(key, line, patches))
+] + [("mods", "Camera set for the mods group", "Set the camera as asked, once.", c_mods_setup)] + [
+    ("mods", f"mod {key} ({label}) on, live", "Watch the camera; you make the file or look.", mod_case(key, line, patches))
      for key, label, line, patches in mods_ini.live()]
 GROUPS = list(dict.fromkeys(g for g, *_ in CASES))
 ON_REQUEST = ("levers",)   # lever switching wears the camera (mirror, shutter): only when named
@@ -526,7 +570,7 @@ def main(argv):
         raise SystemExit(f"unknown {bad}; groups: {' '.join(GROUPS)}; mods: {' '.join(k for k, *_ in mods_ini.defaults())}")
     run = [c for c in CASES if c[0] in want]
     if one:   # mods:KEY: only those mods
-        run = [c for c in run if c[0] != "mods" or any(f"mod {k} (" in c[1] for k in one)]
+        run = [c for c in run if c[0] != "mods" or c[3] is c_mods_setup or any(f"mod {k} (" in c[1] for k in one)]
     stamp = time.strftime("%Y-%m-%d-%H%M")
     report = ROOT / "ext/e2e" / f"{stamp}.md"
     report.parent.mkdir(parents=True, exist_ok=True)
