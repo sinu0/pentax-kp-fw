@@ -52,7 +52,7 @@ The settings table at 0x40a8cf94..0x40a8d3dc has one record per setting: `1, id,
 
 fps label ids: FHD list `ptrB` 0x40a8d0e6 = 0xf3, 0xf2, 0x102, 0x101, 0x100 for 60, 50, 30, 25, 24 [G on which label is which].
 
-**Quality (0x21b) is still open.** There is no record for 0x21b in the table, no code writes it except the playback restore, and `SetupMovieConfig` 0x406729f0 only reads it (`FUN_4070b674`). Values 0..3 stay inferred from the file-metadata mapping at 0x40994cac (file code 1/2/3/6 gives 2/1/0/3). The nearest 3-value list is 0x1bc = {6, 4, 5} (record 0x40a8cfd0, labels 0x439, 0x441, 0x442) [G: could be the quality line on the menu, since 6 is also the Premium file code; not proven]. Next step: find who copies a menu choice into 0x21b, or read the menu line that owns `MovieMenuLineParts` entry 0 (0x40a8cb9c, ids 0x1d0 and 0x1bc).
+**Quality (0x21b) is still open.** There is no record for 0x21b in the table, no code writes it except the playback restore, and `SetupMovieConfig` 0x406729f0 only reads it (`FUN_4070b674`). Values 0..3 stay inferred from the file-metadata mapping at 0x40994cac (file code 1/2/3/6 gives 2/1/0/3). 0x1bc = {6, 4, 5} (record 0x40a8cfd0, labels 0x439, 0x441, 0x442) is not quality: `FUN_4071321c` reads 0x1bc in movie mode where stills read 0x8f, so it is the movie contrast-AF area (`docs/features.md`). Next step: find who copies a menu choice into 0x21b, or read the menu line that owns `MovieMenuLineParts` entry 0 (0x40a8cb9c, ids 0x1d0 and 0x1bc).
 
 ## Formula
 
