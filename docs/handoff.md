@@ -425,6 +425,10 @@ at most for the health check), a few KB of code and stack in its own region; the
 (MODS.INI) are its clients. Each mod is a list of words (address, stock, mod value, data or code, read at boot only),
 checked before the write and read back after, as `./kp e2e mods` does from the host today.
 - [ ] Measure on the KP which mods work live (`./kp e2e mods`): it decides how many mods the daemon can switch without a restart
+- [x] KP live: `custom_image_mono` (data words) takes at once both ways without a restart: Muted (PL "Blady") shot mean saturation 0.42 with the mod, 4.9 without (2026-11-27)
+- [ ] Review what each mod gives on the KP: `custom_image_mono` only reweights Muted into B&W while the KP has its own Monochrome with filters (drop it, or move it onto Monochrome?)
+- [ ] `crop_43_mode`: the KP's still menu has no aspect ratio (only JPEG L/M/S/XS), so the 4:3 L entry it patches is never used when shooting; check whether playback Crop (4:3 choice) reads the same table; then drop or rework the mod
+- [ ] Give the AI a cheaper way to drive the camera menus: a Studio endpoint that returns the composed screen as PNG (today a browser screenshot per key press), and a map of the menu pages
 - [ ] Generate the per-mod word table from one source (today the values live in `patcher.c`; `tools/mods_patches.json` is read back from QEMU boots)
 - [ ] Write the daemon task with its mailbox (on, off, state, all off) in QEMU; the patcher becomes its boot client
 - [ ] Make the menu's Mods tab and Studio (through the agent) clients: a change takes at once, MODS.INI only remembers it for the next boot
