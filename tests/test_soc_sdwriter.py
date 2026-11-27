@@ -21,7 +21,7 @@ from tools import pfw
 NAND_WRITER = "wirte sram code"  # the NAND writer's first line (FUN_400012c8)
 BLOCKS = 256
 python = backend.BACKEND == "python"
-BOOT, BOOT_MS = r"New Mode Id 1$", 3000 if python else 20_000  # guest ms on python, host ms on qemu
+BOOT, BOOT_MS = r"New Mode Id 1$", 3000 if python else 20_000  # guest ms on both (qemu: the first 8 s real time, the rest turbo)
 STREAM = pfw.STREAM_SLOT
 MAIN = (ROOT / "unpacked/main.bin").read_bytes()
 FILES = pfw.sdwriter_files((ROOT / "download/fwdc232b.bin").read_bytes())

@@ -169,26 +169,21 @@ def sdwriter(tmp, name, files=None, bad="", blocks=256, settle_ms=0):
     args = ["-global", "kp-gpio.boot-pins=0", "-global", f"kp-nandc.file={nand}", "-global", f"kp-nandc.blocks={blocks}"]
     if bad:
         args += ["-global", f"kp-nandc.bad={bad}"]
-    out = _qemu_run(r"complete!|Error occur", args, sdcard=card, after=1000 + settle_ms)
-    return out, nand
+    with q.Session(sdcard=card, args=args) as cam:
+        cam.wait(r"complete!|Error occur", 90_000)
+        cam.run(1000)
+        cam.run(settle_ms, turbo=True)   # the writer idles after ShutDown: guest time, K times faster under KP_TURBO
+        return "\n".join(line for _, line in cam.log if not line.startswith("qemu: ")), nand
 
 
 def boot_nand(nand, blocks, until, ms):
     """Boot the firmware from the NAND file as the boot ROM would; True when the UART line `until` comes within `ms` of guest
-    (python) or host (qemu) time, False when the machine stops or runs out of time first."""
+    (both, guest time), False when the machine stops or runs out of time first."""
     if BACKEND == "python":
         from emu.soc.machine import Machine
         return Machine(cores=2, board={"nand": nand, "boot": "nand"}).run(ms=ms, until=until).startswith("log:")
     args = ["-machine", "kp,boot-nand=on", "-global", f"kp-nandc.file={nand}", "-global", f"kp-nandc.blocks={blocks}"]
-    return "stop: log:" in _qemu_run(until, args, ms=ms, raw=True)
-
-
-def _qemu_run(until, args, sdcard=None, after=0, ms=90_000, raw=False):
-    """`kpemu.py qemu run` with extra QEMU arguments; the UART lines (stub lines dropped) or, with raw, the whole output."""
-    cmd = [sys.executable, "-I", str(ROOT / "tools/kpemu.py"), "qemu", "run", "--ms", str(ms), "--until", until,
-           "--after", str(after)]
-    if sdcard:
-        cmd += ["--sdcard", str(sdcard)]
-    cmd += [f"--qemu-arg={a}" for a in args]
-    out = subprocess.run(cmd, capture_output=True, text=True, timeout=ms / 1000 + 60).stdout
-    return out if raw else "\n".join(line[11:] for line in out.splitlines() if line[11:18] != "qemu: ")
+    with q.Session(args=args) as cam:
+        # the first seconds at real time (a boot at turbo K starves the firmware), the rest of a no-boot check turbo
+        first = min(ms, 8000)
+        return bool(cam.wait(until, first) or (ms > first and cam.wait(until, ms - first, turbo=True)))

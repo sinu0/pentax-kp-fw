@@ -30,11 +30,11 @@ QUICK_ENV = {"QEMU_BOOT_RUNS": "1"}
 ALONE = {"test_qemu_liveview", "test_qemu_wake_liveview", "test_qemu_viewer_kp"}
 # K per test (each run 3 times with turbo and once without). The auto power-off waits use 8 (wake_liveview's live view
 # runs after them at K=1): at 10 the DC's 1 ms tick loses about 10% of its interrupts (the 60 s timer took 70 guest s,
-# once over the 80 s limit under load). The others only turbo the settle after a boot (the CC scans keys from ~1.5 s).
+# once over the 80 s limit under load). The others only turbo the settle after a boot (sdwriter: the hang check after the error) (the CC scans keys from ~1.5 s).
 # Live-view tests (frame drops) and tests that check the screen right after the settle (mods) stay real time.
 TURBO = {"test_qemu_wake": 8, "test_qemu_af_wake": 8, "test_qemu_wake_liveview": 8,
          **{f"test_qemu_{n}": 10 for n in ("af", "afhv", "agent", "cc_tick", "astroproc", "capture", "finefocus", "fxhold", "gradnd",
-                                           "homebrew", "launcher", "playback", "playback_zoom", "shutter", "userbox")}}
+                                           "homebrew", "launcher", "playback", "playback_zoom", "sdwriter", "shutter", "status", "userbox")}}
 TIMEOUT_S = 900   # a hung test fails instead of stopping the run (the slowest, test_qemu_wake at --no-turbo, takes ~130 s)
 
 

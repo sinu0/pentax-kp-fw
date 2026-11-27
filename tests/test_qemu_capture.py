@@ -29,7 +29,8 @@ def capture(mode, tmp):
         assert q.wait(r"New Mode Id 4$", 30_000), q.text()[-1500:]
         q.run(300)
         colours = q.screendump(Path(tmp) / "review.png")[3]          # the review picture (it goes away after a second or so)
-        q.run(1200)                                                  # finish writing and closing the file
+        assert q.wait_jpeg(sd, 5_000), q.text()[-1500:]              # finish writing the file
+        q.run(300)
         text = q.text()
     jpgs = sorted(sd.rglob("*.JPG"))
     assert len(jpgs) == 1 and jpgs[0].name == "IMGP0001.JPG", (jpgs, text[-1500:])

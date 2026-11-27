@@ -30,13 +30,15 @@ def playback(mode, tmp):
         q.hold("swr", False)
         q.hold("sws", False)
         assert q.wait(r"New Mode Id 4$", 30_000), q.text()[-1500:]
-        q.run(1500)
+        assert q.wait_jpeg(sd, 5_000), q.text()[-1500:]   # the shot is written out
+        q.run(300)
     jpgs = sorted(sd.rglob("*.JPG"))
     assert len(jpgs) == 1, (jpgs, q.text()[-1500:])
     with Session(sdcard=sd, mode=mode) as q:   # 2. boot with that card and press Playback
         boot(q)
         presses = q.press_until("disp", r"New Mode Id 190$")
-        q.run(1500)
+        assert q.wait(r"resized 864x576 \(4:2:2\) -> 720x480 \(4:2:0\)", 5_000, stub=True), q.text()[-1500:]   # the decode is done
+        q.run(300)   # the frame reaches the screen
         text = q.text()
         w, h, _, colours = q.screendump(Path(tmp) / "pb.png")
     assert "IsSuccessDecodeJpeg" not in text, "JPEG decode failed in playback"

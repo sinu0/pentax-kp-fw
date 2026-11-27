@@ -320,8 +320,8 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [x] Find why `tests/test_qemu_focstack.py` gets 2 of 3 photos under -j 4 load (K=1 too; passes alone) — runs under icount now, like the other LV shot tests (MTTCG starves the guest under load); 4/4 in parallel with 12 CPU burners, 2026-11-27
 - [x] Find why `tests/test_qemu_shutter.py` once saw two captures from one QEMU-key shot (modes 259, 1, 259, 4, 1; with turbo, then 12 of 12 passed) — not seen again since the test runs under icount (8/8 at 4 in parallel with turbo 10, 2026-11-27); cause not found, reopen if it comes back
 - [x] Make `tests/test_qemu_wake_liveview.py` wake with `press_until` (at K=1 it once did not boot again after `info`; info is a CC key, not an RX113 one, so the lost wake press is still unexplained)
-- [ ] Turbo the host-time waits of the kpemu/backend tests (`test_qemu_sdwriter`: 15 s hang check and 20 s no-boot check; `test_qemu_status`) via guest time
-- [ ] Turbo for the icount compute runs (capture/playback `run(1200/1500)` after a shot) if a log line can replace the fixed wait
+- [x] Turbo the host-time waits of the kpemu/backend tests (`test_qemu_sdwriter`: 15 s hang check and 20 s no-boot check; `test_qemu_status`) via guest time — `backend.sdwriter/boot_nand` and `test_qemu_status` now use `Session` (guest time); the hang check settles with `turbo=True`, a no-boot check runs its first 8 s at real time and the rest turbo; both tests are in TURBO (K=10); sdwriter 67 s -> 43 s, status 33 s -> 23 s
+- [x] Turbo for the icount compute runs (capture/playback `run(1200/1500)` after a shot) if a log line can replace the fixed wait — no UART line marks a written shot, so capture/playback poll the card for a JPEG ending in EOI (`Session.wait_jpeg`) and playback waits for the last `resized ... -> 720x480 (4:2:0)` stub line (`wait(stub=True)`); capture 29 s -> 22 s, playback 46 s -> 30 s; the other `run(1500)` tests were not touched
 
 ### KP Studio web (`studio/web`, Stage 2 of `docs/kp-studio-plan.md`)
 

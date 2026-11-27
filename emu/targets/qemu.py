@@ -206,24 +206,34 @@ class Session:
             while self.guest_ms() < end and time.monotonic() < deadline:
                 self._drain(0.01)
 
-    def wait(self, pattern, ms=10_000, skip=0, turbo=False):
-        """Collect the log until a line (not a `qemu: ` one) after the first `skip` lines matches the regex; the match,
+    def wait(self, pattern, ms=10_000, skip=0, turbo=False, stub=False):
+        """Collect the log until a line (not a `qemu: ` one, unless `stub`) after the first `skip` lines matches the regex; the match,
         or None after `ms` of guest time (see run). Guest time, not host time: a busy host (tests side by side, magick
         in a stub) slows the guest down, and a host-time limit then gave up while the guest was still on its way."""
         with self._turbo(turbo):
-            return self._wait(pattern, ms, skip)
+            return self._wait(pattern, ms, skip, stub)
 
-    def _wait(self, pattern, ms, skip):
+    def _wait(self, pattern, ms, skip, stub):
         regex, at = re.compile(pattern), skip
         end, deadline = self.guest_ms() + ms, time.monotonic() + ms * self.scale / 1000 + 60
         while True:
             while at < len(self.log):
-                if not self.log[at][1].startswith("qemu: ") and regex.search(self.log[at][1]):
+                if (stub or not self.log[at][1].startswith("qemu: ")) and regex.search(self.log[at][1]):
                     return self.log[at][1]
                 at += 1
             if self.proc.poll() is not None or self.guest_ms() >= end or time.monotonic() >= deadline:
                 return None
             self._drain(0.01)
+
+    def wait_jpeg(self, root, ms=10_000):
+        """Let guest time pass (see run) until a .JPG under `root` ends with the EOI marker, i.e. a shot is written out
+        (no log line marks it); False after `ms`."""
+        end = self.guest_ms() + ms
+        while self.guest_ms() < end:
+            if any(p.read_bytes()[-2:] == b"\xff\xd9" for p in Path(root).rglob("*.JPG")):
+                return True
+            self.run(50)
+        return False
 
     def press_until(self, name, pattern, ms=1500, tries=3):
         """Press `name` (200 ms) until a log line matching `pattern` comes within `ms` of guest time; the number of
