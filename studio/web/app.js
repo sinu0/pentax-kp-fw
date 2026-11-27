@@ -338,6 +338,16 @@ function setLever(k) {
   });
 }
 for (const [k, b] of Object.entries(LEVER)) b.onclick = () => { leverNote(""); setLever(lever === k ? null : k); };
+// Auto power-off cuts the camera's supply: only a button on the camera wakes it (agent keys cannot; the agent is off
+// too). The emulator does the same: a key in its QEMU view wakes it. Mode 0 for 3 s (a short 0 is QEMU's mode 12 quirk).
+const offNote = (s) => `Camera is off (auto power-off): press a button on the camera to wake it${s.usb === "emu" ? " (emulator: INFO in the QEMU view, http://127.0.0.1:8765/)" : ""}`;
+let offSince = 0;
+on("state", (s) => {
+  if (!s.connected) return;
+  if (s.gui_mode !== 0) { if (offSince && $("#lever-note").textContent.startsWith("Camera is off")) leverNote(""); offSince = 0; }
+  else if (!offSince) offSince = performance.now();
+  else if (performance.now() - offSince > 3000 && $("#lever-note").hidden) leverNote(offNote(s));
+});
 on("state", (s) => {
   if (!s.connected) return;
   if (!leverBusy && Array.isArray(s.held)) showLever(s.held.includes("live") ? "live" : s.held.includes("movie") ? "movie" : null);
@@ -346,7 +356,7 @@ on("state", (s) => {
   if (m === 3) leverLv = true;
   // Auto power-off ends a held live view; a key then wakes the camera to mode 1, and only a new lever edge brings LV
   // back. Not defeated on purpose: the toggle goes off and says so. (Mode 0 before LV is QEMU's mode 12 quirk.)
-  else if (leverLv && (m === 0 || m === 1)) { setLever(null); leverNote(`Camera went to sleep (auto power-off); turn ${name} on again`); }
+  else if (leverLv && (m === 0 || m === 1)) { setLever(null); leverNote(m === 0 ? offNote(s) : `Camera went to sleep (auto power-off); turn ${name} on again`); }
   else if (!leverLv && m === 1 && performance.now() - leverT > 8000) { setLever(null); leverNote(`${name} did not start (camera on the status screen); turn ${name} on again`); }
 });
 

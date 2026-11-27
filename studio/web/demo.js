@@ -136,7 +136,7 @@ export function createDemo({ onFrame, onEvent }) {
   function key({ key: k, action }) {
     if (action === "down") held.add(k);
     else if (action === "up") held.delete(k);
-    if (mode === 0) setMode(1); // a key wakes the camera to the status screen, not LV
+    if (mode === 0) { if (action !== "up") setMode(1); } // a press (standing in for a button on the camera) wakes it to the status screen, not LV; a lever release does not
     else if (k === "live" || k === "movie") setMode(action !== "down" ? 1 : k === "live" && COMPOSE ? 12 : 3); // press = a flick
     else if (mode === 12 && action !== "up") {
       if (FRAMING_STEP[k]) { fr = fr.map((v, i) => Math.max(-32, Math.min(32, v + FRAMING_STEP[k][i]))); renderLv(); }
