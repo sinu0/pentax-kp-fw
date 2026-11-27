@@ -376,8 +376,8 @@ of it is left.
 - anything else (IRQ or SVC context, a fault while one is handled) goes to the stock handler as before.
 
 `app_main` then puts the record in the log ring (so Studio's `ext/studio-session/<date>/camera.log` has it), prints it
-on the UART and writes `C:\KPHB\CRASH.TXT` (the last record). It also bumps a sequence at `0x48FFFFE0` (magic `KCRS`,
-sequence, pointer to the record); the resident `MENU.KPHB` sees it within 50 ms and shows a blue screen with the record
+on the UART and writes `C:\KPHB\CRASH.TXT` (the last record). It also bumps a sequence in the loader's shared words (`api->shared`, `KPHB_SH_CRASH_*`: magic `KCRS`,
+sequence, pointer to the record; the agent command `kphb` prints their address); the resident `MENU.KPHB` sees it within 50 ms and shows a blue screen with the record
 (MENU back to the camera, INFO to the menu). The menu's Crash tab shows `CRASH.TXT` later; OK there deletes it.
 
 A parked firmware task can leave the camera half working (live view stuck, say); power-cycle it after reading the

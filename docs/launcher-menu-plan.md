@@ -127,10 +127,12 @@ Extend `kphb_api_t` backward-compatibly (`version = 2`, keeping all v1 fields in
 - [ ] Add `fw_rw_base()` to the API (moved out of phase 1: the patcher keeps its own 0xB0000000 window until the Mods tab needs it)
 
 **Phase 1 as built (2026-11-26):** loader API v2 = `camera_pause(pause)` (nested, waits for shutter release) and
-`exec_kphb(path)` (0 ok, -1 busy, -2 bad file, -3 slot held other code this boot); no exit code. Apps have fixed slots
+`exec_kphb(path)` (0 ok, -1 busy, -2 bad file, -3 slot held other code this boot); no exit code. Apps had fixed slots
 (`build.py` `SLOTS`: Doom 0x48000000, Hello 0x48800000, Menu 0x48A00000, Patcher 0x48C00000, loader 0x48F00000) and the
 loader refuses a slot that held different code in this power cycle (no ICIALLU from user mode), so no I-cache trick is
-needed yet. Boot: dump -> PATCHER.KPHB if MODS.INI -> MENU.KPHB, else AUTOEXEC.BIN. Doom frees its heap and closes
+needed yet. Since 2026-11-27 the slots are only link addresses: the firmware's pool hands them out too (movie buffers
+overwrote MENU on the KP), so every app and the loader itself are relocated into pool blocks kept for the power cycle
+(`docs/stage4-stage6.md`, "Relocated modules"). Boot: dump -> PATCHER.KPHB if MODS.INI -> MENU.KPHB, else AUTOEXEC.BIN. Doom frees its heap and closes
 its files on exit (`kp_libc_cleanup`). Card: `./kp card SD --mode launcher [--mods]`; emulator: `./kp app launcher`.
 Adding an app = copy the `.kphb` to `C:\KPHB\APPS\` and add `[Name]` / `bin=` / `desc=` to `APPS.INI`; the order of
 the sections is the order in the menu.
