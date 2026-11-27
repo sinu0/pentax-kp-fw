@@ -9,6 +9,8 @@ Read next:
 - `docs/fw-format.md`: file format and the updater's own checks
 - `docs/emu-plan.md`: level 1, the function emulator
 - `docs/soc-plan.md`: level 2, the system emulator
+- `docs/movie-qemu-plan.md`: plan for movie recording in QEMU
+- `docs/ptp-vendor-ops.md`: Pentax PTP vendor operations
 - `docs/temperature.md`: temperature status, overheat shutdown and its limits
 - `docs/bitrate.md`, `docs/icons.md`, `docs/survey.md`, `docs/mmio.md`
 
@@ -198,6 +200,8 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [x] Trace the RX113 boot handshake and its "SD BOOT mode" path (`docs/rx113-boot.md`: no SD-start strap, only a powered hold)
 - [x] Write a read-only dump mod (bootloader / NAND start to SD); flash only with the owner's OK (zero-flash `startup.ttl`, real camera dump in local `camera-backup/DUMP/`)
 - [x] Find free RAM at run time (allocator pools, unused regions) and the RAM size (`docs/stage4-stage6.md` free-RAM proof in QEMU; the real KP's L1 table maps 1 GB of DRAM, `docs/mmio.md`)
+- [ ] Owner: decide whether to build movie recording in QEMU (`docs/movie-qemu-plan.md`: a `kp-h264` device at 0xD0010000 plus an x264 stream source; stages S0..S7, about 10–14 agent-days; the MOV muxer and file writes already run as firmware code)
+- [ ] Movie in QEMU S0: find the REC key path and the codec IRQ, probe what the movie pipeline waits for (`docs/movie-qemu-plan.md`)
 - [ ] Measure the lowest IMAGE-pool address during movie recording in QEMU (the free-RAM proof covers live view and stills only; KPHB app slots are 0x48000000..0x49C00000)
 - [x] Write an SD-card code loader mod (load a binary into RAM, start it as a task); test in the emulator (`mods/assets/kphb/loader.c`, zero-flash)
 - [x] Live-view histogram overlay (`lvhist.kphb`, background app from the menu, OSD0 under the GUI; QEMU only)
