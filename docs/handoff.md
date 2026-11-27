@@ -9,6 +9,7 @@ Read next:
 - `docs/fw-format.md`: file format and the updater's own checks
 - `docs/emu-plan.md`: level 1, the function emulator
 - `docs/soc-plan.md`: level 2, the system emulator
+- `docs/temperature.md`: temperature status, overheat shutdown and its limits
 - `docs/bitrate.md`, `docs/icons.md`, `docs/survey.md`, `docs/mmio.md`
 
 ## Resume here (updated 2026-11-25 evening: the QEMU emulator is the main tool)
@@ -160,7 +161,7 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [x] Mode-dial changes at run time in keys.py/cc_keys.py (viewer dial selector, `POST /dial`)
 - [x] Level 2 M6: fake photo — shutter/mirror/AF report OK, sensor read-out serves a host image, host JPEG encode, file lands on the emulated SD card (`emu/soc/stubs/capture.py`, `mech.py`, `jpeg.py`, `dma.py`; `tests/test_soc_capture.py`)
 - [x] Map the contrast/movie AF parameters (`docs/af.md`; 3 patch proposals verified in the emulator)
-- [ ] Find the overheating stop for movie recording
+- [x] Find the overheating stop for movie recording (`docs/temperature.md`: no movie-specific stop; status 4 or a hot card / Wi-Fi module shuts the camera down, cause 6)
 - [ ] Confirm the movie menu's quality, size and fps lists (setting 0x21b)
 - [x] Read the board version from the real KP (`board=0xf`, confirmed via `KPHB_INFO` over live USB PTP, 2026-11-26)
 - [x] Rate the Sony-style features by feasibility (`docs/features.md`)
@@ -177,7 +178,8 @@ No USB DFU or USB update exists in the firmware (no strings; `UdcDriver` is the 
 - [ ] Write AF-C mods (motion threshold W+10, AF hold High 2000 ms) once a full AF-C loop can be checked
 - [ ] Name the `Wobbling` states and thresholds
 - [ ] Check whether the highlight alarm (zebra), histogram and tracking run in movie mode
-- [ ] Find where temperature status 0..4 is computed (CC/RX113 side)
+- [x] Find where temperature status 0..4 is computed (CC/RX113 side): on the DC, `FUN_4063057c` (`docs/temperature.md`); the CC only samples the thermistors
+- [ ] Find who produces temperature statuses 2 and 3 (`FUN_4063057c` makes only 0, 1, 4; `docs/temperature.md` open questions)
 - [x] Write mods: movie AF speed cap, movie AF wobble
 - [x] Write a zebra-threshold mod (`mods/zebra.py`, 254 → 235; alarm modelled in the L2 renderer)
 - [x] Re-check zebra in real live view once the sensor/live-view input works (verified: `emu/soc/stubs/liveview.py` drives VSYNC + ColorProcess + AE-ready; stock sets `YWTH=0xfeff`, `mods/zebra.py` sets `YWTH=0xebff` in LiveViewMode mode 3)
