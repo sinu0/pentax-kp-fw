@@ -405,7 +405,7 @@ Rust (axum + nusb). `./kp studio --demo` runs without a camera, `./kp studio` wi
 - [ ] Check `./kp usb exposure` and the Studio read-out against the KP's status screen and battery icon (battery levels never seen in QEMU, which runs on DC IN)
 - [x] Keep the camera log on disk in Studio (`ext/studio-session/<date>/camera.log`), so a hang leaves the lines up to it
 - [x] Catch faults in tasks without hanging the camera: agent exception catcher parks the task, `[CRASH]` record, `CRASH.TXT`, blue screen in the menu (`docs/usb-live.md` "Exception catcher"; QEMU `test_qemu_exc_catch`)
-- [ ] KP: deploy the catcher (`./kp usb sync`, restart), run `crashtest` and `crashtest fw` once, check the blue screen, `CRASH.TXT` and that the camera keeps working
+- [x] KP: deploy the catcher (`./kp usb sync`, restart), run `crashtest` and `crashtest fw` once, check the blue screen, `CRASH.TXT` and that the camera keeps working (2026-11-27: both caught, blue screen shown, agent answered, `CRASH.TXT` written)
 - [ ] KP: repeat the Studio LV shot that hung the camera (2026-11-27, first shot, RAW DNG, MF) with the catcher and the log on disk
 - [ ] Keep feed flags and pause per WebSocket client: today the last tab wins (`http.rs` `feed_loop`), so a hidden second Studio tab pauses the feed for all
 - [ ] Find what program 3 and the U modes' ISO AUTO look like on the KP (`docs/usb-live.md` "Exposure and battery", not checked)
