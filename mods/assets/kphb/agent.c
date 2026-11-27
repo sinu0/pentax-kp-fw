@@ -2471,7 +2471,10 @@ static void hl_transaction(void) {
         } else if (ok) {
             dlen = ((uint32_t (*)(void *))vt[7])(op);
             ((void (*)(void *))vt[4])(op);
-            if (((uint32_t (*)(void *))vt[5])(op) == 9u) {
+            if (dlen + 12u > tb[0] && (code & 0xFF00u) == 0x9F00u) {
+                /* KPHB ops cap their data to the buffer; only stock senders have the vt[6] next-block step used below */
+                ((void (*)(void *, uint32_t))FW_PTP_SET_RESP)(op, PTP_GENERAL_ERR);
+            } else if (((uint32_t (*)(void *))vt[5])(op) == 9u) {
                 if (*(const volatile uint16_t *)((uint8_t *)rsp + 0x10u) == PTP_OK)
                     ((void (*)(void *, uint32_t))FW_PTP_SET_RESP)(op, PTP_GENERAL_ERR);
             } else {
