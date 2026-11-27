@@ -9,7 +9,8 @@ Results go to `ext/e2e/<date>-<time>.md`; the camera log is kept by Studio in `e
 ./kp studio --allow-shoot        # first, for every group but mods
 ./kp e2e --list
 ./kp e2e smoke                   # after every ./kp usb sync and restart
-./kp e2e levers feed shoot launcher catcher
+./kp e2e shoot feed launcher catcher
+./kp e2e levers                  # only on the owner's request: lever switching wears the camera
 ./kp e2e mods                    # Studio stopped: one runtime mod at a time
 ./kp e2e mods:zebra_high         # one mod
 ```
@@ -17,9 +18,12 @@ Results go to `ext/e2e/<date>-<time>.md`; the camera log is kept by Studio in `e
 | group | what | the owner |
 |---|---|---|
 | smoke | connected, agent up, exception catcher on, AGENT/MENU in RAM = card files, PATCHER.LOG clean, camera log on disk, exposure read-out | looks at the status screen |
-| levers | LV and movie through the agent (on the composition adjustment screen, mode 12, the tool presses OK), LV <-> movie x3 with the modules intact, the camera's own lever and MENU afterwards | uses the lever and MENU |
+| levers (only when named) | LV and movie through the agent (on the composition adjustment screen, mode 12, the tool presses OK), LV -> movie -> LV with the modules intact, the camera's own lever and MENU afterwards | uses the lever and MENU |
 | feed | LV feed HW JPEG >= 30 FPS; HUD in LV, camera OSD outside | watches Studio |
 | shoot | shot from the status screen, 3 from LV (MF), 1 from LV with AF | sets MF/AF |
+
+The feed and shoot cases share one live view block (entered once, ended by the HUD case or the end of the run): each
+entry works the mirror and the shutter.
 | launcher | KPHB menu, its tabs, the Crash tab | opens and closes the menu |
 | catcher | `crashtest`: blue screen, the camera runs on, `CRASH.TXT` | reads the LCD (last: it parks a test task) |
 | mods | per mod of the menu's Mods tab: MODS.INI with only that mod, power cycle, every patch read back in RAM, the effect by eye; at the end the card's own MODS.INI back (a copy is kept in `ext/e2e/`) | power-cycles, checks the effect |

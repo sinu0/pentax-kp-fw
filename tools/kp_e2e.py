@@ -5,11 +5,12 @@ the browser the whole time. Each case says what the owner does, waits for Enter,
 (GUI modes, files, the agent's RAM, logs) and asks y/n for what only eyes can check. Nothing here writes settings,
 NAND or flash; the shots write files to the card. Results go to ext/e2e/<date>-<time>.md.
 
-    ./kp e2e                  every group in order
+    ./kp e2e                  every group in order but levers (lever switching only when named: ./kp e2e levers)
     ./kp e2e smoke shoot      only these groups
     ./kp e2e --list           the groups and their cases
 
-Groups (milestones): smoke (after every deploy), levers, feed, shoot, launcher, catcher (last: it parks a test task),
+Live view is entered once for all the cases that need it (feed, shoot): each entry works the mirror and shutter.
+Groups (milestones): smoke (after every deploy), levers (only when named), feed, shoot, launcher, catcher (last: it parks a test task),
 mods (one runtime mod at a time: MODS.INI with only that mod, a power cycle, the patches checked in RAM, the effect by
 eye; then the card's own MODS.INI back). The mods group talks USB itself, so Studio must be stopped for it:
     ./kp e2e mods                     every mod
@@ -104,6 +105,25 @@ def enter(key):
 def leave(key):
     lever(key, False)
     wait_mode((1,), 20)
+
+
+# Each LV entry flips the mirror and works the shutter, so the cases share one LV block: lv_on() keeps live view on
+# from case to case, lv_off() ends it (before a case that needs the status screen, and at the end of the run).
+_lv = False
+
+
+def lv_on():
+    global _lv
+    if not (_lv and state().get("gui_mode") == 3):
+        enter("live")
+        _lv = True
+
+
+def lv_off():
+    global _lv
+    if _lv:
+        leave("live")
+        _lv = False
 
 
 def peek(addr, n):
@@ -223,18 +243,18 @@ def c_movie_lever():
 
 def c_lv_movie_cycles():
     enter("live")
-    for _ in range(3):   # each switch passes through mode 0 for seconds on the KP
-        lever("live", False); enter("movie"); time.sleep(1)
-        lever("movie", False); enter("live"); time.sleep(1)
+    lever("live", False); enter("movie"); time.sleep(1)   # the switch passes through mode 0 for seconds on the KP
+    lever("movie", False); enter("live"); time.sleep(1)
     m = state()["gui_mode"]
     leave("live")
     for name, f in (("AGENT", "AGENT.KPHB"), ("MENU", "MENU.KPHB")):
         ok, where = module_intact(name, f)
-        need(ok, f"{where} changed in RAM after LV/movie cycles")
-    return f"3 cycles, live view in {m}, modules intact"
+        need(ok, f"{where} changed in RAM after an LV/movie cycle")
+    return f"LV -> movie -> LV, live view in {m}, modules intact"
 
 
 def c_physical_after():
+    lv_off()
     need(state()["gui_mode"] == 1, "not on the status screen")
     print("    Now: flip the lever to LV, then back to still; press MENU, then MENU again.")
     input("    Enter when done ")
@@ -244,10 +264,9 @@ def c_physical_after():
 
 
 def c_feed():
-    enter("live")
+    lv_on()
     time.sleep(4)
     s = state()
-    leave("live")
     fps, kb = s.get("fps") or 0, s.get("lv_usb_kb")
     need(fps >= 30, f"{fps} FPS in live view (expected >= 30; is the Studio tab open on Studio?)")
     need(kb is not None and kb < 200, f"{kb} KB per LV frame: not HW JPEG")
@@ -255,10 +274,11 @@ def c_feed():
 
 
 def c_hud():
-    print("    In Studio: HUD layer (key 1). Turn LV on with the Studio LV button, look, then LV off again.")
-    input("    Enter when done ")
-    need(ask("In LV: clean picture with Studio's HUD; after LV off: the camera's full status screen with OSD lit?"),
-         "HUD/OSD switch")
+    lv_on()
+    print("    In Studio: HUD layer (key 1); live view is on.")
+    need(ask("Clean picture with Studio's HUD?"), "HUD in live view")
+    lv_off()
+    need(ask("Live view is off now: the camera's full status screen in Studio, OSD lit, HUD dashed?"), "HUD/OSD switch")
     return "HUD in LV, camera OSD outside"
 
 
@@ -273,6 +293,7 @@ def shoot_once():
 
 
 def c_shot_status():
+    lv_off()
     need(state()["gui_mode"] == 1, "not on the status screen")
     new, dt = shoot_once()
     wait_mode((1,))
@@ -280,32 +301,28 @@ def c_shot_status():
 
 
 def c_shot_lv():
-    enter("live")
+    lv_on()
     out = []
-    try:
-        for _ in range(3):
-            new, dt = shoot_once()
-            m = wait_mode(LV_MODES, 20)
-            out.append(f"{','.join(new)} {dt:.1f}s")
-    finally:
-        leave("live")
+    for _ in range(3):
+        new, dt = shoot_once()
+        wait_mode(LV_MODES, 20)
+        out.append(f"{','.join(new)} {dt:.1f}s")
     return "; ".join(out)
 
 
 def c_shot_lv_af():
+    lv_on()
     print("    Set AF (not MF) on the lens/body, aim at something with contrast.")
     input("    Enter when ready ")
-    enter("live")
     try:
         new, dt = shoot_once()
     except Fail as e:
         raise Fail(f"{e} (known: Studio holds the full press 150 ms; contrast AF may need longer)")
-    finally:
-        leave("live")
     return f"{','.join(new)} in {dt:.1f} s"
 
 
 def c_menu():
+    lv_off()
     need(state()["gui_mode"] == 1, "not on the status screen")
     print("    Hold GREEN+INFO: the KPHB menu opens. INFO walks Apps, Mods, Info, Crash; MENU closes it.")
     input("    Enter when done ")
@@ -444,13 +461,13 @@ CASES = [
     ("smoke", "Exposure read-out", "Look at the camera's status screen.", c_exposure),
     ("levers", "LV through the agent", "Hands off; lever on still.", c_lv_lever),
     ("levers", "Movie through the agent", "Hands off.", c_movie_lever),
-    ("levers", "LV <-> movie x3, modules intact", "Hands off (about 30 s).", c_lv_movie_cycles),
+    ("levers", "LV -> movie -> LV, modules intact", "Hands off (about 15 s).", c_lv_movie_cycles),
     ("levers", "Physical lever and MENU after agent holds", "You use the camera's own controls.", c_physical_after),
-    ("feed", "LV feed: HW JPEG, >= 30 FPS", "Studio tab open in the browser, hands off.", c_feed),
-    ("feed", "HUD in LV, camera OSD outside", "Watch Studio.", c_hud),
     ("shoot", "Shot from the status screen", "MF or a focused scene; hands off.", c_shot_status),
+    ("feed", "LV feed: HW JPEG, >= 30 FPS", "Studio tab open in the browser, hands off.", c_feed),
     ("shoot", "3 shots from live view", "MF; hands off.", c_shot_lv),
     ("shoot", "Shot from live view with AF", "AF on, a contrasty target.", c_shot_lv_af),
+    ("feed", "HUD in LV, camera OSD outside (ends live view)", "Watch Studio.", c_hud),
     ("launcher", "KPHB menu (GREEN+INFO)", "You open and close the menu.", c_menu),
     ("catcher", "crashtest: blue screen, camera runs on", "Watch the camera's LCD.", c_crash),
 ] + [("mods", f"mod {key} alone ({label})", "You power-cycle the camera, then check the effect.", mod_case(key, line))
@@ -458,6 +475,7 @@ CASES = [
     ("mods", "MODS.INI back as it was", "You power-cycle the camera.", c_mods_restore),
 ]
 GROUPS = list(dict.fromkeys(g for g, *_ in CASES))
+ON_REQUEST = ("levers",)   # lever switching wears the camera (mirror, shutter): only when named
 
 
 def main(argv):
@@ -468,7 +486,7 @@ def main(argv):
                 if gg == g:
                     print(f"  - {title}  ({todo})")
         return 0
-    want = [a for a in argv if not a.startswith("-")] or GROUPS
+    want = [a for a in argv if not a.startswith("-")] or [g for g in GROUPS if g not in ON_REQUEST]
     one = {a.split(":", 1)[1] for a in want if a.startswith("mods:")}
     want = [a.split(":", 1)[0] for a in want]
     bad = [g for g in want if g not in GROUPS] + sorted(one - {k for k, *_ in mods_ini.defaults()})
@@ -502,6 +520,10 @@ def main(argv):
         rows.append((g, title, res, note))
         report.write_text(f"# KP e2e {stamp}\n\n| group | case | result | note |\n|---|---|---|---|\n" +
                           "".join(f"| {g} | {t} | {r} | {n.replace('|', '/')} |\n" for g, t, r, n in rows))
+    try:
+        lv_off()
+    except Fail as e:
+        print(f"    live view did not end: {e}")
     counts = {r: sum(1 for *_, rr, _ in rows if rr == r) for r in ("PASS", "FAIL", "SKIP")}
     print(f"\n{counts['PASS']} pass, {counts['FAIL']} fail, {counts['SKIP']} skip; report {report.relative_to(ROOT)}")
     return 1 if counts["FAIL"] else 0
