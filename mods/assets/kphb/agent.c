@@ -2471,10 +2471,7 @@ static void hl_transaction(void) {
         } else if (ok) {
             dlen = ((uint32_t (*)(void *))vt[7])(op);
             ((void (*)(void *))vt[4])(op);
-            if (dlen + 12u > tb[0]) {
-                /* shortcut: no multi-chunk data phase (KPHB ops cap to the buffer); add vt[6] chunks for big stock GetObject */
-                ((void (*)(void *, uint32_t))FW_PTP_SET_RESP)(op, PTP_GENERAL_ERR);
-            } else if (((uint32_t (*)(void *))vt[5])(op) == 9u) {
+            if (((uint32_t (*)(void *))vt[5])(op) == 9u) {
                 if (*(const volatile uint16_t *)((uint8_t *)rsp + 0x10u) == PTP_OK)
                     ((void (*)(void *, uint32_t))FW_PTP_SET_RESP)(op, PTP_GENERAL_ERR);
             } else {
@@ -2488,7 +2485,20 @@ static void hl_transaction(void) {
         d[0] = dlen + 12u;
         d[1] = 2u | (code << 16);
         d[2] = tid;
-        hl_send(d, dlen + 12u);
+        /* Stock sender chunks (PtpGetObject vt[5] first block = cap-12 bytes, vt[6] next block = cap bytes): the file
+         * read is asynchronous (PtpBackgroundFileAccess, FUN_40a0d3d0 waits for it). One container header, then the
+         * continuation bytes raw, as USB bulk-in carries them. A failed block ends the data short (host times out). */
+        uint32_t cap = tb[0], first = dlen + 12u > cap ? cap : dlen + 12u, rem = dlen + 12u - first;
+        void *bg = (void *)((uint32_t (*)(void))0x40A0D388u)();
+        if (rem) ((void (*)(void *))0x40A0D3D0u)(bg);
+        hl_send(d, first);
+        while (rem) {
+            if (((uint32_t (*)(void *))vt[6])(op) == 9u) break;
+            ((void (*)(void *))0x40A0D3D0u)(bg);
+            uint32_t n = rem > cap ? cap : rem;
+            hl_send((void *)tb[2], n);
+            rem -= n;
+        }
     }
     uint32_t n = rsp[0x30 / 4];
     hl_resp(*(const volatile uint16_t *)((uint8_t *)rsp + 0x10u), tid, n > 5u ? 5u : n, &rsp[0x1C / 4]);

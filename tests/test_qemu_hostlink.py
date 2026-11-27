@@ -6,6 +6,7 @@ the same containers as USB bulk on the real KP (docs/usb-live.md, "Emulator link
   with the returned hashes sends 0 OSD bytes); `key menu` -> GUI mode 74; put/get/rm read-back under C:\\KPHB.
 - In live view (`hold live`, the lever): prints the KPHB_FRAME rate over the link (raw OSD every frame, and RLE + hash cache).
 """
+import os
 import sys
 import tempfile
 import time
@@ -26,6 +27,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="kp-hostlink-") as td:
         root, sd = kp_app.prepare("launcher", Path(td))
         (sd / "KPHB/HOSTLINK.ON").write_text("test\r\n")
+        big = os.urandom(20 << 20)   # larger than the 8 MB send buffer: stock GetObject needs the chunk loop
+        (sd / "DCIM/100PENTX").mkdir(parents=True, exist_ok=True)
+        (sd / "DCIM/100PENTX/IMGP9999.PEF").write_bytes(big)
         sock = Path(td) / "hl.sock"
         link = ["-chardev", f"socket,id=hostlink,path={sock},server=on,wait=off"]
         with Session(sdcard=sd, root=root, lens="kaf", args=link) as q:
@@ -38,6 +42,10 @@ def main():
                 assert inf and inf["proto_ver"] == 2 and inf["send_buf_max"] >= 4 << 20, inf
                 names = {name for _, _, name in cam.kphb_fs_ls("C:\\KPHB")}
                 assert {"AGENT.KPHB", "HOSTLINK.ON", "APPS"} <= names, names
+
+                got = cam.stock_get("DCIM/100PENTX/IMGP9999.PEF")
+                assert len(got) == len(big) and got == big, (len(got), len(big))
+                print(f"stock GetObject of {len(big) >> 20} MB over the link ok")
 
                 fr = cam.kphb_frame(0x0F)
                 sent = [n for i, n in enumerate(("osd0", "osd1")) if fr["flags"] & (2 << i)]
