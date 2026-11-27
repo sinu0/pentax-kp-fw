@@ -226,8 +226,9 @@ class Session:
 
     def press_until(self, name, pattern, ms=1500, tries=3):
         """Press `name` (200 ms) until a log line matching `pattern` comes within `ms` of guest time; the number of
-        presses. shortcut: for the RX113 buttons (disp, light, gps) only: QEMU loses about 1 press in 15 of them
-        downstream of the RX113 stub (both switch messages reach the DC; docs/handoff.md), the CC's keys none."""
+        presses. shortcut: for the RX113 buttons (disp, light, gps) only: QEMU still loses about 1 press in 100 of
+        them (was 1 in 15 before the IPCU send wait in kp-ipcu.c): the DC sends its 0x2a00 switch notice to the CC, but the
+        block byte 12 at 0x41300020 does not change (cause not found; docs/handoff.md), the CC's keys none."""
         for n in range(1, tries + 1):
             at = len(self.log)
             self.press(name, 200)

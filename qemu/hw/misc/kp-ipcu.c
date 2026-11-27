@@ -18,6 +18,9 @@
 #include "qom/object.h"
 #include "hw/core/irq.h"
 #include "kp-regs.h"
+#include "qemu/main-loop.h"
+#include "qemu/timer.h"
+#include "system/tcg.h"
 
 #define TYPE_KP_IPCU "kp-ipcu"
 OBJECT_DECLARE_SIMPLE_TYPE(KpIpcuState, KP_IPCU)
@@ -28,6 +31,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(KpIpcuState, KP_IPCU)
 #define ACK 0x2000
 #define MB(off) (((off) - 0x100) >> 7)
 #define MBBASE(mb) (0x100 + 0x80 * (mb))
+#define SEND_WAIT_MS 5   /* a receiver that does not acknowledge within this long is parked */
 
 struct KpIpcuState {
     SysBusDevice parent_obj;
@@ -35,6 +39,7 @@ struct KpIpcuState {
     qemu_irq irq[UNITS];
     bool lines[UNITS];
     uint32_t dst[MAILBOXES], mask[MAILBOXES], ack[MAILBOXES];
+    QemuCond taken;   /* a receiver cleared its DST bit */
 };
 
 static uint32_t pending(KpIpcuState *s, int unit)
@@ -83,6 +88,21 @@ static void ipcu_store(void *opaque, hwaddr off, uint64_t value)
 
     s->regs.v[off] = value;
     update(s);
+    /*
+     * The DC's CoreCommunicationService task sends the next message into the same mailbox without waiting for the
+     * receiver (its SRC claim succeeds again, the data words are overwritten): the SoC's CC takes the request within
+     * microseconds, a CC vCPU that the host delays by a millisecond lost the first message (an RX113 button press;
+     * about 1 in 15). So the sender waits until the receiver has acknowledged.
+     */
+    if ((value & 1) && qemu_tcg_mttcg_enabled()) {
+        int mb = MB(off);
+        bool wait = s->dst[mb] & ~s->mask[mb];
+        int64_t end = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + SEND_WAIT_MS;
+
+        while (wait && !s->ack[mb] && qemu_clock_get_ms(QEMU_CLOCK_REALTIME) < end) {
+            qemu_cond_timedwait_bql(&s->taken, 1);
+        }
+    }
 }
 
 /* DST/MASK/ACK set and clear: offsets +0x10/+0x20/+0x30 set, +0x14/+0x24/+0x34 clear */
@@ -105,6 +125,7 @@ static void ipcu_bits(void *opaque, hwaddr off, uint64_t value)
         s->ack[mb] = 1;  /* modes other than 0: the last receiver's clear acknowledges */
     }
     update(s);
+    qemu_cond_broadcast(&s->taken);
 }
 
 static uint64_t ipcu_status(void *opaque, hwaddr off)
@@ -159,8 +180,10 @@ static void kp_ipcu_realize(DeviceState *dev, Error **errp)
 {
     KpIpcuState *s = KP_IPCU(dev);
 
+    qemu_cond_init(&s->taken);
     kp_regs_realize(SYS_BUS_DEVICE(dev), &s->regs, "kp-ipcu", s, ipcu_table,
                     ARRAY_SIZE(ipcu_table), 0x1000);
+    s->regs.iomem.disable_reentrancy_guard = true;  /* the other vCPU enters while a sender waits in SEND */
     for (int u = 0; u < UNITS; u++) {
         sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq[u]);
     }
