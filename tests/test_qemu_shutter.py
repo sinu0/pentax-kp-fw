@@ -54,7 +54,7 @@ def main():
         (sd / "KPHB/HOSTLINK.ON").write_text("test\r\n")
         sock = Path(td) / "hl.sock"
         link = ["-chardev", f"socket,id=hostlink,path={sock},server=on,wait=off"]
-        with Session(sdcard=sd, root=root, lens="kaf", args=link) as q:
+        with Session(sdcard=sd, root=root, lens="kaf", args=link, mode="icount") as q:   # deterministic guest time: a loaded host starves MTTCG
             assert q.wait(r"\[AGENT\] USB PTP session start.*order 0x19", 20_000), q.text()[-1500:]
             q.run(2000, turbo=True)   # the CC scans keys from about 1.5 s of guest time
 
@@ -66,13 +66,13 @@ def main():
                 ag, ag_ms = shot(q, lambda: cam.kphb_cmd(SHOT, async_run=True), "agent keys")
                 assert ag == hw == [259, 4, 1], (hw, ag)
                 assert ag_ms < hw_ms * 1.5 + 1000, f"agent shot took {ag_ms} guest ms, QEMU keys {hw_ms}"
-                out = cam.kphb_cmd(["ping"])
+                out = cam.kphb_cmd(["ping"], timeout=300)
                 assert "mode=1" in out, out
                 menu_twice(q, "after the agent shot")
 
                 at = len(q.log)
-                assert "press ok menu" in cam.kphb_cmd(["press menu", "sleep 800", "press menu", "sleep 800"])
-                q.run(300)   # collect the log
+                assert "press ok menu" in cam.kphb_cmd(["press menu", "sleep 800", "press menu", "sleep 800"], timeout=300)   # host s: icount
+                q.wait(r"New Mode Id 1$", 3_000, at)   # the menu closes some guest time after the agent's reply
                 assert modes(q, at)[-2:] == [74, 1], modes(q, at)
                 menu_twice(q, "after agent press menu")   # the agent's press did not leave MENU masked
         files = sorted(p.name for p in sd.rglob("IMGP*"))
