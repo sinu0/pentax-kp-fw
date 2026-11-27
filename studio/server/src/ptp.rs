@@ -100,6 +100,12 @@ pub trait Transport: Send {
 /// diag (KP_FRAME_TIMING): when the first bulk-in chunk of the latest container arrived.
 pub static FIRST_CHUNK: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 
+/// KP_FRAME_TIMING=1 is read once; off, the per-packet FIRST_CHUNK lock is skipped.
+pub fn frame_timing() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KP_FRAME_TIMING").is_some())
+}
+
 pub struct UsbTransport {
     out: nusb::Endpoint<Bulk, Out>,
     inp: nusb::Endpoint<Bulk, In>,
@@ -229,7 +235,7 @@ impl Transport for UsbTransport {
             // A zero-length packet (data length a multiple of the packet size) reads as 0 bytes.
             let c = self.inp.transfer_blocking(Buffer::new(want), left);
             c.status.map_err(usb_err)?;
-            if buf.is_empty() {
+            if buf.is_empty() && frame_timing() {
                 FIRST_CHUNK.lock().unwrap().get_or_insert_with(Instant::now); // first container of the call only
             }
             buf.extend_from_slice(&c.buffer[..c.actual_len]);
@@ -608,13 +614,15 @@ impl Cam for Camera {
             _ => {
                 let h = |i: usize| cache[i].as_ref().map_or(0, |o| o.hash);
                 // Request bit 0x80 asks newer agents to piggyback the 28-byte exposure/level/HUD trailer (zero extra USB RTT).
-                *FIRST_CHUNK.lock().unwrap() = None;
+                if frame_timing() {
+                    *FIRST_CHUNK.lock().unwrap() = None;
+                }
                 let t0 = Instant::now();
                 let (_, d) = self.call(KPHB_FRAME, &[flags | 0x80, h(0), h(1)], None, T)?;
                 let t1 = Instant::now();
                 let f = Frame::from_kfrm(&d, cache).map_err(Error::Ptp);
                 // diag (KP_FRAME_TIMING=1): split slow frames into USB transaction vs parse/JPEG decode
-                if std::env::var_os("KP_FRAME_TIMING").is_some() && t0.elapsed() > Duration::from_millis(20) {
+                if frame_timing() && t0.elapsed() > Duration::from_millis(20) {
                     let first = FIRST_CHUNK.lock().unwrap().map_or(0, |f| f.saturating_duration_since(t0).as_millis());
                     eprintln!("[T] usb {} first {} decode {} bytes {}", (t1 - t0).as_millis(), first, t1.elapsed().as_millis(), d.len());
                 }

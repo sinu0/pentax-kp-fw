@@ -343,6 +343,44 @@ static void log_push_u32(uint32_t v) {
     log_push_str(b + i);
 }
 
+/* Lines from other tasks (KPHB_FRAME runs in the PTP task at 15, above app_main at 16): log_push_char is not atomic, so
+ * they go through this one-slot mailbox and app_main copies them into the ring. A line is dropped while the slot is full. */
+static char g_diag[192];
+static uint32_t g_diag_len;
+static volatile uint32_t g_diag_full;
+
+static void diag_str(const char *s) {
+    while (*s && g_diag_len < sizeof(g_diag) - 1u) g_diag[g_diag_len++] = *s++;
+}
+
+static void diag_u32(uint32_t v) {
+    char b[11];
+    int i = 10;
+    b[i] = 0;
+    do { b[--i] = (char)('0' + v % 10u); v /= 10u; } while (v);
+    diag_str(b + i);
+}
+
+static int diag_begin(void) {
+    if (g_diag_full) return 0;
+    g_diag_len = 0;
+    return 1;
+}
+
+static void diag_end(void) {
+    g_diag[g_diag_len] = 0;
+    __asm__ volatile("dmb" ::: "memory");
+    g_diag_full = 1;
+}
+
+static void diag_drain(void) {   /* app_main only */
+    if (!g_diag_full) return;
+    __asm__ volatile("dmb" ::: "memory");
+    log_push_str(g_diag);
+    __asm__ volatile("dmb" ::: "memory");
+    g_diag_full = 0;
+}
+
 static uint32_t ring_add(uint32_t p, uint32_t d, uint32_t rsz) {
     p += d;
     while (p >= rsz) p -= rsz;
@@ -487,6 +525,7 @@ static int usb_start(void) {
     if (g_usb_state == 2) return -5;
     if (!g_extcom) g_extcom = find_extcom();
     if (!g_extcom) return -2;
+    g_ptp_tid = 0;   /* a new USB session makes new ExtOprationSvc/ExtTransferSvc tasks at 18/22: boost them again */
     /* Reap previous dormant task & stack if any */
     if (g_usb_tid > 0) {
         ((int (*)(int))FW_DEL_TSK)(g_usb_tid);
@@ -767,13 +806,15 @@ static void run_line(char *line) {
         /* `pri N TID`: any other task (e.g. ExtTransferSvc), found from the host in the REALOS TCB table */
         int tid = (number(a2, &n) && n > 0u && n < 512u) ? (int)n : g_ptp_tid;
         int r = 0;
+        short was = (short)g_ptp_pri0;   /* the PTP task: its priority before the boost */
+        if (tid != g_ptp_tid) ((int (*)(int, short *))FW_GET_PRI)(tid, &was);
         if (number(a1, &v) && v >= 4u && v <= 22u) r = ((int (*)(int, int))FW_CHG_PRI)(tid, (int)v);
         short pri = 0;
         ((int (*)(int, short *))FW_GET_PRI)(tid, &pri);
         out("tid ");
         out_dec((uint32_t)tid);
         out(" was ");
-        out_dec((uint32_t)g_ptp_pri0);
+        out_dec((uint32_t)was);
         out(" boost_ret ");
         out_hex((uint32_t)g_ptp_cr, 8);
         out(" set_ret ");
@@ -2005,8 +2046,9 @@ static int find_task(uint32_t name) {
     for (int t = 1; t <= maxid && t < 512; t++) {
         uint32_t r = tcb + (uint32_t)t * 0x44u;
         if (*(const volatile int16_t *)r == -2) continue;   /* no such task */
-        uint32_t obj = *(const volatile uint32_t *)(r + 0x40u);
-        if (ram_ptr_ok(obj) && obj < 0x7FF00000u && *(const volatile uint32_t *)(obj + 0x18u) == name) return t;
+        uint32_t obj = *(const volatile uint32_t *)(r + 0x40u);   /* exinf: a Task object only for tasks made by Task::CreateTask */
+        if (obj >= 0x41000000u && obj < 0x7FF00000u && !(obj & 3u) && *(const volatile int *)(obj + 4u) == t   /* m_iTaskId */
+            && *(const volatile uint32_t *)(obj + 0x18u) == name) return t;
     }
     return 0;
 }
@@ -2021,16 +2063,21 @@ static uint32_t frame_check(kphb_ptp_op_t *op) {
         short tid = 0, pri = 0;
         ((void (*)(short *))FW_GET_TID)(&tid);
         ((int (*)(int, short *))FW_GET_PRI)(0, &pri);
-        g_ptp_pri0 = pri;
+        static int last_tid;
+        if (tid != last_tid) g_ptp_pri0 = pri;   /* the same task after a USB restart is already boosted */
+        last_tid = tid;
         g_ptp_cr = ((int (*)(int, int))FW_CHG_PRI)(0, 15);
         g_ptp_tid = tid ? tid : -1;
         /* ExtTransferSvc (22, below GUI and LV tasks) does the bulk-IN send after this op returns: starved while
          * the camera moves, it stalled frames 80-150 ms (~35 FPS); at 15 the feed holds 60 FPS (KP, 2026-11-26). */
         int xt = find_task(FW_NAME_EXTXFER);
         if (xt > 0) ((int (*)(int, int))FW_CHG_PRI)(xt, 15);
-        log_push_str("[AGENT] ExtTransferSvc tid ");
-        log_push_u32((uint32_t)xt);
-        log_push_str(" -> pri 15\n");
+        if (diag_begin()) {
+            diag_str("[AGENT] ExtTransferSvc tid ");
+            diag_u32((uint32_t)xt);
+            diag_str(" -> pri 15\n");
+            diag_end();
+        }
     }
     uint32_t flags = op->params[0];
     uint32_t cap = (op->tbuf && op->tbuf[0] > 12u + 48u) ? (op->tbuf[0] - 12u) : 0u;
@@ -2118,14 +2165,16 @@ static uint32_t frame_check(kphb_ptp_op_t *op) {
     }
     mem_copy(base, hdr, sizeof(hdr));
     op->payload_len = off;
-    {   /* diag: one log line per slow frame (inside > 30 ms, or > 30 ms since the last frame left) */
+    {   /* diag: one log line per slow LV frame (inside > 30 ms, or > 30 ms since the last frame left); without LV Studio
+         * paces frames 40 ms apart on purpose, so those gaps are not logged */
         static uint32_t prev_out;
         uint32_t out = api->ticks_ms(), gap = prev_out ? d_in - prev_out : 0u;
-        if (out - d_in > 30u || gap > 30u) {   /* straight into the mirrored log ring (printf goes to UART only) */
+        if ((hdr[1] & 1u) && (out - d_in > 30u || gap > 30u) && diag_begin()) {   /* into the mirrored log ring (printf goes to UART only) */
             const uint32_t v[7] = { gap, d_wait - d_in, d_enc - d_wait, g_jpg_path, g_jpg_q, out - d_enc, hdr[5] };
             static const char *const k[7] = { "[F] gap ", " wait ", " enc ", " p", " q", " tail ", " n " };
-            for (int i = 0; i < 7; i++) { log_push_str(k[i]); log_push_u32(v[i]); }
-            log_push_char('\n');
+            for (int i = 0; i < 7; i++) { diag_str(k[i]); diag_u32(v[i]); }
+            diag_str("\n");
+            diag_end();
         }
         prev_out = out;
     }
@@ -2608,6 +2657,7 @@ void app_main(const kphb_api_t *a) {
         tick++;
         if (!g_ptp_registered) register_ptp_ops();
         uart_ring_drain();
+        diag_drain();
         process_rpc_if_pending();
         dial_watch();
         usb_deferred_tick();
