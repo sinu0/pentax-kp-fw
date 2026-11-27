@@ -252,7 +252,7 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [x] Agent and `kp_usb`: the FWDC* guard checks every path component, so a trailing separator no longer gets past it
 - [x] Agent: KPHB_FRAME `0x9F0A` (proto v2): LV NV12 + OSD0/OSD1 in one transfer with OSD hash cache and RLE; `kp_usb` `frame`, `screen` via KPHB_FRAME, `bench-feed`; QEMU test (`docs/usb-live.md`, "KPHB_FRAME")
 - [x] Emulator link: `kp-hostlink` mailbox in QEMU (0x3BFF0000, chardev `hostlink`), the agent serves the same PTP containers over it (QEMU marker + `C:\KPHB\HOSTLINK.ON`), `./kp usb --emu SOCKET`, `./kp emu-link`, `tests/test_qemu_hostlink.py` (`docs/usb-live.md`, "Emulator link")
-- [ ] Emulator link: multi-chunk data-in (stock `GetObject` larger than the 8 MB send buffer gets 0x2002 now)
+- [x] Emulator link: multi-chunk data-in (stock `GetObject` larger than the 8 MB send buffer gets 0x2002 now): `PtpGetObject` vt[6] blocks after the background read (`FUN_40a0d3d0`); 20 MB in `test_qemu_hostlink`
 - [x] KP Studio server: a unix-socket transport next to nusb, so the Rust server runs against `./kp emu-link`
 - [ ] Stage 1: sync the proto v2 agent to the KP, power-cycle, run `./kp usb bench-feed` (flags 0x1, 0xf) and compare with stock `GetLiveViewFrameData` 0x9006; record the numbers in `docs/usb-live.md`
 - [x] Find the live-view JPEG producer behind `GetLiveViewFrameData` 0x9006 and run it in QEMU, with and without vendor mode (`docs/usb-live.md`, "Live view JPEG"; `tests/test_qemu_lvjpeg.py`)
