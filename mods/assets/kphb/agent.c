@@ -837,6 +837,27 @@ static void run_line(char *line) {
     }
     if (streq(cmd, "id")) {
         out(a1);
+    } else if (streq(cmd, "kphb")) {
+        /* where the loader put the modules this power cycle: shared=ADDR NAME=BASE+SIZE ... */
+        const volatile uint32_t *sh = KPHB_HAS(api, shared) ? api->shared : 0;
+        if (!sh) {
+            out("err no shared words (old loader)");
+        } else {
+            out("kphb shared=0x");
+            out_hex((uint32_t)sh, 8);
+            for (uint32_t i = 0; i < sh[KPHB_SH_MODS] && i < KPHB_SH_MAX_MODS; i++) {
+                const volatile uint32_t *m = &sh[KPHB_SH_MOD0 + 4u * i];
+                char nm[9];
+                for (uint32_t k = 0; k < 8u; k++) nm[k] = (char)(m[k / 4u] >> (8u * (k % 4u)));
+                nm[8] = 0;
+                out(" ");
+                out(nm);
+                out("=0x");
+                out_hex(m[2], 8);
+                out("+");
+                out_dec(m[3]);
+            }
+        }
     } else if (streq(cmd, "ping")) {
         out("ok ");
         out_dec(api->ticks_ms());
@@ -2674,10 +2695,10 @@ static void usb_hotplug_tick(void) {
 #define FW_TASK_NAME        0x407402C8u   /* const char *(int tid), as the stock dump uses it */
 #define EXC_FRAME_BYTES     0x60u
 #define CRASH_PATH          "C:\\KPHB\\CRASH.TXT"
-#define CRASH_MARK          0x48FFFFE0u   /* shared with menu.c: magic, sequence, g_crash; below HL_MARK_ADDR */
-#define CRASH_MAGIC         0x5352434Bu   /* "KCRS" */
+#define CRASH_MAGIC         0x5352434Bu   /* "KCRS" in api->shared (KPHB_SH_CRASH_*): the menu reads the record */
 
 static uint32_t g_exc_orig;
+static volatile uint32_t *g_sh;
 static volatile uint32_t g_exc_busy, g_crash_full;
 static char g_crash[1024];
 static uint32_t g_crash_len;
@@ -2725,7 +2746,7 @@ static void exc_hook(uint32_t *f) {
         cr_str(cause == 16u ? "data abort" : cause == 12u ? "prefetch abort" : "undefined instruction");
         cr_str(" at ");
         cr_hex(pc);
-        cr_str(pc >= 0x48000000u && pc < 0x4A000000u ? " (KPHB module)" : " (firmware)");
+        cr_str(pc >= 0x44000000u && pc < 0x80000000u ? " (KPHB module)" : " (firmware)");   /* pool: ours */
         cr_str(" task ");
         cr_dec((uint32_t)tid);
         const char *name = ((const char *(*)(int))FW_TASK_NAME)(tid);
@@ -2764,7 +2785,7 @@ static void exc_hook(uint32_t *f) {
         g_crash[g_crash_len] = 0;
         __asm__ volatile("dmb" ::: "memory");
         g_crash_full = 1;
-        ((volatile uint32_t *)CRASH_MARK)[1]++;   /* the resident menu shows the record on the LCD */
+        g_sh[KPHB_SH_CRASH_SEQ]++;   /* the resident menu shows the record on the LCD */
     }
     g_exc_busy = 0;
     exc_return((uint32_t)exc_park & ~1u, (spsr & ~0x0600FC00u) | 0x20u, (uint32_t)f + EXC_FRAME_BYTES);
@@ -2776,10 +2797,15 @@ static void exc_install(void) {
         api->printf("[AGENT] exception catcher off: handler 0x%08x is not the fw 1.31 one\n", *p);
         return;
     }
-    volatile uint32_t *m = (volatile uint32_t *)CRASH_MARK;
-    m[1] = 0;
-    m[2] = (uint32_t)g_crash;
-    m[0] = CRASH_MAGIC;
+    volatile uint32_t *m = KPHB_HAS(api, shared) ? api->shared : 0;
+    if (!m) {
+        api->printf("[AGENT] exception catcher off: the loader has no shared words\n");
+        return;
+    }
+    m[KPHB_SH_CRASH_SEQ] = 0;
+    m[KPHB_SH_CRASH_TEXT] = (uint32_t)g_crash;
+    m[KPHB_SH_CRASH_MAGIC] = CRASH_MAGIC;
+    g_sh = m;
     g_exc_orig = *p;
     *p = (uint32_t)exc_hook;
     __asm__ volatile("dsb" ::: "memory");

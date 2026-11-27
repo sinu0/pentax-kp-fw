@@ -32,6 +32,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools import mods_ini  # noqa: E402
+sys.path.insert(0, str(ROOT / "mods/assets/kphb"))
+import build  # noqa: E402  (relocate: modules are moved into pool blocks)
 STUDIO = "http://127.0.0.1:8732"
 LV_MODES = (3, 12)   # live view (and movie standby) 3; 12 is composition adjustment before live view (setting on)
 
@@ -166,12 +168,28 @@ def need(cond, msg):
         raise Fail(msg)
 
 
+def kphb_where():
+    """The agent's `kphb` line: (address of the loader's shared words, {MODULE: (base, image + bss bytes)})."""
+    out = cmd("kphb")
+    m = re.search(r"shared=0x([0-9a-f]+)", out)
+    need(m, f"kphb: {out.strip()} (an old loader or agent on the card)")
+    mods = {k: (int(b, 16), int(n)) for k, b, n in re.findall(r" ([A-Z0-9_]+)=0x([0-9a-f]+)\+(\d+)", out)}
+    return int(m.group(1), 16), mods
+
+
 def module_intact(name, card_name):
-    """The module's code in RAM equals its file on the card (first 2 KB of the image)."""
+    """The module's code in RAM equals its file on the card moved to where the loader put it (first 2 KB)."""
     blob = card_file(f"C:\\KPHB\\{card_name}")
-    load, size = int.from_bytes(blob[8:12], "little"), int.from_bytes(blob[12:16], "little")
+    link, size, flags = (int.from_bytes(blob[o:o + 4], "little") for o in (8, 12, 24))
+    img = bytearray(blob[32:32 + size])
+    load = link
+    if flags & build.KPHB_FLAG_RELOC:
+        n = int.from_bytes(blob[32 + size:36 + size], "little")
+        load = kphb_where()[1].get(name, (None, 0))[0]
+        need(load is not None, f"{name} is not in the loader's module table")
+        build.relocate(img, list(memoryview(blob[36 + size:36 + size + 4 * n]).cast("I")), load - link)
     n = min(2048, size)
-    return peek(load, n) == blob[32:32 + n], f"{name} {load:#x}"
+    return peek(load, n) == bytes(img[:n]), f"{name} {load:#x}"
 
 
 # --- cases: (group, title, what the owner does, function) ---
@@ -184,9 +202,11 @@ def c_alive():
 
 
 def c_catcher():
+    shared, mods = kphb_where()
+    base, size = mods.get("AGENT", (0, 0))
     ptr = int.from_bytes(peek(0x41011B80, 4), "little")
-    need(0x48D00000 <= ptr < 0x48E00000, f"fault handler pointer {ptr:#x} is not the agent's (catcher off)")
-    mark = peek(0x48FFFFE0, 4)
+    need(base <= ptr < base + size, f"fault handler pointer {ptr:#x} is not the agent's (catcher off)")
+    mark = peek(shared, 4)
     need(mark == b"KCRS", f"crash mark {mark!r} (menu cannot show the blue screen)")
     return f"handler {ptr:#x}"
 

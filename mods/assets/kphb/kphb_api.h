@@ -10,6 +10,7 @@
  * File layout of C:\KPHB\AUTOEXEC.BIN:
  *   [0x00..0x1F] kphb_header_t (32 bytes, little-endian)
  *   [0x20..    ] raw binary image of `image_size` bytes
+ *   with KPHB_FLAG_RELOC: uint32_t count, then count entries (offset in the image | kind << 30, KPHB_REL_*)
  */
 
 #define KPHB_MAGIC      0x4248504Bu  /* "KPHB" */
@@ -17,6 +18,22 @@
 
 /* Header flags */
 #define KPHB_FLAG_SYNC  (1u << 0)    /* Run synchronously in boot hook (before GUI starts) */
+/* The image is linked at load_addr (a 64 KB multiple) but goes into a block of the firmware's memory pool, moved by
+ * a 64 KB multiple: the pool also hands out the fixed addresses (the KP's movie buffers overwrote 0x48A00000). The
+ * RAM loader keeps the block for the rest of the power cycle and gives it to the same app only (A9 I-cache). */
+#define KPHB_FLAG_RELOC (1u << 1)
+#define KPHB_REL_ABS32     0u   /* 32-bit address: + delta */
+#define KPHB_REL_THM_MOVT  1u   /* Thumb-2 MOVT: high half + delta >> 16 (the MOVW low half does not change) */
+#define KPHB_REL_ARM_MOVT  2u   /* ARM MOVT, likewise */
+
+/* api->shared (RAM loader): words the loader owns, for the modules and the host (agent command `kphb`) */
+#define KPHB_SH_CRASH_MAGIC  0u   /* "KCRS" once the agent's fault catcher is on */
+#define KPHB_SH_CRASH_SEQ    1u   /* + 1 per caught fault: the resident menu shows the record */
+#define KPHB_SH_CRASH_TEXT   2u   /* the record's text (agent memory) */
+#define KPHB_SH_MODS         3u   /* modules loaded this power cycle (the loader first) */
+#define KPHB_SH_MOD0         4u   /* then per module: name (8 bytes), base, image + bss bytes */
+#define KPHB_SH_MAX_MODS     24u
+#define KPHB_SH_WORDS        (KPHB_SH_MOD0 + 4u * KPHB_SH_MAX_MODS)
 
 /* FileSystemService open modes (emu/soc/stubs/files.py) */
 #define KPHB_O_CREATE   0
@@ -63,7 +80,7 @@
 typedef struct {
     uint32_t magic;       /* KPHB_MAGIC */
     uint32_t api_ver;     /* KPHB_API_VER */
-    uint32_t load_addr;   /* Fixed VA (e.g. 0x48000000), or 0 for dynamic pool alloc */
+    uint32_t load_addr;   /* Fixed VA (e.g. 0x48000000), link address with KPHB_FLAG_RELOC, or 0 for dynamic pool alloc */
     uint32_t image_size;  /* Bytes of image immediately following this header */
     uint32_t bss_size;    /* Zero-initialized bytes after image_size */
     uint32_t entry;       /* Entry VA (bit 0 = 1 for Thumb); if load_addr==0, offset from base */
@@ -126,6 +143,7 @@ typedef struct kphb_api {
      * A background app must poll stop_requested() and return from app_main (not call exit_task). */
     int      (*spawn_kphb)(const char *path);
     int      (*stop_requested)(void);
+    volatile uint32_t *shared;   /* KPHB_SH_* words (KPHB_HAS(api, shared)) */
 } kphb_api_t;
 
 /* An API field exists in this loader (fields appended after v2's first ones: check before calling). */

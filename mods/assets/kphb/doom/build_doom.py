@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Build real doomgeneric for Pentax KP (KPHB API v1 -> mods/assets/kphb/doom.kphb)."""
 import concurrent.futures
-import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -13,8 +12,6 @@ DG_SRC = ROOT / "ext/doomgeneric/doomgeneric"
 INC_DIR = DOOM_DIR / "include"
 BUILD_DIR = DOOM_DIR / "build"
 
-KPHB_MAGIC = 0x4248504B
-KPHB_API_VER = 1
 LOAD_ADDR = 0x48000000
 STACK_SIZE = 256 * 1024  # 256 KB task stack for Doom
 
@@ -295,38 +292,10 @@ def main():
         futs = [ex.submit(compile_one, s, o) for s, o in jobs]
         objs = [f.result() for f in futs]
 
-    ld = BUILD_DIR / "doom.ld"
-    ld.write_text(f"""ENTRY(app_main)
-SECTIONS {{
-    . = 0x{LOAD_ADDR:08x};
-    .text : {{ *(.text.entry) *(.text*) }}
-    .rodata : ALIGN(4) {{ *(.rodata*) }}
-    .data : ALIGN(4) {{ *(.data*) }}
-    __bss_start = ALIGN(4);
-    .bss : ALIGN(4) {{ *(.bss*) *(COMMON) }}
-    __bss_end = ALIGN(4);
-    /DISCARD/ : {{ *(.ARM.exidx*) *(.ARM.extab*) *(.comment*) *(.note*) }}
-}}
-""")
-    elf = BUILD_DIR / "doom.elf"
-    raw = BUILD_DIR / "doom.raw"
-    out = KPHB_DIR / "doom.kphb"
-
-    r = subprocess.run(["ld.lld", "--gc-sections", "-T", str(ld), *map(str, objs), "-o", str(elf)],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        raise RuntimeError(f"link failed:\n{r.stderr}")
-
-    subprocess.run(["llvm-objcopy", "-O", "binary", str(elf), str(raw)], check=True)
-    nm = subprocess.run(["llvm-nm", str(elf)], capture_output=True, text=True, check=True).stdout.splitlines()
-    syms = {parts[2]: int(parts[0], 16) for line in nm if len(parts := line.split()) == 3}
-    entry = syms["app_main"] | 1
-    bss_size = syms["__bss_end"] - syms["__bss_start"]
-    raw_bytes = raw.read_bytes()
-    hdr = struct.pack("<8I", KPHB_MAGIC, KPHB_API_VER, LOAD_ADDR, len(raw_bytes), bss_size, entry, 0, STACK_SIZE)
-    out.write_bytes(hdr + raw_bytes)
-    print(f"built {out}: {len(hdr) + len(raw_bytes)} bytes (image={len(raw_bytes)}, bss={bss_size}, entry=0x{entry:08x})")
-
+    # relocatable like the other apps (build.py link_app): the loader puts it into a pool block
+    sys.path.insert(0, str(KPHB_DIR))
+    import build
+    build.link_app(objs, LOAD_ADDR, 0, STACK_SIZE, KPHB_DIR / "doom.kphb", extra=["--gc-sections"])
 
 if __name__ == "__main__":
     main()

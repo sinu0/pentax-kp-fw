@@ -13,6 +13,10 @@
 #include <stdint.h>
 #include "kphb_api.h"
 
+#ifdef KPHB_RAM_LOADER
+extern uint8_t __kphb_start[], __kphb_end[];   /* build.py: the image, then its relocation table */
+#endif
+
 /* --- Firmware 1.31 addresses (verified) --- */
 #define FW_ORIG_HOOK       0x404E1770u  /* SchedulerDispatchControl developers check */
 #define FW_GET_FILESVC     0x4073F0C0u  /* GetFileService() -> *(ret + 0x10) = FileSystemService* */
@@ -220,7 +224,14 @@ static int api_exec_kphb(const char *path);
 static int api_spawn_kphb(const char *path);
 static int api_stop_requested(void);
 
-/* Constant API table in .rodata (all pointers are fixed VAs in 0x40ffxxxx) */
+#ifdef KPHB_RAM_LOADER
+static uint32_t g_shared[KPHB_SH_WORDS];
+#define SHARED g_shared
+#else
+#define SHARED 0   /* no writable statics in the flash loader */
+#endif
+
+/* Constant API table in .rodata */
 static const kphb_api_t g_kphb_api = {
     .version        = KPHB_API_VER,
     .size           = sizeof(kphb_api_t),
@@ -250,6 +261,7 @@ static const kphb_api_t g_kphb_api = {
     .exec_kphb      = api_exec_kphb,
     .spawn_kphb     = api_spawn_kphb,
     .stop_requested = api_stop_requested,
+    .shared         = SHARED,
 };
 
 /* --- Helpers --- */
@@ -456,6 +468,82 @@ static void run_stage4_dump(void) {
 
 /* --- Stage 6: KPHB app loader --- */
 
+/* Move an image by `delta` (a 64 KB multiple) with its KPHB_FLAG_RELOC table; build.py relocate() is the same. */
+static void kphb_relocate(uint8_t *img, uint32_t delta, const uint32_t *rel, uint32_t n) {
+    uint32_t hi = (delta >> 16) & 0xFFFFu;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t kind = rel[i] >> 30;
+        volatile uint16_t *h = (volatile uint16_t *)(img + (rel[i] & 0x3FFFFFFFu));
+        uint32_t h0 = h[0], h1 = h[1];
+        if (kind == KPHB_REL_THM_MOVT) {
+            uint32_t imm = ((h0 & 0xFu) << 12) | (((h0 >> 10) & 1u) << 11) | (((h1 >> 12) & 7u) << 8) | (h1 & 0xFFu);
+            imm = (imm + hi) & 0xFFFFu;
+            h0 = (h0 & ~0x040Fu) | (imm >> 12) | (((imm >> 11) & 1u) << 10);
+            h1 = (h1 & ~0x70FFu) | (((imm >> 8) & 7u) << 12) | (imm & 0xFFu);
+        } else {
+            uint32_t w = h0 | (h1 << 16);
+            if (kind == KPHB_REL_ABS32) {
+                w += delta;
+            } else {
+                uint32_t imm = (((w >> 16) & 0xFu) << 12) | (w & 0xFFFu);
+                imm = (imm + hi) & 0xFFFFu;
+                w = (w & ~0x000F0FFFu) | ((imm >> 12) << 16) | (imm & 0xFFFu);
+            }
+            h0 = w & 0xFFFFu;
+            h1 = w >> 16;
+        }
+        h[0] = (uint16_t)h0;
+        h[1] = (uint16_t)h1;
+    }
+}
+
+/* A 64 KB-aligned pool block of `size` bytes, never freed: code there must not change within a power cycle (the
+ * A9 I-cache is not invalidated), so the RAM loader gives an app the block it had before (by name and size). */
+static uint32_t pool_block(uint32_t size) {
+    uint32_t raw = (uint32_t)api_alloc(size + 0xFFFFu);
+    return raw ? (raw + 0xFFFFu) & ~0xFFFFu : 0u;
+}
+
+#ifdef KPHB_RAM_LOADER
+static void mod_name(const char *path, uint32_t out[2]) {
+    const char *s = path;
+    for (const char *p = path; *p; p++) {
+        if (*p == '\\') s = p + 1;
+    }
+    out[0] = out[1] = 0;
+    for (uint32_t i = 0; i < 8u && s[i] && s[i] != '.'; i++) out[i / 4u] |= (uint32_t)(uint8_t)s[i] << (8u * (i % 4u));
+}
+
+/* The module table in g_shared: the entry for `path` with at least `size` bytes, or 0. */
+static volatile uint32_t *mod_find(const char *path, uint32_t size) {
+    uint32_t nm[2];
+    mod_name(path, nm);
+    for (uint32_t i = 0; i < g_shared[KPHB_SH_MODS]; i++) {
+        uint32_t *m = &g_shared[KPHB_SH_MOD0 + 4u * i];
+        if (m[0] == nm[0] && m[1] == nm[1] && m[3] >= size) return m;
+    }
+    return 0;
+}
+
+static void mod_note(const char *path, uint32_t base, uint32_t size) {
+    uint32_t n = g_shared[KPHB_SH_MODS];
+    if (mod_find(path, size) || n >= KPHB_SH_MAX_MODS) return;
+    uint32_t *m = &g_shared[KPHB_SH_MOD0 + 4u * n];
+    mod_name(path, m);
+    m[2] = base;
+    m[3] = size;
+    g_shared[KPHB_SH_MODS] = n + 1u;
+}
+
+static uint32_t app_block(const char *path, uint32_t size) {
+    volatile uint32_t *m = mod_find(path, size);
+    return m ? m[2] : pool_block(size);
+}
+#else
+static void mod_note(const char *path, uint32_t base, uint32_t size) { (void)path; (void)base; (void)size; }
+static uint32_t app_block(const char *path, uint32_t size) { (void)path; return pool_block(size); }
+#endif
+
 typedef struct {
     uint32_t base, total, entry, flags, stack;
     int dyn_alloc;
@@ -489,7 +577,14 @@ static int load_kphb(const char *path, kphb_image_t *img) {
     uint32_t total = hdr.image_size + hdr.bss_size;
     uint32_t base_va = hdr.load_addr;
     int dyn_alloc = 0;
-    if (base_va == 0u) {
+    int reloc = (hdr.flags & KPHB_FLAG_RELOC) != 0u;
+    if (reloc) {
+        base_va = (hdr.load_addr & 0xFFFFu) ? 0u : app_block(path, total);
+        if (!base_va) {
+            api_file_close(h);
+            return -2;
+        }
+    } else if (base_va == 0u) {
         base_va = (uint32_t)api_alloc(total);
         if (!base_va) {
             api_file_close(h);
@@ -503,9 +598,26 @@ static int load_kphb(const char *path, kphb_image_t *img) {
     }
 
     int rd_ok = api_file_read(h, (void *)base_va, hdr.image_size);
+    uint32_t delta = reloc ? base_va - hdr.load_addr : 0u;
+    if (rd_ok && reloc) {
+        uint32_t n = 0;
+        uint32_t *rel = (uint32_t *)0;
+        rd_ok = api_file_read(h, &n, 4u) && n <= hdr.image_size / 2u && fsize - sizeof(hdr) - hdr.image_size == 4u + 4u * n;
+        if (rd_ok && n) {
+            rel = (uint32_t *)api_alloc(4u * n);
+            rd_ok = rel && api_file_read(h, rel, 4u * n);
+            for (uint32_t i = 0; rd_ok && i < n; i++) {
+                uint32_t off = rel[i] & 0x3FFFFFFFu;
+                rd_ok = (off & 1u) == 0u && off + 4u <= hdr.image_size && (rel[i] >> 30) <= KPHB_REL_ARM_MOVT;
+            }
+            if (rd_ok) kphb_relocate((uint8_t *)base_va, delta, rel, n);
+            if (rel) api_free(rel);
+        }
+    }
     api_file_close(h);
     if (!rd_ok) {
         if (dyn_alloc) api_free((void *)base_va);
+        g_kphb_api.printf("[KPHB] %s: read or relocation table failed\n", path);
         return -2;
     }
 
@@ -518,10 +630,11 @@ static int load_kphb(const char *path, kphb_image_t *img) {
 
     img->base = base_va;
     img->total = total;
-    img->entry = dyn_alloc ? (base_va + hdr.entry) : hdr.entry;
+    img->entry = dyn_alloc ? (base_va + hdr.entry) : hdr.entry + delta;
     img->flags = hdr.flags;
     img->stack = ((hdr.stack_size ? hdr.stack_size : 65536u) + 7u) & ~7u;
     img->dyn_alloc = dyn_alloc;
+    if (reloc) mod_note(path, base_va, total);
     g_kphb_api.printf("[KPHB] loaded %s %u+%u B at 0x%08x entry=0x%08x flags=%u\n",
                       path, hdr.image_size, hdr.bss_size, base_va, img->entry, hdr.flags);
     return 0;
@@ -616,7 +729,7 @@ static int api_camera_pause(int pause) {
 
 /* Cortex-A9 L1 I-cache is not invalidated between apps (user mode cannot ICIALLU): each fixed load address may only
  * ever hold the same code in one power cycle. Reloading the same app is safe; another app there is refused. */
-#define MAX_SLOTS 8u
+#define MAX_SLOTS KPHB_SH_MAX_MODS
 static uint32_t g_slot_addr[MAX_SLOTS];
 static uint32_t g_slot_sum[MAX_SLOTS];
 
@@ -729,10 +842,9 @@ static int file_exists(const char *path) {
 /* Zero-flash RAM loader entry (loaded via C:\script\startup.ttl + SYS_rcftb + SYS_rcf at 0x48F00000).
  * Boot chain: dump (C:\DUMP.REQ) -> PATCHER.KPHB when MODS.INI exists -> resident AGENT.KPHB (USB test agent) if
  * present -> resident MENU.KPHB, else AUTOEXEC.BIN. */
-__attribute__((section(".text.entry")))
-int kphb_ram_entry(int argc, char **argv) {
-    (void)argc; (void)argv;
-    g_kphb_api.printf("[KPHB] zero-flash RAM loader active (stock fw 1.31!)\n");
+static int kphb_ram_main(uint32_t base) {
+    if (base) mod_note("LOADER", base, (uint32_t)__kphb_end - (uint32_t)__kphb_start);
+    g_kphb_api.printf("[KPHB] zero-flash RAM loader active (stock fw 1.31!) at 0x%08x\n", base);
     run_stage4_dump();
     if (file_exists("C:\\KPHB\\MODS.INI")) {
         run_kphb("C:\\KPHB\\PATCHER.KPHB");
@@ -742,6 +854,25 @@ int kphb_ram_entry(int argc, char **argv) {
         run_kphb("C:\\KPHB\\AUTOEXEC.BIN");
     }
     return 0;
+}
+
+/* SYS_rcftb put this image at its link address, which the firmware's pool also hands out (movie buffers on the KP):
+ * copy it into a pool block with the relocation table build.py put at __kphb_end, and run on from there. The copy
+ * at the link address is not used again. */
+__attribute__((section(".text.entry")))
+int kphb_ram_entry(int argc, char **argv) {
+    (void)argc; (void)argv;
+    uint32_t start = (uint32_t)__kphb_start, size = (uint32_t)__kphb_end - start;
+    const uint32_t *rel = (const uint32_t *)__kphb_end;
+    uint32_t base = rel[0] < size / 2u ? pool_block(size) : 0u;
+    if (!base) {
+        g_kphb_api.printf("[KPHB] no pool block: the loader stays at 0x%08x\n", start);
+        return kphb_ram_main(0);
+    }
+    for (uint32_t i = 0; i < size; i += 4u) *(volatile uint32_t *)(base + i) = *(const uint32_t *)(start + i);
+    kphb_relocate((uint8_t *)base, base - start, rel + 1, rel[0]);
+    api_dcache_clean((const void *)base, size);
+    return ((int (*)(uint32_t))((uint32_t)kphb_ram_main + (base - start)))(base);
 }
 #else
 /* Hooked from 0x404aa268 (replaces `bl 0x404e1770`) */

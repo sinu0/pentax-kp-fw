@@ -51,8 +51,7 @@ static char crash[1024];   /* the last [CRASH] record */
 static int bsod;           /* the menu was opened by a caught fault: a blue screen until a key */
 #define C_BSOD   0xFFAA0000u   /* 0xAABBGGRR: the classic #0000AA */
 
-/* Set by AGENT.KPHB's exception catcher: magic, sequence (bumped per caught fault), pointer to its record text */
-#define CRASH_MARK  0x48FFFFE0u
+/* Set by AGENT.KPHB's exception catcher in api->shared (KPHB_SH_CRASH_*): magic, sequence, record text */
 #define CRASH_MAGIC 0x5352434Bu
 
 static const struct { uint8_t id; const char *name; } KEYS[] = {
@@ -313,9 +312,10 @@ static void load_crash(void) {
 /* A new fault caught by the agent since the last call: copy its record. */
 static int crash_new(void) {
     static uint32_t seen;
-    const volatile uint32_t *m = (const volatile uint32_t *)CRASH_MARK;
-    uint32_t seq = m[1], txt = m[2];
-    if (m[0] != CRASH_MAGIC || !seq || seq == seen || txt < 0x48D00000u || txt >= 0x48E00000u) return 0;
+    const volatile uint32_t *m = KPHB_HAS(api, shared) ? api->shared : 0;
+    if (!m) return 0;
+    uint32_t seq = m[KPHB_SH_CRASH_SEQ], txt = m[KPHB_SH_CRASH_TEXT];
+    if (m[KPHB_SH_CRASH_MAGIC] != CRASH_MAGIC || !seq || seq == seen || txt < 0x44000000u || txt >= 0x80000000u) return 0;
     seen = seq;
     uint32_t i = 0;
     for (const volatile char *t = (const volatile char *)txt; i < sizeof(crash) - 1u && t[i]; i++) crash[i] = t[i];
