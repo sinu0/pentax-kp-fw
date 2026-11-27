@@ -32,7 +32,7 @@ def main():
         )
         (sd / "KPHB/FOCSTACK.INI").write_text("shots=3\r\nstep=50\r\ndelay_ms=3500\r\nreturn_zero=1\r\n")
 
-        with Session(sdcard=sd, root=root, lens="kaf") as q:
+        with Session(sdcard=sd, root=root, lens="kaf", mode="icount") as q:
             assert q.wait(r"New Mode Id 1$", 15_000), q.text()[-1500:]
             if q.guest_ms() < 1800:
                 q.run(1800 - q.guest_ms())
