@@ -55,6 +55,7 @@ pub fn router(ctl: Arc<Ctl>) -> Router {
         .route("/api/focus", post(focus))
         .route("/api/af", post(af))
         .route("/api/shoot", post(shoot))
+        .route("/api/trigger", post(trigger))
         .route("/api/emu/knob", post(emu_knob))
         .route("/api/ls", get(ls))
         .route("/api/file", get(file))
@@ -209,6 +210,16 @@ async fn emu_knob(b: Bytes) -> Result<Response> {
 async fn shoot(State(app): S) -> Result<Json<Value>> {
     let file = app.ctl.shoot(None).await?;
     Ok(Json(json!({"ok": true, "file": file})))
+}
+
+/// External trigger (footswitch, MIDI or OSC bridge): `/api/shoot`, but a shot already in flight is refused at once
+/// instead of queueing another one behind it. Same `--allow-shoot` guard; the server listens on 127.0.0.1 only.
+async fn trigger(State(app): S) -> Result<Json<Value>> {
+    app.ctl.shoot_allowed()?;
+    if app.ctl.shot_busy() {
+        return Err(Error::Conflict("a shot is in flight".into()));
+    }
+    shoot(State(app)).await
 }
 
 /// Shutter, aperture, ISO, EV, mode, battery as cached by the status tick (`null` where unknown).
@@ -615,6 +626,8 @@ mod tests {
         // v2
         let (c, b) = req(addr, "POST", "/api/shoot", "{}").await;
         assert_eq!((c, b.contains(r#""ok":true"#), b.contains(r#""file":"#)), (200, true, true), "{b}");
+        let (c, b) = req(addr, "POST", "/api/trigger", "{}").await; // idle: same as /api/shoot
+        assert_eq!((c, b.contains(r#""ok":true"#)), (200, true), "{b}");
         assert_eq!(req(addr, "POST", "/api/key", r#"{"key":"sws","action":"down"}"#).await.0, 200);
         assert!(hub.held.lock().unwrap().contains("sws"));
         assert_eq!(req(addr, "POST", "/api/key", r#"{"key":"sws","action":"up"}"#).await.0, 200);

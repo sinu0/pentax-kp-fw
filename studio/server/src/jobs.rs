@@ -190,6 +190,10 @@ impl Ctl {
 
     /// Shots on the real KP need `--allow-shoot` until the agent's key fix is checked there: the old
     /// agent left swr pressed and the GUI stuck on mode 259 (docs/kp-shots.md, "Shutter over PTP").
+    pub fn shot_busy(&self) -> bool {
+        self.shot.try_lock().is_err()
+    }
+
     pub fn shoot_allowed(&self) -> Result<()> {
         if matches!(self.hub.usb, "demo" | "emu") || self.allow_shoot.load(Relaxed) {
             return Ok(());

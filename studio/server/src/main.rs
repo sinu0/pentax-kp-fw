@@ -11,6 +11,7 @@ mod ptp;
 mod session;
 mod smartsave;
 mod temp;
+mod v4l2;
 mod worker;
 
 use std::path::PathBuf;
@@ -19,13 +20,13 @@ use std::path::PathBuf;
 pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 fn usage() -> ! {
-    eprintln!("usage: kp-studio [--demo | --emu SOCKET] [--port N] [--allow-shoot] [--sessions-dir DIR]   (default port 8732, sessions in ext/studio-session, listens on 127.0.0.1 only)");
+    eprintln!("usage: kp-studio [--demo | --emu SOCKET] [--port N] [--allow-shoot] [--sessions-dir DIR] [--v4l2 /dev/videoN]   (default port 8732, sessions in ext/studio-session, listens on 127.0.0.1 only)");
     std::process::exit(2)
 }
 
 #[tokio::main]
 async fn main() {
-    let (mut demo, mut port, mut emu, mut allow_shoot, mut sessions) = (false, 8732u16, None::<PathBuf>, false, None::<PathBuf>);
+    let (mut demo, mut port, mut emu, mut allow_shoot, mut sessions, mut v4l2) = (false, 8732u16, None::<PathBuf>, false, None::<PathBuf>, None::<String>);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -33,6 +34,7 @@ async fn main() {
             "--emu" => emu = Some(args.next().unwrap_or_else(|| usage()).into()),
             "--allow-shoot" => allow_shoot = true,
             "--sessions-dir" => sessions = Some(args.next().unwrap_or_else(|| usage()).into()),
+            "--v4l2" => v4l2 = Some(args.next().unwrap_or_else(|| usage())),
             "--port" => port = args.next().and_then(|p| p.parse().ok()).unwrap_or_else(|| usage()),
             _ => usage(),
         }
@@ -82,6 +84,9 @@ async fn main() {
     let ctl = jobs::Ctl::new(hub.clone(), root, sessions);
     ctl.allow_shoot.store(allow_shoot, std::sync::atomic::Ordering::Relaxed);
     tokio::spawn(ctl.clone().tether_loop());
+    if let Some(p) = v4l2 {
+        v4l2::start(hub.clone(), p);
+    }
     tokio::spawn(async move {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
         tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
