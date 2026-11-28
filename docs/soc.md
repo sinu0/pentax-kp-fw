@@ -352,7 +352,9 @@ MakerNote tag 0x207 (128 bytes) is the lens object from `this+0xd4`: byte 1 low 
 
 Both are state 0x3018. For other lenses only the id is known (exiftool): DA 18-55 WR 0xda (series 7), DA* 16-50 SDM 0xf2, HD DA 20-40 DC 0xd1.
 
-The QEMU stub serves bytes 0..0x12 only; the built-in test ROM has byte 7 bit 5 clear, so steps 2 and 3 never run with `lens=kaf`. With `lens=file:` of a newer lens they run on the unmodelled serial port. Proposal (not done): `photo_lens_rom` returns tag bytes 16..61 (46 bytes), `kaf:HEX` takes 19 or 46 bytes, and a second hook in `qemu/hw/misc/kp-stub-keys.c` at `FUN_400ba864` (0x400BA864) copies `rom[first..first+count)` to `this+0xe4+first` and returns (the same as `cc.stub` in `emu/soc/devices/cc_keys.py`); the test ROM is padded with zeros. A second step serves tag bytes 64..127 at `FUN_400ba5cc`. With state 0x3018 the CC then takes the lens-motor path (command 0x8922 and others), which QEMU does not answer yet, so a screw-drive lens photo is the first test.
+Served now (step 1 of the proposal): `photo_lens_rom` returns tag bytes 16..61 (46 bytes), `kaf:HEX` takes 19 or 46 bytes (the rest zero), and a second hook at `FUN_400ba864` (`KAF_ROM_BYTES` 0x400BA864 in `kp-stub-keys.c`, `cc.stub` in `cc_keys.py`) copies `rom[first..first+count)` to `this+0xe4+first` for a `kaf` lens. The built-in test ROM is padded with zeros (byte 7 bit 5 clear, steps 2 and 3 never run, `lens=kaf` is unchanged). The lens object is static at 0x41049B38 (ROM at 0x41049C1C). Not done: tag bytes 64..127 at `FUN_400ba5cc`.
+
+Test `tests/test_qemu_lens_rom.py`: the HD DA 16-85 ROM (byte 7 bit 5 set) boots to mode 1, ROM 0x13 = 0xc8 and 0x14 = 0x21 in RAM; the default `kaf` keeps both 0. What the CC does with it: the attach reads steps 2 and 3 without a log line or a hang, boot is as before (mode 1 at the same time), and a half press (`sws`, 1.5 s) logs only `AF_SENSOR_READ_ERROR` (seen at 206 ms in the default boot too) and no lens-motor traffic. The state 0x3018 lens-motor path (command 0x8922) was not reached or fixed.
 
 ## CC AF sensor (M100)
 

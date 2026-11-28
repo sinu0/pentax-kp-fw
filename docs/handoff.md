@@ -88,7 +88,8 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [ ] Owner: take one JPEG/PEF per lens on the KP (lens ROM is in MakerNote tag 0x207 from byte 16, 0x00..0x2d; soc.md "KAF lens ROM")
 - [x] KP: check the lens ROM offset on a real photo (two KP photos in `ext/`: byte 16, the id 0x13 at byte 35 matches `LensType`): copy one JPEG from the card, run `.venv/bin/python -I -c "from emu.soc.devices.cc_keys import photo_lens_rom; print(photo_lens_rom('IMGP0001.JPG').hex())"` and compare with `exiftool -LensInfo5 -b`; QEMU shots have the ROM at byte 16 of tag 0x207, not 20
 - [x] Find who reads KAF2/3 lens ROM bytes 0x13..0x2d: CC `FUN_400bae7c` via `FUN_400ba930`/`FUN_400ba904` (soc.md "KAF lens ROM")
-- [ ] Serve lens ROM 0x13..0x2d: hook `FUN_400ba864`, 46-byte `kaf:HEX` from tag 0x207 bytes 16..61 (proposal in soc.md "KAF lens ROM")
+- [x] Serve lens ROM 0x13..0x2d: hook `FUN_400ba864`, 46-byte `kaf:HEX` from tag 0x207 bytes 16..61 (soc.md "KAF lens ROM", `tests/test_qemu_lens_rom.py`)
+- [ ] Serve lens ROM tag bytes 64..127 (the `this+0x114` block, `FUN_400ba5cc`) and check the lens-motor path (command 0x8922) with a state 0x3018 lens
 - Warning: never press OK on Development Menu5 `LENS CPU FWUP` (flashes the lens CPU, no product check); DAT SD/CAMERA lines are empty in fw 1.31
 - [ ] Use the real `NAND_B0.BIN` (62/64 pages, rc=-7) for the recovery plan: PAR values and the first-stage loader
 - [ ] Owner: decide whether to flash the Doom build after the recovery path is verified

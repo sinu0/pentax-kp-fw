@@ -13,7 +13,7 @@
  *   sfd       smart function dial, 0..7
  *   turn-fd, turn-rd, turn-sd   write: turn the front, rear or 3rd dial by N signed clicks.
  *             read: the clicks the CC has not fetched (fd, rd) or the 3rd dial's code index (sd)
- *   lens      none | ka | kaf | kaf:HEX (kaf with these 19 lens ROM bytes; the host reads them from a photo, cc_keys.py lens_arg)
+ *   lens      none | ka | kaf | kaf:HEX (kaf with these 19 or 46 lens ROM bytes; the host reads them from a photo, cc_keys.py lens_arg)
  *   guest-ms  the guest clock in ms (read only; it stands still while a stub works on the host, see kp_time_stop)
  *   key-names comma-separated key names, in bit order (read only)
  *   matrix    rows 0..3 as the CC scans them, row 0 in the low byte; ports = port 1 | port 25 << 8;
@@ -67,8 +67,8 @@ static const uint8_t dial_codes[] = { 1, 5, 7, 6, 14, 15, 12, 3, 2, 10, 11, 9, 8
 static const uint8_t sd_codes[] = { 0xF, 0xD, 0x9, 0xB, 0x3, 0x1, 0x5, 0x7, 0x6, 0x2, 0xA, 0x8, 0xC, 0xE };
 static const char *const lens_names[] = { "none", "ka", "kaf" };
 static const uint8_t lens_port[] = { 0x17, 0x05, 0x0D };
-uint8_t kp_keys_kaf_rom[19] = {   /* the CC's own test ROM (0x400bb85c), f/1.4 KAF lens; `kaf:HEX` replaces it */
-    0x18, 0xD4, 0x2D, 0xB5, 0x86, 0x03, 0x4F, 0x41, 0x51, 0x28, 0x89, 0x3C, 0x01, 0x11, 0xA6, 0xFB, 0x00, 0x00, 0x00,
+uint8_t kp_keys_kaf_rom[46] = {   /* the CC's own test ROM (0x400bb85c), f/1.4 KAF lens; `kaf:HEX` replaces it */
+    0x18, 0xD4, 0x2D, 0xB5, 0x86, 0x03, 0x4F, 0x41, 0x51, 0x28, 0x89, 0x3C, 0x01, 0x11, 0xA6, 0xFB, 0x00, 0x00, 0x00,   /* 19..45 zero: byte 7 bit 5 clear, the CC never reads them */
 };
 
 struct KpKeysState {
@@ -279,13 +279,13 @@ static void prop_set(Object *obj, Visitor *v, const char *name, void *opaque, Er
             return;
         }
         if (!strncmp(str, "kaf:", 4)) {
-            uint8_t rom[19];
+            uint8_t rom[46] = {};
             unsigned n;
 
             for (n = 0; n < sizeof(rom) && sscanf(str + 4 + 2 * n, "%2hhx", &rom[n]) == 1; n++) {
             }
-            if (n != sizeof(rom) || str[4 + 2 * n]) {
-                error_setg(errp, "lens '%s': kaf: takes 38 hex digits", str);
+            if ((n != 19 && n != 46) || str[4 + 2 * n]) {
+                error_setg(errp, "lens '%s': kaf: takes 38 or 92 hex digits", str);
             } else {
                 memcpy(kp_keys_kaf_rom, rom, sizeof(rom));
                 s->lens = 2;

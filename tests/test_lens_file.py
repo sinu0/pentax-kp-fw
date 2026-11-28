@@ -20,7 +20,7 @@ def photo(rom, big):
     return b"\xff\xd8\xff\xe1" + struct.pack(">H", len(tiff) + 8) + b"Exif\0\0" + tiff + b"\xff\xd9"
 
 
-rom = bytes(range(0x40, 0x40 + 19))
+rom = bytes(range(0x40, 0x40 + 46))   # tag bytes 16..61
 with tempfile.TemporaryDirectory() as tmp:
     p = Path(tmp) / "x.jpg"
     for big in (True, False):

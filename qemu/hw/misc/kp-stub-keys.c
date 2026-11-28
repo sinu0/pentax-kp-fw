@@ -9,6 +9,7 @@
 #define PORT_WRITE 0x4002D60C    /* PortChip::Modify(this, port, clear mask, set mask) */
 #define PORT_BYTE 0x4002C71C     /* in PortChip::Read, just after the byte arrived: r0 = byte, r5 = port */
 #define EDIAL_READ 0x400D4104    /* (obj, ch) -> signed click delta */
+#define KAF_ROM_BYTES 0x400BA864 /* (this, first, count): count serial bytes into this + 0xe4 + first */
 #define KAF_ROM_READ 0x400BAB20  /* reads 19 bytes of lens ROM into this + 0xe4 */
 
 static bool port_write(ARMCPU *cpu, void *opaque)
@@ -37,7 +38,21 @@ static bool kaf_rom_read(ARMCPU *cpu, void *opaque)
     if (!kp_keys_lens_kaf()) {
         return false;   /* no KAF lens: the firmware's own read */
     }
-    kp_write(cpu, kp_arg(cpu, 0) + 0xE4, kp_keys_kaf_rom, sizeof(kp_keys_kaf_rom));
+    kp_write(cpu, kp_arg(cpu, 0) + 0xE4, kp_keys_kaf_rom, 19);
+    return kp_jump(cpu, cpu->env.regs[14]);
+}
+
+static bool kaf_rom_bytes(ARMCPU *cpu, void *opaque)
+{
+    uint32_t first = kp_arg(cpu, 1) & 0xff, count = kp_arg(cpu, 2) & 0xffff;   /* uint, short */
+
+    if (!kp_keys_lens_kaf()) {
+        return false;
+    }
+    if (first < sizeof(kp_keys_kaf_rom)) {
+        count = MIN(count, sizeof(kp_keys_kaf_rom) - first);
+        kp_write(cpu, kp_arg(cpu, 0) + 0xE4 + first, kp_keys_kaf_rom + first, count);
+    }
     return kp_jump(cpu, cpu->env.regs[14]);
 }
 
@@ -46,5 +61,6 @@ void kp_stub_keys_init(void)
     kp_hook(PORT_WRITE, KP_CC, port_write, NULL);
     kp_hook(PORT_BYTE, KP_CC, port_byte, NULL);
     kp_hook(EDIAL_READ, KP_CC, edial_read, NULL);
+    kp_hook(KAF_ROM_BYTES, KP_CC, kaf_rom_bytes, NULL);
     kp_hook(KAF_ROM_READ, KP_CC, kaf_rom_read, NULL);
 }

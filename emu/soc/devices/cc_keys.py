@@ -61,6 +61,7 @@ from emu.soc.device import Device, reg
 PORT_WRITE = 0x4002D60C  # CC: PortChip::Modify(this, port, clear mask, set mask)
 PORT_BYTE = 0x4002C71C   # CC: in PortChip::Read, just after the byte arrived: r0 = byte, r5 = port
 EDIAL_READ = 0x400D4104  # CC: (obj, ch) -> signed click delta for ch 0 (fd) / ch 1 (rd)
+KAF_ROM_BYTES = 0x400BA864  # CC: (this, first, count) serial bytes into this+0xe4+first
 KAF_ROM_READ = 0x400BAB20  # CC: read 19 bytes of KAF lens ROM into this+0xe4..0xf6
 ROW_PORT, COLUMN_PORT, SWITCH_PORT, LENS_PORT = 7, 0, 1, 25
 ROW_SHIFT = 2            # port 7 bits 2..5 select rows 0..3
@@ -71,13 +72,13 @@ KAF_TEST_ROM = bytes([
     0x18, 0xD4, 0x2D, 0xB5, 0x86, 0x03, 0x4F, 0x41,
     0x51, 0x28, 0x89, 0x3C, 0x01, 0x11, 0xA6, 0xFB,
     0x00, 0x00, 0x00,
-])
+]) + bytes(27)   # 46 bytes: 19..45 zero, so byte 7 bit 5 stays clear and the CC never reads them
 LENS_MODES = {"none": 0x17, "ka": 0x05, "kaf": 0x0D}
 LENS_TAG, LENS_ROM_AT = 0x207, 16   # MakerNote LensInfo: the ROM starts at byte 16 (what the CC kept at this+0xe4)
 
 
 def photo_lens_rom(path) -> bytes:
-    """The 19 lens ROM bytes of a Pentax JPEG/PEF: MakerNote tag 0x207, from byte 16."""
+    """The 46 lens ROM bytes (0x00..0x2d) of a Pentax JPEG/PEF: MakerNote tag 0x207, bytes 16..61."""
     d = Path(path).read_bytes()
     if d[:2] == b"\xff\xd8":                       # JPEG: the Exif APP1 holds the TIFF block
         at = d.find(b"Exif\0\0") + 6
@@ -101,8 +102,8 @@ def photo_lens_rom(path) -> bytes:
         raise SystemExit(f"{path}: no Pentax MakerNote")
     # shortcut: type 3 notes only ("PENTAX \0" + II/MM + IFD at +10, offsets from the note start), not AOC, no Exif-less JPEG
     for t, c, v in ifd(note + 10, note):
-        if t == LENS_TAG and c >= LENS_ROM_AT + 19:
-            return d[v + LENS_ROM_AT:v + LENS_ROM_AT + 19]
+        if t == LENS_TAG and c >= LENS_ROM_AT + 46:
+            return d[v + LENS_ROM_AT:v + LENS_ROM_AT + 46]
     raise SystemExit(f"{path}: no lens ROM (MakerNote tag 0x207) in it")
 
 
@@ -175,9 +176,15 @@ class CcKeys(Device):
             cc.tap(PORT_WRITE, self._port_write)
             cc.tap(PORT_BYTE, self._port_byte)
             cc.stub(EDIAL_READ, self._edial_read)
-            # shortcut: only the first 19 ROM bytes are served; no CC read of ROM bytes 0x13..0x2d (KAF2/3) found
+            # shortcut: tag bytes 64..127 (the this+0x114 block, FUN_400ba5cc) are not served
             if lens == "kaf":
-                cc.stub(KAF_ROM_READ, lambda cpu: machine.write(cpu.arg(0) + 0xE4, rom))
+                rom = rom.ljust(46, b"\0")
+                cc.stub(KAF_ROM_READ, lambda cpu: machine.write(cpu.arg(0) + 0xE4, rom[:19]))
+
+                def rom_bytes(cpu):
+                    first, count = cpu.arg(1) & 0xFF, cpu.arg(2) & 0xFFFF
+                    machine.write(cpu.arg(0) + 0xE4 + first, rom[first:first + count])
+                cc.stub(KAF_ROM_BYTES, rom_bytes)
         if machine.board.get("keys"):
             if len(machine.cpus) < 2:
                 raise SystemExit("--set keys=...: nothing scans the keys with one core; add --cores 2")
