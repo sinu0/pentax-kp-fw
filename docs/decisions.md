@@ -31,3 +31,12 @@ Unattended run 2026-11-24/25. Every decision here was made without the owner and
 | 25 | Subagents on the cheaper models by default; Fable only for small, key pieces | Owner's request (token budget). Fable's safeguards stopped the recovery-path planning (2026-11-25, `[cyber]`) as they stopped #6, so boot-loader, recovery and code-loading work goes to Opus | Fable for the hardest task by default (#20) |
 | 26 | Own code runs homebrew style: a small loader patched into the firmware once, apps as files on the SD card (Doom is the first app); the loader gives apps a small API (draw to an OSD layer, keys, files, time, memory) | New code and fixes ship by copying a file, not by flashing; the flashed part stays tiny and rarely changes; same idea as Magic Lantern's autoexec.bin and console homebrew launchers | Flashing every feature into the main image |
 | 27 | The level-2 emulator moves to QEMU system emulation (Cortex-A9 MPCore, real GIC, exceptions, one host thread per core) with our KP board and devices in C (QEMU's own language, as in qemu-expeed; QEMU's Rust bindings are still experimental); the Python/Unicorn emulator stays as the reference until the new one passes the same scenarios | Owner's request (2026-11-25): Python is too slow for real-time use (about 2 s host per guest s at 100 MIPS); the prototype proved the device models. Unicorn lacks the machine (16 quirks in `cpu.py`, every `svc` through Python). qemu-expeed shows a Milbeaut sibling in QEMU | Rust + Unicorn: about 2x faster, keeps the quirks; devices in Rust inside QEMU: experimental bindings; lower `--mips`: makes the virtual CPU slower than the real one |
+
+## Unattended run 2026-11-28
+
+Entries marked **needs owner confirmation** were hard calls the owner should look at first.
+
+| # | Decision | Why | Alternatives rejected |
+|---|---|---|---|
+| 28 | `/ws/feed` flags and pause are kept per connection; the camera is polled with the union of the unpaused clients' flags (so one tab's LV ½ or HW JPEG choice applies to all) | Finished the interrupted agent's change: a hidden tab no longer pauses the feed for the other tab | Last tab wins (old); one frame stream per client (twice the USB load) |
+| 29 | Repo `CLAUDE.md` holds the standing rules for agents (safety, commits, context, agents) | Owner's request; `docs/night-shift-prompt.md` stays the paste-in prompt | — |
