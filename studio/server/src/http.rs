@@ -61,6 +61,7 @@ pub fn router(ctl: Arc<Ctl>) -> Router {
         .route("/api/screen.png", get(screen))
         .route("/api/gallery", get(gallery))
         .route("/api/thumb", get(thumb))
+        .route("/api/exif", get(exif))
         .route("/api/download", post(download))
         .route("/api/rate", post(rate))
         .route("/api/tether", post(tether))
@@ -228,6 +229,10 @@ async fn thumb(State(app): S, Query(q): Query<HashMap<String, String>>) -> Resul
     let img = files::thumb(&app.hub, &app.root, &param(&q, "path")?, size).await?;
     let mime = if img.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" };
     Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "max-age=3600")], img).into_response())
+}
+
+async fn exif(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<Json<Value>> {
+    Ok(Json(files::exif(&app.hub, &param(&q, "path")?).await?))
 }
 
 async fn download(State(app): S, b: Bytes) -> Result<Json<Value>> {

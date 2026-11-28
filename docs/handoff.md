@@ -117,7 +117,8 @@ Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0
 - [ ] Studio `--emu`: live-view contrast AF often ends out of focus under MTTCG (the DC's lens-drive loop starves; tests use icount), so focus priority drops the shot; run the emu-link QEMU under icount or make the drive loop robust
 - [x] Gallery: the `P` key badge inside the green Pick button is hard to see when Pick is on (2026-11-27 demo screenshot)
 - [ ] Run the web UI against `studio/server --demo` and then the real KP (frame parse, OSD cache, input latency)
-- [ ] Show ratings and EXIF (aperture, shutter, ISO, focus position) in Gallery once `/api/gallery` returns them
+- [x] Show ratings and EXIF in Gallery: ratings were there; `GET /api/exif` + an Exif box (shutter, aperture, ISO, focal length; read once per file)
+- [ ] Gallery: show the focus position (Pentax MakerNote) next to the Exif line
 - [ ] Check KP Body key hold and the shutter progress on the real KP (and QEMU via `--emu`)
 - [ ] Draw Studio's own status screen outside LV from the camera's exposure/settings read-out instead of the camera OSD (a base for an own on-camera UI later)
 

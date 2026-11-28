@@ -67,6 +67,17 @@ function select(p) {
   selB = p;
   show();
 }
+const exifs = new Map(); // path -> the line, or a promise of it; Exif is read once per file (256 KB over USB)
+async function showExif(f) {
+  $("#g-exif").textContent = "…";
+  if (!exifs.has(f.path)) exifs.set(f.path, api(`/api/exif?path=${encodeURIComponent(f.path)}`, undefined, { quiet: true }).then((j) => {
+    if (!j) { exifs.delete(f.path); return "—"; } // no camera now: read again next time
+    const e = j.exif || {};
+    return [e.shutter, e.aperture, e.iso && `ISO ${e.iso}`, e.focal_mm && `${e.focal_mm} mm`].filter(Boolean).join(" · ") || "no Exif";
+  }));
+  const line = await exifs.get(f.path);
+  if (f === files.get(selB)) $("#g-exif").textContent = line;
+}
 function setA(p) { selA = p; if (!compare) setCompare(true); else show(); }
 
 async function show() {
@@ -86,6 +97,7 @@ async function show() {
   $("#g-size").textContent = fmtBytes(f.size);
   showLocal(f);
   showRating();
+  showExif(f);
   const [sb, sa] = await Promise.all([score(selB), cmp ? score(selA) : null]);
   if (f !== files.get(selB)) return; // selection moved on while scoring
   $("#g-sharp").textContent = sb ? sb.sharp.toFixed(1) : "—";

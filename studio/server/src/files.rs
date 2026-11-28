@@ -110,6 +110,64 @@ pub fn tiff_preview(head: &[u8]) -> Option<(u64, u64)> {
     best
 }
 
+/// Shot settings from the Exif of a JPEG, DNG or PEF whose start is in `head`:
+/// `{"shutter": "1/125", "aperture": "F2.8", "iso": 400, "focal_mm": 35}`, fields the file lacks left out.
+pub fn exif_summary(head: &[u8]) -> Option<Value> {
+    let t = if head.starts_with(&[0xFF, 0xD8]) {
+        let mut o = 2;
+        loop {
+            let seg = head.get(o..o + 4)?;
+            if seg[0] != 0xFF || seg[1] == 0xDA {
+                return None;
+            }
+            if seg[1] == 0xE1 && head.get(o + 4..o + 10)? == b"Exif\0\0" {
+                break head.get(o + 10..)?;
+            }
+            o += 2 + u16::from_be_bytes([seg[2], seg[3]]) as usize;
+        }
+    } else {
+        head
+    };
+    let le = match t.get(..4)? {
+        b"II*\0" => true,
+        b"MM\0*" => false,
+        _ => return None,
+    };
+    let u16_at = |o: usize| t.get(o..o + 2).map(|b| if le { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) });
+    let u32_at = |o: usize| t.get(o..o + 4).map(|b| {
+        let a = [b[0], b[1], b[2], b[3]];
+        if le { u32::from_le_bytes(a) } else { u32::from_be_bytes(a) }
+    });
+    // (tag, offset of the entry's value field) of one IFD
+    let entries = |off: usize| (0..u16_at(off).unwrap_or(0).min(512) as usize).filter_map(move |i| Some((u16_at(off + 2 + 12 * i)?, off + 10 + 12 * i)));
+    let exif = entries(u32_at(4)? as usize).find(|e| e.0 == 0x8769).and_then(|e| u32_at(e.1))? as usize;
+    let ratio = |e: usize| {
+        let p = u32_at(e)? as usize;
+        let (n, d) = (u32_at(p)?, u32_at(p + 4)?);
+        (n > 0 && d > 0).then(|| n as f64 / d as f64)
+    };
+    let mut v = json!({});
+    for (tag, e) in entries(exif) {
+        match tag {
+            0x829A => if let Some(x) = ratio(e) {
+                v["shutter"] = if x >= 0.3 { format!("{}s", (x * 10.0).round() / 10.0) } else { format!("1/{}", (1.0 / x).round()) }.into();
+            },
+            0x829D => if let Some(x) = ratio(e) { v["aperture"] = format!("F{:.1}", x).into() },
+            0x8827 => if let Some(x) = u16_at(e) { v["iso"] = x.into() },
+            0x920A => if let Some(x) = ratio(e) { v["focal_mm"] = (x.round() as u32).into() },
+            _ => {}
+        }
+    }
+    Some(v)
+}
+
+/// `GET /api/exif`: `exif_summary` of a file on the card (reads its first 256 KB).
+pub async fn exif(hub: &Hub, path: &str) -> Result<Value> {
+    base_name(path)?;
+    let (head, _) = read(hub, path, 0, HEAD as u64).await?;
+    Ok(json!({"ok": true, "exif": exif_summary(&head).unwrap_or_else(|| json!({}))})) // {} when the file has no Exif
+}
+
 /// `GET /api/thumb`: the embedded JPEG of a DNG/PEF, a JPEG or PNG as it is; cached on disk.
 pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>) -> Result<Vec<u8>> {
     let name = base_name(path)?;
@@ -361,6 +419,8 @@ mod tests {
             let got = tiff_preview(&b[..HEAD]).unwrap();
             assert_eq!(got, want, "{f}");
             assert_eq!(&b[got.0 as usize..][..2], &[0xFF, 0xD8]);
+            let e = exif_summary(&b[..HEAD]).unwrap();
+            assert!(e["shutter"].is_string() && e["aperture"].is_string() && e["iso"].is_u64(), "{f}: {e}");
         }
     }
 
@@ -375,5 +435,37 @@ mod tests {
         for bad in ["session/../x", "x/IMGP1.JPG", "session/a/b"] {
             assert!(local_path(root, bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn exif_summary_of_a_built_tiff_and_jpeg() {
+        // little-endian TIFF: IFD0 at 8 with one entry (ExifIFD -> 26), Exif IFD with 4 entries, rationals after it
+        let mut t = b"II*\0\x08\0\0\0".to_vec();
+        let ent = |t: &mut Vec<u8>, tag: u16, ty: u16, v: u32| {
+            t.extend(tag.to_le_bytes());
+            t.extend(ty.to_le_bytes());
+            t.extend(1u32.to_le_bytes());
+            t.extend(v.to_le_bytes());
+        };
+        t.extend(1u16.to_le_bytes());
+        ent(&mut t, 0x8769, 4, 26);
+        t.extend(0u32.to_le_bytes());
+        let rat = 26 + 2 + 4 * 12 + 4;
+        t.extend(4u16.to_le_bytes());
+        ent(&mut t, 0x829A, 5, rat as u32);
+        ent(&mut t, 0x829D, 5, rat as u32 + 8);
+        ent(&mut t, 0x8827, 3, 400);
+        ent(&mut t, 0x920A, 5, rat as u32 + 16);
+        t.extend(0u32.to_le_bytes());
+        for (n, d) in [(1u32, 125u32), (28, 10), (35, 1)] {
+            t.extend(n.to_le_bytes());
+            t.extend(d.to_le_bytes());
+        }
+        let want = json!({"shutter": "1/125", "aperture": "F2.8", "iso": 400, "focal_mm": 35});
+        assert_eq!(exif_summary(&t), Some(want.clone()));
+        let jpeg = [&[0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, 0xE1, 0, 0][..], b"Exif\0\0", &t].concat();
+        assert_eq!(exif_summary(&jpeg), Some(want));
+        assert_eq!(exif_summary(b"garbage"), None);
+        assert_eq!(exif_summary(&t[..20]), None);
     }
 }
