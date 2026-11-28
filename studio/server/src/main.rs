@@ -5,6 +5,7 @@ mod files;
 mod frame;
 mod http;
 mod jobs;
+mod mode_names;
 mod ptp;
 mod worker;
 

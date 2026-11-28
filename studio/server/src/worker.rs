@@ -277,7 +277,7 @@ pub fn mode_name(m: u32) -> String {
         74 => "Menu",
         190 => "Playback",
         191 => "PlaybackZoom",
-        _ => return format!("Mode_{m}"),
+        _ => return crate::mode_names::MODE_NAMES.iter().find(|e| e.0 == m).map_or_else(|| format!("Mode_{m}"), |e| e.1.to_string()),
     }
     .into()
 }
@@ -489,6 +489,13 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mode_names_from_the_doc() {
+        assert_eq!(mode_name(1), "StatusScreen");
+        assert!(mode_name(36).contains("Highlight"), "{}", mode_name(36));
+        assert_eq!(mode_name(9999), "Mode_9999");
+    }
 
     #[test]
     fn combine_feeds_unions_unpaused() {
