@@ -456,3 +456,6 @@ canvas.scope { display: block; width: 100%; height: auto; border: 1px solid var(
 .g-side { position: absolute; inset: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 2px; }
 .g-side .pane { position: relative; overflow: hidden; cursor: grab; touch-action: none; }
 .g-side img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; transform-origin: 0 0; user-select: none; }
+
+#sweep-chart { width: 100%; max-width: 560px; height: auto; background: var(--bg-2, #0b0c10); border-radius: 6px; }
+.sweep { align-items: end; }

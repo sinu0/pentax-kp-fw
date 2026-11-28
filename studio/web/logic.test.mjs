@@ -321,3 +321,15 @@ test("zoomPan: the point under the cursor stays, never leaves the pane, 1x reset
   assert.deepEqual(zoomPan(v, 0.1, 50, 40, 100, 80), { z: 1, x: 0, y: 0 });
   assert.deepEqual(panClamp({ z: 2, x: 30, y: -500 }, 100, 80), { z: 2, x: 0, y: -80 });
 });
+
+import { sweepPlan } from "./logic.js";
+test("sweepPlan finds near and far subjects from synthetic curves", () => {
+  const pos = Array.from({ length: 31 }, (_, i) => -600 + i * 40);
+  const bell = (c, a, s = 80) => pos.map((p) => 2 + a * Math.exp(-((p - c) ** 2) / (2 * s * s)));
+  const { cells, plan } = sweepPlan(pos, [bell(-300, 50), bell(-300, 40), bell(200, 60), pos.map(() => 3)]);
+  assert.deepEqual(cells.map((c) => c.valid), [true, true, true, false]);
+  assert.ok(Math.abs(cells[0].pos + 300) < 5 && Math.abs(cells[2].pos - 200) < 5);
+  assert.ok(Math.abs(plan.start + 300) < 5 && Math.abs(plan.end - 200) < 5);
+  assert.ok(plan.step > 40 && plan.step < 160 && plan.frames >= 2 && plan.frames * plan.step >= 500);
+  assert.equal(sweepPlan(pos, [pos.map(() => 3)]).plan, null);
+});

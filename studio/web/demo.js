@@ -95,7 +95,17 @@ export function createDemo({ onFrame, onEvent }) {
   let mode = 1, lvSince = 0, fr = [0, 0], fr0 = [0, 0]; // GUI mode, LV start (auto power-off), framing offset in steps
   const held = new Set();
 
+  let depth = params.has("depth"); // &depth (or a focus sweep): the left half peaks at focus -300, the right half at +200
   const renderLv = () => { // defocus = blur, so AF and the focus buttons visibly move the peaking
+    if (depth) {
+      lvCtx.clearRect(0, 0, W, H);
+      [[0, -300], [W / 2, 200]].forEach(([x, f0]) => {
+        lvCtx.save(); lvCtx.beginPath(); lvCtx.rect(x, 0, W / 2, H); lvCtx.clip();
+        lvCtx.filter = `blur(${Math.min(12, Math.abs(focus - f0) / 60)}px)`;
+        lvCtx.drawImage(pattern, fr[0] * 4, fr[1] * 4); lvCtx.restore();
+      });
+      nv12 = toNv12(lvCtx.getImageData(0, 0, W, H).data); return;
+    }
     lvCtx.filter = `blur(${(STARS ? 0.8 : 0) + Math.min(12, Math.abs(focus) / 60)}px)`;
     lvCtx.clearRect(0, 0, W, H);
     lvCtx.drawImage(pattern, fr[0] * 4, fr[1] * 4); // the framing offset moves the picture
@@ -258,7 +268,9 @@ export function createDemo({ onFrame, onEvent }) {
 
   const ok = (x = {}) => ({ ok: true, ...x });
   const fail = (error, status = 400) => ({ ok: false, status, error: `demo: ${error}` });
+  const depth0 = depth;
   return {
+    setDepth(on) { depth = on || depth0; renderLv(); },
     feed(msg) {
       if ("flags" in msg) { flags = msg.flags; sent[0] = sent[1] = 0; }
       if ("pause" in msg) paused = !!msg.pause;

@@ -8,7 +8,7 @@ import { ettr, sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingK
 import { scopesFrame } from "./scopes.js";
 import { initFraming, GUIDE_DEFAULTS } from "./framing.js";
 import "./gallery.js";
-import "./auto.js";
+import { sweepFrame } from "./auto.js";
 import "./body.js";
 import "./dev.js";
 import "./trigger.js";
@@ -124,9 +124,10 @@ function sendFeedCtl() {
     : view.layer === "hud" ? (inLv ? FEED_FLAGS.clean : FEED_FLAGS.lvosd)
     : FEED_FLAGS[view.layer];
   feedSend({ flags: base | lvOpt });
-  feedSend({ pause: !FEED_TABS.includes(S.tab) || document.hidden }); // no USB frame polling while nobody looks
+  feedSend({ pause: !(FEED_TABS.includes(S.tab) || S.sweeping) || document.hidden }); // no USB frame polling while nobody looks
 }
 document.addEventListener("visibilitychange", sendFeedCtl);
+on("sweep", sendFeedCtl); // the focus sweep reads live-view frames on the Automation tab
 
 // ---- frames ----
 const tel = { frames: 0, bytes: 0, hits: 0, t0: performance.now(), lastErr: "", n: 0, sharp: null };
@@ -153,6 +154,7 @@ function onFrame(buf) {
     $("#ettr-clip").textContent = `${(100 * et.clipped).toFixed(et.clipped && et.clipped < 0.1 ? 1 : 0)}% clipped`;
     if (view.wave) drawWave($("#wave"), waveNv12(y, w, h));
   }
+  if (f.lv) sweepFrame(f.lv);
   if (f.lv && S.tab === "studio") scopesFrame(f.lv, view); // own ~10 Hz throttle
   const inLv = f.guiMode === 3 || f.guiMode === 12;
   if (inLv !== lvNow) { lvNow = inLv; markLayer(); }

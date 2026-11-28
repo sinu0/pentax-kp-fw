@@ -48,6 +48,8 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [x] Viewfinder metering follows `/machine scene-ev` (EV 15 -> 1/180 F14 in P); CC accelerometer answered in both emulators, live-view level gauge follows `/machine level` (`tests/test_qemu_level.py`)
 - [x] Studio `--emu`: "Emulator scene" card and `POST /api/emu/knob` (scene EV, roll, AF subject) over a second QMP socket of `./kp emu-link`
 - [x] Studio UX: toasts for every action, `?` key help from one key table, UI prefs in localStorage (Reset UI in Dev), connection banner with backoff, confirm before KPHB sync and destructive agent commands; status panel like the KP's, fits 1280 px
+- [x] Studio: Focus sweep ("Find range" in the stack card): drives `/api/focus` +-range in strides (cap 60 positions), reads the live-view focus map per position, proposes start/step/frames from per-cell peaks (`sweepPlan` in `logic.js`), chart, Cancel returns the focus; demo `?demo&depth` or a running sweep makes the picture's sharpness depend on focus per half (-300 / +200); `ext/screenshots/studio-focus-sweep.png`
+- [ ] KP check (owner): Find range on a real macro scene (settle time, step vs the focus map; the feed is kept on while sweeping from the Automation tab)
 - [ ] Studio: compare the new status panel with the KP's own status screen (owner); read the real shots-left count instead of the ~28 MB estimate
 - [ ] Studio: HUD (dashed) and OSD (solid) layer buttons both show amber in the left rail
 - [x] Studio Gallery: grid and filmstrip tiles use the Pentax MakerNote preview (720x480, ~55 KB instead of 3-12 MB); RAW view develops PEF/DNG on the host (`dcraw_emu`, ~0.4 s)

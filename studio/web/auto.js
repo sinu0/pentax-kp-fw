@@ -1,6 +1,6 @@
 // Automation tab: stack, pull and interval jobs (POST /api/jobs), live progress from `job` events, cancel.
-import { $, $$, el, S, on, api } from "./core.js";
-import { validateJob, jobSeconds, jobBytes, fmtDuration, fmtBytes, EASE } from "./logic.js";
+import { $, $$, el, S, on, emit, api } from "./core.js";
+import { focusCells, sweepPlan, SWEEP_MAX_STEPS, validateJob, jobSeconds, jobBytes, fmtDuration, fmtBytes, EASE } from "./logic.js";
 
 const jobs = new Map(); // id -> {id, type, state, done, total, msg}
 const forms = [...$$("#view-auto form[data-type]")];
@@ -118,3 +118,68 @@ on("job", (e) => {
   if (!known && !job_type) refresh();
 });
 on("tab", (e) => { if (e.tab === "auto") { refresh(); forms.forEach(estimate); } });
+
+// ---- focus sweep: drive focus through +-range, record the focus map per position, propose the stack ----
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const stackForm = $("#f-stack"), sweepMsg = $("#sweep-msg"), sweepBtn = $("#sweep-go"), sweepStop = $("#sweep-cancel");
+let sweep = null; // {cancel, skip, got} while running
+export function sweepFrame(lv) { // from app.js, every live-view frame; only reads while a sweep waits for one
+  if (!sweep?.got || !lv.uv) return;
+  if (sweep.skip-- > 0) return; // the first frame after the move may predate it
+  sweep.got(focusCells(lv.y, lv.w, lv.h).cells); sweep.got = null;
+}
+const grab = () => new Promise((res, rej) => { sweep.skip = 2; sweep.got = res; setTimeout(() => rej(new Error("no live-view frames (switch live view on)")), 4000); });
+
+function drawSweep(pos, curves, cells, plan) {
+  const cv = $("#sweep-chart"), c = cv.getContext("2d"), { width: W, height: H } = cv;
+  const lo = pos[0], hi = pos.at(-1), X = (p) => 6 + ((p - lo) / (hi - lo || 1)) * (W - 12);
+  cv.hidden = false; c.clearRect(0, 0, W, H); c.lineWidth = 1.5;
+  if (plan) { c.fillStyle = "rgba(245,158,11,0.18)"; c.fillRect(X(plan.start), 0, X(plan.end) - X(plan.start), H); }
+  curves.forEach((v, k) => {
+    const m = Math.max(...v, 1e-9);
+    c.strokeStyle = cells?.[k].valid ? "#7dd3fc" : "rgba(160,160,160,0.3)"; c.beginPath();
+    v.forEach((y, i) => (i ? c.lineTo(X(pos[i]), H - 4 - (y / m) * (H - 10)) : c.moveTo(X(pos[i]), H - 4 - (y / m) * (H - 10)))); c.stroke();
+  });
+  if (plan) { c.fillStyle = "#f59e0b"; for (let i = 0; i < plan.frames; i++) c.fillRect(X(plan.start + i * plan.step * Math.sign(plan.end - plan.start || 1)) - 1, H - 6, 2, 6); }
+  c.fillStyle = "rgba(255,255,255,0.7)"; c.font = "11px sans-serif"; c.fillText(String(lo), 4, 11); c.fillText(String(hi), W - 34, 11);
+}
+
+sweepBtn.onclick = async () => {
+  if (sweep) return;
+  const f = stackForm.elements, R = Number(f.sw_r.value), d = Number(f.sw_d.value), settle = Math.max(100, Number(f.settle_ms.value) || 0);
+  const n = Math.floor((2 * R) / d) + 1;
+  if (!(R >= d && d >= 1) || n > SWEEP_MAX_STEPS) { sweepMsg.textContent = `Range and stride give ${n} positions; use 2..${SWEEP_MAX_STEPS}.`; return; }
+  sweep = { cancel: false };
+  S.demo?.setDepth(true); S.sweeping = true; emit({ type: "sweep" });
+  sweepBtn.disabled = true; sweepStop.hidden = false;
+  let at = 0; // focus relative to where the sweep began
+  const move = async (to) => { if (to !== at) { if (!(await api("/api/focus", { steps: to - at }))) throw new Error("focus move failed"); at = to; } };
+  const pos = [], curves = [];
+  try {
+    await move(-R);
+    for (let i = 0; i < n && !sweep.cancel; i++) {
+      await move(-R + i * d); await sleep(settle);
+      const cells = await grab();
+      if (!cells) break;
+      pos.push(at); cells.forEach((v, k) => (curves[k] ||= []).push(v));
+      sweepMsg.textContent = `Sweeping ${i + 1}/${n} (focus ${at >= 0 ? "+" : ""}${at})`;
+    }
+    if (sweep.cancel) { await move(0); sweepMsg.textContent = "Cancelled, focus returned."; }
+    else {
+      const { cells, plan } = sweepPlan(pos, curves);
+      drawSweep(pos, curves, cells, plan);
+      if (!plan) { await move(0); sweepMsg.textContent = "No subject stands out from its noise floor: nothing to propose. Focus returned."; }
+      else {
+        await move(plan.start);
+        f.frames.value = plan.frames; f.step.value = plan.step;
+        stackForm.oninput();
+        sweepMsg.textContent = `Focus is at the stack start (${plan.start}, sweep origin 0); end ${plan.end}. ${plan.frames} frames of ${plan.step} steps are in the form: check them, then Run Focus Stack.`;
+      }
+    }
+  } catch (e) {
+    sweepMsg.textContent = `Sweep stopped: ${e.message}`;
+    try { await move(0); } catch { /* the lens stays where it is */ }
+  }
+  sweep = null; S.demo?.setDepth(false); S.sweeping = false; emit({ type: "sweep" }); sweepBtn.disabled = false; sweepStop.hidden = true;
+};
+sweepStop.onclick = () => { if (sweep) { sweep.cancel = true; sweep.got?.(null); sweep.got = null; } };

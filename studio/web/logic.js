@@ -453,3 +453,34 @@ export function detectStars(y, w, h, { k = 6, max = 30, R = 8, minPeak = 12 } = 
   }
   return out;
 }
+// ---- focus sweep: per-cell sharpness curves over focus positions -> stack range ----
+// pos: positions (ascending); curves[c][i]: sharpness of cell c at pos[i]. A cell is a subject when its peak is
+// clearly above its own noise floor (the curve median). Width = FWHM of the peak above that floor (interpolated).
+export const SWEEP_MAX_STEPS = 60;
+export function sweepCell(pos, v) {
+  const n = v.length, med = [...v].sort((a, b) => a - b)[n >> 1];
+  let k = 0;
+  v.forEach((x, i) => { if (x > v[k]) k = i; });
+  const peak = v[k], half = med + (peak - med) / 2;
+  let p = pos[k]; // parabolic refinement of the peak position
+  if (k > 0 && k < n - 1) {
+    const [a, b, c] = [v[k - 1], v[k], v[k + 1]], d = a - 2 * b + c;
+    if (d < 0) p += (0.5 * (a - c) / d) * (pos[k + 1] - pos[k - 1]) / 2;
+  }
+  const cross = (dir) => { // position where the curve falls to `half` going up (+1) or down (-1) from the peak
+    for (let i = k; i + dir >= 0 && i + dir < n; i += dir) {
+      if (v[i + dir] <= half) return pos[i] + (pos[i + dir] - pos[i]) * (v[i] - half) / (v[i] - v[i + dir]);
+    }
+    return pos[dir > 0 ? n - 1 : 0]; // never falls: clamp to the sweep end
+  };
+  return { peak, floor: med, pos: p, width: cross(1) - cross(-1), valid: peak > 1.8 * med && peak > 0 };
+}
+// Proposal: start at the lowest subject peak, step 0.6 x the median curve width (frames overlap), frames cover the span.
+export function sweepPlan(pos, curves, maxFrames = 500) {
+  const cells = curves.map((v) => sweepCell(pos, v)), ok = cells.filter((c) => c.valid);
+  if (!ok.length) return { cells, plan: null };
+  const lo = Math.min(...ok.map((c) => c.pos)), hi = Math.max(...ok.map((c) => c.pos));
+  const w = ok.map((c) => c.width).sort((a, b) => a - b)[ok.length >> 1];
+  const step = Math.max(1, Math.round(0.6 * w)), frames = Math.min(maxFrames, Math.max(2, Math.ceil((hi - lo) / step) + 1));
+  return { cells, plan: { start: Math.round(lo), end: Math.round(hi), step, frames } };
+}

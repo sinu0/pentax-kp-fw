@@ -400,6 +400,14 @@
             <label>Settle <span class="unit-in"><input type="number" name="settle_ms" value="400" min="0" max="10000" step="50" required><i>ms</i></span></label>
             <label class="check"><input type="checkbox" name="return" checked> Return to start</label>
           </div>
+          <div class="fields sweep">
+            <label>Sweep range ± <input type="number" name="sw_r" value="600" min="40" max="1500" step="10"></label>
+            <label>Sweep stride <input type="number" name="sw_d" value="40" min="10" max="500" step="5"></label>
+            <button type="button" id="sweep-go" title="Drive the focus through the range, watch the live-view focus map, propose the stack">Find range</button>
+            <button type="button" id="sweep-cancel" hidden>Cancel</button>
+          </div>
+          <canvas id="sweep-chart" width="560" height="120" hidden aria-label="Sharpness against focus position per focus-map cell, with the proposed stack range"></canvas>
+          <p id="sweep-msg" class="dim small" aria-live="polite"></p>
           <p class="est mono" aria-live="polite"></p>
           <p class="form-err" role="alert"></p>
           <div class="job-run"><div class="progress" role="progressbar" aria-label="Focus stack progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div></div><span></span></div><button class="btn-go">Run Focus Stack</button></div>
