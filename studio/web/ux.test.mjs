@@ -17,3 +17,18 @@ test("retryDelayMs backs off to 10 s; isRiskyCmd spots writes", () => {
   assert.deepEqual([0, 1, 2, 3, 9].map(retryDelayMs), [2000, 4000, 8000, 10000, 10000]);
   assert.ok(isRiskyCmd("rm C:\\A.TXT") && isRiskyCmd("shell dd if=x") && !isRiskyCmd("ls C:\\") && !isRiskyCmd("shell cat /proc/version"));
 });
+
+test("every Studio key is unique, has a <kbd> on its control, and is listed in the ? help", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("./app.js", import.meta.url), "utf8"), html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
+  const rows = [...src.slice(src.indexOf("const KEYS = [")).split("const keyBtn")[0].matchAll(/\["(.)", ("[^"]*"|'[^']*'), "([^"]*)"\]/g)].map((m) => [m[1], m[2].slice(1, -1), m[3]]);
+  assert.ok(rows.length > 25);
+  const keys = rows.map((r) => r[0]);
+  assert.deepEqual(keys.filter((k, i) => keys.indexOf(k) !== i), [], "duplicate key");
+  assert.ok(src.includes('registerKeys("Studio", KEYS.map('), "help is built from KEYS");
+  for (const [k, sel, desc] of rows) {
+    assert.ok(desc.length > 3, `${k} has a help text`);
+    const id = sel.match(/^#([\w-]+)$/)?.[1];
+    if (id) assert.match(html, new RegExp(`id="${id}"[^>]*aria-keyshortcuts="${k}"`, "i"), `${sel} shows key ${k}`);
+  }
+});
