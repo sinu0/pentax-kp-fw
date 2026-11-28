@@ -353,6 +353,7 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
     // Outside live view the LV body is raw NV12 (~506 KB; the agent JPEG-encodes in GUI 3 and 12 only): fetch it once
     // a second and reuse it in between, so a status screen or menu no longer moves ~10 MB/s over USB.
     let mut last_lv: Option<(Instant, [u32; 12], Vec<u8>)> = None;
+    let mut in_lv = false;
     let (mut flags_seen, mut log_seq, mut frames, mut wire_bytes, mut frame_err) = (u32::MAX, 0u32, 0u32, 0u64, String::new());
     let (mut tick, mut next_tick, mut next_exp) = (Instant::now(), Instant::now(), Instant::now());
     let mut last_exp = Exposure::default();
@@ -458,7 +459,8 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
             if flags != flags_seen {
                 (cache, flags_seen, last_lv) = ([None, None], flags, None);
             }
-            let in_lv = matches!(st.gui_mode, Some(3 | 12));
+            // live view or movie: from GUI 3 / 12 until the status screen (1) or a menu (74..90); popups in LV stay in
+            in_lv = match st.gui_mode { Some(3 | 12) => true, Some(1 | 74..=90) => false, _ => in_lv };
             let reuse = !in_lv && flags & 1 != 0 && last_lv.as_ref().is_some_and(|l| l.0.elapsed() < Duration::from_secs(1));
             let t0 = Instant::now();
             hub.enter();

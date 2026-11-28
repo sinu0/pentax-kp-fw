@@ -29,7 +29,9 @@ const LV_JPEG = 0x40; // KPHB_FRAME P1: LV hardware JPEG compressed on camera (s
 const FEED_TABS = ["studio", "body"]; // tabs that show the live view; the feed pauses elsewhere
 // Studio live view: default to Studio HUD + HW JPEG (60 FPS clean LV in Mode 3, native OSD auto-enabled in Menu/Playback).
 const view = S.view = { layer: "hud", half: false, jpeg: true, level: true, peak: false, peakThr: 0.45, peakColor: [0.133, 0.773, 0.369], onion: 0.5, zebra: false, falseColor: false, wave: false, flip: false, refMode: 0, split: 0.5, zoom: 1, center: [0.5, 0.5] };
-let feed = null, renderer = null, lastHudInLv = null, lvNow = false;
+let feed = null, renderer = null, lastHudInLv = null, lvNow = false, lvPic = false;
+// Live view or movie on the LCD: from GUI 3 / 12 until the status screen (1) or a menu (74..90), so popups in LV keep the picture.
+const trackLv = (m) => (lvPic = m === 3 || m === 12 ? true : m === 1 || (m >= 74 && m <= 90) ? false : lvPic);
 // HUD is live view only: outside LV (status screen, menu, playback) Studio shows the camera OSD and goes back to HUD in LV.
 const shown = () => (view.layer === "hud" && !lvNow ? { ...view, layer: "osd" } : view);
 // Outside LV the camera's own screen shows by default; HUD (1) pressed there toggles Studio's status panel over it.
@@ -78,9 +80,9 @@ function setState(s) {
   setTemps();
   updateHud();
   markLayer(); // also the status panel
-  const inLv = s.gui_mode === 3 || s.gui_mode === 12;
-  if (view.layer === "hud" && inLv !== lastHudInLv) {
-    lastHudInLv = inLv;
+  const k = 2 * (s.gui_mode === 3 || s.gui_mode === 12) + trackLv(s.gui_mode); // feed flags depend on both
+  if (k !== lastHudInLv) {
+    lastHudInLv = k;
     sendFeedCtl();
   }
 }
@@ -150,11 +152,12 @@ function feedSend(msg) {
 }
 function sendFeedCtl() {
   const lvOpt = view.jpeg ? LV_JPEG : view.half ? LV_HALF : 0;
-  const inLv = S.state?.gui_mode === 3 || S.state?.gui_mode === 12;
+  const inLv = S.state?.gui_mode === 3 || S.state?.gui_mode === 12; // the OSD choice; the picture follows lvPic
+  trackLv(S.state?.gui_mode);
   const base = S.tab === "body" ? FEED_FLAGS.lvosd
     : view.layer === "hud" ? (inLv ? FEED_FLAGS.clean : FEED_FLAGS.lvosd)
     : FEED_FLAGS[view.layer];
-  feedSend({ flags: base | lvOpt });
+  feedSend({ flags: lvPic ? base | lvOpt : base & ~1 }); // the picture only in live view and movie; elsewhere the OSD alone
   feedSend({ pause: !(FEED_TABS.includes(S.tab) || S.sweeping) || document.hidden }); // no USB frame polling while nobody looks
 }
 document.addEventListener("visibilitychange", sendFeedCtl);
@@ -189,8 +192,9 @@ function onFrame(buf) {
   if (f.lv && S.tab === "studio") scopesFrame(f.lv, view); // own ~10 Hz throttle
   const inLv = f.guiMode === 3 || f.guiMode === 12;
   if (inLv !== lvNow) { lvNow = inLv; markLayer(); }
-  if (view.layer === "hud" && inLv !== lastHudInLv) {
-    lastHudInLv = inLv;
+  const k = 2 * inLv + trackLv(f.guiMode);
+  if (k !== lastHudInLv) {
+    lastHudInLv = k;
     sendFeedCtl();
   }
   updateHud(!!f.lv && f.guiMode === 3);
