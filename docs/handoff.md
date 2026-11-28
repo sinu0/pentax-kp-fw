@@ -61,7 +61,8 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [ ] Level 2: further performance optimization for interactive `soc view` (after key implementations: CC spin loops, LCD PNG encode/polling overhead, quantum tuning)
 - [x] Level 2: find why the CC needs 947 ms to answer command 0x7100: obsolete, no 0x7100 (or 0x7304) in today's no-lens or KAF boots; the slow answers now are 0x7C00/0x7E00 (`docs/soc.md` "Boot IPCU timeline")
 - [x] Level 2: CC inputs left (PPU comm, 0xD0004008 switch poll, accelerometer): analysed, split below (`docs/soc.md` "CC inputs left")
-- [ ] Level 2: answer the CC accelerometer (MMA8452Q, I2C 0x1C) in Python and QEMU, gravity knob, test (`docs/soc.md` "Accelerometer: implementation plan")
+- [x] Level 2: answer the CC accelerometer (MMA8452Q, I2C 0x1C) in Python and QEMU, gravity knob `level`, tests `test_soc_level` / `test_qemu_level`; the live-view level gauge follows the knob (`docs/soc.md` "Accelerometer: model")
+- [ ] Level 2: trace the DC path from CC block 10 (0x413009C0) to the level gauge and the source of the CC's 45 degree sensor rotation (`docs/soc.md` "Accelerometer: model")
 - [ ] Level 2: CC PPU comm: AF rows from PPU 0x110000 / 0x128000 (protocol done in both, data zero; part of the AF.S pixel-data task below)
 - [ ] Level 2: 0xD0004008 bits 2..4 (`FUN_4003fac4` ch 2..0): find their meaning (low value; bits 0/1 done in both)
 - [ ] Level 2: AF.S focus OK: AF motor encoder pulses (`AfMotor::OnInterrupt`; the CC spins in `AfMotor::SetStartPwmDrive`) and AF-sensor pixel data with a converging phase difference

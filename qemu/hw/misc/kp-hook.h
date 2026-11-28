@@ -49,6 +49,7 @@ void kp_stub_h264_init(void);
 void kp_stub_jpeg_init(void);
 void kp_stub_rawcodec_init(void);
 void kp_stub_mech_init(void);
+void kp_stub_level_init(void);     /* the CC accelerometer; QOM /machine level */
 /*
  * Run ImageMagick: args up to NULL, where "@IN" and "@OUT" inside an argument become the paths of a temporary input
  * file (holding in[0..n), none when in is NULL) and output file; the output comes back in *out (g_free), *len bytes.

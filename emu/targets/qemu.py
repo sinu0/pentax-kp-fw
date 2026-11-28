@@ -253,8 +253,8 @@ class Session:
         raise AssertionError(f"{name}: {pattern!r} did not come after {tries} presses\n{self.text()[-1500:]}")
 
     def text(self):
-        """The log without the CC's idle chatter (Accelerometer, Temperature) and the files stub's reads."""
-        return "\n".join(line for _, line in self.log if not re.search(r"Accelerometer|Temperature|files: open [A-E]:", line))
+        """The log without the CC's idle chatter (Temperature) and the files stub's reads."""
+        return "\n".join(line for _, line in self.log if not re.search(r"Temperature|files: open [A-E]:", line))
 
     def hold(self, name, down=True):
         bit = 1 << self.names.index(name)

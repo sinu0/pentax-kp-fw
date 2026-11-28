@@ -363,6 +363,7 @@ static void kp_init(MachineState *machine)
     kp_stub_sric_init();
     kp_stub_i2c_init();
     kp_stub_ppu_init();
+    kp_stub_level_init();
     kp_stub_capture_init(kp_photo);
     kp_stub_keys_init();
     kp_stub_afmotor_init();   /* before the sensor: it adds its properties to /machine/kp-af */

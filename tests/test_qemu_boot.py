@@ -6,7 +6,8 @@ The Python run (`soc run --cores 2 --ms 1500 --set uart=-`) is the reference. Bo
   tag (`INIT_DPU.`, the `====` around an assertion: all the CC's in this boot), and the CC's `[CT]` lines, which it
   prints on the UART directly.
 - The CC prints its `[CT]` lines at its own time, close to the DC's last line: QEMU runs 200 ms longer, and the
-  reference's `[CT]` lines must be the first ones of the QEMU run.
+  reference's `[CT]` lines must be the first ones of the QEMU run (none since the accelerometer answers: no
+  `Accelerometer Init Error.`, asserted in both).
 - How the two cores' lines interleave is not compared: both append to one log ring at their own speed (the Python
   emulator runs them at the same instruction rate, QEMU at host speed), and a `[CT]` line can land inside a DC line.
 MTTCG runs 10 times (to catch races between the cores), --single once, --single with -icount once.
@@ -65,10 +66,12 @@ def main():
         print("skip")
         return
     ref = streams(python_uart())
-    assert len(ref["D"]) > 40 and ref["C"] and ref["CT"], ref
+    assert len(ref["D"]) > 40 and ref["C"], ref
     runs = [()] * int(os.environ.get("QEMU_BOOT_RUNS", 10)) + [("--single",), ("--single", *ICOUNT)]
     for i, mode in enumerate(runs):
         got = streams(qemu_uart(*mode), ct_after=True)
+        acc = [l for k in (ref, got) for l in sum(k.values(), []) if "Accelerometer" in l]
+        assert not acc, f"run {i}: the CC accelerometer stub did not answer (kp-stub-level.c): {acc[:2]}"
         got["CT"] = got["CT"][:len(ref["CT"])]
         for key in ref:
             diff = "\n".join(difflib.unified_diff(ref[key], got[key], "python", "qemu", lineterm="", n=1))
