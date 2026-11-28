@@ -35,6 +35,8 @@ pub fn qom_args(name: &str, v: &Value) -> Result<(&'static str, &'static str, Va
 pub async fn set(name: &str, v: &Value) -> Result<()> {
     let (path, prop, value) = qom_args(name, v)?;
     let sock = QMP.get().ok_or_else(|| Error::Refused("not in --emu mode".into()))?;
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await; // QEMU serves one QMP client per socket: two knobs at once must queue
     let work = async {
         let s = tokio::net::UnixStream::connect(sock).await?;
         let (r, mut w) = s.into_split();

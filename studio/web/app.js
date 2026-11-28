@@ -42,7 +42,6 @@ function setState(s) {
     : "No camera";
   pill.title = [s.error, `GUI mode ${s.gui_mode ?? "—"} ${s.gui_mode_name ?? ""} · board ${s.board ?? "—"} · uptime ${fmt(s.uptime_ms && s.uptime_ms / 1000, 0, " s")}`].filter(Boolean).join("\n");
   $("#emu-card").hidden = s.usb !== "emu"; // QEMU knobs exist only behind --emu (docs/kp-studio-api.md)
-  $("#emu-card").hidden = s.usb !== "emu"; // QEMU knobs exist only behind --emu (docs/kp-studio-api.md)
   $("#sd").textContent = s.sd_free == null ? "—" : `${(s.sd_free / 1e9).toFixed(1)} GB`;
   setBattery();
   updateHud();

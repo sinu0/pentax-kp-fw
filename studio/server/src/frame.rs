@@ -246,6 +246,9 @@ pub fn compose(f: &Frame) -> Result<(usize, usize, Vec<u8>), String> {
             continue;
         }
         let (w, h) = dims(f.hdr[6 + 3 * i]);
+        if w == 0 || h == 0 {
+            continue; // an empty layer has nothing to blend (and would index an empty buffer)
+        }
         let px = if o.rle { rle_decode(&o.data, w * h)? } else { o.data.clone() };
         if px.len() != w * h * 4 {
             return Err(format!("OSD{i} {w}x{h} does not match {} B", px.len()));
