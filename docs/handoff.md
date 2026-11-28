@@ -24,6 +24,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [x] QEMU movie lever after LV: not a bug, mode 2 is the firmware's ~3 s shooting guide, then movie standby; `test_qemu_movie_start.py` covers both paths
 - [x] `[DRAM] 0: A(B)` is Pool 0 free total (A) and largest free block (B): A stays constant across Studio shots, so fragmentation, not a leak (`docs/usb-live.md`)
 - [x] Studio Gallery Exif line (`GET /api/exif`); `kp_usb` stock-PTP fallback takes `C:\KPHB\...` paths
+- [x] Studio `--emu`: live-view AF ends in focus (6/6): emu-link runs QEMU single-thread with `-icount shift=auto,sleep=on`, still real time (`docs/af-loop-model.md` 4.1)
 
 ## Tasks
 - [ ] Try the backport mods and apps on the real KP one at a time (start with Custom Image looks and crop; AF, SR and astro last)
@@ -118,6 +119,7 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0.1:8787/?demo runs the whole UI on `demo.js` (KFRM feed plus every v2 call); `node --test studio/web/*.test.mjs` (Node 24 no longer takes the folder) checks the KFRM parser, RLE codec and the pure logic in `logic.js` (sharpness, histograms, job validation and estimates, easing, paths). `app.js` = boot + Studio, one module per other tab (`gallery.js`, `auto.js`, `body.js`, `dev.js`), shared helpers in `core.js`.
 
 - [x] Studio `--emu`: live-view contrast AF often ends out of focus under MTTCG (the DC's lens-drive loop starves; tests use icount), so focus priority drops the shot; run the emu-link QEMU under icount or make the drive loop robust (done: emu-link runs `-icount shift=auto,sleep=on`, `docs/af-loop-model.md` 4.1)
+- [ ] QEMU `kp-disp`: with `shm` set, every LCD vsync (60 Hz) composes the whole screen on the main loop and starves the lens-drive timers under MTTCG (`./kp view` AF ends out of focus); publish at most ~30 Hz or compose only when a layer changed, then measure AF in `./kp view`
 - [ ] Studio: hold the half press of `/api/shoot` in live view until contrast AF ends (the search takes 2 to 8 s in QEMU; the 400 ms one is dropped by focus priority); check the time on the real KP first
 - [ ] QEMU: find the KPHB-caught data abort in `LiveViewSvc` at 0x403D907C (dfar 0, lr 0x4073D6F8), seen twice in Studio `--emu` live-view sessions with AF and `/api/shoot` (MTTCG and icount, the camera went to auto power-off during one)
 - [x] Gallery: the `P` key badge inside the green Pick button is hard to see when Pick is on (2026-11-27 demo screenshot)
