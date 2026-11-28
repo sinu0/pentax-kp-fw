@@ -1,8 +1,9 @@
 //! SmartSave (docs/kp-studio-api.md "Sessions"): a session may name a second directory (backup drive,
 //! Lightroom/Darktable watch folder); every file that changes under the session is copied there in the
 //! background (temp name, fsync, rename), keeping the session-relative layout. Never deletes in the target.
-use std::collections::VecDeque;
-use std::io::Write;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -50,7 +51,6 @@ pub fn copy_atomic(src: &Path, root: &Path, rel: &str) -> std::io::Result<PathBu
     if !root.is_dir() {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{} is not available", root.display())));
     }
-    let data = std::fs::read(src)?;
     let dst = root.join(rel);
     let dir = dst.parent().unwrap();
     std::fs::create_dir_all(dir)?;
@@ -58,20 +58,40 @@ pub fn copy_atomic(src: &Path, root: &Path, rel: &str) -> std::io::Result<PathBu
     let (stem, ext) = name.rsplit_once('.').map_or((name.as_str(), String::new()), |(s, e)| (s, format!(".{e}")));
     let mut out = dst.clone();
     for n in 2.. {
-        match std::fs::read(&out) {
-            Ok(old) if old == data => return Ok(out),
-            Ok(_) if update => break, // the rename below replaces it atomically
-            Ok(_) => out = dir.join(format!("{stem}-{n}{ext}")),
+        match same_content(src, &out) {
+            Ok(true) => return Ok(out),
+            Ok(false) if update => break, // the rename below replaces it atomically
+            Ok(false) => out = dir.join(format!("{stem}-{n}{ext}")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
             Err(e) => return Err(e),
         }
     }
     let part = dir.join(format!(".{name}.smartsave.part"));
-    let mut f = std::fs::File::create(&part)?;
-    f.write_all(&data)?;
+    let mut f = File::create(&part)?;
+    std::io::copy(&mut File::open(src)?, &mut f)?; // streamed: a 66 MB DNG is not held in RAM
     f.sync_all()?;
     std::fs::rename(&part, &out)?;
     Ok(out)
+}
+
+/// Same bytes: sizes from metadata first, then both files compared in 64 KiB chunks.
+fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
+    let mut left = std::fs::metadata(a)?.len();
+    if std::fs::metadata(b)?.len() != left {
+        return Ok(false);
+    }
+    let (mut fa, mut fb) = (File::open(a)?, File::open(b)?);
+    let (mut x, mut y) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
+    while left > 0 {
+        let n = left.min(1 << 16) as usize;
+        fa.read_exact(&mut x[..n])?;
+        fb.read_exact(&mut y[..n])?;
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+        left -= n as u64;
+    }
+    Ok(true)
 }
 
 struct Item {
@@ -85,8 +105,10 @@ struct State {
     queue: VecDeque<Item>,
     last_error: Option<String>,
     copied: u64,
-    wait: Duration,
-    next_try: Option<Instant>,
+    /// Queued files gone from the session before their copy (nothing to copy).
+    missing: u64,
+    /// A target whose copy failed: (backoff, next try). Other targets go on meanwhile.
+    backoff: HashMap<PathBuf, (Duration, Instant)>,
 }
 
 #[derive(Clone, Default)]
@@ -114,40 +136,43 @@ impl SmartSave {
         }
     }
 
-    /// One pass over the queue: copies until it is empty or an item fails (then waits out the backoff).
+    /// One pass over the queue, in order per target: a target whose copy fails waits out its backoff
+    /// (its later items wait behind it), while the items of other targets go on.
     pub fn tick(&self) {
+        let now = Instant::now();
+        let mut skip: HashSet<PathBuf> = self.0.lock().unwrap().backoff.iter().filter(|b| now < b.1.1).map(|b| b.0.clone()).collect();
         loop {
             let s = self.0.lock().unwrap();
-            if s.next_try.is_some_and(|t| Instant::now() < t) {
-                return;
-            }
-            let Some(i) = s.queue.front() else { return };
+            let Some(i) = s.queue.iter().find(|i| !skip.contains(&i.root)) else { return };
             let (src, root, rel) = (i.src.clone(), i.root.clone(), i.rel.clone());
             drop(s); // the copy of a 25 MB RAW must not block status
-            let r = if src.is_file() { copy_atomic(&src, &root, &rel).map(|_| ()) } else { Ok(()) }; // a file deleted since is nothing to copy
+            let r = if src.is_file() { copy_atomic(&src, &root, &rel).map(|_| true) } else { Ok(false) }; // a file deleted since is nothing to copy
             let mut s = self.0.lock().unwrap();
             match r {
-                Ok(()) => {
-                    s.queue.pop_front();
-                    s.copied += 1;
-                    s.last_error = None;
-                    s.wait = Duration::ZERO;
-                    s.next_try = None;
+                Ok(copied) => {
+                    if let Some(p) = s.queue.iter().position(|i| i.src == src && i.root == root) {
+                        s.queue.remove(p);
+                    }
+                    *(if copied { &mut s.copied } else { &mut s.missing }) += 1;
+                    s.backoff.remove(&root);
+                    if s.backoff.is_empty() {
+                        s.last_error = None;
+                    }
                 }
                 Err(e) => {
                     s.last_error = Some(format!("{rel}: {e}"));
-                    s.wait = (s.wait * 2).clamp(Duration::from_secs(1), Duration::from_secs(60));
-                    s.next_try = Some(Instant::now() + s.wait);
-                    return;
+                    let wait = (s.backoff.get(&root).map_or(Duration::ZERO, |b| b.0) * 2).clamp(Duration::from_secs(1), Duration::from_secs(60));
+                    s.backoff.insert(root.clone(), (wait, Instant::now() + wait));
+                    skip.insert(root);
                 }
             }
         }
     }
 
-    /// For `/api/state`: `{"target", "queued", "copied", "last_error"}`.
+    /// For `/api/state`: `{"target", "queued", "copied", "missing", "last_error"}`.
     pub fn status(&self, target: &str) -> Value {
         let s = self.0.lock().unwrap();
-        json!({"target": target, "queued": s.queue.len(), "copied": s.copied, "last_error": s.last_error})
+        json!({"target": target, "queued": s.queue.len(), "copied": s.copied, "missing": s.missing, "last_error": s.last_error})
     }
 }
 
@@ -223,11 +248,51 @@ mod tests {
         assert!(st["last_error"].as_str().unwrap().contains("not available"));
         s.tick(); // inside the backoff: nothing happens
         std::fs::create_dir_all(&root).unwrap();
-        s.0.lock().unwrap().next_try = None; // the drive is back and the wait is over
+        s.0.lock().unwrap().backoff.values_mut().for_each(|b| b.1 = Instant::now()); // the drive is back and the wait is over
         s.tick();
         let st = s.status("t");
         assert_eq!((st["queued"].as_u64(), st["copied"].as_u64(), st["last_error"].is_null()), (Some(0), Some(1), true));
         assert!(root.join("Captures/a.dng").is_file());
+        std::fs::remove_dir_all(t).unwrap();
+    }
+
+    #[test]
+    fn stuck_target_does_not_block_others_and_missing_is_not_copied() {
+        let t = tmp("targets");
+        let (a, b, gone, old, new) = (t.join("a.dng"), t.join("b.dng"), t.join("gone.dng"), t.join("unplugged"), t.join("drive"));
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        let s = SmartSave::default();
+        s.changed(a.clone(), "Captures/a.dng", &old); // an old session's target, drive unplugged
+        s.changed(b.clone(), "Captures/b.dng", &old);
+        s.changed(b.clone(), "Captures/b.dng", &new);
+        s.changed(gone.clone(), "Captures/gone.dng", &new);
+        s.tick();
+        let st = s.status("t");
+        assert_eq!((st["queued"].as_u64(), st["copied"].as_u64(), st["missing"].as_u64()), (Some(2), Some(1), Some(1)), "{st}");
+        assert!(new.join("Captures/b.dng").is_file() && !new.join("Captures/gone.dng").exists());
+        assert!(st["last_error"].as_str().unwrap().contains("not available"));
+        let q: Vec<_> = s.0.lock().unwrap().queue.iter().map(|i| i.src.clone()).collect();
+        assert_eq!(q, [a, b], "the stuck target keeps its order");
+        std::fs::remove_dir_all(t).unwrap();
+    }
+
+    #[test]
+    fn same_content_streams_and_compares_sizes() {
+        let t = tmp("same");
+        let (x, y) = (t.join("x"), t.join("y"));
+        let big: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
+        std::fs::write(&x, &big).unwrap();
+        std::fs::write(&y, &big).unwrap();
+        assert!(same_content(&x, &y).unwrap());
+        let mut other = big.clone();
+        other[150_000] ^= 1; // differs in the third chunk
+        std::fs::write(&y, &other).unwrap();
+        assert!(!same_content(&x, &y).unwrap());
+        std::fs::write(&y, &big[..1000]).unwrap();
+        assert!(!same_content(&x, &y).unwrap());
+        assert_eq!(same_content(&x, &t.join("none")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
         std::fs::remove_dir_all(t).unwrap();
     }
 }
