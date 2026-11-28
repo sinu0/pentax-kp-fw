@@ -38,7 +38,7 @@ def w(op):
 # address -> the word with all of MODS on (patcher.c)
 PATCHED = {
     0x409AAA2C: w(movw(4, 31500, AL)), 0x409AAA18: w(movw(4, 21000, EQ)), 0x409AAA24: w(movw(4, 12000, EQ)),
-    0x408E7524: 0xFFFFFFFF, 0x408E910C: 0xFFFFFFFF,
+    0x408E7524: 0x7FFFFFFF, 0x408E910C: 0x7FFFFFFF,
     0x4052255C: w(movw(2, 235, AL)), 0x40527260: w(movw(2, 235, AL)),
     0x40522554: w(movw(3, 16, AL)), 0x40527258: w(movw(3, 16, AL)),
     0x406CA02C: w(movw(5, 800, AL)), 0x406CA0D4: w(movw(5, 800, AL)),

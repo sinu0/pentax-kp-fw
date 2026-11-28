@@ -10,7 +10,7 @@
  *
  * Supported MODS.INI keys:
  *   bitrate_factor_pct=150        # 100..200 (150 = x1.5: 31.5/21/12 Mbit/s)
- *   no_25min_limit=1              # lift 1500 s clip cap -> 0xFFFFFFFF
+ *   no_25min_limit=1              # lift 1500 s clip cap -> 0x7FFFFFFF (~5.96 h, avoids 0xFFFFFFFF + gop/2 wrap)
  *   zebra_high=235                # 1..255 (stock 254; highlights blink red)
  *   zebra_low=16                  # 0..254 (stock 0=off; shadows blink yellow)
  *   movie_af_speed=1250           # pulses/s (400..2500; stock 800)
@@ -376,8 +376,9 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
                 }
             }
         } else if (str_eq(key, "no_25min_limit") && parse_u32(val, &num, (const char **)0) && num != 0u) {
-            apply_patch32_logged(api, &lb, "no_25min_0", LIMIT_25MIN_0, LIMIT_25MIN_OLD, 0xFFFFFFFFu, &ok_cnt, &err_cnt);
-            apply_patch32_logged(api, &lb, "no_25min_1", LIMIT_25MIN_1, LIMIT_25MIN_OLD, 0xFFFFFFFFu, &ok_cnt, &err_cnt);
+            /* 0x7FFFFFFF (~5.96 h): 0xFFFFFFFF wraps 32-bit unsigned in FUN_408e72e8 (0x408e73d8: add r0, r0, r1, lsr #1) */
+            apply_patch32_logged(api, &lb, "no_25min_0", LIMIT_25MIN_0, LIMIT_25MIN_OLD, 0x7FFFFFFFu, &ok_cnt, &err_cnt);
+            apply_patch32_logged(api, &lb, "no_25min_1", LIMIT_25MIN_1, LIMIT_25MIN_OLD, 0x7FFFFFFFu, &ok_cnt, &err_cnt);
         } else if (str_eq(key, "zebra_high") && parse_u32(val, &num, (const char **)0)) {
             if (num >= 1u && num <= 255u) {
                 apply_patch32_logged(api, &lb, "zebra_high_0", ZEBRA_HIGH_0,

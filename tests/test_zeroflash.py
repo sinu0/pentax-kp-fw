@@ -83,7 +83,7 @@ def main():
         assert m2.read(0x40E31370, 12) == b".\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
         assert m2.read(0x409AAA2C, 4) == movw(4, 31500, AL)
         assert m2.read(0x409AAA18, 4) == movw(4, 21000, EQ)
-        assert m2.read(0x408E7524, 4) == struct.pack("<I", 0xFFFFFFFF)
+        assert m2.read(0x408E7524, 4) == struct.pack("<I", 0x7FFFFFFF)
         assert m2.read(0x4052255C, 4) == movw(2, 235, AL)
         assert m2.read(0x40522554, 4) == movw(3, 16, AL)
         print("   ok  ZERO-FLASH patcher.kphb applied all 16 runtime mods on stock fw 1.31!", flush=True)

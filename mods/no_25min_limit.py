@@ -1,6 +1,7 @@
 """Lift the 25-minute clip limit; the 4 GB file cap still ends every clip (docs/bitrate.md).
 
-Both 1500 s literals (clip budget and the per-GOP runtime check) become 0xFFFFFFFF, about 11.9 h.
+Both 1500 s literals (clip budget and the per-GOP runtime check) become 0x7FFFFFFF, about 5.96 h
+(0xFFFFFFFF overflows `add r0, r0, r1, lsr #1` at 0x408e73d8 in FUN_408e72e8).
 The cap may also protect the body from heat; the thermal stop has not been located.
 """
 import struct

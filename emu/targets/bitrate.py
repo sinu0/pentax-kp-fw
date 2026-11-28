@@ -55,7 +55,7 @@ TIME_UNIT = 100_000              # the recording-time code counts in 10 us
 BASE_MOVW = {0x409AAA2C: (21000, AL), 0x409AAA18: (14000, EQ), 0x409AAA24: (8000, EQ)}  # movw<cond> r4, #base (q0/3, q1, q2)
 TIME_LIMIT_LITERALS = (0x408E7524, 0x408E910C)  # 150_000_000 = 1500 s in 10 us units
 TIME_LIMIT = 150_000_000
-TIME_LIMIT_PATCHED = 0xFFFFFFFF  # ~11.9 h: the 4 GB cap ends every clip long before that
+TIME_LIMIT_PATCHED = 0x7FFFFFFF  # ~5.96 h (0xFFFFFFFF wraps 32-bit unsigned in FUN_408e72e8 add r0, r0, r1, lsr #1)
 U16 = 0xFFFF                     # every layer below GetMaxBitRate stores the rate in 16 bits
 
 

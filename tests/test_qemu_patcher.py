@@ -62,7 +62,7 @@ def main():
             "movie_af_speed=1250\r\n"
             "movie_af_wobble_pct=75\r\n"
             "# Generic Q7 AF-C / table runtime hooks (chained verification)\r\n"
-            "patch32=0x408E7524,0xFFFFFFFF,0x7FFFFFFF\r\n"
+            "patch32=0x408E7524,0x7FFFFFFF,0x3FFFFFFF\r\n"
             "patch16=0x40AAA740,800,750\r\n"
         )
         # a longer log from an earlier boot: its tail must not survive the rewrite
@@ -80,8 +80,8 @@ def main():
             assert qmp_read_u32(q, 0x409AAA2C) == struct.unpack("<I", movw(4, 31500, AL))[0]
             assert qmp_read_u32(q, 0x409AAA18) == struct.unpack("<I", movw(4, 21000, EQ))[0]
             assert qmp_read_u32(q, 0x409AAA24) == struct.unpack("<I", movw(4, 12000, EQ))[0]
-            assert qmp_read_u32(q, 0x408E7524) == 0x7FFFFFFF  # chained via generic patch32
-            assert qmp_read_u32(q, 0x408E910C) == 0xFFFFFFFF
+            assert qmp_read_u32(q, 0x408E7524) == 0x3FFFFFFF  # chained via generic patch32
+            assert qmp_read_u32(q, 0x408E910C) == 0x7FFFFFFF
             assert qmp_read_u32(q, 0x4052255C) == struct.unpack("<I", movw(2, 235, AL))[0]
             assert qmp_read_u32(q, 0x40527260) == struct.unpack("<I", movw(2, 235, AL))[0]
             assert qmp_read_u32(q, 0x40522554) == struct.unpack("<I", movw(3, 16, AL))[0]
