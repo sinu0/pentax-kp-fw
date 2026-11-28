@@ -307,6 +307,12 @@ pub fn run(hub: Arc<Hub>, jobs: mpsc::Receiver<Job>, mut connect: impl FnMut() -
         match connect() {
             Ok(mut cam) => {
                 eprintln!("kp-studio: camera connected");
+                if hub.usb == "emu" {
+                    // QEMU only: auto power-off 30 min (setting 0x2c6 = 4) instead of 1 min, taken at the next wake
+                    // (docs/usb-live.md); the half press is that wake. Never done to a real camera.
+                    let r = cam.setting_set(0x2c6, 4).and_then(|_| cam.cmd(&["press sws".into()]));
+                    eprintln!("kp-studio: emulator auto power-off 30 min: {}", r.map_or_else(|e| e.to_string(), |_| "set".into()));
+                }
                 match session(&hub, &jobs, cam.as_mut()) {
                     Ok(()) => return,
                     Err(e) => err = format!("camera lost: {e}"),

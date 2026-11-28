@@ -23,8 +23,10 @@ const view = S.view = { layer: "hud", half: false, jpeg: true, level: true, peak
 let feed = null, renderer = null, lastHudInLv = null, lvNow = false;
 // HUD is live view only: outside LV (status screen, menu, playback) Studio shows the camera OSD and goes back to HUD in LV.
 const shown = () => (view.layer === "hud" && !lvNow ? { ...view, layer: "osd" } : view);
+// Outside LV the camera's own screen shows by default; HUD (1) pressed there toggles Studio's status panel over it.
+const panelOn = () => view.layer === "hud" && view.statusPanel && S.state?.gui_mode === 1 && S.tab === "studio";
 function markLayer() {
-  const eff = shown().layer;
+  const eff = panelOn() ? "hud" : shown().layer;
   for (const x of $$("[data-layer]")) x.setAttribute("aria-pressed", x.dataset.layer === eff);
   $('[data-layer="hud"]').classList.toggle("armed", eff !== view.layer);
   updateStatusScreen();
@@ -50,7 +52,7 @@ function setState(s) {
   setBattery();
   setTemps();
   updateHud();
-  updateStatusScreen();
+  markLayer(); // also the status panel
   const inLv = s.gui_mode === 3 || s.gui_mode === 12;
   if (view.layer === "hud" && inLv !== lastHudInLv) {
     lastHudInLv = inLv;
@@ -186,6 +188,7 @@ const draw = () => { if (S.tab === "studio") renderer?.draw(shown()); };
 
 // ---- Studio: layer and GPU tools ----
 for (const b of $$("[data-layer]")) b.onclick = () => {
+  view.statusPanel = b.dataset.layer === "hud" && !lvNow ? !(view.layer === "hud" && view.statusPanel) : false;
   view.layer = b.dataset.layer;
   markLayer();
   lastHudInLv = null;
@@ -361,7 +364,7 @@ function updateHud(lvActive) {
 // Studio's own status screen replaces the camera OSD on the status screen (GUI mode 1); menus and playback keep the OSD.
 function updateStatusScreen() {
   const el = $("#status-screen");
-  el.hidden = !(view.layer === "hud" && S.state?.gui_mode === 1 && S.tab === "studio");
+  el.hidden = !panelOn();
   if (el.hidden) return;
   const r = statusScreen(S.exposure, S.state);
   for (const [k, v] of Object.entries(r)) {
