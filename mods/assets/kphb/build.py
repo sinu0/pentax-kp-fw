@@ -143,6 +143,8 @@ def link_relocs(elf: Path, base: int, size: int) -> list[int]:
             continue
         if kind not in REL_KIND:
             raise RuntimeError(f"{elf.name}: relocation {kind} at {va:#x} cannot be moved by the loader")
+        if va % 2 or va + 4 > base + size:   # loader.c load_kphb refuses such a table
+            raise RuntimeError(f"{elf.name}: relocation {kind} at {va:#x} is odd or runs past the image")
         out.append((va - base) | REL_KIND[kind] << 30)
     return sorted(out)
 
