@@ -17,13 +17,19 @@ MPLS = 0x40DA0774      # -> uITRON MPL control blocks, 0x20 each, id 1 first: +4
 LEAK = 2 * 0x8AA       # one PDSP write's buffers
 
 
-def free_bytes(q):
+def free_blocks(q, pool=1):
+    """(address, bytes) of each free block of MemoryPool `pool`, in free-list order."""
     w = lambda a: int(q.qmp.hmp(f"xp /1wx {a:#x}").split(":")[1], 16)  # noqa: E731
-    cb = w(MPLS) + 0x20 * ((w(POOLS + 0x18 + 4) & 0xFFFF) - 1)
-    total, node = 0, w(cb + 4)
+    cb = w(MPLS) + 0x20 * ((w(POOLS + 0x18 * pool + 4) & 0xFFFF) - 1)
+    blocks, node = [], w(cb + 4)
     while node != cb + 4:
-        total, node = total + w(node + 12), w(node)
-    return total * w(cb + 0x14)
+        blocks.append((node, w(node + 12) * w(cb + 0x14)))
+        node = w(node)
+    return blocks
+
+
+def free_bytes(q, pool=1):
+    return sum(n for _, n in free_blocks(q, pool))
 
 
 def main():

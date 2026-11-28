@@ -1,5 +1,5 @@
 """IMAGE-pool allocations (MemoryPool::Alloc_2 0x4073d680 with pool 0) in movie standby and after a REC start, on the QEMU
-`kp` machine (icount) through gdb: one `ALLOC addr size caller` line per allocation, with `=== phase` markers. Emulator only;
+`kp` machine (icount) through gdb: one `ALLOC addr size caller` line per allocation and a `FREE addr pool caller` line per free (FUN_4073d7d0), with `=== phase` markers. Emulator only;
 probe tool, not a test. Run with `.venv/bin/python -I tools/qemu_pool_probe.py OUT.txt`; needs gdb with Python."""
 import subprocess
 import sys
@@ -12,20 +12,30 @@ from emu.targets.qemu import Session
 GDBPY = r'''
 import gdb
 def reg(n): return int(gdb.parse_and_eval("$" + n)) & 0xffffffff
-class Ret(gdb.Breakpoint):
-    def __init__(self, lr, sz, caller):
-        super().__init__(f"*{lr:#x}", internal=True, temporary=True)
-        self.sz, self.caller = sz, caller
+pend, rets = {}, {}
+class Ret(gdb.Breakpoint):   # one per return address: a temporary one whose stop() says no is never deleted
+    def __init__(self, lr):
+        super().__init__(f"*{lr:#x}", internal=True)
+        self.lr = lr
     def stop(self):
-        print(f"ALLOC {reg('r0'):#010x} size {self.sz:#x} caller {self.caller:#x}", flush=True)
+        if pend[self.lr]:
+            sz, caller = pend[self.lr].pop()
+            print(f"ALLOC {reg('r0'):#010x} size {sz:#x} caller {caller:#x}", flush=True)
         return False
 class Ent(gdb.Breakpoint):
     def stop(self):
         if reg("r2") == 0:
             lr = reg("lr") & ~1
-            Ret(lr, reg("r1"), reg("r3") or lr)
+            if lr not in rets:
+                rets[lr], pend[lr] = Ret(lr), []
+            pend[lr].append((reg("r1"), reg("r3") or lr))
+        return False
+class Free(gdb.Breakpoint):   # FUN_4073d7d0(mgr, addr, pool, caller)
+    def stop(self):
+        print(f"FREE {reg('r1'):#010x} pool {reg('r2')} caller {(reg('r3') or reg('lr')) & ~1:#x}", flush=True)
         return False
 Ent("*0x4073d680")
+Free("*0x4073d7d0")
 '''
 
 out = Path(sys.argv[1])
