@@ -1,6 +1,6 @@
 # Pentax KP firmware (fw 1.31): rules for agents
 
-RAM-only mods, the QEMU emulator and KP Studio. Start at `docs/handoff.md` (open tasks) and `docs/decisions.md`.
+RAM-only mods, the QEMU emulator and KP Studio. Start at `docs/handoff.md` (state and open tasks), `docs/index.md` (every doc in one line) and `docs/decisions.md`.
 
 ## Safety (no exceptions)
 - Never risk bricking the camera: no NAND writes, no firmware flashing. A hang is OK, damage is not.
