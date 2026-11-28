@@ -29,7 +29,7 @@ const shown = (p) => {
 function renderStrip() {
   $("#g-strip").replaceChildren(...list.filter(shown).map((p) => {
     const f = files.get(p), r = ratings.get(p);
-    const img = el("img", { loading: "lazy", alt: "", src: thumbUrl(p) });
+    const img = el("img", { loading: "lazy", alt: "", src: thumbUrl(p, devicePixelRatio > 1.5 ? 640 : 320) });
     img.onerror = () => { img.hidden = true; };
     const b = el("button", { type: "button", className: `film-item${r?.pick === false ? " rejected" : ""}`, title: `${p}\nClick: B · Shift+click: A` },
       el("div", { className: "thumb" }, el("span", { className: "ext", textContent: f.name.split(".").pop() }), img,

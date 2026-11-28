@@ -61,18 +61,32 @@ pub async fn read_all(hub: &Hub, path: &str) -> Result<Vec<u8>> {
 /// JPEGInterchangeFormat pairs anywhere, and single-strip JPEG (compression 6/7) IFDs marked as a
 /// reduced-resolution image (NewSubFileType 1); the DNG raw is lossless JPEG too, with type 0.
 pub fn tiff_preview(head: &[u8]) -> Option<(u64, u64)> {
-    let le = match head.get(..4)? {
+    tiff_previews(head).into_iter().max_by_key(|p| p.1).map(|p| (p.0, p.1))
+}
+
+/// The smallest preview of at least `size` px on the long side; the largest when none is known to be that big.
+pub fn tiff_preview_min(head: &[u8], size: u64) -> Option<(u64, u64)> {
+    let all = tiff_previews(head);
+    let fit = all.iter().filter(|p| p.2.is_some_and(|px| px >= size)).min_by_key(|p| p.2);
+    fit.or_else(|| all.iter().max_by_key(|p| p.1)).map(|p| (p.0, p.1))
+}
+
+/// Every JPEG preview of a TIFF as (offset, length, long side in px when known): the pixel size is
+/// ImageWidth/Length of its IFD, else the JPEG's SOF when that lies in `head`.
+fn tiff_previews(head: &[u8]) -> Vec<(u64, u64, Option<u64>)> {
+    let le = match head.get(..4).unwrap_or(&[]) {
         b"II*\0" => true,
         b"MM\0*" => false,
-        _ => return None,
+        _ => return vec![],
     };
     let u16_at = |o: usize| head.get(o..o + 2).map(|b| if le { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) });
     let u32_at = |o: usize| head.get(o..o + 4).map(|b| {
         let a = [b[0], b[1], b[2], b[3]];
         if le { u32::from_le_bytes(a) } else { u32::from_be_bytes(a) }
     });
-    let mut todo = vec![u32_at(4)? as usize];
-    let (mut seen, mut best) = (Vec::new(), None::<(u64, u64)>);
+    let Some(first) = u32_at(4) else { return vec![] };
+    let mut todo = vec![first as usize];
+    let (mut seen, mut out) = (Vec::new(), Vec::new());
     while let Some(off) = todo.pop() {
         if off == 0 || seen.contains(&off) || seen.len() > 32 {
             continue;
@@ -98,16 +112,51 @@ pub fn tiff_preview(head: &[u8]) -> Option<(u64, u64)> {
             (Some((_, 6 | 7)), Some((_, 1)), Some((1, o)), Some((1, l))) => Some((*o, *l)),
             _ => None,
         };
+        let dim = tag.get(&0x100).zip(tag.get(&0x101)).map(|(w, h)| w.1.max(h.1) as u64);
         for (o, l) in [jpeg.0.zip(jpeg.1), strip].into_iter().flatten() {
-            if l > 0 && best.is_none_or(|b| l as u64 > b.1) {
-                best = Some((o as u64, l as u64));
+            if l > 0 {
+                out.push((o as u64, l as u64, dim.or_else(|| head.get(o as usize..).and_then(jpeg_long_side))));
             }
         }
         if let Some(next) = u32_at(off + 2 + 12 * n as usize) {
             todo.push(next as usize);
         }
     }
-    best
+    out
+}
+
+/// Long side in px from the first SOF marker of a JPEG (None when it is not in `b`).
+fn jpeg_long_side(b: &[u8]) -> Option<u64> {
+    let mut o = 2;
+    if !b.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    loop {
+        let s = b.get(o..o + 9)?;
+        if s[0] != 0xFF || s[1] == 0xDA {
+            return None;
+        }
+        if matches!(s[1], 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
+            return Some(u16::from_be_bytes([s[5], s[6]]).max(u16::from_be_bytes([s[7], s[8]])) as u64);
+        }
+        o += 2 + u16::from_be_bytes([s[2], s[3]]) as usize;
+    }
+}
+
+/// The smallest Exif thumbnail of a JPEG whose start is in `head`: (offset in the file, length, long side).
+fn jpeg_thumb(head: &[u8]) -> Option<(u64, u64, Option<u64>)> {
+    let mut o = 2;
+    loop {
+        let seg = head.get(o..o + 4)?;
+        if seg[0] != 0xFF || seg[1] == 0xDA {
+            return None;
+        }
+        if seg[1] == 0xE1 && head.get(o + 4..o + 10)? == b"Exif\0\0" {
+            let t = o + 10; // TIFF offsets count from here
+            return tiff_previews(head.get(t..)?).into_iter().min_by_key(|p| p.2).map(|p| (p.0 + t as u64, p.1, p.2));
+        }
+        o += 2 + u16::from_be_bytes([seg[2], seg[3]]) as usize;
+    }
 }
 
 /// Shot settings from the Exif of a JPEG, DNG or PEF whose start is in `head`:
@@ -185,7 +234,12 @@ pub async fn exif(hub: &Hub, path: &str) -> Result<Value> {
     Ok(json!({"ok": true, "exif": exif_summary(&head).unwrap_or_else(|| json!({}))})) // {} when the file has no Exif
 }
 
+/// A JPEG's APP1 Exif (with the IFD1 thumbnail) sits in its first bytes.
+const JPEG_HEAD: u64 = 64 << 10;
+
 /// `GET /api/thumb`: the embedded JPEG of a DNG/PEF, a JPEG or PNG as it is; cached on disk.
+/// `size` = the long side in px the client needs: the smallest embedded preview (a JPEG's Exif
+/// thumbnail) that is that big; none = the largest, the whole JPEG.
 pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>) -> Result<Vec<u8>> {
     let name = base_name(path)?;
     let key = format!("{:08x}", crate::frame::hash(format!("{}|{size:?}", norm_cam_path(path)).as_bytes()));
@@ -194,11 +248,26 @@ pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>) -> Res
         return Ok(b);
     }
     let up = name.to_uppercase();
-    let jpeg = if up.ends_with(".JPG") || up.ends_with(".JPEG") || up.ends_with(".PNG") {
+    let jpg = up.ends_with(".JPG") || up.ends_with(".JPEG");
+    // a JPEG: its Exif thumbnail when a size is asked and it is big enough, else the whole file
+    let small = match size {
+        Some(sz) if jpg => {
+            let (head, _) = read(hub, path, 0, JPEG_HEAD).await?;
+            jpeg_thumb(&head).filter(|t| t.2.is_some_and(|px| px >= sz)).map(|t| (t.0, t.1))
+        }
+        _ => None,
+    };
+    let jpeg = if let Some((off, len)) = small {
+        read(hub, path, off, len).await?.0
+    } else if jpg || up.ends_with(".PNG") {
         read_all(hub, path).await?
     } else {
         let (head, _) = read(hub, path, 0, HEAD as u64).await?;
-        let (off, len) = tiff_preview(&head).ok_or_else(|| Error::Ptp(format!("{name}: no embedded JPEG preview")))?;
+        let found = match size {
+            Some(sz) => tiff_preview_min(&head, sz),
+            None => tiff_preview(&head),
+        };
+        let (off, len) = found.ok_or_else(|| Error::Ptp(format!("{name}: no embedded JPEG preview")))?;
         if len > 32 << 20 {
             return Err(Error::Ptp(format!("{name}: preview of {len} B is too big")));
         }
@@ -388,6 +457,51 @@ mod tests {
         assert_eq!(tiff_preview(b"\xff\xd8\xff\xe1"), None);
     }
 
+    /// Three chained IFDs: 1620 px (tags), 4000 px (tags), and one without size tags whose JPEG says 160 px (SOF).
+    fn multi() -> Vec<u8> {
+        let mut b = b"II*\0\x08\0\0\0".to_vec();
+        let ifds = [
+            vec![(0x100u16, 1000u32), (0x101, 1620), (0x201, 7000), (0x202, 300)],
+            vec![(0x100, 4000), (0x101, 3000), (0x201, 8000), (0x202, 900)],
+            vec![(0x201, 9000), (0x202, 100)],
+        ];
+        for (i, e) in ifds.iter().enumerate() {
+            b.extend((e.len() as u16).to_le_bytes());
+            for &(t, v) in e {
+                for x in [t.to_le_bytes().to_vec(), 4u16.to_le_bytes().to_vec(), 1u32.to_le_bytes().to_vec(), v.to_le_bytes().to_vec()] {
+                    b.extend(x);
+                }
+            }
+            let next = if i + 1 < ifds.len() { b.len() as u32 + 4 } else { 0 };
+            b.extend(next.to_le_bytes());
+        }
+        b.resize(9100, 0);
+        b[9000..9016].copy_from_slice(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8, 0, 120, 0, 160, 3, 1, 0x22, 0, 0]);
+        b
+    }
+
+    #[test]
+    fn preview_by_size() {
+        let b = multi();
+        assert_eq!(tiff_preview(&b), Some((8000, 900))); // largest by bytes, as before
+        assert_eq!(tiff_preview_min(&b, 100), Some((9000, 100))); // SOF 160
+        assert_eq!(tiff_preview_min(&b, 320), Some((7000, 300))); // 1620 px
+        assert_eq!(tiff_preview_min(&b, 2000), Some((8000, 900)));
+        assert_eq!(tiff_preview_min(&b, 9999), Some((8000, 900))); // none big enough: the largest
+    }
+
+    #[test]
+    fn jpeg_exif_thumb() {
+        let t = multi();
+        let mut j = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        j.extend((t.len() as u16 + 8).to_be_bytes());
+        j.extend(b"Exif\0\0");
+        j.extend(&t);
+        assert_eq!(jpeg_thumb(&j), Some((9000 + 12, 100, Some(160))));
+        assert_eq!(&j[9012..9014], &[0xFF, 0xD8]);
+        assert_eq!(jpeg_thumb(&[0xFF, 0xD8, 0xFF, 0xDA, 0, 2, 0, 0]), None); // no Exif
+    }
+
     #[test]
     fn preview_parser_survives_garbage() {
         let mut x = 0x2545F491u32;
@@ -436,6 +550,9 @@ mod tests {
             let got = tiff_preview(&b[..HEAD]).unwrap();
             assert_eq!(got, want, "{f}");
             assert_eq!(&b[got.0 as usize..][..2], &[0xFF, 0xD8]);
+            let small = tiff_preview_min(&b[..HEAD], 320).unwrap();
+            assert!(small.1 < want.1 / 4 && b[small.0 as usize..][..2] == [0xFF, 0xD8], "{f}: {small:?}");
+            eprintln!("{f}: 320 px preview {} B, largest {} B", small.1, want.1);
             let e = exif_summary(&b[..HEAD]).unwrap();
             assert!(e["shutter"].is_string() && e["aperture"].is_string() && e["iso"].is_u64(), "{f}: {e}");
             assert_eq!((&e["focus_mode"], &e["af_point"], &e["af_defocus"]), (&json!("AF-S"), &json!("auto"), &json!(199)), "{f}: {e}");

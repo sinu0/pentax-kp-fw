@@ -74,7 +74,7 @@ All v1 rules hold (errors, 503 without a camera, `--demo` answers everything). N
 |---|---|
 | `GET /api/gallery?folder=C:\DCIM\101_2611` | `{"ok": true, "folders": [...], "files": [{"path", "name", "size", "local": "session/..." or null}]}` newest first; no `folder` = newest folder |
 | `GET /api/exif?path=C:\DCIM\...\IMGP0001.PEF` | | `{"ok": true, "exif": {"shutter": "1/125", "aperture": "F2.8", "iso": 400, "focal_mm": 35, "focus_mode": "AF-S", "af_point": "auto", "af_defocus": 199}}` (the last three from the Pentax MakerNote: FocusMode, AFPointSelected, AFInfo byte 6) from the first 256 KB of a JPEG, DNG or PEF; fields the file lacks are left out, `{}` without Exif |
-| `GET /api/thumb?path=...` | JPEG: the embedded preview of a DNG/PEF, or the JPEG itself scaled by the browser; cached on disk |
+| `GET /api/thumb?path=...&size=N` | JPEG: the embedded preview of a DNG/PEF, or the JPEG itself; cached on disk per `size`. `size` = long side in px the client needs (the grid sends 320, 640 on a HiDPI screen): the smallest embedded preview of at least that size (a PEF/DNG medium preview; for a .JPG the Exif IFD1 thumbnail, read from its first 64 KB), the largest preview when none is big enough, the whole JPEG when it has no big-enough thumbnail. No `size` = the largest preview / the whole file (single-picture view) |
 | `POST /api/download` `{"path": "..."}` | `{"ok": true, "local": "session/IMGP4425.DNG"}`; runs between frames, does not stop the feed for more than one chunk at a time |
 | `GET /session/<name>` | a downloaded file |
 | `POST /api/tether` `{"on": true, "auto_download": true}` | after each shot (Studio or the camera's own button) new files are found and downloaded; `{"type": "file", ...}` events as in v1, plus `"local"` |
