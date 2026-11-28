@@ -294,6 +294,21 @@ test("ettr: headroom and clipped share", () => {
   assert.equal(c.clipped, 0.02); assert.ok(c.ev <= 0.01);
   assert.equal(histPercentile([0, 5, 5], 0.5), 1);
 });
+test("Art-Director overlay maths: clean, transform, contain, drag, wheel", async () => {
+  const { adClean, adTransform, containRect, adDrag, adWheel, AD_DEFAULTS } = await import("./logic.js");
+  assert.deepEqual(adClean(null), AD_DEFAULTS);
+  const c = adClean({ on: true, opacity: 9, scale: -1, x: "a", rot: 400, src: "file", name: "g.svg" });
+  assert.deepEqual([c.on, c.opacity, c.scale, c.x, c.rot, c.src], [true, 1, 0.1, 0, 180, "file"]);
+  assert.equal(adTransform({ x: 5, y: -2, rot: 10, scale: 1.5 }), "translate(5%,-2%) rotate(10deg) scale(1.5)");
+  assert.deepEqual(containRect(300, 200, 1, 1), [50, 0, 200, 200]);
+  assert.deepEqual(containRect(300, 200, 3, 1), [0, 50, 300, 100]);
+  assert.deepEqual(containRect(300, 200, 0, 0), [0, 0, 300, 200]);
+  const d = adDrag({ x: 0, y: 0 }, 30, -20, 300, 200);
+  assert.deepEqual([d.x, d.y], [10, -10]);
+  assert.ok(adWheel({ scale: 1 }, -100).scale > 1 && adWheel({ scale: 1 }, 100).scale < 1);
+  assert.equal(adWheel({ scale: 5 }, -1e5).scale, 5);
+});
+
 test("roiToSource and viewTransform follow flip and loupe like screenToSource", async () => {
   const { roiToSource, viewTransform } = await import("./logic.js");
   const close = (a, b) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < 1e-9, `${a} vs ${b}`));

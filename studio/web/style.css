@@ -459,3 +459,10 @@ canvas.scope { display: block; width: 100%; height: auto; border: 1px solid var(
 
 #sweep-chart { width: 100%; max-width: 560px; height: auto; background: var(--bg-2, #0b0c10); border-radius: 6px; }
 .sweep { align-items: end; }
+
+/* Art-Director overlay (overlay.js) */
+.ad-host { position: absolute; inset: 0; overflow: hidden; pointer-events: none; transform-origin: 0 0; touch-action: none; }
+.ad-host[hidden] { display: none; }
+.ad-host[style*="pointer-events: auto"] { cursor: move; }
+.ad-img { position: absolute; max-width: none; object-fit: contain; user-select: none; transform-origin: 50% 50%; }
+.ad-g { z-index: 2; }

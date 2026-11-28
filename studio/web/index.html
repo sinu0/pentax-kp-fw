@@ -101,6 +101,8 @@
           <button class="tool" id="t-trap" aria-pressed="false" aria-keyshortcuts="T" title="Motion / lightning trap: drag a region on the picture; armed, it fires the shutter"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9" stroke-dasharray="2 1.5"/><path d="M8 6v4M6 8h4"/></svg>Trap<kbd>T</kbd></button>
           <button class="tool" id="t-avg" aria-pressed="false" aria-keyshortcuts="N" title="Live average (ND simulator): the mean of the last frames, so water and clouds smear like a long exposure. A preview only, nothing is shot"><span class="ico-txt" aria-hidden="true">ND</span>Live avg<kbd>N</kbd></button>
           <button class="tool" id="t-astro" aria-pressed="false" aria-keyshortcuts="I" title="Astro focus aid: finds stars in the live view, shows their median HFR / FWHM; focus for the smallest value"><span class="ico-txt" aria-hidden="true">&#9733;</span>Astro<kbd>I</kbd></button>
+          <div class="trow"><button class="tool" id="t-ad" aria-pressed="false" aria-keyshortcuts="D" title="Art-Director overlay: a layout guide (PNG/SVG/JPG) over the live view and the photos in Gallery"><span class="ico-txt" aria-hidden="true">AD</span>Layout<kbd>D</kbd></button><button class="opt" popovertarget="ad-opts" aria-label="Layout overlay options" title="Layout overlay options (or right-click the button)">▾</button></div>
+          <div class="tool-opts" id="ad-opts" popover></div>
         </div>
       </aside>
 

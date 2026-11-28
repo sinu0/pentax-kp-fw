@@ -248,7 +248,7 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 **P2 — Post-capture QC & Art-Director overlay:**
 - [ ] Studio Gallery Focus Mask (`F`) & Clipping Warning (`E`) on captured photos: green sharpness-mask overlay (adjustable threshold) and red/blue highlight/shadow clipping overlay rendered over the full preview / `raw.jpg`, plus Space / double-click 1:1 zoom centered on the clicked point
 - [ ] Studio Gallery Color Readout Pins (RGB + L\*a\*b\*): place 1–4 persistent sample pins on captured photos (carried across incoming shots at the same coordinates) showing `R G B`, `L* a* b*`, `ΔE` vs reference frame and white-background blow-out readout
-- [ ] Studio Art-Director Overlay: load a local PNG/SVG/JPG layout guide with opacity, scale, X/Y offset and rotation, persisted per session and rendered over both Live View and captured photos in Gallery / Tether Review
+- [x] Studio Art-Director Overlay: load a local PNG/SVG/JPG layout guide with opacity, scale, X/Y offset and rotation, persisted per session and rendered over both Live View and captured photos in Gallery / Tether Review (`overlay.js`, key `D`; saved in localStorage, `getAdSettings`/`setAdSettings` ready for per-session storage; Gallery side-by-side not covered)
 - [ ] Studio Next Capture Look & WB Eyedropper: automatically apply a non-destructive preview look (`.cube` LUT / EV / contrast / WB multipliers from a grey-card eyedropper click via `dcraw_emu -r` or WebGL2) to incoming captures and RAW view; preview-quality selector in Gallery (Fast 55 KB / Full Embedded / Host RAW)
 
 **P3 — Direct camera control, Client Viewer (`/client`) and exports:**

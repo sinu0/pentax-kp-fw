@@ -208,7 +208,26 @@ export function mergePrefs(defaults, saved) {
   }
   return out;
 }
-export const retryDelayMs = (attempt) => Math.min(10000, 2000 * 2 ** Math.min(attempt, 3)); // 2, 4, 8, 10, 10 ... s
+// ---- Art-Director overlay (overlay.js) ----
+export const AD_DEFAULTS = { on: false, src: "sample", name: "", opacity: 0.5, scale: 1, x: 0, y: 0, rot: 0, mask: true };
+const adNum = (v, lo, hi, d) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
+// Any saved/foreign object -> valid overlay settings (plain JSON, so a session can store them).
+export const adClean = (o) => ({
+  on: o?.on === true, src: o?.src === "file" ? "file" : "sample", name: typeof o?.name === "string" ? o.name.slice(0, 80) : "", mask: o?.mask !== false,
+  opacity: adNum(o?.opacity, 0, 1, AD_DEFAULTS.opacity), scale: adNum(o?.scale, 0.1, 5, 1), x: adNum(o?.x, -100, 100, 0), y: adNum(o?.y, -100, 100, 0), rot: adNum(o?.rot, -180, 180, 0),
+});
+// Guide image transform; x/y are percent of the box the guide is fitted into.
+export const adTransform = (o) => `translate(${o.x}%,${o.y}%) rotate(${o.rot}deg) scale(${o.scale})`;
+// Largest centred box of aspect iw:ih inside cw x ch (object-fit: contain), as [x, y, w, h] px.
+export function containRect(cw, ch, iw, ih) {
+  if (!(iw > 0 && ih > 0)) return [0, 0, cw, ch];
+  const s = Math.min(cw / iw, ch / ih);
+  return [(cw - iw * s) / 2, (ch - ih * s) / 2, iw * s, ih * s];
+}
+// Drag by (dx, dy) px inside a box of w x h px; wheel (alt+wheel) multiplies the scale.
+export const adDrag = (o, dx, dy, w, h) => ({ ...o, x: adNum(o.x + (dx / w) * 100, -100, 100, 0), y: adNum(o.y + (dy / h) * 100, -100, 100, 0) });
+export const adWheel = (o, deltaY) => ({ ...o, scale: adNum(o.scale * Math.exp(-deltaY * 0.002), 0.1, 5, 1) });
+export const retryDelayMs =(attempt) => Math.min(10000, 2000 * 2 ** Math.min(attempt, 3)); // 2, 4, 8, 10, 10 ... s
 // Agent lines that write or delete on the camera/card: confirm first.
 export const isRiskyCmd = (line) => /\b(rm|del|delete|write|wr|format|mkfs|dd|mkdir|mv|flash)\b/i.test(line);
 
