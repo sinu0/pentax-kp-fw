@@ -112,7 +112,9 @@ pub fn read(mut peek: impl FnMut(u32, usize) -> Result<Vec<u8>>) -> Result<Raw> 
             Ok(b) if !b.is_empty() => b[0] as u32,
             _ => return Ok(None),
         };
-        let um = if um_b <= 5 { um_b } else { 0 };
+        // UserModeInformation::GetUserModeMenuIndex (0x4031a2f0, table 0x40d9a15e):
+        // um 0..6 map to slots [0, 0, 2, 3, 4, 5, 6] (um=1 uses slot 0; um=6 is U5).
+        let um = if um_b == 1 || um_b > 6 { 0 } else { um_b };
         let addr = svc + SETTING_BLOCK_OFF + um * SETTING_UM_STRIDE + SETTING_TABLE_OFF;
         Ok(peek(addr, SETTING_PEEK_LEN).ok().filter(|d| d.len() == SETTING_PEEK_LEN))
     })()?;
@@ -549,5 +551,27 @@ mod tests {
         })
         .unwrap();
         assert_eq!((raw.decode(Some(1)), calls), (Exposure::default(), 1));
+    }
+
+    #[test]
+    fn user_mode_setting_slots() {
+        // GetUserModeMenuIndex (0x40d9a15e): um 0..6 map to slots [0, 0, 2, 3, 4, 5, 6]
+        let svc: u32 = 0x4306_0000;
+        let run = |um_val: u8, slot_expected: u32| {
+            let mut mem = std::collections::HashMap::<u32, u8>::new();
+            let mut put = |a: u32, b: &[u8]| b.iter().enumerate().for_each(|(i, v)| _ = mem.insert(a + i as u32, *v));
+            put(REGISTRY, &[0; 0x4c]);
+            put(REGISTRY, &REGISTRY_VT.to_le_bytes());
+            put(SETTING_FACTORY + 4, &svc.to_le_bytes());
+            put(svc + SETTING_UM_OFF, &[um_val]);
+            let base = svc + SETTING_BLOCK_OFF + slot_expected * SETTING_UM_STRIDE + SETTING_TABLE_OFF;
+            let mut block = vec![0u8; SETTING_PEEK_LEN];
+            block[0xe6] = 11; // Mono
+            put(base, &block);
+            read(|a, n| Ok((0..n as u32).map(|i| mem.get(&(a + i)).copied().unwrap_or(0)).collect())).unwrap()
+        };
+        assert_eq!(run(0, 0).decode(None).custom_image.as_deref(), Some("Mono"));
+        assert_eq!(run(1, 0).decode(None).custom_image.as_deref(), Some("Mono"));
+        assert_eq!(run(6, 6).decode(None).custom_image.as_deref(), Some("Mono"));
     }
 }
