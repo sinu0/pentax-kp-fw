@@ -22,6 +22,7 @@ WAIT_AD_END = 0x400A250C   # AfSensorReadout::WaitAdEnd(this, ch)
 SP, TINT, ADEND = (0x44, 0x04), (0x14, 0x10), (0x00, 0x10)  # GPIO PDR offset and bit: AfDriver+0x24, +0x18, +0x70 -> +4
 PINS = {0xFD: SP, 0xFE: TINT}  # register -> pin that follows its bit 0 (inferred: FUN_4009b298 / FUN_4009b2c0)
 INT1 = 216
+PH_OFF = 0x400CE010  # FUN_400cdff4 past its check, just before `PH ON->OFF`: the CC cuts the sensor supply
 RISE_MS, FALL_MS = 0.2, 0.8  # (inferred) integration start -> ADEND high; rising edge taken -> ADEND low
 
 
@@ -57,3 +58,6 @@ def install(machine):
     cc.tap(ON_INTERRUPT, on_interrupt)
     # shortcut: the A/D has finished when the CC starts to wait; give it a conversion time if a reader needs one
     cc.tap(WAIT_AD_END, lambda cpu: pin(ADEND, cpu.arg(1)))
+    # PH ON->OFF powers the sensor down: SP drops, else the next PH OFF->ON pull-up check logs `M100 No Connect`
+    # shortcut: pending ADEND edges (machine.at) are not cancelled; harmless unless PH goes off mid-integration
+    cc.tap(PH_OFF, lambda cpu: pin(SP, 0))
