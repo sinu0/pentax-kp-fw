@@ -361,10 +361,11 @@ export function avgPush(a, px, n, ema = false) {
     for (let i = 0; i < px.length; i++) out[i] = Math.round((sum[i] += k * (px[i] - sum[i])));
     return out;
   }
-  while (ring.length >= n) { const old = ring.shift(); for (let i = 0; i < px.length; i++) sum[i] -= old[i]; }
-  ring.push(px.slice());
-  for (let i = 0; i < px.length; i++) sum[i] += px[i];
-  for (let i = 0, m = ring.length; i < px.length; i++) out[i] = (sum[i] + (m >> 1)) / m;
+  let buf = null; // the oldest frame's buffer is recycled for the new copy (no 518 KB allocation per frame)
+  while (ring.length >= n) { const old = ring.shift(); for (let i = 0; i < px.length; i++) sum[i] -= old[i]; buf = old; }
+  ring.push(buf ? (buf.set(px), buf) : px.slice());
+  const m = ring.length, r = m >> 1;
+  for (let i = 0; i < px.length; i++) out[i] = ((sum[i] += px[i]) + r) / m;
   a.count = ring.length;
   return out;
 }
