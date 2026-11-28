@@ -40,6 +40,7 @@ USER_INFO_SERVICE, RING_ITEM = 0x6C, 0x61  # this+0x6c: UserDataInformationServi
 AE_SENSOR_VALID_LOG = 0x40936778    # in AeSensorControl::Initialize, r4 = this
 AE_WRITE_OUT = 0x409108F0           # FUN_409108f0: the AE program write-out, runs all the time
 REGISTRY = 0x41049D84               # CameraInformationServiceFactory: +0x08 StateInformationService
+AE_BV_READ = 0x40912184             # FUN_40911f48 (AE program inputs): r0 = AE id 0x2b, the photometry's Bv
 PHOTOMETRY_DONE = 0x4104E6E7        # CaptureAssociatedDataHelper +0x3c3: photometry done in this power hold
 TRAINING_COMPLETE, STANDBY_IN_COMPLETE = 0x403D6260, 0x403D6230  # SLVS-EC input driver: PPU status bits 1 and 0
 WAIT_VD = 0x4092F118                # CaptureBayerService: wait for the sensor's VD (this, timeout ms)
@@ -158,6 +159,10 @@ def install(machine):
                 machine.write(PHOTOMETRY_DONE, b"\1")
 
     dc.tap(AE_WRITE_OUT, photometry_done)
+    # shortcut: the viewfinder Bv is `--set scene_ev=EV` (EV at ISO 100, default 10), as QOM scene-ev in kp-stub-capture.c:
+    # Bv = EV - 5 in 1/32 EV + 0x140; upgrade with the AE sensor (docs/qemu-plan.md Q8)
+    scene_bv = max(1, 0x140 + 32 * (int(machine.board.get("scene_ev", 10)) - 5))
+    dc.tap(AE_BV_READ, lambda cpu: cpu.reg("r0", scene_bv))
     dc.stub(TRAINING_COMPLETE, ret=1)
     dc.stub(STANDBY_IN_COMPLETE, ret=1)
     dc.stub(WAIT_VD, lambda cpu: None)

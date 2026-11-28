@@ -179,7 +179,7 @@ Design and results: `docs/af-loop-model.md` (section 7 has the constants, the pr
 - [x] LCD dark on a half press: the firmware blanks it itself (FDOEN), Python does too; tests/test_qemu_af.py checks it (docs/af-loop-model.md 8)
 - [ ] End stops, acceleration and brake pulses in the lens model; the real `R_max`
 
-### Q8: viewfinder metering (AE sensor), investigation only (2026-11-27)
+### Q8: viewfinder metering (AE sensor) (2026-11-27, scene EV knob 2026-11-28)
 
 Problem: with `lens=kaf` in P the status screen never shows shutter and aperture, not even after a half press; live view shows them (`1/100 F2.8 ISO AUTO`). No model was written yet; this is what was found, so the next step can start from it.
 
@@ -219,8 +219,14 @@ RAM a test can check (registry 0x41049D84; QEMU pointers in `docs/usb-live.md`):
 Next steps:
 - [x] Find the status screen's gate for the Tv/Av boxes (GUI class `0x405b06d8`; `FUN_405bff2c` reads AE id 0x23/0x24, `+0x3c3` of the capture helper and `StateInformationService` id 4: a lead, not checked)
 - [x] Checked in QEMU and added the photometry-done `shortcut:` hook (`photometry_done` at 0x409108f0 in `kp-stub-capture.c`, `tests/test_qemu_ae.py`). Before: power hold 1 (it is on from the boot, so also at idle), 0x4104e6e7 = 0, AE 0x24 set (byte 0x23 = 0x20), 0x23 clear, Tv/Av boxes empty in P. After: 1, 1, byte 0x23 = 0x30, boxes show `1/125` and `F2.8`; at the power hold timeout the firmware clears photometry done and 0x23 (0x24 stays), the boxes go and come back with the next half press. Bit 0x20 needed no forcing. Needs `lens=kaf`: without a lens P shows as Av with `F--`.
-- [ ] Upgrade the shortcut: feed the AE sensor (valid = 1, AFE VD and PPU interrupts, PRO DMA done, wave-detect data from the scene) or a `shortcut:` that hands the photometry result to `FUN_409d62cc`'s caller
-- [ ] Then: scene EV knob (QOM), brighter scene -> faster shutter or smaller aperture in `tests/test_qemu_ae.py`
+- [x] Scene EV knob: QOM `/machine scene-ev` (int, EV at ISO 100, default 10 = Bv 5 = today's 1/125 F2.8), a `shortcut:` hook that hands the AE program the photometry's Bv (below); `tests/test_qemu_ae.py` checks EV 15 vs EV 5. Python twin `--set scene_ev=EV` (`emu/soc/stubs/capture.py`).
+- [ ] Model the AE sensor itself (valid = 1, AFE VD and PPU interrupts, PRO DMA done, wave-detect data from the scene) when the metering pattern or the light's colour matters
+
+How the viewfinder Bv reaches the AE program (read in the pseudo-C, checked in QEMU 2026-11-28):
+- The photometry's result is AE id 0x2b (data byte 0x2a): Bv in 1/32 EV + 0x140 (Bv 0 = 0x140, Bv 5 = 0x1e0; 0 = none). `FUN_409d71a4` writes it from the photometry object's +0x18c, the same `(x >> 3) + 0x140` that `FUN_409d62cc` computes.
+- `FUN_40911f48` (AE program inputs, in `FUN_4091323c`) copies AE id 0x2b into calc+0x5a when calc+0x49 is set; calc+0x49 is `FUN_40936f24(AeSensorControl)`, which is 1 when the sensor is not valid (QEMU's case), else the sensor's ready flag.
+- `FUN_4090f3f8` makes program+0x7a = adjust block 0 (0x41363800)+8 + (calc+0x58 == 1 ? program+0x58 : calc+0x5a); `FUN_4090f2c8` puts it into the exposure object (calc+0x160)+0x6a, the program diagram's Bv input (live view instead uses program+0x5a when +0x84 is set). With 0 it keeps the 0x1e0 it was built with: the "AE defaults" above.
+- Shortcut: `ae_bv` at 0x40912184 (just after the `bl` that reads id 0x2b in `FUN_40911f48`) sets r0 = 0x140 + 32 * (scene-ev - 5). Live view is not affected (it takes program+0x5a). Measured in P, ISO AUTO, `lens=kaf`: EV 15 -> Tv 128 Av 128 (`1/180 F14`), EV 10 -> 124/92 (`1/125 F2.8`, the old screen, so `test_qemu_status` still matches), EV 5 -> Tv 121 Sv 48 (`1/100 F2.8`, the program raises ISO rather than slow the shutter).
 
 ## Risks
 

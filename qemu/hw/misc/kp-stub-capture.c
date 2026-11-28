@@ -10,12 +10,14 @@
 #include <math.h>
 #include "kp-hook.h"
 #include "kp-liveview.h"
+#include "qapi/visitor.h"
 
 #define RELEASE_CHECK_UPDATE 0x4045F5A4   /* ReleaseCheckService: refresh of its state bytes (this) */
 #define USER_INFO_SERVICE 0x6C            /* this+0x6c: UserDataInformationService, two 0xb7-byte buffers at [+4]+4, [+8]+4 */
 #define RING_ITEM 0x61
 #define AE_SENSOR_VALID_LOG 0x40936778    /* in AeSensorControl::Initialize, r4 = this */
 #define AE_WRITE_OUT 0x409108F0           /* FUN_409108f0: the AE program write-out, runs all the time */
+#define AE_BV_READ 0x40912184             /* FUN_40911f48 (AE program inputs): r0 = AE id 0x2b, the photometry's Bv */
 #define REGISTRY 0x41049D84               /* CameraInformationServiceFactory: +0x08 StateInformationService, +0x14 AeInformationService */
 #define PHOTOMETRY_DONE 0x4104E6E7        /* CaptureAssociatedDataHelper +0x3c3: photometry done in this power hold */
 #define TRAINING_COMPLETE 0x403D6260      /* SLVS-EC input driver: PPU status bits 1 and 0 */
@@ -77,6 +79,22 @@ static bool photometry_done(ARMCPU *cpu, void *opaque)
     if (state && (service_byte(cpu, state, 4, 0) & 0x80)) {
         kp_w8(cpu, PHOTOMETRY_DONE, 1);
     }
+    return false;
+}
+
+static int32_t scene_ev = 10;   /* QOM /machine scene-ev: the scene's EV at ISO 100 */
+
+static void visit_scene_ev(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    visit_type_int32(v, name, &scene_ev, errp);
+}
+
+/* shortcut: the viewfinder Bv is the scene-ev knob, handed to the AE program where it reads the photometry's result (AE id
+ * 0x2b, which the AE sensor path writes: Bv in 1/32 EV + 0x140, 0 = none) into calc+0x5a; flat scene, no metering pattern,
+ * no sensor timing. Upgrade to the AE sensor itself (docs/qemu-plan.md Q8) when the pattern or the light's colour matters. */
+static bool ae_bv(ARMCPU *cpu, void *opaque)
+{
+    cpu->env.regs[0] = MAX(1, 0x140 + 32 * (scene_ev - 5));   /* Bv = EV - Sv, Sv 5 at ISO 100 */
     return false;
 }
 
@@ -485,6 +503,8 @@ void kp_stub_capture_init(const char *photo_spec)
     kp_hook(RELEASE_CHECK_UPDATE, KP_DC, allow_ring, NULL);
     kp_hook(AE_SENSOR_VALID_LOG, KP_DC, ae_sensor_off, NULL);
     kp_hook(AE_WRITE_OUT, KP_DC, photometry_done, NULL);
+    kp_hook(AE_BV_READ, KP_DC, ae_bv, NULL);
+    object_property_add(qdev_get_machine(), "scene-ev", "int32", visit_scene_ev, visit_scene_ev, NULL, NULL);
     kp_hook(TRAINING_COMPLETE, KP_DC, ret, (void *)1);
     kp_hook(STANDBY_IN_COMPLETE, KP_DC, ret, (void *)1);
     kp_hook(WAIT_VD, KP_DC, just_return, NULL);

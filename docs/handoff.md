@@ -63,9 +63,10 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [ ] Level 2: CC inputs left (PPU comm, 0xD0004008 switch poll, accelerometer)
 - [ ] Level 2: AF.S focus OK: AF motor encoder pulses (`AfMotor::OnInterrupt`; the CC spins in `AfMotor::SetStartPwmDrive`) and AF-sensor pixel data with a converging phase difference
 - [x] QEMU viewfinder metering: find the status screen's gate for the Tv/Av boxes in P (forcing the AE info flags changed nothing; `docs/qemu-plan.md` Q8)
-- [ ] QEMU viewfinder metering: check power hold, photometry-done byte 0x4104e6e7 and AE bits after a half press in P, then add the 0x409108f0 `shortcut:` hook (`docs/qemu-plan.md` Q8)
+- [x] QEMU viewfinder metering: check power hold, photometry-done byte 0x4104e6e7 and AE bits after a half press in P, then add the 0x409108f0 `shortcut:` hook (`docs/qemu-plan.md` Q8)
 - [x] QEMU status screen in P shows Tv/Av: `shortcut:` hook at 0x409108f0 sets photometry done in power hold, `tests/test_qemu_ae.py` (Q8)
-- [ ] QEMU viewfinder metering: model the AE sensor, add a scene EV knob so Bv follows the scene (Q8; the Tv/Av gate is open already)
+- [x] QEMU viewfinder metering: scene EV knob (QOM `/machine scene-ev`, default 10) so Bv follows the scene: `shortcut:` at the AE program's read of the photometry Bv, AE id 0x2b (Q8, `tests/test_qemu_ae.py`)
+- [ ] QEMU viewfinder metering: model the AE sensor itself (pattern, light colour) when needed (Q8)
 - [ ] Level 2: trace the no-lens boot race: CC→DC 0xA001 at 460 ms vs the DC's 200 ms wait on flag 0x4c (`CameraInstructionService::vfunc_4+0x6a0`); it moved frame 1 from ~700 to ~1060 ms (measured before the real-wait change; frame 1 is now at 1506 ms)
 - [ ] Give USIO a per-channel CSIO slave hook and turn the CC port chip into a real slave
 - [ ] Confirm on a real KP that the movie menu has no star-quality line (photo of menu or settings dump, array index 0x6d)
