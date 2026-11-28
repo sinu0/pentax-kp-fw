@@ -205,3 +205,33 @@ test("parseCube: size, order, domain, errors", () => {
   assert.throws(() => parseCube("LUT_1D_SIZE 4\n"), /1D/);
   for (const n of [17, 33, 65]) assert.equal(parseCube(`LUT_3D_SIZE ${n}\n` + "0 0 0\n".repeat(n ** 3)).data.length, n ** 3 * 3);
 });
+import { roiGrid, motionScore, bgAdapt, trapScore, trapThreshold, trapFire } from "./logic.js";
+test("trap detector: still scene scores 0, a moving block and a flash score, noise below the threshold does not", () => {
+  const w = 96, h = 64, roi = [0.25, 0.25, 0.75, 0.75], plane = (fn) => Uint8Array.from({ length: w * h }, (_, i) => fn(i % w, (i / w) | 0));
+  const bg = roiGrid(plane(() => 60), w, h, roi, 16);
+  assert.deepEqual([bg.gw, bg.gh], [16, 10]); // 48x32 px in 3 px blocks
+  assert.equal(trapScore(motionScore(roiGrid(plane(() => 60), w, h, roi, 16).g, bg.g), false), 0);
+  const noisy = motionScore(roiGrid(plane((x, y) => 60 + ((x * 7 + y * 13) % 9) - 4), w, h, roi, 16).g, bg.g);
+  assert.equal(noisy.frac, 0); // +-4 levels of noise stay under noise = 10
+  const blob = motionScore(roiGrid(plane((x, y) => (x >= 39 && x < 51 && y >= 25 && y < 37 ? 200 : 60)), w, h, roi, 16).g, bg.g);
+  assert.ok(Math.abs(blob.frac - 16 / 160) < 1e-9, `${blob.frac}`); // a 12x12 px block on the block grid = 4x4 cells of 160
+  assert.ok(trapScore(blob, false) > trapThreshold(80));
+  const flash = motionScore(roiGrid(plane(() => 111), w, h, roi, 16).g, bg.g);
+  assert.ok(Math.abs(trapScore(flash, true) - 20) < 1e-9); // +51 levels = 20 % of full scale
+  assert.equal(trapScore(motionScore(bg.g, roiGrid(plane(() => 111), w, h, roi, 16).g), true), 0); // darker: no lightning
+  const b = Float32Array.of(0, 100);
+  assert.deepEqual([...bgAdapt(b, Float32Array.of(100, 100), 0.1)], [10, 100]);
+  assert.deepEqual([trapThreshold(0), trapThreshold(80), trapThreshold(100)].map((x) => +x.toFixed(6)), [25, 1, 0]);
+});
+
+test("trapFire: only armed, idle, under the shot limit, over the threshold and after the cooldown", () => {
+  const t = { armed: true, busy: false, shots: 0, max: 10, last: -Infinity, cooldown: 3000, thr: 2 };
+  assert.equal(trapFire(t, 3, 0), true);
+  assert.equal(trapFire({ ...t, armed: false }, 3, 0), false);
+  assert.equal(trapFire({ ...t, busy: true }, 3, 0), false);
+  assert.equal(trapFire({ ...t, shots: 10 }, 3, 0), false);
+  assert.equal(trapFire(t, 1.9, 0), false);
+  assert.equal(trapFire({ ...t, thr: 0 }, 0, 0), false); // sensitivity 100 still needs some change
+  assert.equal(trapFire({ ...t, last: 1000 }, 3, 3999), false);
+  assert.equal(trapFire({ ...t, last: 1000 }, 3, 4000), true);
+});

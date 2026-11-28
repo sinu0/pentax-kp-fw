@@ -294,3 +294,43 @@ export function parseCube(text) {
   rows.forEach((t, i) => t.forEach((x, c) => { data[i * 3 + c] = Math.min(1, Math.max(0, (x - lo[c]) / (hi[c] - lo[c] || 1))); }));
   return { size, title, data };
 }
+// ---- Motion trap (trigger.js) ----
+// The ROI (fractions [x0, y0, x1, y1] of the frame) of a Y plane as block means, at most `cells` blocks per side.
+export function roiGrid(y, w, h, roi, cells = 48) {
+  const X0 = Math.floor(roi[0] * w), Y0 = Math.floor(roi[1] * h);
+  const rw = Math.max(1, Math.floor(roi[2] * w) - X0), rh = Math.max(1, Math.floor(roi[3] * h) - Y0);
+  const b = Math.max(1, Math.ceil(Math.max(rw, rh) / cells)), gw = Math.max(1, Math.floor(rw / b)), gh = Math.max(1, Math.floor(rh / b));
+  const g = new Float32Array(gw * gh);
+  for (let j = 0; j < gh; j++) {
+    for (let i = 0; i < gw; i++) {
+      let s = 0;
+      for (let r = 0; r < b; r++) for (let x = 0, p = (Y0 + j * b + r) * w + X0 + i * b; x < b; x++) s += y[p + x];
+      g[j * gw + i] = s / (b * b);
+    }
+  }
+  return { g, gw, gh };
+}
+// cur vs bg (same-size grids): mean absolute difference, share of cells that moved more than `noise` levels, and the
+// brightness jump (mean of cur - mean of bg, levels).
+export function motionScore(cur, bg, noise = 10) {
+  let ad = 0, moved = 0, dm = 0;
+  for (let i = 0; i < cur.length; i++) {
+    const d = cur[i] - bg[i];
+    ad += Math.abs(d);
+    dm += d;
+    if (Math.abs(d) > noise) moved++;
+  }
+  const n = cur.length || 1;
+  return { mad: ad / n, frac: moved / n, jump: dm / n };
+}
+// The slowly adapting background, in place: bg += k * (cur - bg).
+export function bgAdapt(bg, cur, k = 0.05) {
+  for (let i = 0; i < bg.length; i++) bg[i] += k * (cur[i] - bg[i]);
+  return bg;
+}
+// Score 0..100: motion = % of the ROI that changed, lightning = brightness jump in % of full scale.
+export const trapScore = (m, lightning) => (lightning ? Math.max(0, (100 * m.jump) / 255) : 100 * m.frac);
+// Sensitivity 0..100 (right = more sensitive) -> threshold on trapScore: 25 % at 0, 1 % at 80, 0 at 100.
+export const trapThreshold = (sens) => 25 * (1 - sens / 100) ** 2;
+// Fire now? t: {armed, busy (a shot in flight), shots, max, last (ms of the last shot), cooldown (ms), thr}.
+export const trapFire = (t, score, now) => t.armed && !t.busy && t.shots < t.max && score >= t.thr && score > 0 && now - t.last >= t.cooldown;

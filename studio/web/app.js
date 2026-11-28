@@ -11,6 +11,7 @@ import "./gallery.js";
 import "./auto.js";
 import "./body.js";
 import "./dev.js";
+import "./trigger.js";
 
 const FEED_FLAGS = { hud: 1, lvosd: 15, clean: 1, osd: 14 }; // KPHB_FRAME P1: LV 1, OSD0 2, OSD1 4, RLE 8
 const LV_HALF = 0x20; // KPHB_FRAME P1: LV at half size (lv_wh says the size; agents before it send it whole)
@@ -572,8 +573,9 @@ shootBtn.onclick = async () => {
 const KEYS = [ // [key, selector of the control it clicks, description]
   ["1", '[data-layer="hud"]', "Layer: Studio HUD"], ["2", '[data-layer="lvosd"]', "Layer: camera OSD over live view"], ["3", '[data-layer="clean"]', "Layer: clean live view"], ["4", '[data-layer="osd"]', "Layer: camera OSD only"],
   ["5", "#t-half", "Half-size live view"], ["6", "#t-jpeg", "Hardware JPEG live view"],
-  ["p", "#t-peak", "Focus peaking"], ["z", "#t-zebra", "Zebra"], ["f", "#t-false", "False colour (IRE)"], ["w", "#t-wave", "Waveform"], ["v", "#t-vec", "Vectorscope"], ["r", "#t-parade", "RGB parade"], ["m", "#t-fmap", "Focus map (sharpness per cell)"], ["g", "#t-grid", "Framing guides and aspect masks"], ["t", "#t-spot", "Spot meter (IRE, EV, RGB; 2 spots = contrast)"], ["k", "#t-look", "Look preview (mono, warm, filmic, .cube LUT)"], ["e", "#t-level", "Electronic level"],
+  ["p", "#t-peak", "Focus peaking"], ["z", "#t-zebra", "Zebra"], ["f", "#t-false", "False colour (IRE)"], ["w", "#t-wave", "Waveform"], ["v", "#t-vec", "Vectorscope"], ["r", "#t-parade", "RGB parade"], ["m", "#t-fmap", "Focus map (sharpness per cell)"], ["g", "#t-grid", "Framing guides and aspect masks"], ["u", "#t-spot", "Spot meter (IRE, EV, RGB; 2 spots = contrast)"], ["k", "#t-look", "Look preview (mono, warm, filmic, .cube LUT)"], ["e", "#t-level", "Electronic level"],
   ["l", "#t-loupe", "Loupe 1x / 2x / 4x"], ["o", "#t-onion", "Onion skin"], ["b", "#t-split", "Split A|B"], ["h", "#t-flip", "Mirror"],
+  ["t", "#t-trap", "Motion / lightning trap (arm it on its card)"],
   ["a", "#af-main", "Autofocus (half-press)"], ["s", "#shoot", "Shutter"], [",", '[data-focus="-25"]', "Focus -25 steps"], [".", '[data-focus="25"]', "Focus +25 steps"], ["[", '[data-focus="-100"]', "Focus -100 steps"], ["]", '[data-focus="100"]', "Focus +100 steps"],
 ];
 const keyBtn = new Map(KEYS.map(([k, sel]) => [k, sel]));

@@ -64,6 +64,7 @@ const APERTURES = ["F2.8", "F3.5", "F4.0", "F4.5", "F5.6", "F6.3", "F8.0", "F11"
 const MODES = Object.fromEntries(MD_MODES.map(([m, i]) => [i, m])); // SW_md index -> mode, as /api/dial md takes it
 const GUI = { 0: "Mode_0", 1: "StatusScreen", 2: "ShootingGuide", 3: "LiveView", 12: "FramingAdjust" };
 const params = new URLSearchParams(location.search);
+const FLASH = params.has("flash"); // &flash: a lightning-like flash every 5 s, for the trap's lightning mode
 const COMPOSE = params.has("compose"), APO_S = Number(params.get("apo")) || 60;
 const DENY = /^(MED_(NF|MW|MRW|MINIT|DEL|FW|FP|RM|COPY|UTEST|DMTEST)|SYS_(WRITE|VENDOR|CC|CRASH))|^\S*(FORMAT|FWUP|NAND|EEPROM|FLASH)/i;
 const LOGS = ["GuiApp: mode 3 LiveView", "AF: contrast scan done", "SettingDataService: sync", "ExtComApp: PTP op 0x9F0A", "lens: drive done", "FS: free clusters updated"];
@@ -104,6 +105,7 @@ export function createDemo({ onFrame, onEvent }) {
     if (flags & 1 && mode !== 0) { // asleep: no live view // moving square so frames visibly flow
       const y = nv12.slice(), x0 = Math.floor((t / 5) % (W - 24));
       for (let r = 150; r < 174; r++) y.fill(235, r * W + x0, r * W + x0 + 24);
+      if (FLASH && (t - t0) % 5000 > 4900) for (let i = 0; i < W * H; i++) y[i] = Math.min(255, y[i] + 90);
       lv = { w: W, h: H, nv12: y };
     }
     const layer = (i, o) => {

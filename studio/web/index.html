@@ -78,7 +78,7 @@
           <button class="tool" id="t-fmap" aria-pressed="false" aria-keyshortcuts="M" title="Focus map: sharpness per cell of a 6x4 grid, the sharpest cell outlined (tilt, field curvature)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 1.5h13v13h-13zM5.8 1.5v13M10.2 1.5v13M1.5 8h13"/><circle cx="8" cy="11" r="1.6"/></svg>Map<kbd>M</kbd></button>
           <button class="tool" id="t-grid" aria-pressed="false" aria-keyshortcuts="G" title="Framing guides and aspect masks"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13"/><path d="M6 1.5v13M10 1.5v13M1.5 6h13M1.5 10h13"/></svg>Grid<kbd>G</kbd></button>
           <div class="tool-opts" id="grid-opts" hidden></div>
-          <button class="tool" id="t-spot" aria-pressed="false" aria-keyshortcuts="T" title="Spot meter: click the picture, drag to move; two spots show the EV difference"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1v3M8 12v3M1 8h3M12 8h3"/></svg>Spot<kbd>T</kbd></button>
+          <button class="tool" id="t-spot" aria-pressed="false" aria-keyshortcuts="U" title="Spot meter: click the picture, drag to move; two spots show the EV difference"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1v3M8 12v3M1 8h3M12 8h3"/></svg>Spot<kbd>U</kbd></button>
           <button class="tool" id="t-look" aria-pressed="false" aria-keyshortcuts="K" title="Look preview on the live view (mono, warm, filmic, .cube LUT); the camera's file is unchanged"><span class="ico-txt" aria-hidden="true">LUT</span>Look<kbd>K</kbd></button>
           <div class="tool-opts" id="look-opts" hidden>
             <select id="look-sel" aria-label="Look"></select>
@@ -96,11 +96,16 @@
           <button class="tool" id="t-split" aria-pressed="false" aria-keyshortcuts="B" title="Split: live left, reference right; click the picture to move the divider"><span class="ico-txt" aria-hidden="true">A|B</span>A|B<kbd>B</kbd></button>
           <button class="tool" id="t-flip" aria-pressed="false" aria-keyshortcuts="H" title="Mirror horizontally"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1v14M6 3 1 13h5zM10 3l5 10h-5z"/></svg>Flip<kbd>H</kbd></button>
         </div>
+        <div class="group" role="group" aria-labelledby="g-host">
+          <div id="g-host" class="group-label">Host aids</div>
+          <button class="tool" id="t-trap" aria-pressed="false" aria-keyshortcuts="T" title="Motion / lightning trap: drag a region on the picture; armed, it fires the shutter"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9" stroke-dasharray="2 1.5"/><path d="M8 6v4M6 8h4"/></svg>Trap<kbd>T</kbd></button>
+        </div>
       </aside>
 
       <div class="stage">
         <div id="screen" class="screen">
           <canvas id="lv" width="720" height="480" aria-label="Camera live view"></canvas>
+          <canvas id="trap-ov" class="trap-ov" width="720" height="480" aria-label="Trap region: drag to draw it" hidden></canvas>
           <div id="status-screen" class="status-screen mono" aria-label="Camera status" hidden>
             <div class="ss-main">
               <div class="ss-mode" id="ss-mode" title="Exposure mode">—</div>
@@ -219,6 +224,21 @@
         <section class="card" id="parade-card" aria-labelledby="h-parade" hidden>
           <h2 id="h-parade" class="card-title">RGB parade</h2>
           <canvas id="parade" class="scope" width="288" height="128" aria-label="RGB parade of the live view"></canvas>
+        <section class="card" id="trap-card" aria-labelledby="h-trap" hidden>
+          <h2 id="h-trap" class="card-title">Trap <span id="trap-shots" class="mono" title="Shots this arming / limit">0 / 10</span></h2>
+          <div class="trap-row" role="radiogroup" aria-label="Trigger on">
+            <label><input type="radio" name="trap-mode" value="motion" checked> Motion</label>
+            <label><input type="radio" name="trap-mode" value="lightning"> Lightning</label>
+          </div>
+          <label class="trap-l">Sensitivity <output id="trap-thr" class="mono"></output><input type="range" id="trap-sens" min="0" max="100" value="80"></label>
+          <div class="trap-meter" title="Score (bar) against the threshold (line), square-root scale"><div id="trap-bar"></div><i id="trap-mark"></i></div>
+          <div class="trap-row">
+            <label>Cooldown <input type="number" id="trap-cool" min="0.5" max="600" step="0.5" value="3"> s</label>
+            <label>Max <input type="number" id="trap-max" min="1" max="100" value="10"> shots</label>
+          </div>
+          <button id="trap-arm" class="trap-arm" aria-pressed="false">ARM</button>
+          <p id="trap-lat" class="hint mono">No trigger yet</p>
+          <p class="hint">Drag on the picture to set the region (it follows the unzoomed, unmirrored frame). Delay to the picture = this host time + live-view transport (~1–3 frames) + the KP's release lag (the server holds sws, then swr: use MF to skip AF). Lightning fires on a brightness jump: expect the later strokes of a flash, not the first.</p>
         </section>
 
         <section class="card" aria-labelledby="h-exp">

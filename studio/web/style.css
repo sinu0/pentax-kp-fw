@@ -409,3 +409,18 @@ canvas.scope { display: block; width: 100%; height: auto; border: 1px solid var(
 .spot-readout .diff { color: var(--amber); font-weight: 700; }
 .spot-readout .chip { margin: 3px 0; padding: 1px 8px; font-size: 11px; }
 .look-badge { position: absolute; right: 10px; bottom: 10px; padding: 3px 10px; border: 1px solid #a78bfa; border-radius: 7px; background: rgba(12, 14, 18, 0.85); color: #a78bfa; font-size: 12px; pointer-events: none; }
+/* ---- Host aids (trigger.js): trap ---- */
+.trap-ov { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 5; cursor: crosshair; touch-action: none; }
+.trap-ov[hidden] { display: none; }
+#trap-card label { color: var(--dim); font-size: 12px; }
+.trap-row { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 4px 0; }
+.trap-row input[type="number"] { width: 4.5em; }
+.trap-l { display: block; margin-top: 4px; }
+.trap-l output { float: right; color: var(--text); }
+.trap-l input { display: block; width: 100%; accent-color: var(--amber); }
+.trap-meter { position: relative; height: 10px; margin: 2px 0 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--card-2); overflow: hidden; }
+.trap-meter div { height: 100%; width: 0; background: var(--green); }
+.trap-meter div.hit { background: var(--red); }
+.trap-meter i { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--amber); }
+.trap-arm { width: 100%; margin-top: 6px; padding: 7px; border: 1px solid var(--line); border-radius: 7px; background: var(--card-2); font-weight: 700; letter-spacing: 0.06em; }
+.trap-arm[aria-pressed="true"] { border-color: var(--red); background: var(--red-bg); color: var(--red); }
