@@ -239,7 +239,8 @@ export function createDemo({ onFrame, onEvent }) {
       if (route !== "/api/exposure" && route !== "/api/gallery") log(`${method || ""} ${path} ${JSON.stringify(body ?? {})}`);
       switch (route) {
         case "/api/state": return state();
-        case "/api/exposure": return ok({ mode: MODES[exp.md] ?? null, shutter: SHUTTERS[exp.tv], aperture: APERTURES[exp.av], iso: exp.iso, ev: exp.ev, battery: null });
+        case "/api/exposure": return ok({ mode: MODES[exp.md] ?? null, shutter: SHUTTERS[exp.tv], aperture: APERTURES[exp.av], iso: exp.iso, ev: exp.ev, battery: 72,
+          af_mode: "AF-S", af_area: "Auto", wb: "AWB", drive: "Single", metering: "Multi", custom_image: "Bright", format: "RAW", sr: true });
         case "/api/focus":
           if (Math.abs(focus + body.steps) > 1500) return fail("focus end stop (±1500 steps)");
           focus += body.steps; renderLv(); return ok({ pos: focus });

@@ -324,13 +324,19 @@ select, input[type="number"], input[type="text"], textarea { padding: 5px 8px; b
 
 /* Studio's own status screen (outside LV) */
 #screen { container-type: inline-size; }
-.status-screen { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4cqw; background: var(--bg); color: var(--text); }
+/* Laid out like the KP's own status panel: mode, Tv/Av, then a grid of the settings; sizes follow the screen width. */
+.status-screen { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 2.4cqw; padding: 3.5cqw 4cqw 6cqw; background: #0f1116; border: 1px solid var(--line); color: var(--text); }
 .status-screen[hidden] { display: none; }
-.ss-mode { font-size: 5cqw; font-weight: 700; color: var(--amber); }
-.ss-main { display: flex; gap: 6cqw; font-size: 6cqw; font-weight: 600; }
-.ss-main .amber { color: var(--amber); }
-.ss-sub { display: flex; gap: 5cqw; font-size: 2.6cqw; }
-.ss-foot { position: absolute; left: 3cqw; right: 3cqw; bottom: 7cqw; display: flex; justify-content: space-between; font-size: 1.6cqw; color: var(--dim); }
+.ss-main { display: grid; grid-template-columns: auto 1fr 1fr; gap: 2cqw; align-items: stretch; }
+.ss-mode { display: grid; place-items: center; min-width: 12cqw; padding: 0 2cqw; border: 1px solid var(--amber); border-radius: 1cqw; background: var(--amber-bg); color: var(--amber); font-size: 6cqw; font-weight: 700; }
+.ss-big { display: flex; flex-direction: column; justify-content: center; padding: 1.2cqw 2.4cqw; border: 1px solid var(--line); border-radius: 1cqw; background: var(--card); font-size: 7.5cqw; font-weight: 600; line-height: 1.1; }
+.ss-big small, .ss-grid dt { color: var(--dim); font: 500 1.7cqw/1.2 var(--sans); letter-spacing: 0.04em; }
+.ss-big.amber span { color: var(--amber); }
+.ss-grid { flex: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.2cqw; margin: 0; }
+.ss-grid div { display: flex; flex-direction: column; justify-content: center; gap: 0.4cqw; min-width: 0; padding: 0.8cqw 2cqw; border: 1px solid var(--line); border-radius: 1cqw; background: var(--card); }
+.ss-grid dd { margin: 0; overflow: hidden; font-size: 3.6cqw; text-overflow: ellipsis; white-space: nowrap; }
+.status-screen .unk { color: var(--dim); opacity: 0.6; }
+.ss-foot { position: absolute; right: 4cqw; bottom: 2cqw; color: var(--dim); font-size: 1.6cqw; }
 #emu-card label { display: block; margin-top: 8px; }
 #emu-card input { display: block; width: 100%; }
 

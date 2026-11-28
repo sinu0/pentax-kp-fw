@@ -342,9 +342,11 @@ function updateStatusScreen() {
   el.hidden = !(view.layer === "hud" && S.state?.gui_mode === 1 && S.tab === "studio");
   if (el.hidden) return;
   const r = statusScreen(S.exposure, S.state);
-  for (const k of ["mode", "shutter", "aperture", "batt", "card", "gui"]) $(`#ss-${k}`).textContent = r[k];
-  $("#ss-iso").textContent = `ISO ${r.iso}`;
-  $("#ss-ev").textContent = `EV ${r.ev}`;
+  for (const [k, v] of Object.entries(r)) {
+    const f = $(`#ss-${k}`);
+    f.textContent = v;
+    f.classList.toggle("unk", v === "—");
+  }
 }
 function setExposure(e, fromEvent = false) {
   if (!e) return;

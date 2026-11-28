@@ -161,6 +161,8 @@ export function statusScreen(e = {}, s = {}) {
     ev: e.ev == null ? "—" : `${e.ev > 0 && !String(e.ev).startsWith("+") ? "+" : ""}${e.ev}`,
     batt: b == null ? "—" : typeof b === "number" ? `${b}%` : b,
     card: s.sd_free == null ? "—" : fmtBytes(s.sd_free),
+    shots: s.sd_free == null ? "—" : `≈${Math.floor(s.sd_free / BYTES_PER_SHOT)}`, // same per-shot guess as the job estimates
+    af: d([e.af_mode, e.af_area].filter(Boolean).join(" · ") || null), wb: d(e.wb), drive: d(e.drive), meter: d(e.metering),
     gui: s.gui_mode == null ? "—" : `${s.gui_mode_name ?? "Mode"} (${s.gui_mode})`,
   };
 }
