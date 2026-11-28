@@ -216,6 +216,8 @@ Probe usage: `.venv/bin/python -I tools/qemu_movie_probe.py /tmp/out swr` (break
 
 Result in one line: **REC starts.** A full press (`swr`) in movie standby now runs the firmware's own start into `MovieService`: `SetupMovieMain`, `AllocateMovieBuffer`, `IMGP0001.MOV` created on the card, `BootH264Codec`. It then waits for the codec's boot interrupt, which nothing raises yet. Test: `tests/test_qemu_movie_start.py` (icount). Tags as above.
 
+- Lever live -> movie (2026-11-28): REC also starts right after a live-view session. The firmware first shows ShootingGuideMode (GUI mode 2, about 3.1 s of guest time) and then movie standby (mode 3); a full press during the guide ends it at once and records. Same under icount and MTTCG, so the "mode 2, no recording" of the 2026-11-27 demo was most likely read during the guide; not reproduced, no emulator fault found. `tests/test_qemu_movie_start.py` checks both a fresh boot and live view -> movie.
+
 ### Blocker 1: the wait in `OnActionRequest(7)` was the microphone monitor
 
 - [F] Command 0x1110013 is CPS command index 0x12: `OnNotifyCommand` sets bit 0x2000000, `OnMultiPurposeOperation` 0x4063cfd8 runs `FUN_406386f8` (remaining shots / time, it ran fine). The UI's flag 0x40 comes from a different place: CPS turns LiveViewService notices into UI completions in `FUN_40631418` 0x40631418 (table at 0x40632208): notice **0x4010007** (movie sequence start) gives completion 0x111000f, 0x4010015 gives 0x1110021. So `OnActionRequest(7)` is the REC start itself, and it waits until LiveViewService has started the movie sequence.

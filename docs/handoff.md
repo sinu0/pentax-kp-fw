@@ -108,7 +108,7 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [ ] Find the remaining ~1% lost RX113 presses: the DC sends 0x2a00 for both messages and the CC acks, but block byte 12 (0x41300020, written by the CC scan `FUN_400d2220`) stays 0xe4, or the release is lost (key stuck down, the next press has no edge); then drop `Session.press_until`
 - [ ] Test `usb_normal` and `eye_af_side` by behaviour, not only the patched words (needs AUTO_TEST_MODE and a cable plug in QEMU, and faces in live view)
 - [ ] Run `./kp test --no-turbo` before a merge and at least weekly (turbo starves the firmware a little and can hide or cause timing bugs)
-- [ ] Find why the movie lever right after a live-view session in QEMU (release `live`, hold `movie`) gives GUI mode 2, not movie standby (mode 3), so a full press does not record; from a fresh boot the movie lever gives mode 3 (`tests/test_qemu_movie_start.py`)
+- [x] Find why the movie lever right after a live-view session in QEMU (release `live`, hold `movie`) gives GUI mode 2, not movie standby (mode 3), so a full press does not record; from a fresh boot the movie lever gives mode 3 (`tests/test_qemu_movie_start.py`). Not a fault: mode 2 is the firmware's ~3 s ShootingGuideMode, then mode 3 comes and a full press records (also during the guide); the test now covers live view -> movie (docs/movie-qemu-plan.md, S1a)
 
 ### KP Studio web (`studio/web`, Stage 2 of `docs/kp-studio-plan.md`)
 
