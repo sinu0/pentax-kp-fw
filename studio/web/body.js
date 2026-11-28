@@ -87,7 +87,6 @@ function turn(target, d) {
   if (target === "rd") return api("/api/dial", { dial: "rd", val: d });
   if (target === "md") {
     const i = ((dialState.md ?? 0) + d + MD_MODES.length) % MD_MODES.length;
-    if (!confirm(`Turn the camera's mode dial to ${MD_MODES[i][0]}?`)) return null;
     dialState.md = i;
     showDials();
     return api("/api/dial", { dial: "md", val: MD_MODES[i][1] });
