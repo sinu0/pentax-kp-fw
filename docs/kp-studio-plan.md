@@ -1,6 +1,6 @@
-# KP Studio — Engineering Plan & Handoff for Implementation
+# KP Studio (product name: Prism Studio) — Engineering Plan & Handoff for Implementation
 
-**Status (2026-11-28):** Stages 0–2 are done and in use on the real KP (HW JPEG live view up to 56 fps, keys, dials, focus, shoot, gallery, tether); the Studio, Gallery & Tether, Automation, KP Body and Dev tabs of Stages 3–6 exist in part. What is open is in the two Studio sections of `docs/handoff.md`; the API is `docs/kp-studio-api.md`. The rest of this file is the original plan and the design reference (sections 1 and 5 describe the state of 2026-11-26).
+**Status (2026-11-28):** Stages 0–2 are done and in use on the real KP (HW JPEG live view up to 56 fps, keys, dials, focus, shoot, gallery, tether); the tabs of Stages 3–6 exist in part. Tabs renamed on 2026-11-29: Studio → Capture, Gallery & Tether → Library, Automation → Automations, KP Body and Dev → Tools (KP Body and Developer inside it); the old names below are historic. What is open is in the two Studio sections of `docs/handoff.md`; the API is `docs/kp-studio-api.md`. The rest of this file is the original plan and the design reference (sections 1 and 5 describe the state of 2026-11-26).
 
 ---
 
@@ -54,14 +54,14 @@ Visual reference mockups are saved in the repo:
 
 ### Owner's explicit design direction
 - **Base the entire application's visual style on `docs/mockups/studio-main.jpg`**.
-- **Align all other tabs (`Gallery & Tether`, `Automation`, `KP Body`, `Dev`) to look identical to `Studio`**:
+- **Align all other tabs (`Library`, `Automations`, `Tools`) to look identical to `Capture`**:
   - Matte obsidian canvas `#0c0e12`, elevated slate cards `#14171f`, hairline borders `1px solid #262d3d`, quiet dark-room photography aesthetic (no bright gradients or rainbow buttons).
   - Strictly two functional accent colors:
     - **Amber (`#f59e0b`)**: active tool/selection/aperture/shutter/focus-compare divider.
     - **Pentax Green (`#22c55e`)**: live USB PTP status, `ZERO-FLASH · RAM-ONLY` badge, AF lock, focus rail cursor.
   - **One identical persistent top bar across all 5 tabs**:
     - Left: `KP STUDIO` mark, live USB pill (`USB PTP 25fb:017f · 38.4 FPS · 21 ms`), `ZERO-FLASH · RAM-ONLY` safety shield.
-    - Center: 5 tabs — `Studio` | `Gallery & Tether` | `Automation` | `KP Body` | `Dev`.
+    - Center: 4 tabs — `Capture` | `Library` | `Automations` | `Tools` (KP Body and Developer inside it; before 2026-11-29: `Studio` | `Gallery & Tether` | `Automation` | `KP Body` | `Dev`).
     - Right: Battery %, SD free space, `OBS / v4l2` toggle, Fullscreen.
 
 ---
@@ -81,7 +81,7 @@ Visual reference mockups are saved in the repo:
 - **Browser WebGL2 (`studio/web/`)**:
   - Uploads `Y` (`R8`, 720×480) + `UV` (`RG8`, 360×240) + cached `OSD0`/`OSD1` (`RGBA8`) directly to GPU textures. The `LV ½` toggle (key 4) asks for the LV at half size (`Y` 360×240, `UV` 180×120), scaled to the OSD by the GPU.
   - Fragment shader computes BT.601 `NV12 -> RGB`, layer compositing (`LV+OSD` / `Clean LV` / `OSD only`), **Sobel Focus Peaking**, **animated Zebras**, **Atomos-style False Color IRE**, a CPU **luma Waveform** card (`W`, NV12 Y, only without LV JPG like the histogram), **Onion-Skin**, **Split A|B**, **Loupe 2×/4× + Pan**, and **Flip** in <0.5 ms on GPU.
-  - Reuses existing interactive KP rear body (`emu/soc/kp_rear.jpg` + 17 hotspot coordinates from `emu/soc/viewer.py`) in the `KP Body` tab.
+  - Reuses existing interactive KP rear body (`emu/soc/kp_rear.jpg` + 17 hotspot coordinates from `emu/soc/viewer.py`) in the `Tools` tab (KP Body).
 
 ### Fast Frame Opcode Specification: `0x9F0A KPHB_FRAME` (Camera-side in `agent.c`)
 
@@ -140,7 +140,7 @@ Currently `./kp usb screen` issues 4 separate PTP transactions totaling ~3.3 MB/
    - Compare against stock `GetLiveViewFrameData` (`0x9006` hardware JPEG in Vendor Mode).
 5. Record measured numbers in `docs/usb-live.md` and commit.
 
-### Stage 2 — Rust Backend (`studio/server`) + `Studio` View MVP (Styled 1:1 to `studio-main.jpg`)
+### Stage 2 — Rust Backend (`studio/server`) + `Capture` (was `Studio`) View MVP (Styled 1:1 to `studio-main.jpg`)
 1. Create Cargo project under `studio/server/` (Rust toolchain already installed at `/usr/bin/rustc` & `/usr/bin/cargo`):
    - `src/ptp.rs`: `nusb` USB PTP transport (`25fb:017f`), session open/close, all `0x9F00..0x9F0A` + stock/vendor opcodes, zero-flash safety guards (mirroring `agent.c` & `kp_usb.py`).
    - `src/worker.rs`: dedicated async/thread USB loop with hot-plug auto-reconnect and **high-priority command channel** preempting `KPHB_FRAME` polling.
@@ -160,28 +160,28 @@ Currently `./kp usb screen` issues 4 separate PTP transactions totaling ~3.3 MB/
 **Server v2** (2026-11-26, `studio/server`, API v2 of `docs/kp-studio-api.md`):
 - `--emu SOCKET` (`UnixTransport` over the QEMU hostlink). `./kp studio --emu` also starts `./kp emu-link`; its log goes to `ext/studio-emu-link.log`.
 - Shot after the v2 "Shooting" rule. Why, and what QEMU showed: `docs/kp-shots.md`, "Shutter over PTP".
-- Jobs: stack, pull and interval with bulb (`src/jobs.rs`). Gallery, thumbs (embedded DNG/PEF JPEG), download, rate, tether, sync (`src/files.rs`). Key down/up, with held keys released on the last client disconnect, job end and SIGINT/SIGTERM.
+- Jobs: stack, pull and interval with bulb (`src/jobs.rs`). Library (was Gallery), thumbs (embedded DNG/PEF JPEG), download, rate, tether, sync (`src/files.rs`). Key down/up, with held keys released on the last client disconnect, job end and SIGINT/SIGTERM.
 - Exposure answers `null` fields: GetAllCondition answers 0x2017 in QEMU, so none of its fields could be checked against the screen.
 - Timeouts: 5 s per transfer, 20 s for commands and reads. A camera stuck in a call gets 503 at once, and calls older than 25 s are dropped, never run late.
 - `tests/test_studio_emu.py` (~20 s) runs the server against QEMU: state, feed, keys, ls, shoot, gallery, thumb, download, rate, a job, a hung camera, and QEMU killed and restarted.
 
 ### Stage 3 — Pro Live View Assists + Real Exposure & Focus Engine
-1. Wire real camera telemetry into the `Studio` right inspector:
+1. Wire real camera telemetry into the `Capture` right inspector:
    - Decode live exposure fields (shutter, aperture, ISO, EV, mode, battery) from `GetAllCondition` (`0x900F`) and/or `SettingDataService` (`setting get`).
    - Wire Front/Rear/3rd E-Dials (`dial fd/rd/sd`), Mode/SFD dials, and hardware quick keys (`LV`, `MENU`, `INFO`, `GREEN`, `PLAY`, `OK`).
    - Wire Precision Focus: `AF` (`hold sws`), manual stepper (`shell camctl_drivefocus <steps>`), tracked relative position, `Set A`, `Set B`, and smooth `Pull A->B`.
-2. Polish GPU tools in `Studio`: Focus Peaking (4 colors + threshold), animated Zebras (IRE threshold), False Color (with IRE legend), Loupe 2×/4× + click-pan, composition grids/aspect masks, Flip, real-time RGB/Luma Histogram + Luma Waveform (`W`) + Center Sharpness Curve.
+2. Polish GPU tools in `Capture`: Focus Peaking (4 colors + threshold), animated Zebras (IRE threshold), False Color (with IRE legend), Loupe 2×/4× + click-pan, composition grids/aspect masks, Flip, real-time RGB/Luma Histogram + Luma Waveform (`W`) + Center Sharpness Curve.
 
 3. Host aids added 2026-11-28 (host side only, demo-checked, not yet on the KP): vectorscope `V`, RGB parade `R`, focus map `M` + focus peak-hold sparkline, spot meter `U` (IRE / EV vs 18% grey / RGB, two spots = contrast), framing guides and aspect masks (`G` menu), look preview with `.cube` LUT `K`, motion / lightning trap `T` (disarmed at load, cooldown, shot limit), live-average ND preview `N`, astro focus HFR/FWHM `I` (`?demo&stars`), ETTR readout in the histogram card. Modules: `scopes.js`, `framing.js`, `trigger.js`, `astro.js`; maths in `logic.js`.
 
-### Stage 4 — `Gallery & Tether` (Studio-styled)
+### Stage 4 — `Library` (was `Gallery & Tether`, Studio-styled)
 1. Implement tethered capture detection in Rust:
    - Snapshot `C:\DCIM\` (or newest folder) before/after shutter release, detect newly created `JPG`/`DNG`/`PEF`, download in background via `KPHB_FS_READ` (`0x9F07`) into configurable local session folder without stalling Live View.
-2. Wire bottom filmstrip in `Studio` + full `Gallery & Tether` tab (restyled strictly to `studio-main.jpg`):
+2. Wire bottom filmstrip in `Capture` + full `Library` tab (restyled strictly to `studio-main.jpg`):
    - Side-by-side **Split Compare A | B** with draggable amber divider and sharpness score.
-   - 1:1 Loupe, EXIF + histogram readout, Pick/Reject/Star persistence (JSON sidecar in session dir), `Send as Onion-Skin` back to `Studio`, and `Open in Darktable / RawTherapee`.
+   - 1:1 Loupe, EXIF + histogram readout, Pick/Reject/Star persistence (JSON sidecar in session dir), `Send as Onion-Skin` back to `Capture`, and `Open in Darktable / RawTherapee`.
 
-### Stage 5 — `Automation` Suite (Studio-styled, Beyond Pentax Native)
+### Stage 5 — `Automations` (was `Automation`) Suite (Studio-styled, Beyond Pentax Native)
 Implement clean, cancellable job runner in Rust (`src/jobs.rs`) with live WebSocket progress updates and Studio-matched UI:
 1. **Focus Stacking**: N frames × `camctl_drivefocus <step>` + settle delay + shoot + auto-download into dedicated subfolder (`stack_01/`), plus return-to-start option.
 2. **Focus Pull A -> B**: smooth stepped `camctl_drivefocus` easing curve over configurable duration (for video).
@@ -189,9 +189,9 @@ Implement clean, cancellable job runner in Rust (`src/jobs.rs`) with live WebSoc
 4. **Extended HDR Bracketing**: 5/7/9 frames with configurable EV steps via dial/setting offsets.
 5. **RAM Setting Presets**: snapshot & restore curated `SettingDataService` IDs (validated safe IDs only, RAM-only).
 
-### Stage 6 — `KP Body`, `Dev / Logs`, and `OBS / v4l2loopback`
-1. **`KP Body` tab**: connect the 17 rear-body hotspots (`emu/soc/kp_rear.jpg`) + embedded live WebGL2 LCD canvas to real `KPHB_CMD` hold/release/dial RPCs.
-2. **`Dev` tab**: live `KPHB_LOG` (`0x9F09`) stream, interactive debug shell with dual safety guard, `C:\`/`A:\`/`E:\` file browser, 1-click KPHB sync & `spawn` (`LVHIST`, `DOOM`, etc.).
+### Stage 6 — `Tools` tab (KP Body, Developer; was `KP Body` and `Dev / Logs`), and `OBS / v4l2loopback`
+1. **`KP Body` (in `Tools`)**: connect the 17 rear-body hotspots (`emu/soc/kp_rear.jpg`) + embedded live WebGL2 LCD canvas to real `KPHB_CMD` hold/release/dial RPCs.
+2. **`Developer` (in `Tools`, was `Dev`)**: live `KPHB_LOG` (`0x9F09`) stream, interactive debug shell with dual safety guard, `C:\`/`A:\`/`E:\` file browser, 1-click KPHB sync & `spawn` (`LVHIST`, `DOOM`, etc.).
 3. **Virtual Webcam (`OBS / v4l2`)**: optional Rust output sink converting `NV12` (Clean LV) into Linux `v4l2loopback` (`/dev/videoN`, YUYV or NV12) so OBS / Zoom / Meet can use the Pentax KP directly over USB with no capture card.
 
 ---

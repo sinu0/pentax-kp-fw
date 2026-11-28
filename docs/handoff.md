@@ -213,7 +213,7 @@ Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0
 - [x] Studio redesign iteration 3 (review fixes): two-way sidebar toggle, popovers placed by real size, keys open the tool's card, live view fills the height with the filmstrip below, notes in (i) popovers, tidy Library info
 - [x] Studio redesign approved by the owner on the demo (2026-11-29), merged into emu-level1
 - [ ] Studio redesign: owner check on the real KP feed (Studio on 8732, owner present)
-- [ ] Studio redesign: rename the tabs in `docs/kp-studio-plan.md` and `docs/kp-studio-api.md` (Gallery & Tether = Library, Studio = Capture, KP Body / Dev = Tools)
+- [x] Studio redesign: rename the tabs in `docs/kp-studio-plan.md` and `docs/kp-studio-api.md` (Gallery & Tether = Library, Studio = Capture, KP Body / Dev = Tools)
 
 ### KP Studio server (`studio/server`, Stage 2 of `docs/kp-studio-plan.md`)
 
