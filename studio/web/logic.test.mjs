@@ -445,3 +445,19 @@ test("backupChip: none, green, amber, red", () => {
   const r = backupChip({ target: "/mnt/b", queued: 2, last_error: "x: not available" });
   assert.deepEqual([r.level, r.title], ["red", "x: not available"]);
 });
+
+import { backdropToAlpha } from "./logic.js";
+test("backdropToAlpha clears the white border region only, keeps enclosed white and dark pixels", () => {
+  const w = 5, h = 5, px = []; // white frame, dark ring, white centre (lettering on the body)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const v = x === 0 || y === 0 || x === 4 || y === 4 || (x === 2 && y === 2) ? 255 : 20;
+    px.push(v, v, v, 255);
+  }
+  const out = backdropToAlpha(new Uint8ClampedArray(px), w, h), a = (x, y) => out[(y * w + x) * 4 + 3];
+  assert.equal(a(0, 0), 0);
+  assert.equal(a(4, 2), 0);
+  assert.equal(a(1, 1), 255);
+  assert.equal(a(2, 2), 255, "white inside the body is not backdrop");
+  const soft = backdropToAlpha(new Uint8ClampedArray([240, 240, 240, 255]), 1, 1);
+  assert.ok(soft[3] > 0 && soft[3] < 255, "near-white edge pixels fade");
+});

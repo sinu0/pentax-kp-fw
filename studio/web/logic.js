@@ -628,3 +628,28 @@ export function backupChip(b) {
   if (b.queued) return { level: "amber", text: `backup: ${b.queued} queued`, title: b.target };
   return { level: "green", text: "backup: in sync", title: b.target };
 }
+
+// ---- KP Body photo: its white studio backdrop to transparent (body.js) ----
+// Flood fill from the border over light pixels (min channel >= lo), so white lettering on the body stays; each
+// filled pixel is un-matted against white for a dark foreground (fg): alpha from its distance to white, colour
+// with the white removed, so the anti-aliased edge leaves no light halo. Changes rgba (w*h*4) in place.
+export function backdropToAlpha(rgba, w, h, lo = 170, fg = 45) {
+  const seen = new Uint8Array(w * h), stack = [];
+  const low = (i) => Math.min(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]);
+  for (let x = 0; x < w; x++) stack.push(x, (h - 1) * w + x);
+  for (let y = 0; y < h; y++) stack.push(y * w, y * w + w - 1);
+  while (stack.length) {
+    const i = stack.pop();
+    if (seen[i] || low(i) < lo) continue;
+    seen[i] = 1;
+    const a = Math.min(1, (255 - low(i)) / (255 - fg));
+    for (let c = 0; c < 3; c++) rgba[i * 4 + c] = a > 0 ? 255 - (255 - rgba[i * 4 + c]) / a : 0;
+    rgba[i * 4 + 3] = Math.round(a * 255);
+    const x = i % w;
+    if (x > 0) stack.push(i - 1);
+    if (x < w - 1) stack.push(i + 1);
+    if (i >= w) stack.push(i - w);
+    if (i < w * (h - 1)) stack.push(i + w);
+  }
+  return rgba;
+}

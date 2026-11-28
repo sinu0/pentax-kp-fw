@@ -489,7 +489,7 @@ input[type="range"] { accent-color: var(--amber); }
 .body { display: grid; grid-template-columns: minmax(0, 1fr) var(--insp-w); grid-template-rows: auto minmax(0, 1fr); column-gap: 24px; padding: 22px 24px 18px 32px; }
 .body > .page-head, .dev > .page-head { grid-column: 1 / -1; }
 .body-stage { display: grid; place-items: center; min-height: 0; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--well); container-type: size; }
-.kp-body { position: relative; width: min(100cqw, 100cqh * 905 / 695); aspect-ratio: 905 / 695; border-radius: 10px; overflow: hidden; background: #2a2d33; user-select: none; -webkit-user-select: none; }
+.kp-body { position: relative; width: min(100cqw, 100cqh * 905 / 695); aspect-ratio: 905 / 695; border-radius: 10px; overflow: hidden; background: none; user-select: none; -webkit-user-select: none; }
 .body-img { display: block; width: 100%; height: 100%; pointer-events: none; }
 .lcd { position: absolute; left: 15.8%; top: 48.92%; width: 46.08%; height: 39.86%; background: #000; pointer-events: none; }
 .hs { position: absolute; padding: 0; border: 2px solid transparent; background: transparent; color: #fff; font: 600 11px/1 var(--sans); text-shadow: 0 1px 3px #000; touch-action: none; }
