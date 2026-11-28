@@ -10,7 +10,8 @@
  * It is composed when the console is updated (a display window, or QMP `screendump`), at the size of the
  * layers (720x480 for the GUI). Scaling to the 640x480 panel and the colour matrices are not applied.
  * Save the picture: QMP `screendump` (filename, format png) on the first console.
- * Live view without a console update: `-global kp-disp.shm=PATH` makes the LCD vsync compose the picture and, when it
+ * Live view without a console update: `-global kp-disp.shm=PATH` makes the LCD vsync wake a thread that composes the
+ * picture (at most ~30 times a host second, outside the BQL) and, when it
  * differs from the last one, copy it into the file PATH (mmap-ed, 32-byte header: "KPFB", width, height, stride,
  * u64 sequence at offset 16, odd while the pixels are being written; then width x height x4 bytes B G R A).
  * Output: sysbus IRQ 0 = HDMI vsync, 1 = LCD vsync.
@@ -21,6 +22,8 @@
 #include "hw/core/qdev-properties.h"
 #include "qemu/timer.h"
 #include "qemu/bswap.h"
+#include "qemu/thread.h"
+#include "qemu/rcu.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/irq.h"
 #include "system/address-spaces.h"
@@ -80,7 +83,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(KpDispState, KP_DISP)
 #define SHM_HDR 32
 #define SHM_MAX_W 1280
 #define SHM_MAX_H 800
-#define SHM_MIN_MS 33   /* compose for the viewer at most ~30 times a host second (less main-loop work; alone it did not fix LV AF under MTTCG with shm: docs/af-loop-model.md 4.1) */
+#define SHM_MIN_MS 33   /* compose for the viewer at most ~30 times a host second */
 
 typedef struct KpDispState KpDispState;
 
@@ -101,7 +104,8 @@ struct KpDispState {
     QemuConsole *con;
     char *shm_path;         /* property shm: frame file for the viewer, NULL = none */
     uint8_t *shm;
-    int64_t shm_ms;         /* host time of the last compose for shm */
+    QemuThread shm_thread;
+    QemuEvent shm_kick;     /* set by the LCD vsync and reset: compose for shm */
 };
 
 static uint32_t reg(KpDispState *s, hwaddr off)
@@ -122,8 +126,6 @@ static void set_flags(KpDispState *s, int iface, uint32_t flags)
     qemu_set_irq(s->irq[iface], !!(flags & reg(s, out | INTE) & INT_ALL));
 }
 
-static void shm_publish(KpDispState *s);
-
 static void vsync(void *opaque)
 {
     KpVsync *v = opaque;
@@ -138,7 +140,7 @@ static void vsync(void *opaque)
     s->vsyncs[v->iface]++;
     set_flags(s, v->iface, reg(s, out | INTF) | INT_VSYNC);
     if (v->iface == LCD && s->shm) {
-        shm_publish(s);
+        qemu_event_set(&s->shm_kick);
     }
 }
 
@@ -326,16 +328,13 @@ static bool layers(KpDispState *s, int iface, bool *forced, uint32_t *forced_px,
     return true;
 }
 
-/* Compose the interface's picture into its console surface (resized to the layers). */
-static void compose(KpDispState *s, int iface)
+/* The layers to show (the number) and the picture's size. */
+static int plan(KpDispState *s, int iface, Layer *ls, bool *forced, uint32_t *forced_px, uint32_t *wp, uint32_t *hp)
 {
-    Layer ls[3];
     int n, keep = 0;
-    bool forced;
-    uint32_t forced_px = 0, width = 0, height = 0;
-    DisplaySurface *surf;
+    uint32_t width = 0, height = 0;
 
-    layers(s, iface, &forced, &forced_px, ls, &n);
+    layers(s, iface, forced, forced_px, ls, &n);
     for (int i = 0; i < n; i++) {
         uint32_t w = ls[i].x + ls[i].w, h = ls[i].y + ls[i].h;
 
@@ -351,15 +350,17 @@ static void compose(KpDispState *s, int iface)
         width = DEFAULT_W;
         height = DEFAULT_H;
     }
-    if (qemu_console_get_width(s->con, 0) != width || qemu_console_get_height(s->con, 0) != height) {
-        qemu_console_resize(s->con, width, height);
-    }
-    surf = qemu_console_surface(s->con);
-    if (surface_bits_per_pixel(surf) != 32) {
-        return;
-    }
+    *wp = width;
+    *hp = height;
+    return n;
+}
+
+/* Paint the planned layers into `pixels` (`stride` bytes a row). Reads guest RAM, needs no BQL. */
+static void paint(Layer *ls, int n, bool forced, uint32_t forced_px, uint8_t *pixels, size_t stride,
+                  uint32_t width, uint32_t height)
+{
     for (uint32_t y = 0; y < height; y++) {
-        uint32_t *row = (uint32_t *)((uint8_t *)surface_data(surf) + (size_t)y * surface_stride(surf));
+        uint32_t *row = (uint32_t *)(pixels + (size_t)y * stride);
 
         for (uint32_t x = 0; x < width; x++) {
             row[x] = forced ? forced_px : BLACK;
@@ -372,8 +373,7 @@ static void compose(KpDispState *s, int iface)
             continue;
         }
         for (uint32_t r = 0; r < l->h; r++) {
-            uint32_t *dst = (uint32_t *)((uint8_t *)surface_data(surf) +
-                                         (size_t)(r + l->y) * surface_stride(surf)) + l->x;
+            uint32_t *dst = (uint32_t *)(pixels + (size_t)(r + l->y) * stride) + l->x;
 
             if (l->osd) {
                 const uint8_t *p = l->data + (size_t)r * 4 * l->w;
@@ -396,46 +396,64 @@ static void compose(KpDispState *s, int iface)
     }
 }
 
-/* Copy the composed LCD into the frame file when it changed; the sequence is odd while the pixels are written. */
-static void shm_publish(KpDispState *s)
+/* Compose the interface's picture into its console surface (resized to the layers). */
+static void compose(KpDispState *s, int iface)
 {
-    uint32_t w, h;
+    Layer ls[3];
+    bool forced;
+    uint32_t forced_px = 0, width, height;
+    int n = plan(s, iface, ls, &forced, &forced_px, &width, &height);
     DisplaySurface *surf;
-    uint8_t *data = s->shm + SHM_HDR;
-    uint64_t seq = ldq_le_p(s->shm + 16);
-    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
 
-    if (now - s->shm_ms < SHM_MIN_MS) {
-        return;
+    if (qemu_console_get_width(s->con, 0) != width || qemu_console_get_height(s->con, 0) != height) {
+        qemu_console_resize(s->con, width, height);
     }
-    s->shm_ms = now;
-    compose(s, LCD);
     surf = qemu_console_surface(s->con);
-    w = surface_width(surf);
-    h = surface_height(surf);
-    if (surface_bits_per_pixel(surf) != 32 || w > SHM_MAX_W || h > SHM_MAX_H) {
-        return;
+    if (surface_bits_per_pixel(surf) == 32) {
+        paint(ls, n, forced, forced_px, surface_data(surf), surface_stride(surf), width, height);
     }
-    if (ldl_le_p(s->shm + 4) == w && ldl_le_p(s->shm + 8) == h && seq) {
-        bool same = true;
+}
 
-        for (uint32_t y = 0; y < h && same; y++) {
-            same = !memcmp(data + (size_t)y * w * 4, (uint8_t *)surface_data(surf) + (size_t)y * surface_stride(surf), w * 4);
+/*
+ * The frame file's thread: compose the LCD into a buffer and copy it into the file when it changed; the sequence is
+ * odd while the pixels are written. Off the main loop and without the BQL: the ~4 ms compose held there stalled the
+ * guest's MMIO and timers, and live-view AF under MTTCG ended out of focus (docs/af-loop-model.md 4.1).
+ * The registers are read unlocked; a torn frame only shows in the viewer.
+ */
+static void *shm_thread(void *opaque)
+{
+    KpDispState *s = opaque;
+    uint8_t *buf = g_malloc((size_t)SHM_MAX_W * SHM_MAX_H * 4), *data = s->shm + SHM_HDR;
+
+    rcu_register_thread();   /* for address_space_read */
+    for (;;) {
+        Layer ls[3];
+        bool forced;
+        uint32_t forced_px = 0, w, h;
+        uint64_t seq = ldq_le_p(s->shm + 16);
+        int n;
+
+        qemu_event_wait(&s->shm_kick);
+        qemu_event_reset(&s->shm_kick);
+        n = plan(s, LCD, ls, &forced, &forced_px, &w, &h);
+        if (w <= SHM_MAX_W && h <= SHM_MAX_H) {
+            size_t len = (size_t)w * h * 4;
+
+            paint(ls, n, forced, forced_px, buf, w * 4, w, h);
+            if (ldl_le_p(s->shm + 4) != w || ldl_le_p(s->shm + 8) != h || !seq || memcmp(data, buf, len)) {
+                stq_le_p(s->shm + 16, seq + 1);
+                smp_wmb();
+                stl_le_p(s->shm + 4, w);
+                stl_le_p(s->shm + 8, h);
+                stl_le_p(s->shm + 12, w * 4);
+                memcpy(data, buf, len);
+                smp_wmb();
+                stq_le_p(s->shm + 16, seq + 2);
+            }
         }
-        if (same) {
-            return;
-        }
+        g_usleep(SHM_MIN_MS * 1000);
     }
-    stq_le_p(s->shm + 16, seq + 1);
-    smp_wmb();
-    stl_le_p(s->shm + 4, w);
-    stl_le_p(s->shm + 8, h);
-    stl_le_p(s->shm + 12, w * 4);
-    for (uint32_t y = 0; y < h; y++) {
-        memcpy(data + (size_t)y * w * 4, (uint8_t *)surface_data(surf) + (size_t)y * surface_stride(surf), w * 4);
-    }
-    smp_wmb();
-    stq_le_p(s->shm + 16, seq + 2);
+    return NULL;
 }
 
 static bool disp_gfx_update(void *opaque)
@@ -488,6 +506,8 @@ static void kp_disp_realize(DeviceState *dev, Error **errp)
             return;
         }
         memcpy(s->shm, "KPFB", 4);
+        qemu_event_init(&s->shm_kick, false);
+        qemu_thread_create(&s->shm_thread, "kp-disp-shm", shm_thread, s, QEMU_THREAD_DETACHED);
     }
 }
 
@@ -505,7 +525,7 @@ static void kp_disp_reset(DeviceState *dev)
         qemu_set_irq(s->irq[i], 0);
     }
     if (s->shm) {   /* the black picture, also for a machine whose output never starts */
-        shm_publish(s);
+        qemu_event_set(&s->shm_kick);
     }
 }
 

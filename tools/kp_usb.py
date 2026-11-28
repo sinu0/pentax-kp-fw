@@ -1077,9 +1077,7 @@ def emu_link(argv):
     sock.unlink(missing_ok=True)
     print(f"emulator link: {sock}\n  ./kp usb --emu {sock} info", flush=True)
     view = [sys.executable, "-I", str(root_dir / "tools/kpemu.py"), "qemu", "view", "--root", str(root), "--sdcard", str(sd),
-            "--qemu-arg=-chardev", f"--qemu-arg=socket,id=hostlink,path={sock},server=on,wait=off",
-            # icount: live-view AF ends in focus (MTTCG: the view's vsync compose starves the lens drive), still real time
-            "--single", "--qemu-arg=-icount", "--qemu-arg=shift=auto,sleep=on"]
+            "--qemu-arg=-chardev", f"--qemu-arg=socket,id=hostlink,path={sock},server=on,wait=off"]
     os.execv(sys.executable, view + (argv if "--lens" in argv else ["--lens", "kaf", *argv]))
 
 
