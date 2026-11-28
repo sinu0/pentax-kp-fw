@@ -182,13 +182,14 @@ function onFrame(buf) {
     const osdBytes = f.bytes - KFRM_HDR - (f.lv ? (f.lv.w * f.lv.h * 3) / 2 : 0);
     const usbMbps = S.state?.usb_mbps;
     const lvKb = S.state?.lv_usb_kb;
-    $("#telemetry").textContent = [
+    $("#telemetry").dataset.lv = f.lv ? "on" : "off";
+    $("#telemetry").replaceChildren(...[
       f.lv ? `${f.lv.w}x${f.lv.h} ${f.lv.jpeg ? `HW-JPEG${lvKb ? ` ${lvKb} KB` : ""}` : `NV12${f.lv.half ? " (half)" : ""}`}` : "no LV",
       osdBytes ? `OSD ${(osdBytes / 1024).toFixed(0)} KB` : (view.layer === "clean" || (view.layer === "hud" && f.lv && inLv)) ? (view.layer === "hud" ? "Studio HUD" : "OSD not polled") : `OSD cache HIT ${Math.round((100 * tel.hits) / tel.frames)}%`,
       tel.sharp == null ? null : `Sharpness ${tel.sharp.toFixed(1)}`,
       `${(tel.frames / dt).toFixed(1)} fps`,
       usbMbps != null ? `USB ${usbMbps.toFixed(1)} MB/s` : `${(tel.bytes / dt / 1e6).toFixed(1)} MB/s`,
-    ].filter(Boolean).join(" · ");
+    ].filter(Boolean).map((t) => el("span", { textContent: t })));
     Object.assign(tel, { frames: 0, bytes: 0, hits: 0, t0: now });
   }
 }
@@ -633,7 +634,9 @@ addEventListener("keydown", (e) => {
 });
 
 // ---- tabs ----
-const tabs = [...$$("[role=tab]")];
+// Top bar: Capture (studio), Library (gallery), Automations (auto), Tools; Tools opens KP Body or Developer, whose tabs sit in the sidebar.
+const tabs = [...$$("[role=tab][aria-controls]")], toolsTab = $("#tab-tools");
+let lastTool = $("#tab-body");
 function showTab(t) {
   for (const x of tabs) {
     x.setAttribute("aria-selected", x === t);
@@ -641,25 +644,58 @@ function showTab(t) {
     document.getElementById(x.getAttribute("aria-controls")).hidden = x !== t;
   }
   S.tab = t.id.slice(4);
+  if (S.tab === "body" || S.tab === "dev") lastTool = t;
+  toolsTab.setAttribute("aria-selected", t === lastTool);
+  toolsTab.tabIndex = t === lastTool ? 0 : -1;
+  document.body.dataset.tab = S.tab; // the sidebar shows this tab's pane (style.css)
   sendFeedCtl();
   emit({ type: "tab", tab: S.tab });
 }
-for (const t of tabs) {
-  t.onclick = () => showTab(t);
-  t.onkeydown = (e) => { // arrow keys move between tabs (ARIA tabs pattern)
-    const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+toolsTab.onclick = () => showTab(lastTool);
+for (const t of [...tabs, toolsTab]) {
+  if (t !== toolsTab) t.onclick = () => showTab(t);
+  t.onkeydown = (e) => { // arrow keys move between the tabs of one tab list (ARIA tabs pattern)
+    const d = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 1, ArrowUp: -1 }[e.key];
     if (!d) return;
-    const n = tabs[(tabs.indexOf(t) + d + tabs.length) % tabs.length];
+    e.preventDefault();
+    const list = [...t.parentElement.querySelectorAll("[role=tab]")], n = list[(list.indexOf(t) + d + list.length) % list.length];
     n.focus();
-    showTab(n);
+    n.click();
   };
 }
+$("#settings-btn").onclick = () => showTab($("#tab-dev"));
+$("#help-btn").onclick = showHelp;
 on("showtab", (e) => showTab($(`#tab-${e.tab}`)));
 addEventListener("pagehide", () => { // no half-pressed shutter or held lever after the tab closes
   if (afOn) beacon("/api/af", { on: false });
   if (lever) beacon("/api/key", { key: lever, action: "up" });
 });
 $("#fullscreen").onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
+
+// ---- Capture page header: view buttons that click a rail tool (or a top-bar button) and show its state ----
+for (const b of $$("[data-proxy]")) {
+  const t = $(b.dataset.proxy);
+  const sync = () => {
+    if (t.hasAttribute("aria-pressed")) b.setAttribute("aria-pressed", t.getAttribute("aria-pressed"));
+    if (b.id === "ph-zoom") b.firstChild.textContent = $("#loupe-x").textContent || "Fit";
+  };
+  b.onclick = () => t.click();
+  new MutationObserver(sync).observe(t, { attributes: true, attributeFilter: ["aria-pressed"], childList: true, subtree: true, characterData: true });
+  sync();
+}
+{ // the aspect button opens the guides popover (the Grid tool's chevron) under itself and names the mask
+  const b = $("#ph-aspect"), pop = $("#grid-opts"), sync = () => (b.firstChild.textContent = $("#grid-aspect").value || "Guides");
+  let mine = false; // the popover opened from here, not from the rail (whose handler placed it beside the rail)
+  b.addEventListener("click", () => (mine = true));
+  pop.addEventListener("beforetoggle", (e) => {
+    const r = b.getBoundingClientRect();
+    if (e.newState === "open" && mine) Object.assign(pop.style, { left: `${Math.max(8, r.right - 190)}px`, top: `${r.bottom + 6}px` }); // 190 = .tool-opts width
+    mine = false;
+  });
+  pop.addEventListener("toggle", sync);
+  pop.addEventListener("change", sync);
+  on("tab", sync); // after the saved guides are restored
+}
 
 // ---- saved UI preferences (localStorage; the Dev tab resets them) ----
 const PREF_KEY = "kpstudio.ui";
