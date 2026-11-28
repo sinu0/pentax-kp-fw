@@ -198,8 +198,27 @@ Measured in QEMU (memory dumps with `pmemsave`, exec and `in_asm` logs with `-df
 - `ExposureInformationService` and `BvdInformationService` stay all zero, in live view too (live view meters by another path).
 - Forcing calc +0x4a = 1, or forcing all six flags above into every `AeInformationService` commit, does not change the status screen at all (same PNG). So the status screen does not hide Tv/Av on these AE flags; the gate is somewhere else.
 
+The status screen's Tv/Av gate (static read of the pseudo-C, 2026-11-28, not run):
+- `StatusDisplayMode` (0x405b9000..0x405c1000). `FUN_405be58c` is the full refresh; `FUN_405bd80c` draws the Tv box and `FUN_405bd454` the Av box (`F%d.%d`). Both pick a display kind: 3 = no aperture info, 2 = a dial-locked value, 1 = the dial changes this value (`CaptureAssociatedDataHelper::IsEnableDialControl`, which is 0 for programs 0..2, so for P), 0 = otherwise. The box is visible when the kind is not 0, else when `this+0x60` is 1. So Tv/Av/M always show their boxes and P shows them only on `+0x60`.
+- `+0x60` is set by `FUN_405bff2c` (the status screen's change check, from the timer step `FUN_405c0ce0`; it returns 1 on a change and the screen is redrawn): `+0x60 = AE id 0x24 && AE id 0x23 && helper+0x3c3 && StateInformationService id 4 == 1` (`FUN_4070c8b4`, `FUN_4070c8fc`, `FUN_4070c99c`, `FUN_4070c868`).
+- AE ids 0x23 and 0x24 are bits 0x10 and 0x20 of AE data byte 0x23 (id table 0x40aa4d48). The Q8 test above forced 0x23 but not 0x24, and not the two other terms.
+- `StateInformationService` id 4 (registry +0x08, byte 0 bit 7) is the power hold (metering timer): `FUN_404e8418` asks the sub CPU for it and logs `power hold %s timeout`. It is written on the CC side and copied to the DC by `CoreCommunicationService` (`FUN_404ee7f4` case 1 tells its listeners, message 0xa0200).
+- helper+0x3c3 (`CaptureAssociatedDataHelper`, static at 0x4104e324, so the byte is 0x4104e6e7) is "photometry done in this power hold". Only the photometry `FUN_409d62cc` sets it (the call at 0x409d678c: when it sets the AE context +0x4a to 1 and power hold is 1). `FUN_4065841c` (when power hold goes to 0), `FUN_4049e18c` and `GuiApplicationBase::Operate` clear it.
+- AE id 0x23 is set by `FUN_409108f0` (the AE program write-out) when helper+0x3c3, calc+0x58 or calc+0x50 is set. `FUN_4065841c` and `Operate` clear it.
+- AE id 0x24 is set only by `FUN_404e7db0`, from the listener `FUN_404e7e20` on message 0xa0200, when the first 2 bytes of the state data change, for example at power hold on. No code was found that clears it.
+- So in QEMU the missing term is the photometry: the AE sensor path never runs, so `FUN_409d62cc` never sets helper+0x3c3, and 0x23 follows from it. Power hold and 0x24 should come from the half press and still need a check.
+
+Smallest stub (proposal, `shortcut:`): in `kp-stub-capture.c`, `kp_hook(0x409108f0, KP_DC, ...)` (entry of the AE write-out, which runs all the time): when power hold is 1, write 1 to 0x4104e6e7. That is what `FUN_409d62cc` does with a valid result. `FUN_409108f0` then sets AE 0x23 in the same commit, and the firmware still clears both at power hold off. Upgrade to the real AE sensor (next item) when Bv must follow the scene. If 0x24 is 0 after the half press, set bit 0x20 too.
+
+RAM a test can check (registry 0x41049D84; QEMU pointers in `docs/usb-live.md`):
+- power hold: StateInformationService = [registry+0x08], buffers [+0x04]/[+0x08], index +0x0c (bit 15 = write on, read the other buffer); data byte 0 bit 7.
+- photometry done: byte 0x4104e6e7.
+- AE gate bits: AeInformationService = [registry+0x14] (0x4305B460 in QEMU), buffers +0x0c/+0x10, index +0x14; byte buffer+4+0x23, bits 0x30.
+- Expect after a half press in P: all three set, and the status screen PNG with `1/125` and `F2.8` (the AE defaults) in the Tv/Av boxes; after power hold off all three are back to 0 and the boxes are hidden.
+
 Next steps:
-- [ ] Find the status screen's gate for the Tv/Av boxes (GUI class `0x405b06d8`; `FUN_405bff2c` reads AE id 0x23/0x24, `+0x3c3` of the capture helper and `StateInformationService` id 4: a lead, not checked)
+- [x] Find the status screen's gate for the Tv/Av boxes (GUI class `0x405b06d8`; `FUN_405bff2c` reads AE id 0x23/0x24, `+0x3c3` of the capture helper and `StateInformationService` id 4: a lead, not checked)
+- [ ] Check in QEMU after a half press in P: power hold, 0x4104e6e7 and AE byte 0x23 bits (above); then add the photometry-done `shortcut:` hook at 0x409108f0 and confirm the Tv/Av boxes
 - [ ] Decide the level: either feed the AE sensor (valid = 1, AFE VD and PPU interrupts, PRO DMA done, wave-detect data from the scene) or a `shortcut:` that hands the photometry result to `FUN_409d62cc`'s caller
 - [ ] Then: scene EV knob (QOM), `tests/test_qemu_ae.py` (half press in P -> Tv/Av on the status screen, brighter scene -> faster shutter or smaller aperture)
 
