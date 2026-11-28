@@ -15,7 +15,9 @@ if (card) {
     const t = (await api("/api/export", undefined, { quiet: true }))?.task;
     const run = t?.state === "running";
     line.textContent = taskLine(t);
-    bar.value = t?.total ? t.done / t.total : 0;
+    const pct = t?.total ? Math.round((100 * t.done) / t.total) : 0;
+    bar.firstElementChild.style.width = `${pct}%`;
+    bar.setAttribute("aria-valuenow", pct);
     cancel.hidden = !run;
     for (const b of buttons) b.disabled = run;
     outs.replaceChildren(...(run ? [] : (t?.outputs || []).slice(-6).map((o) => el("li", {}, link(o)))), ...(t?.errors || []).slice(0, 3).map((e) => el("li", { className: "warn", textContent: e })));

@@ -487,6 +487,7 @@ function setExposure(e, fromEvent = false) {
   $("#exp-shutter").textContent = dash(e?.shutter);
   $("#exp-aperture").textContent = dash(e?.aperture);
   $("#exp-iso").textContent = dash(e?.iso);
+  $("#exp-iso").classList.toggle("long", String(e?.iso ?? "").length > 8); // "AUTO 819200" fits at a smaller size
   $("#exp-ev").textContent = dash(e?.ev);
   setBattery();
   updateHud();
