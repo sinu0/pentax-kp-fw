@@ -230,6 +230,33 @@ Rust (axum + nusb). `./kp studio --demo` runs without a camera, `./kp studio` wi
 - [ ] Find what program 3 and the U modes' ISO AUTO look like on the KP (`docs/usb-live.md` "Exposure and battery", not checked)
 - [ ] Tether: the camera's own shots are found by listing DCIM every 2 s while the GUI rests; check on the KP that this listing never overlaps a card write
 
+### KP Studio Pro (studio tethering roadmap, owner 2026-11-28)
+Goal: turn KP Studio into a daily-driver tethered studio tool on par with Capture One / Hasselblad Phocus / Smart Shooter 5 for flash, portrait and product shoots (workable and testable in `--demo` and `--emu`, no camera needed unless marked `KP:`).
+
+**Cleanup & correctness (do first):**
+- [ ] Studio temps: fix permuted thermistor names for ids 1/5/6 in `studio/server/src/temp.rs` and `docs/temperature.md`: `DebugService::GetThermistorData` (0x405eff20) reads info ids `7, 12, 9, 10, 11, 13, 8` (= ids `0, 5, 2, 3, 4, 6, 1`) into CSV order `Cis, Sd1, M100, J300, Wifi, Sd2, Ccd`, so `NAMES` for ids `0..6` is `["Cis", "Ccd", "M100", "J300", "Wifi", "Sd1", "Sd2"]` (also update `docs/kp-studio-api.md`)
+- [ ] Studio `/api/raw.jpg` (`studio/server/src/files.rs`): write to a unique temp file + atomic `rename` (two concurrent requests currently share one `.ppm` and write `out` in place), trim `ext/studio-session/raw/` with a cache cap like `thumbs/`, and guard `len > 0` on Pentax MakerNote previews
+- [ ] Studio web cleanup: validate `layer`/`tab` allowlists in `restorePrefs()` (`app.js`) so corrupt `localStorage` cannot throw in `querySelector`; guard `getRenderer()` null in `framing.js` `.cube` LUT loader; in `trigger.js` avoid calling `showShots()`/`drawRoi()` on every 60 Hz LV frame when disarmed and check `!avg.acc.count` in `#avg-save`
+
+**P1 — Sessions, naming, XMP and flash-studio workflow:**
+- [ ] Studio Sessions (`studio/server/src/session.rs` + UI switcher): project-based session folders (`Captures/<sub?>/`, `Selects/`, `Output/`, `Trash/`) under `--sessions-dir` (default `ext/studio-session/`), replacing the flat date folder; fixes the `session/NAME` collision across DCIM folders
+- [ ] Studio Next Capture Naming: configurable filename token template (`{session}_{sub}_{seq:04}`, tokens `{session}`, `{sub}`, `{date}`, `{seq}`, `{orig}`, `{iso}`, `{lens}`) and quick Look/SKU subfolder switcher applied on tethered download (originals on the card stay untouched)
+- [ ] Studio XMP sidecars, color tags & notes: write standard `.xmp` sidecars (`xmp:Rating`, `xmp:Label` with 5 colors, Pick/Reject, `dc:description` note) alongside downloaded RAW/JPEG files so Capture One / Lightroom / Darktable read studio culling directly; add color-tag buttons (`6-9`/`0`), per-shot note box and combined filters (stars, color, pick, text) in Gallery
+- [ ] Studio dual-destination backup / watch-folder (`SmartSave`): optional secondary target directory in session settings where every downloaded capture is atomically copied in the background (e.g. external backup drive or Lightroom/Darktable watch folder)
+- [ ] Studio Tether Review ("flash-first") mode + Audio Cues: toggle "Auto-show newest shot" so any new capture (including physical shutter release without LV) immediately opens full-stage with QC overlays; Web Audio cues (toggleable) for shot captured, transfer/AF error, temp warn/stop, and job finished
+
+**P2 — Post-capture QC & Art-Director overlay:**
+- [ ] Studio Gallery Focus Mask (`F`) & Clipping Warning (`E`) on captured photos: green sharpness-mask overlay (adjustable threshold) and red/blue highlight/shadow clipping overlay rendered over the full preview / `raw.jpg`, plus Space / double-click 1:1 zoom centered on the clicked point
+- [ ] Studio Gallery Color Readout Pins (RGB + L\*a\*b\*): place 1–4 persistent sample pins on captured photos (carried across incoming shots at the same coordinates) showing `R G B`, `L* a* b*`, `ΔE` vs reference frame and white-background blow-out readout
+- [ ] Studio Art-Director Overlay: load a local PNG/SVG/JPG layout guide with opacity, scale, X/Y offset and rotation, persisted per session and rendered over both Live View and captured photos in Gallery / Tether Review
+- [ ] Studio Next Capture Look & WB Eyedropper: automatically apply a non-destructive preview look (`.cube` LUT / EV / contrast / WB multipliers from a grey-card eyedropper click via `dcraw_emu -r` or WebGL2) to incoming captures and RAW view; preview-quality selector in Gallery (Fast 55 KB / Full Embedded / Host RAW)
+
+**P3 — Direct camera control, Client Viewer (`/client`) and exports:**
+- [ ] Studio direct Camera Control panel: clickable value selectors for ISO, WB (presets + Kelvin), EV comp (`0x2d`), file format (PEF/DNG/JPG), metering, drive, AF mode, and LV exposure-simulation toggle (crucial with studio strobes), plus save/load Camera Presets (JSON, journaled undo)
+- [ ] Studio Client Viewer (`/client`) & Second-Monitor window: optional `--listen 0.0.0.0:8732 --client-pin <PIN>` + QR code in the main UI for an iPad/laptop on set; clean read-only-camera view showing incoming shots, A|B compare, 1:1 zoom, stars, Pick/Reject, color tags and text comments synced live over WS into `.xmp`; also a clean pop-out `/client` window for a second monitor
+- [ ] Studio Selects collection, Proof Export & Contact Sheet: one-click Collect Selects (copy/hardlink Pick or `>= N★` to `Selects/`), batch Proof JPEG export to `Output/` (long edge, quality, optional filename/EXIF caption or watermark), and printable HTML/PNG Contact Sheet with ratings, color tags and client notes
+- [ ] Studio optional pro add-ons: background-evenness EV grid (flat-field check for studio backdrops), QR/barcode SKU auto-naming (USB scanner or LV QR decode setting `{sub}`), `v4l2loopback` virtual webcam output for OBS/streaming, and capture self-timer / external trigger hook
+
 ### Mod daemon (plan 2026-11-27, owner's idea; RAM and card files only, no NAND)
 One small resident task that alone writes firmware RAM for the mods, so mods turn on and off without a restart and a
 failure is traced to a mod. A low-priority µITRON task blocked on a mailbox / event flag (no polling; one wake a second
