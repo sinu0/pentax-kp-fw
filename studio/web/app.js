@@ -4,7 +4,7 @@ import { parseKfrm, KFRM_HDR } from "./kfrm.js";
 import { createRenderer } from "./gl.js";
 import { createDemo } from "./demo.js";
 import { $, $$, el, S, on, emit, log, showError, api, sendKey, thumbUrl, files, addFiles, ratings, stars, loadImage, beacon, renderers, drawHist, keyHelp, registerKeys } from "./core.js";
-import { sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP, statusScreen, helpRows } from "./logic.js";
+import { sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP, statusScreen, helpRows, mergePrefs } from "./logic.js";
 import "./gallery.js";
 import "./auto.js";
 import "./body.js";
@@ -599,6 +599,29 @@ addEventListener("pagehide", () => { // no half-pressed shutter or held lever af
 });
 $("#fullscreen").onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
 
+// ---- saved UI preferences (localStorage; the Dev tab resets them) ----
+const PREF_KEY = "kpstudio.ui";
+const PREF_TOOLS = ["half", "jpeg", "peak", "zebra", "false", "wave", "grid", "level", "flip"]; // #t-<name> buttons
+const PREF_DEFAULTS = { tab: "studio", layer: "hud", tools: { half: false, jpeg: true, peak: false, zebra: false, false: false, wave: false, grid: false, level: true, flip: false }, showHs: false };
+const loadPrefs = () => { try { return mergePrefs(PREF_DEFAULTS, JSON.parse(localStorage.getItem(PREF_KEY))); } catch { return mergePrefs(PREF_DEFAULTS, null); } };
+function savePrefs() {
+  try {
+    localStorage.setItem(PREF_KEY, JSON.stringify({ tab: S.tab, layer: view.layer, showHs: $("#show-hs").checked, tools: Object.fromEntries(PREF_TOOLS.map((n) => [n, $(`#t-${n}`).getAttribute("aria-pressed") === "true"])) }));
+  } catch { /* private mode or blocked storage: preferences just do not persist */ }
+}
+function restorePrefs() {
+  const p = loadPrefs();
+  for (const n of PREF_TOOLS) if (($(`#t-${n}`).getAttribute("aria-pressed") === "true") !== p.tools[n]) $(`#t-${n}`).click(); // runs the toggle's own handler
+  if (p.layer !== view.layer) $(`[data-layer="${p.layer}"]`)?.click();
+  if ($("#show-hs").checked !== p.showHs) { $("#show-hs").checked = p.showHs; $("#show-hs").dispatchEvent(new Event("change")); }
+  const t = $(`#tab-${p.tab}`);
+  if (t) showTab(t);
+}
+document.addEventListener("click", () => setTimeout(savePrefs, 0)); // after the control's own handler ran
+document.addEventListener("change", () => setTimeout(savePrefs, 0));
+on("tab", savePrefs);
+$("#ui-reset").onclick = () => { try { localStorage.removeItem(PREF_KEY); } catch { /* nothing stored */ } location.reload(); };
+
 // ---- start ----
 try {
   renderer = createRenderer($("#lv"));
@@ -613,6 +636,7 @@ if (new URLSearchParams(location.search).has("demo")) {
   connectEvents();
   connectFeed();
 }
+restorePrefs();
 emit({ type: "tab", tab: S.tab });
 if (location.hash === "#help") showHelp(); // link / screenshot straight to the overlay
 showFocus();
