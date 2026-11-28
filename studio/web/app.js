@@ -388,22 +388,27 @@ $("#film-fold").onclick = () => filmView({ open: !film.open });
   let last = "";
   fitLv = () => {
     if (!studio.offsetHeight) return; // hidden tab
-    const cs = getComputedStyle(studio), fs = getComputedStyle(filmEl);
-    const li = [...strip.children].find((l) => l.offsetHeight)?.offsetHeight ?? Math.round(((film.size - 6) * 2) / 3) + 8;
-    const band = film.list ? 3 * li + 6 : li; // one filmstrip row; the list view shows three lines
+    const cs = getComputedStyle(studio), fs = getComputedStyle(filmEl), ss = getComputedStyle(strip);
+    const li = [...strip.children].find((l) => l.offsetHeight)?.getBoundingClientRect().height ?? Math.round(((film.size - 6) * 2) / 3) + 8;
+    const step = li + px(ss.rowGap); // one more row of thumbnails (or list lines)
     const chrome = px(fs.borderTopWidth) + px(fs.borderBottomWidth) + px(fs.paddingTop) + px(fs.paddingBottom) + head.offsetHeight;
-    const filmMin = film.open ? chrome + px(fs.rowGap) + band : chrome;
+    const filmMin = film.open ? chrome + px(fs.rowGap) + li : chrome;
     const avail = studio.clientHeight - px(cs.paddingTop) - px(cs.paddingBottom) - bar.offsetHeight - 2 * px(cs.rowGap);
     const lvH = Math.max(100, Math.min(Math.floor(avail - filmMin), Math.ceil(stage.clientWidth / 1.5)));
-    const filmMax = film.open && !film.list ? Math.max(filmMin, Math.min(avail - lvH, filmMin + 2 * (band + 6))) : filmMin;
-    const key = `${lvH} ${filmMax}`;
-    if (key === last) return;
-    last = key;
-    studio.style.setProperty("--lv-h", `${lvH}px`);
-    studio.style.setProperty("--film-max", `${filmMax}px`);
+    // whole rows only: as many as fit under the picture, never a cut row; more files than rows scroll
+    const rows = film.open ? 1 + Math.max(0, Math.floor((avail - lvH - filmMin) / step)) : 0;
+    const filmMax = Math.ceil(filmMin + Math.max(0, rows - 1) * step);
+    if (`${lvH} ${filmMax}` !== last) {
+      last = `${lvH} ${filmMax}`;
+      studio.style.setProperty("--lv-h", `${lvH}px`);
+      studio.style.setProperty("--film-max", `${filmMax}px`);
+    }
+    // what the filmstrip does not use goes half above the picture, half below the filmstrip
+    const top = Math.max(0, Math.floor((avail - lvH - filmEl.offsetHeight) / 2));
+    if (`${top}px` !== studio.style.getPropertyValue("--lv-top")) studio.style.setProperty("--lv-top", `${top}px`);
   };
   const ro = new ResizeObserver(() => fitLv());
-  for (const x of [studio, stage]) ro.observe(x);
+  for (const x of [studio, stage, filmEl]) ro.observe(x); // the filmstrip's own height: files added or removed
   new MutationObserver(() => fitLv()).observe(strip, { childList: true }); // the first thumbnail gives the row height
 }
 $("#film-shoot").onclick = () => $("#shoot").click();
