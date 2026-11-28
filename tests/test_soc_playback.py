@@ -32,8 +32,8 @@ with tempfile.TemporaryDirectory() as tmp:
         "png": str(png),
     })
     assert not m2.run(ms=3000, until=r"New Mode Id 1$").startswith("fault")
-    keys.run(m2, "wait 200; disp")
-    reason = m2.run(ms=1300)
+    keys.run(m2, "wait 800; disp")  # mode 1 comes at ~870 ms, the CC reads keys from ~1500 ms (emu/soc/keys.py)
+    reason = m2.run(ms=1900)
     assert reason.startswith("time:"), reason
     assert any(l.endswith("New Mode Id 190") for l in m2.log), [l for l in m2.log if "New Mode" in l]
     assert not any("IsSuccessDecodeJpeg" in l for l in m2.log), "JPEG decode failed in playback"

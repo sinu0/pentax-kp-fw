@@ -75,7 +75,7 @@ BLOCK = 0x41300020
 
 def block(held):
     m = Machine(cores=2)
-    assert m.run(ms=1200).startswith("time:")
+    assert m.run(ms=1700).startswith("time:")  # the CC scans from ~1500 ms (emu/soc/keys.py)
     levels = m.dev["gpio"].levels
     for (_, port, mask), down in zip(PINS, held):
         if down:

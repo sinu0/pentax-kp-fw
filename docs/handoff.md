@@ -31,6 +31,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [x] QEMU: viewer compose ≤ ~30 Hz host time; the AF sensor resets at PH ON->OFF; `test_qemu_viewer_kp` waits on the GUI mode (it raced on the last log line)
 - [x] Studio: Gallery shows focus mode / AF point mode / AF defocus from the Pentax MakerNote; own status screen outside LV (HUD layer, GUI mode 1)
 - [x] Docs: `usb-live.md` split into `kp-shots.md` (shots, hangs, `[DRAM]`) and `lv-jpeg.md`
+- [x] `test_soc_playback`, `test_soc_sdwriter_entry`: since f13976c (real-length timer waits) the CC reads keys from ~1500 ms guest time; disp went in at ~1070 ms and the switch-block check held pins from 1200 ms, so both now wait past 1500 ms
 
 ## Tasks
 - [ ] Try the backport mods and apps on the real KP one at a time (start with Custom Image looks and crop; AF, SR and astro last)
