@@ -128,11 +128,23 @@ pub fn combine_feeds(clients: impl IntoIterator<Item = (u32, bool)>) -> Option<u
     clients.into_iter().filter(|c| !c.1).map(|c| c.0).reduce(|a, b| a | b)
 }
 
+/// One feed client's slot in `Hub::feeds`; dropping it leaves (also when an HTTP request is cancelled mid-await).
+pub struct FeedClient<'a> {
+    hub: &'a Hub,
+    pub id: u64,
+}
+
+impl Drop for FeedClient<'_> {
+    fn drop(&mut self) {
+        self.hub.feed_set(self.id, None);
+    }
+}
+
 impl Hub {
-    pub fn feed_join(&self) -> u64 {
+    pub fn feed_join(&self) -> FeedClient<'_> {
         let id = self.next_feed.fetch_add(1, Relaxed);
         self.feed_set(id, Some((self.flags.load(Relaxed), false)));
-        id
+        FeedClient { hub: self, id }
     }
 
     /// Set (or with `None` drop) one feed client's wants and republish the combination.
@@ -489,6 +501,15 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feed_client_leaves_on_drop() {
+        let (hub, _jobs) = Hub::new(true, "demo");
+        let c = hub.feed_join();
+        assert_eq!(hub.feeds.lock().unwrap().len(), 1);
+        drop(c);
+        assert!(hub.feeds.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn mode_names_from_the_doc() {

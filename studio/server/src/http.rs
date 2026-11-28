@@ -222,8 +222,8 @@ async fn exposure(State(app): S) -> Result<Json<Value>> {
 async fn screen(State(app): S) -> Result<Response> {
     let hub = &app.hub;
     let mut rx = hub.frames.subscribe();
-    let id = hub.feed_join();
-    hub.feed_set(id, Some((hub.flags.load(Relaxed) | 7, false)));
+    let client = hub.feed_join();
+    hub.feed_set(client.id, Some((hub.flags.load(Relaxed) | 7, false)));
     // the first new frame may still be one polled with the old flags: take the second when it comes
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
     for _ in 0..2 {
@@ -231,7 +231,7 @@ async fn screen(State(app): S) -> Result<Response> {
             break;
         }
     }
-    hub.feed_set(id, None);
+    drop(client);
     let f = rx.borrow().clone().ok_or_else(|| Error::NoCamera("no frame from the camera".into()))?;
     let png = crate::frame::screen_png(&f).map_err(Error::Ptp)?;
     Ok(([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "no-store")], png).into_response())
@@ -426,7 +426,7 @@ async fn feed_loop(mut sock: WebSocket, app: Arc<App>) {
     let hub = &app.hub;
     let mut rx = hub.frames.subscribe();
     rx.mark_changed();
-    let id = hub.feed_join();
+    let client = hub.feed_join();
     let mut want = (hub.flags.load(Relaxed), false);
     let mut sent = [None, None];
     loop {
@@ -452,14 +452,13 @@ async fn feed_loop(mut sock: WebSocket, app: Arc<App>) {
                     if let Some(p) = v["pause"].as_bool() {
                         want.1 = p;
                     }
-                    hub.feed_set(id, Some(want));
+                    hub.feed_set(client.id, Some(want));
                 }
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                 _ => {}
             }
         }
     }
-    hub.feed_set(id, None);
 }
 
 async fn events(State(app): S, ws: WebSocketUpgrade) -> Response {
