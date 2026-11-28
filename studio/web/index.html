@@ -22,7 +22,6 @@
     <div class="tb-right">
       <span id="conn" class="pill" data-state="down" role="status"><span id="conn-text">Connecting…</span></span>
       <span id="link" class="stat" title="Camera link"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M8 14.5V3M5.5 5.5 8 3l2.5 2.5M4 8.5v2h4M12 7v2.5H8"/><circle cx="4" cy="8" r="1"/><rect x="11" y="5.5" width="2" height="2"/></svg><span id="link-text">—</span></span>
-      <span class="tb-sep" aria-hidden="true"></span>
       <span class="stat" title="Battery charge or DC power">
         <svg viewBox="0 0 24 12" width="22" height="11" aria-hidden="true"><rect x=".5" y=".5" width="20" height="11" rx="2" fill="none" stroke="currentColor"/><rect x="21" y="3.5" width="2.5" height="5" rx="1" fill="currentColor"/><rect x="2.5" y="2.5" width="12" height="7" fill="currentColor"/></svg>
         <span id="battery">—</span>
@@ -90,7 +89,7 @@
         <label class="inline" title="Beeps for a shot, an error, a temperature warning or stop and a finished job"><input type="checkbox" id="g-sound"> Sound cues</label>
         <div class="side-label">Session</div>
         <div class="side-row">
-          <label class="inline" title="Downloads go to this session: Captures/&lt;Look&gt;/, Selects/, Output/, Trash/">Session <select id="g-session"></select></label>
+          <label class="inline" title="Downloads go to this session: Captures/&lt;Look&gt;/, Selects/, Output/, Trash/">Active <select id="g-session"></select></label>
           <button class="chip" id="g-session-new" title="Create a session and switch to it">New…</button>
         </div>
         <label class="inline" title="Look / SKU: the Captures subfolder and {sub} of the name for the next downloads (empty = none)">Look <input id="g-sub" class="mono" size="9" list="g-subs" placeholder="none" spellcheck="false"></label>
@@ -332,7 +331,7 @@
             <button class="tool" id="t-spot" aria-pressed="false" aria-keyshortcuts="U" title="Spot meter: click the picture, drag to move; two spots show the EV difference"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1v3M8 12v3M1 8h3M12 8h3"/></svg>Spot<kbd>U</kbd></button>
             <button class="tool" id="t-level" aria-pressed="true" aria-keyshortcuts="E" title="2-axis electronic level (roll &amp; pitch from KP accelerometer)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8h4m5 0h4M8 3v2.5M8 10.5V13"/><circle cx="8" cy="8" r="1.5"/></svg>Level<kbd>E</kbd></button>
             <button class="tool" id="t-astro" aria-pressed="false" aria-keyshortcuts="I" title="Astro focus aid: finds stars in the live view, shows their median HFR / FWHM; focus for the smallest value"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m8 1.8 1.8 4 4.4.4-3.3 2.9 1 4.3L8 11.2l-3.9 2.2 1-4.3-3.3-2.9 4.4-.4z"/></svg>Astro<kbd>I</kbd></button>
-            <button class="tool" id="t-even" aria-pressed="false" aria-keyshortcuts="J" title="Backdrop evenness: a grid of mean luminance in EV against the median cell (green within 1/3 EV, yellow 2/3, orange 1, red beyond); on the live view and on the photo in Gallery. Nothing is sent to the camera"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="1"/><circle cx="5" cy="8" r=".9"/><circle cx="8" cy="8" r=".9"/><circle cx="11" cy="8" r=".9"/></svg>Even<kbd>J</kbd></button>
+            <button class="tool" id="t-even" aria-pressed="false" aria-keyshortcuts="J" title="Backdrop evenness: a grid of mean luminance in EV against the median cell (green within 1/3 EV, yellow 2/3, orange 1, red beyond); on the live view and on the photo in Library. Nothing is sent to the camera"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="1"/><circle cx="5" cy="8" r=".9"/><circle cx="8" cy="8" r=".9"/><circle cx="11" cy="8" r=".9"/></svg>Even<kbd>J</kbd></button>
           </div>
         </details>
         <details class="card" id="wave-card" aria-labelledby="h-wave" hidden data-card="wave" open>
@@ -364,8 +363,8 @@
           <div class="tool-grid" role="group" aria-labelledby="h-overlay">
             <div class="trow"><button class="tool" id="t-grid" aria-pressed="false" aria-keyshortcuts="G" title="Framing guides and aspect masks"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13"/><path d="M6 1.5v13M10 1.5v13M1.5 6h13M1.5 10h13"/></svg>Grid<kbd>G</kbd></button><button class="opt" popovertarget="grid-opts" aria-label="Framing options" title="Framing options (or right-click the button)">▾</button></div>
             <div class="trow"><button class="tool" id="t-look" aria-pressed="false" aria-keyshortcuts="K" title="Look preview on the live view (mono, warm, filmic, .cube LUT); the camera's file is unchanged"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6" cy="6.3" r="3.8"/><circle cx="10" cy="6.3" r="3.8"/><circle cx="8" cy="9.8" r="3.8"/></svg>Look<kbd>K</kbd></button><button class="opt" popovertarget="look-opts" aria-label="Look options" title="Look options (or right-click the button)">▾</button></div>
-            <div class="trow"><button class="tool" id="t-ad" aria-pressed="false" aria-keyshortcuts="D" title="Art-Director overlay: a layout guide (PNG/SVG/JPG) over the live view and the photos in Gallery"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M1.5 6h13M6 6v7.5"/></svg>Layout<kbd>D</kbd></button><button class="opt" popovertarget="ad-opts" aria-label="Layout overlay options" title="Layout overlay options (or right-click the button)">▾</button></div>
-            <div class="trow"><button class="tool" id="t-onion" aria-pressed="false" aria-keyshortcuts="O" title="Onion skin over the reference image (filmstrip or Gallery)"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6" cy="8" r="4.5"/><circle cx="10" cy="8" r="4.5"/></svg>Onion<kbd>O</kbd></button><button class="opt" popovertarget="onion-opts" aria-label="Onion skin options" title="Onion skin options (or right-click the button)">▾</button></div>
+            <div class="trow"><button class="tool" id="t-ad" aria-pressed="false" aria-keyshortcuts="D" title="Art-Director overlay: a layout guide (PNG/SVG/JPG) over the live view and the photos in Library"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M1.5 6h13M6 6v7.5"/></svg>Layout<kbd>D</kbd></button><button class="opt" popovertarget="ad-opts" aria-label="Layout overlay options" title="Layout overlay options (or right-click the button)">▾</button></div>
+            <div class="trow"><button class="tool" id="t-onion" aria-pressed="false" aria-keyshortcuts="O" title="Onion skin over the reference image (filmstrip or Library)"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6" cy="8" r="4.5"/><circle cx="10" cy="8" r="4.5"/></svg>Onion<kbd>O</kbd></button><button class="opt" popovertarget="onion-opts" aria-label="Onion skin options" title="Onion skin options (or right-click the button)">▾</button></div>
             <button class="tool" id="t-split" aria-pressed="false" aria-keyshortcuts="B" title="Split: live left, reference right; click the picture to move the divider"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="1"/><path d="M8 1.5v13M3.8 8h2M10.2 8h2"/></svg>A|B<kbd>B</kbd></button>
             <button class="tool" id="t-flip" aria-pressed="false" aria-keyshortcuts="H" title="Mirror horizontally"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1v14M6 3 1 13h5zM10 3l5 10h-5z"/></svg>Flip<kbd>H</kbd></button>
             <button class="tool" id="t-loupe" aria-pressed="false" aria-keyshortcuts="L" title="Loupe 1×, 2×, 4×; click the picture to move it"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4.5"/><path d="m10 10 5 5"/></svg>Loupe <span id="loupe-x"></span><kbd>L</kbd></button>
@@ -464,14 +463,14 @@
 
     <!-- GALLERY & TETHER -->
     <section id="view-gallery" class="view gallery" role="tabpanel" aria-labelledby="tab-gallery" hidden>
-      <div class="page-head">
-        <div><h1 class="page-title">Library</h1><p class="page-sub">Browse, rate and compare the session’s shots; tethered downloads land here.</p></div>
+      <div class="page-head lib-head">
+        <h1 class="page-title" title="Browse, rate and compare the session’s shots; tethered downloads land here">Library</h1>
         <div class="toolbar" role="group" aria-label="Library view">
-          <button class="chip" id="g-compare" aria-pressed="false" title="A = Shift+click or the previous selection, B = click">Compare A | B</button>
-          <button class="chip" id="g-side" aria-pressed="false" aria-keyshortcuts="S" title="A and B side by side, wheel zoom and drag pan move both (large previews). A = Shift+click, ← → move B, Shift+← → move A">Side by side<kbd>S</kbd></button>
-          <button class="chip" id="g-loupe" aria-pressed="false">1:1 Loupe</button>
+          <div class="seg" role="group" aria-label="Compare"><button class="chip" id="g-compare" aria-pressed="false" title="A = Shift+click or the previous selection, B = click">A | B</button><button class="chip" id="g-side" aria-pressed="false" aria-keyshortcuts="S" title="A and B side by side, wheel zoom and drag pan move both (large previews). A = Shift+click, ← → move B, Shift+← → move A">Side by side<kbd>S</kbd></button></div>
+          <div class="seg" role="group" aria-label="Checks"><button class="chip" id="g-loupe" aria-pressed="false">1:1 Loupe</button></div>
           <button class="chip" id="g-raw" aria-pressed="false" hidden title="Develop the RAW itself on this computer (downloads the original)">RAW</button>
-          <button class="chip" id="g-onion" disabled>Send as Onion-Skin to Studio</button>
+          <button id="g-more-btn" class="vc" popovertarget="g-more" aria-label="More actions for this shot" title="More actions for this shot"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r=".7"/><circle cx="8" cy="8" r=".7"/><circle cx="12.5" cy="8" r=".7"/></svg></button>
+          <div id="g-more" popover class="menu-pop" aria-label="More actions"><button class="menu-i" title="Show this shot over the live view (Capture: Onion, A|B)" id="g-onion" disabled>Use as onion-skin in Capture</button></div>
         </div>
       </div>
       <div id="g-view" class="g-view">
@@ -489,28 +488,42 @@
         <div id="g-label-b" class="g-label g-label-b" hidden></div>
         <p id="g-empty" class="g-empty dim">Pick a file below. Thumbnails are the camera's own previews.</p>
       </div>
-      <aside class="card side" aria-labelledby="h-qc">
-        <h2 id="h-qc" class="card-title">EXIF &amp; quality control</h2>
-        <div class="qc-row"><b id="g-name" class="qc-box">—</b><span id="g-size" class="qc-box">—</span></div>
-        <div class="qc-row"><span class="qc-box">Sharpness <b id="g-sharp">—</b></span><span id="g-where" class="qc-box dim">—</span></div>
-        <div class="qc-row"><span id="g-exif" class="qc-box" title="Shutter · aperture · ISO · focal length from the file's Exif">—</span></div>
-        <canvas id="g-hist" width="256" height="90" aria-label="RGB histogram of the preview"></canvas>
-        <div class="qc-label">Pick / Reject / Star</div>
-        <div class="rate-row">
-          <button id="g-pick" class="btn-pick" aria-pressed="false" aria-keyshortcuts="P" disabled>Pick<kbd>P</kbd></button>
-          <button id="g-reject" class="btn-reject" aria-pressed="false" aria-label="Reject" aria-keyshortcuts="X" disabled>✕<kbd>X</kbd></button>
-          <div id="g-stars" class="stars-row" role="group" aria-label="Rating"></div>
-        </div>
-        <div id="g-colors" class="rate-row" role="group" aria-label="Colour label"></div>
-        <textarea id="g-note" rows="2" maxlength="2000" placeholder="Note for this shot (saved as the XMP description)" aria-label="Note" disabled></textarea>
-        <p class="dim small">Rating, colour and note go to <code>.json</code> and <code>.xmp</code> sidecars next to the downloaded file (Lightroom, Capture One and darktable read the .xmp), so rating downloads first.</p>
-        <span class="spacer"></span>
-        <div class="tether-box" role="group" aria-label="Tether">
-          <label class="switch"><input type="checkbox" id="g-tether"> Tether: find new files after each shot</label>
-          <label class="switch"><input type="checkbox" class="tether-auto"> Auto-download to the session folder</label>
-        </div>
-        <button id="g-download" class="btn-wide" disabled>Download full file</button>
-        <a id="g-save" class="btn-wide" hidden download>Save to disk</a>
+      <aside class="side" aria-label="Shot details">
+        <details class="card" aria-labelledby="h-qc" data-card="lib-info" open>
+          <summary><h2 id="h-qc" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4M8 4.8v.1"/></svg>Info</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <div class="qc-row"><b id="g-name" class="qc-box">—</b><span id="g-size" class="qc-box">—</span></div>
+          <div class="qc-row"><span class="qc-box">Sharpness <b id="g-sharp">—</b></span><span id="g-where" class="qc-box dim">—</span></div>
+          <div class="qc-row"><span id="g-exif" class="qc-box" title="Shutter · aperture · ISO · focal length from the file's Exif">—</span></div>
+          <canvas id="g-hist" width="256" height="90" aria-label="RGB histogram of the preview"></canvas>
+        </details>
+        <details class="card" aria-labelledby="h-rate" data-card="lib-rate" open>
+          <summary><h2 id="h-rate" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="m8 1.8 1.8 4 4.4.4-3.3 2.9 1 4.3L8 11.2l-3.9 2.2 1-4.3-3.3-2.9 4.4-.4z"/></svg>Rating &amp; notes</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <div class="rate-row">
+            <button id="g-pick" class="btn-pick" aria-pressed="false" aria-keyshortcuts="P" disabled>Pick<kbd>P</kbd></button>
+            <button id="g-reject" class="btn-reject" aria-pressed="false" aria-label="Reject" aria-keyshortcuts="X" disabled>✕<kbd>X</kbd></button>
+            <div id="g-stars" class="stars-row" role="group" aria-label="Rating"></div>
+          </div>
+          <div id="g-colors" class="rate-row" role="group" aria-label="Colour label"></div>
+          <textarea id="g-note" rows="2" maxlength="2000" placeholder="Note for this shot (saved as the XMP description)" aria-label="Note" disabled></textarea>
+          <p class="dim small">Rating, colour and note go to <code>.json</code> and <code>.xmp</code> sidecars next to the downloaded file (Lightroom, Capture One and darktable read the .xmp), so rating downloads first.</p>
+        </details>
+        <details class="card" aria-labelledby="h-glook" data-card="lib-look">
+          <summary><h2 id="h-glook" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><circle cx="6" cy="6.3" r="3.8"/><circle cx="10" cy="6.3" r="3.8"/><circle cx="8" cy="9.8" r="3.8"/></svg>Look</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+  <div id="g-look-sec"></div>
+        </details>
+        <details class="card" aria-labelledby="h-gqc" data-card="lib-qc">
+          <summary><h2 id="h-gqc" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8.5 6 12l7.5-8"/></svg>Quality checks</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+  <div id="g-qc-sec"></div>
+        </details>
+        <details class="card" aria-labelledby="h-tether" data-card="lib-tether" open>
+          <summary><h2 id="h-tether" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8.5M4.5 7 8 10.5 11.5 7"/><path d="M2.5 11.5v2h11v-2"/></svg>Tether &amp; download</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <div class="tether-box" role="group" aria-label="Tether">
+            <label class="switch"><input type="checkbox" id="g-tether"> Tether: find new files after each shot</label>
+            <label class="switch"><input type="checkbox" class="tether-auto"> Auto-download to the session folder</label>
+          </div>
+          <button id="g-download" class="btn-wide" disabled>Download full file</button>
+          <a id="g-save" class="btn-wide" hidden download>Save to disk</a>
+        </details>
       </aside>
       <ol id="g-strip" class="film-list g-strip" aria-label="Files in the folder"></ol>
     </section>
@@ -556,7 +569,7 @@
           <p class="est mono" aria-live="polite"></p>
           <p class="form-err" role="alert"></p>
           <div class="job-run"><div class="progress" role="progressbar" aria-label="Focus pull progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div></div><span></span></div>
-            <button type="button" id="pull-studio" class="btn-sec" title="Copy A and B from the Studio focus engine">Studio A/B</button>
+            <button type="button" id="pull-studio" class="btn-sec" title="Copy A and B from the Focus card in Capture">Studio A/B</button>
             <button class="btn-go" name="dir" value="ab">Pull A→B</button><button class="btn-sec" name="dir" value="ba">B→A</button></div>
         </form>
 

@@ -15,9 +15,9 @@ const chip = (id, label, key, title) => {
   b.setAttribute("aria-keyshortcuts", key);
   return b;
 };
-const bF = chip("g-focus", "Focus mask", "F", "Green = sharp edges (Sobel magnitude over the threshold)");
+const bF = chip("g-focus", "Focus", "F", "Green = sharp edges (Sobel magnitude over the threshold)");
 const bE = chip("g-clip", "Clipping", "E", "Red = a channel at 250 or more, blue = all channels at 5 or less");
-const bP = chip("g-pins", "Colour pins", "C", "Then click the picture: up to 4 pins, kept across shots at the same place");
+const bP = chip("g-pins", "Pins", "C", "Then click the picture: up to 4 pins, kept across shots at the same place");
 $("#g-loupe").before(bF, bE, bP);
 const slider = el("input", { type: "range", min: 10, max: 400, step: 5, value: st.thr, id: "g-thr" });
 slider.setAttribute("aria-label", "Focus mask threshold");
@@ -25,7 +25,7 @@ const thrVal = el("b", { textContent: st.thr });
 const pinBody = el("div");
 const refBtn = el("button", { className: "chip", type: "button", textContent: "Set reference = this shot" });
 const refName = el("span", { className: "dim small" });
-$(".side").append(el("div", { id: "g-qc-card" },
+$("#g-qc-sec").append(el("div", { id: "g-qc-card" },
   el("div", { className: "qc-label" }, "Focus mask threshold ", thrVal), slider,
   el("div", { className: "qc-label" }, "Colour pins (dE76 vs reference)"),
   pinBody,

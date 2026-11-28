@@ -632,7 +632,7 @@ const KEYS = [ // [key, selector of the control it clicks, description]
   ["5", "#t-half", "Half-size live view"], ["6", "#t-jpeg", "Hardware JPEG live view"],
   ["p", "#t-peak", "Focus peaking"], ["z", "#t-zebra", "Zebra"], ["f", "#t-false", "False colour (IRE)"], ["w", "#t-wave", "Waveform"], ["v", "#t-vec", "Vectorscope"], ["r", "#t-parade", "RGB parade"], ["m", "#t-fmap", "Focus map (sharpness per cell)"], ["g", "#t-grid", "Framing guides and aspect masks"], ["u", "#t-spot", "Spot meter (IRE, EV, RGB; 2 spots = contrast)"], ["k", "#t-look", "Look preview (mono, warm, filmic, .cube LUT)"], ["e", "#t-level", "Electronic level"],
   ["l", "#t-loupe", "Loupe 1x / 2x / 4x"], ["o", "#t-onion", "Onion skin"], ["b", "#t-split", "Split A|B"], ["h", "#t-flip", "Mirror"],
-  ["t", "#t-trap", "Motion / lightning trap (arm it on its card)"], ["n", "#t-avg", "Live average (ND preview)"], ["i", "#t-astro", "Astro focus aid (stars: HFR, FWHM)"], ["j", "#t-even", "Backdrop evenness grid (EV per cell)"], ["q", "#t-sku", "Scan SKU (QR / barcode sets the session's Look)"], ["d", "#t-ad", "Art-Director layout overlay (live view and Gallery)"],
+  ["t", "#t-trap", "Motion / lightning trap (arm it on its card)"], ["n", "#t-avg", "Live average (ND preview)"], ["i", "#t-astro", "Astro focus aid (stars: HFR, FWHM)"], ["j", "#t-even", "Backdrop evenness grid (EV per cell)"], ["q", "#t-sku", "Scan SKU (QR / barcode sets the session's Look)"], ["d", "#t-ad", "Art-Director layout overlay (live view and Library)"],
   ["a", "#af-main", "Autofocus (half-press)"], ["s", "#shoot", "Shutter"], [",", '[data-focus="-25"]', "Focus -25 steps"], [".", '[data-focus="25"]', "Focus +25 steps"], ["[", '[data-focus="-100"]', "Focus -100 steps"], ["]", '[data-focus="100"]', "Focus +100 steps"],
 ];
 // Tool options sit in popovers beside the rail: the small chevron opens them, so does a right click on the tool.
@@ -710,6 +710,16 @@ addEventListener("pagehide", () => { // no half-pressed shutter or held lever af
   if (lever) beacon("/api/key", { key: lever, action: "up" });
 });
 $("#fullscreen").onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
+
+{ // Library "more" menu: under its button, right-aligned
+  const b = $("#g-more-btn"), pop = $("#g-more");
+  pop.addEventListener("beforetoggle", (e) => {
+    if (e.newState !== "open") return;
+    const r = b.getBoundingClientRect();
+    Object.assign(pop.style, { left: `${Math.max(8, r.right - 220)}px`, top: `${r.bottom + 6}px` });
+  });
+  $("#g-onion").addEventListener("click", () => pop.hidePopover());
+}
 
 // ---- Capture page header: view buttons that click a rail tool (or a top-bar button) and show its state ----
 for (const b of $$("[data-proxy]")) {

@@ -30,7 +30,7 @@ const file = el("input", { type: "file", accept: ".cube", hidden: true });
 const eye = el("button", { className: "chip", type: "button", textContent: "WB eyedropper", title: "Then click a neutral grey area of the picture" });
 eye.setAttribute("aria-pressed", false);
 const chip = (t, f) => el("button", { className: "chip", type: "button", textContent: t, onclick: f });
-$(".side").append(el("div", { id: "g-look-card" },
+$("#g-look-sec").append(el("div", { id: "g-look-card" },
   el("div", { className: "qc-label" }, "Preview look (files are never changed)"),
   el("label", { className: "switch" }, onBox, " Apply to every picture shown, new captures too"),
   el("div", { className: "qc-label" }, "EV ", evV), evS,
