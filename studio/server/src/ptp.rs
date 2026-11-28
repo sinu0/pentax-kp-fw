@@ -600,6 +600,10 @@ impl Cam for Camera {
         Ok(raw.decode(iso))
     }
 
+    fn temp_ad(&mut self) -> Result<Vec<u8>> {
+        self.peek(crate::temp::AD_ADDR, crate::temp::AD_LEN)
+    }
+
     fn gui_mode(&mut self) -> Result<u32> {
         parse_ping_mode(&self.cmd_raw(&["ping".into()])?)
     }

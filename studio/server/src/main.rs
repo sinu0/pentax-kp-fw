@@ -8,6 +8,7 @@ mod jobs;
 mod knob;
 mod mode_names;
 mod ptp;
+mod temp;
 mod worker;
 
 use std::path::PathBuf;

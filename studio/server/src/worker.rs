@@ -51,6 +51,10 @@ pub struct State {
     pub battery: Option<serde_json::Value>,
     pub board: Option<u32>,
     pub log_seq: Option<u32>,
+    /// Thermistors (crate::temp), read every ~2 s; null until read or when the read failed.
+    pub temps: Option<Vec<crate::temp::Temp>>,
+    /// Worst `temps[].level`: "ok", "warn" or "stop"; null when no monitored value is known.
+    pub temp_level: Option<&'static str>,
     pub error: Option<String>,
 }
 
@@ -82,6 +86,8 @@ pub trait Cam: Send {
     fn exposure(&mut self) -> Result<Exposure> {
         Ok(Exposure::default())
     }
+    /// The 14 bytes of thermistor AD codes at crate::temp::AD_ADDR.
+    fn temp_ad(&mut self) -> Result<Vec<u8>>;
 }
 
 /// A command for the worker; returns true when the link broke while running it.
@@ -344,6 +350,7 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
     let mut last_exp_push = Instant::now() - Duration::from_secs(1);
     let mut last_frame_exp = Instant::now() - Duration::from_secs(10);
     let mut no_lv = false;
+    let mut next_temp = Instant::now();
     loop {
         while let Ok(job) = jobs.try_recv() {
             hub.enter();
@@ -395,6 +402,16 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
                         *hub.exposure.lock().unwrap() = e;
                     }
                     next_exp = now + Duration::from_millis(250);
+                    // one 14-byte KPHB_PEEK every 2 s, inside the 1 s tick that already runs between frames
+                    if now >= next_temp {
+                        next_temp = now + Duration::from_secs(2);
+                        st.temps = match cam.temp_ad() {
+                            Ok(raw) => Some(crate::temp::decode(&raw)),
+                            Err(e @ Error::Usb(_)) => return Err(e),
+                            Err(_) => None,
+                        };
+                        st.temp_level = st.temps.as_deref().and_then(crate::temp::overall);
+                    }
                 }
                 Err(e @ Error::Usb(_)) => return Err(e),
                 Err(e) => {

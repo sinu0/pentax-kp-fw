@@ -267,6 +267,11 @@ impl Cam for Demo {
         })
     }
 
+    /// Fixed codes: about 36 (A), 41 (B) and 44 (C) °C.
+    fn temp_ad(&mut self) -> Result<Vec<u8>> {
+        Ok([600u16, 600, 580, 580, 700, 600, 580].iter().flat_map(|v| v.to_be_bytes()).collect())
+    }
+
     fn gui_mode(&mut self) -> Result<u32> {
         Ok(self.mode)
     }
