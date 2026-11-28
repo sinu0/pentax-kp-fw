@@ -1,7 +1,7 @@
 // Dev tab: log filter/pause, shell and raw agent lines over /api/cmd (refusals shown), C:\ A:\ E:\ browser
 // (/api/ls + /api/file), KPHB sync (/api/sync) and spawn of the apps in C:\KPHB\APPS.
 import { $, el, on, apiRaw, camFileUrl, clearLog, setLogFilter, setLogPaused } from "./core.js";
-import { parentPath, joinPath, fmtBytes } from "./logic.js";
+import { parentPath, joinPath, fmtBytes, isRiskyCmd } from "./logic.js";
 
 // ---- log ----
 $("#log-clear").onclick = clearLog;
@@ -21,6 +21,8 @@ function print(text, cls) {
   out.scrollTop = out.scrollHeight;
 }
 async function run(lines) {
+  const risky = lines.find(isRiskyCmd); // writes or deletes on the card/camera: ask first
+  if (risky && !confirm(`This command can change or delete files on the camera:\n\n${risky}\n\nRun it?`)) return print(`cancelled: ${risky}`, "dim");
   print(`> ${lines.join(" ; ")}`, "dim");
   const j = await apiRaw("/api/cmd", { lines });
   if (j.ok === false) print(`refused / failed${j.status ? ` (${j.status})` : ""}: ${j.error}`, "err");
@@ -72,6 +74,7 @@ async function loadApps() {
 }
 $("#apps-reload").onclick = loadApps;
 $("#sync").onclick = async () => {
+  if (!confirm("Copy the built KPHB files to the camera's card, overwriting the ones there?")) return;
   const b = $("#sync");
   b.disabled = true;
   print("> sync", "dim");
