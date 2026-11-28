@@ -493,20 +493,23 @@ impl Ctl {
     /// Exposure compensation to `clicks` steps through the camera's own path (EV button held, rear dial), then
     /// read back. Writing setting 0x2d does not reach the AE: the GUI writes it back from the CC's value.
     pub(crate) async fn ev_to(&self, clicks: i32, per_ev: i32) -> Result<()> {
-        let code = self.hub.run(|c| c.setting_get(EV_COMP)).await?;
-        let cur = ev_clicks(code, per_ev).ok_or_else(|| Error::Ptp(format!("hdr: EV compensation code {code} is not on a step")))?;
-        if cur == clicks {
-            return Ok(());
+        // the KP drops dial clicks now and then (a large change stopped 2 clicks short), so read back and turn again
+        for _ in 0..3 {
+            let code = self.hub.run(|c| c.setting_get(EV_COMP)).await?;
+            let cur = ev_clicks(code, per_ev).ok_or_else(|| Error::Ptp(format!("hdr: EV compensation code {code} is not on a step")))?;
+            if cur == clicks {
+                return Ok(());
+            }
+            let mut lines = vec!["hold xvavset".to_string(), "sleep 300".into()];
+            let mut d = clicks - cur;
+            while d != 0 {
+                let k = d.clamp(-3, 3); // the agent's dial takes -3..3 clicks
+                lines.extend([format!("dial rd {k}"), "sleep 150".into()]);
+                d -= k;
+            }
+            lines.extend(["sleep 350".into(), "release xvavset".into()]);
+            self.hub.run(move |c| c.cmd(&lines)).await?;
         }
-        let mut lines = vec!["hold xvavset".to_string(), "sleep 300".into()];
-        let mut d = clicks - cur;
-        while d != 0 {
-            let k = d.clamp(-3, 3); // the agent's dial takes -3..3 clicks
-            lines.extend([format!("dial rd {k}"), "sleep 150".into()]);
-            d -= k;
-        }
-        lines.extend(["sleep 350".into(), "release xvavset".into()]);
-        self.hub.run(move |c| c.cmd(&lines)).await?;
         let (now, want) = (self.hub.run(|c| c.setting_get(EV_COMP)).await?, ev_code(clicks, per_ev));
         if now != want {
             return Err(Error::Ptp(format!("hdr: EV compensation code {now}, wanted {want} (the dial did not take)")));
