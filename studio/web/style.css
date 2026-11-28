@@ -333,3 +333,8 @@ select, input[type="number"], input[type="text"], textarea { padding: 5px 8px; b
 .ss-foot { position: absolute; left: 3cqw; right: 3cqw; bottom: 7cqw; display: flex; justify-content: space-between; font-size: 1.6cqw; color: var(--dim); }
 #emu-card label { display: block; margin-top: 8px; }
 #emu-card input { display: block; width: 100%; }
+
+/* ---- UX additions (toasts, help overlay, connection banner) ---- */
+.toasts { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; align-items: center; z-index: 30; pointer-events: none; }
+.toasts .toast { position: static; transform: none; padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: #12161d; color: var(--text); box-shadow: 0 8px 24px rgba(0,0,0,0.5); font-size: 13px; }
+.toasts .toast.err { border-color: var(--amber); background: #1d1708; color: var(--amber); }

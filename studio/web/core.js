@@ -41,17 +41,35 @@ export function setLogPaused(p) {
 }
 export const clearLog = () => { logEl.replaceChildren(); logHeld = []; };
 
-let toastTimer = 0;
+// Toasts: stacked, non-blocking; a toast with the same key replaces the old one (dial turns, repeated focus moves).
+export function toast(msg, kind = "ok", key = "") {
+  const box = $("#toasts");
+  if (key) for (const o of box.children) if (o.dataset.key === key) o.remove();
+  const t = el("div", { className: `toast ${kind}`, textContent: msg });
+  t.dataset.key = key;
+  box.append(t);
+  while (box.childElementCount > 4) box.firstChild.remove();
+  setTimeout(() => t.remove(), kind === "err" ? 6000 : 2500);
+}
 export function showError(msg) {
   log(msg, "err");
-  const t = $("#toast");
-  t.textContent = msg;
-  t.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, 6000);
+  toast(msg, "err");
 }
 
 // ---- HTTP API ----
+// Success toasts for user actions, by route: (answer, body) => text, or "" for none.
+const OK_TOAST = {
+  "/api/shoot": (j) => (j.file ? `Shot saved: ${j.file.split("\\").pop()}` : ""),
+  "/api/af": (_, b) => (b.on ? "AF on" : "AF released"),
+  "/api/focus": (j, b) => `Focus ${b.steps > 0 ? "+" : ""}${b.steps} (position ${j.pos ?? "?"})`,
+  "/api/dial": (_, b) => `Dial ${b.dial} ${b.val}`,
+  "/api/download": (j) => `Downloaded to ${j.local}`,
+  "/api/rate": () => "Rating saved",
+  "/api/tether": (_, b) => `Tether ${b.on ? "on" : "off"}${b.auto_download ? ", auto-download" : ""}`,
+  "/api/jobs": () => "Job started",
+  "/api/emu/knob": (_, b) => `${b.name} = ${b.value}`,
+  "/api/sync": () => "KPHB synced",
+};
 // apiRaw never throws: the JSON answer, or {ok: false, error, status} for HTTP errors, refusals and network failures.
 export async function apiRaw(path, body, method) {
   try {
@@ -68,7 +86,11 @@ export async function apiRaw(path, body, method) {
 // The answer, or null after showing the error (quiet: no toast, for polling).
 export async function api(path, body, { method, quiet } = {}) {
   const j = await apiRaw(path, body, method);
-  if (j.ok !== false) return j;
+  if (j.ok !== false) {
+    const msg = !quiet && !method && OK_TOAST[path.split("?")[0]]?.(j, body ?? {});
+    if (msg) toast(msg, "ok", path);
+    return j;
+  }
   if (!quiet) showError(`${method || (body === undefined ? "GET" : "POST")} ${path.split("?")[0]}: ${j.error || "failed"}`);
   return null;
 }
