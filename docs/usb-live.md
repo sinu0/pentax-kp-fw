@@ -144,6 +144,16 @@ QEMU has no USB device controller, so the PTP tools reach the agent in QEMU thro
 - If it does not reboot, poll `KPHB_FRAME` during a capture on purpose, once, to test (a).
 - Whether AF locks with `hold sws` in live view (`sleep 400` may be too short for contrast AF; a longer half press, or MF, for the first test).
 
+## The `[DRAM] 0: A(B)` line: Pool 0 free and largest free block, no leak (2026-11-28, static + KP logs)
+
+- Printer: `DRAM::fn_4073b1bc` (0x4073b1bc), format `[DRAM] 0: %d(%d)`, called once at the end of a capture's post-processing by `FUN_4063c9b8` (0x4063c9b8, CaptureProcessService, after `OnStoreDustAlertCalibrationData`).
+- Path: `FUN_4073b194` -> `FUN_4073d92c(mgr, 0, &A, &B)` (pool index 0 of the 11-entry table that `FUN_4073d4e0` builds with `acre_mpl`) -> `ref_mpl` (0x4043e9e4). `ref_mpl` walks the pool's free list: **A = sum of all free blocks (fmplsz), B = largest free block (fblksz)**, both in bytes. Pool 0 is `IMAGE`, the pool `MemoryPool::Alloc_2` (0x4073d680) / `FUN_4073d7d0` (free) and our `api->alloc` use.
+- KP logs (`ext/studio-session/2026-11-27`, `-28/camera.log`): after the first PTP session A drops once 699573248 -> 649863168 (47.4 MB taken for good, ~150 s after boot, before any shot; owner not traced; the 16 MB `PtpExtendBuffer` may be part of it). From then on **A is the same after every shot** (649863168 in the evening session through 531 -> 414 -> 211 -> 168 MB of B; 649731072 in the afternoon, 649407488 -> 649275392 on 11-28, a 132 KB step once). A real leak would lower A; it does not.
+- B goes both ways: 218 -> 328 -> 428 -> 488 -> 428 -> 428 MB (afternoon), 168 MB at 741 s and back to 569 MB at 1675 s. So it is **fragmentation**: a block that survives a capture (same size each time, new address, e.g. a last-image or review buffer) splits the free range; the next capture can merge it again.
+- Not near starving: the smallest B seen, 168 MB, is far above the biggest single capture block (57 MB, `docs/stage4-stage6.md`; RAW ~29 MB). The first Studio LV hang printed `[DRAM] 0: 649863168(596787200)` (B = 569 MB) right before it stopped, and the mono A/B hang (2026-11-27) never reached a capture. Pool 0 does not explain either hang.
+- Our side allocates nothing per shot: the agent takes its 128 KB JPEG buffer (`jpg_buf_init`), the hostlink task stack and the USB task stack once; the server's list/GetObject path leaves no Pool 0 block (A unchanged at the next shot).
+- Not covered: the other 10 pools (`SYS_mplt` 0x40469c10 prints all of them on the debug shell); a leak there would not show in this line.
+
 ## Verification (QEMU, 2026-11-26)
 - `tests/test_qemu_agent.py` verifies:
   - All 11 custom KPHB PTP opcodes registered (`0x9F00..0x9F0A`, total 58 ops in `PtpInstanceHolder`).
