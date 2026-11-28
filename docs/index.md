@@ -35,6 +35,7 @@ One line per file in `docs/`. Each file's own header says what it covers and how
 - [temperature](temperature.md): Temperature sensors, status levels and overheat shutdown logic.
 - [icons](icons.md): UI icon resource format, palette and how to replace an icon.
 - [gui-modes](gui-modes.md): GuiModeManager CreateMode table: mode ids, classes and groups.
+- [menu-map](menu-map.md): camera MENU pages (modes 74..90), line names and key paths, seen in QEMU.
 - [ptp-vendor-ops](ptp-vendor-ops.md): Pentax vendor PTP operations reverse engineered from the DC image.
 - [developers-mode](developers-mode.md): How the camera enters Developers mode, with real-hardware checks.
 - [modeset-file](modeset-file.md): Mode set file name, when it is read, and how Developers mode is chosen.
