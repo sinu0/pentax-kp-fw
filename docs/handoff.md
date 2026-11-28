@@ -21,6 +21,9 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [x] Studio: luma waveform card (GPU Assist "Wave", key W; NV12 only, empty with LV JPG on)
 - [x] FW_SETTING_SYNC: the setter writes both copies, so svc+0x18 readers (fxhold, Studio) do not lag a menu change (`docs/sysparam.md`)
 - [x] `qemu view` removes its temp dir and stops QEMU when killed (506 leftover dirs had filled the /tmp tmpfs)
+- [x] QEMU movie lever after LV: not a bug, mode 2 is the firmware's ~3 s shooting guide, then movie standby; `test_qemu_movie_start.py` covers both paths
+- [x] `[DRAM] 0: A(B)` is Pool 0 free total (A) and largest free block (B): A stays constant across Studio shots, so fragmentation, not a leak (`docs/usb-live.md`)
+- [x] Studio Gallery Exif line (`GET /api/exif`); `kp_usb` stock-PTP fallback takes `C:\KPHB\...` paths
 
 ## Tasks
 - [ ] Try the backport mods and apps on the real KP one at a time (start with Custom Image looks and crop; AF, SR and astro last)
