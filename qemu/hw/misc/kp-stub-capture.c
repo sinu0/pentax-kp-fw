@@ -15,6 +15,9 @@
 #define USER_INFO_SERVICE 0x6C            /* this+0x6c: UserDataInformationService, two 0xb7-byte buffers at [+4]+4, [+8]+4 */
 #define RING_ITEM 0x61
 #define AE_SENSOR_VALID_LOG 0x40936778    /* in AeSensorControl::Initialize, r4 = this */
+#define AE_WRITE_OUT 0x409108F0           /* FUN_409108f0: the AE program write-out, runs all the time */
+#define REGISTRY 0x41049D84               /* CameraInformationServiceFactory: +0x08 StateInformationService, +0x14 AeInformationService */
+#define PHOTOMETRY_DONE 0x4104E6E7        /* CaptureAssociatedDataHelper +0x3c3: photometry done in this power hold */
 #define TRAINING_COMPLETE 0x403D6260      /* SLVS-EC input driver: PPU status bits 1 and 0 */
 #define STANDBY_IN_COMPLETE 0x403D6230
 #define WAIT_VD 0x4092F118                /* CaptureBayerService: wait for the sensor's VD (this, timeout ms) */
@@ -46,6 +49,34 @@ static GHashTable *resize_cache;   /* checksum -> GBytes of luma then chroma */
 static bool ae_sensor_off(ARMCPU *cpu, void *opaque)
 {
     kp_w8(cpu, cpu->env.regs[4] + 0xC, 0);
+    return false;
+}
+
+static uint8_t kp_r8x(ARMCPU *cpu, uint32_t addr)
+{
+    uint8_t v = 0;
+
+    kp_read(cpu, addr, &v, 1);
+    return v;
+}
+
+/* the data byte 0 of an information service: buffers at `first` and `first` + 4 from the service, index after them (bit 15: write on) */
+static uint8_t service_byte(ARMCPU *cpu, uint32_t svc, uint32_t first, uint32_t off)
+{
+    uint32_t idx = kp_r32(cpu, svc + first + 8);
+
+    return kp_r8x(cpu, kp_r32(cpu, svc + first + 4 * ((idx & 0x8000) ? (~idx & 1) : (idx & 1))) + 4 + off);
+}
+
+/* shortcut: photometry done is faked at power hold (Bv stays the AE defaults, no scene), so the status screen shows Tv/Av in P;
+ * upgrade when the AE sensor is modelled (docs/qemu-plan.md Q8) */
+static bool photometry_done(ARMCPU *cpu, void *opaque)
+{
+    uint32_t state = kp_r32(cpu, REGISTRY + 8);
+
+    if (state && (service_byte(cpu, state, 4, 0) & 0x80)) {
+        kp_w8(cpu, PHOTOMETRY_DONE, 1);
+    }
     return false;
 }
 
@@ -453,6 +484,7 @@ void kp_stub_capture_init(const char *photo_spec)
     kp_hook(SRIC_DATE_WANTED, KP_DC, sric_date, NULL);
     kp_hook(RELEASE_CHECK_UPDATE, KP_DC, allow_ring, NULL);
     kp_hook(AE_SENSOR_VALID_LOG, KP_DC, ae_sensor_off, NULL);
+    kp_hook(AE_WRITE_OUT, KP_DC, photometry_done, NULL);
     kp_hook(TRAINING_COMPLETE, KP_DC, ret, (void *)1);
     kp_hook(STANDBY_IN_COMPLETE, KP_DC, ret, (void *)1);
     kp_hook(WAIT_VD, KP_DC, just_return, NULL);

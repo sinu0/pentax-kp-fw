@@ -218,9 +218,9 @@ RAM a test can check (registry 0x41049D84; QEMU pointers in `docs/usb-live.md`):
 
 Next steps:
 - [x] Find the status screen's gate for the Tv/Av boxes (GUI class `0x405b06d8`; `FUN_405bff2c` reads AE id 0x23/0x24, `+0x3c3` of the capture helper and `StateInformationService` id 4: a lead, not checked)
-- [ ] Check in QEMU after a half press in P: power hold, 0x4104e6e7 and AE byte 0x23 bits (above); then add the photometry-done `shortcut:` hook at 0x409108f0 and confirm the Tv/Av boxes
-- [ ] Decide the level: either feed the AE sensor (valid = 1, AFE VD and PPU interrupts, PRO DMA done, wave-detect data from the scene) or a `shortcut:` that hands the photometry result to `FUN_409d62cc`'s caller
-- [ ] Then: scene EV knob (QOM), `tests/test_qemu_ae.py` (half press in P -> Tv/Av on the status screen, brighter scene -> faster shutter or smaller aperture)
+- [x] Checked in QEMU and added the photometry-done `shortcut:` hook (`photometry_done` at 0x409108f0 in `kp-stub-capture.c`, `tests/test_qemu_ae.py`). Before: power hold 1 (it is on from the boot, so also at idle), 0x4104e6e7 = 0, AE 0x24 set (byte 0x23 = 0x20), 0x23 clear, Tv/Av boxes empty in P. After: 1, 1, byte 0x23 = 0x30, boxes show `1/125` and `F2.8`; at the power hold timeout the firmware clears photometry done and 0x23 (0x24 stays), the boxes go and come back with the next half press. Bit 0x20 needed no forcing. Needs `lens=kaf`: without a lens P shows as Av with `F--`.
+- [ ] Upgrade the shortcut: feed the AE sensor (valid = 1, AFE VD and PPU interrupts, PRO DMA done, wave-detect data from the scene) or a `shortcut:` that hands the photometry result to `FUN_409d62cc`'s caller
+- [ ] Then: scene EV knob (QOM), brighter scene -> faster shutter or smaller aperture in `tests/test_qemu_ae.py`
 
 ## Risks
 
