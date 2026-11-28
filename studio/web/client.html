@@ -7,70 +7,77 @@
   <title>KP Studio Client</title>
   <script type="module" src="/client/client.js"></script>
   <style>
-    :root { --bg: #0c0e12; --card: #14171f; --card-2: #1a1e28; --line: #262d3d; --line-hi: #3a445a; --text: #e6e9f0; --dim: #8a93a6; --amber: #f59e0b; --green: #22c55e; --red: #ef4444; --sans: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color-scheme: dark; }
-    * { box-sizing: border-box; }
+    /* Same design language as the Studio (style.css): warm dark surfaces, hairlines, one amber accent */
+    :root { --bg: #141413; --bg-2: #181817; --card: #1c1c1a; --card-2: #242422; --well: #10100f; --line: #2a2927; --line-hi: #3a3936; --text: #ecebe6; --dim: #9d9b94; --faint: #6c6a65; --amber: #e3a04c; --green: #5bbf8a; --red: #e2685a; --sans: Inter, "Noto Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; --serif: "Iowan Old Style", Charter, "Source Serif 4", Georgia, "Noto Serif", serif; color-scheme: dark; }
+    * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--line-hi) transparent; }
     html, body { height: 100%; margin: 0; }
-    body { display: grid; grid-template-rows: 48px minmax(0, 1fr) 132px; background: var(--bg); color: var(--text); font: 14px/1.35 var(--sans); overflow: hidden; }
+    body { display: grid; grid-template-rows: 56px minmax(0, 1fr) auto; background: var(--bg); color: var(--text); font: 13.5px/1.4 var(--sans); overflow: hidden; -webkit-font-smoothing: antialiased; }
     button, select, input { font: inherit; color: inherit; }
-    button { cursor: pointer; background: var(--card-2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; min-height: 36px; }
-    button[aria-pressed="true"] { border-color: var(--amber); color: var(--amber); }
+    button { cursor: pointer; background: none; border: 1px solid var(--line-hi); border-radius: 8px; padding: 6px 12px; min-height: 36px; }
+    button:hover:not(:disabled) { border-color: var(--dim); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button[aria-pressed="true"] { border-color: rgb(227 160 76 / 0.6); color: var(--amber); }
     button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
-    header { display: flex; align-items: center; gap: 10px; padding: 0 12px; border-bottom: 1px solid var(--line); background: var(--card); }
-    .brand { font-weight: 700; letter-spacing: 0.06em; }
-    .brand b { color: var(--amber); }
-    #live { width: 9px; height: 9px; border-radius: 50%; background: var(--red); }
-    #live.on { background: var(--green); }
+    header { display: flex; align-items: center; gap: 10px; padding: 0 16px 0 20px; border-bottom: 1px solid var(--line); }
+    .brand { display: flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 500; letter-spacing: -0.01em; }
+    .brand svg { width: 20px; height: 20px; fill: none; stroke: var(--amber); stroke-width: 2.2; stroke-linecap: round; }
+    .brand .dim { font-size: 14px; font-weight: 400; }
+    #live { width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: var(--red); }
+    #live.on { background: var(--green); box-shadow: 0 0 0 3px rgb(91 191 138 / 0.12); }
     header .sp { flex: 1; }
-    select { background: var(--card-2); border: 1px solid var(--line); border-radius: 6px; padding: 6px; min-height: 36px; }
+    select { appearance: none; min-height: 36px; padding: 6px 30px 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--well) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 6.5 8 10l3.5-3.5' fill='none' stroke='%239d9b94' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 9px center / 13px; }
     .dim { color: var(--dim); }
-    main { display: grid; grid-template-columns: minmax(0, 1fr) 300px; min-height: 0; }
-    #view { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 6px; min-height: 0; }
+    main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; min-height: 0; padding: 20px 20px 14px 24px; }
+    #view { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-height: 0; padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--well); }
     #view.ab { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-    .pane { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: #000; border: 1px solid var(--line); border-radius: 6px; display: grid; place-items: center; }
+    .pane { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: #000; border-radius: 6px; display: grid; place-items: center; }
     .pane.zoom { overflow: auto; place-items: start; }
     .pane img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
     .pane.zoom img { position: static; width: auto; height: auto; }
-    .pane .tag { position: absolute; left: 8px; top: 6px; padding: 2px 8px; border-radius: 4px; background: rgba(0, 0, 0, 0.6); font-size: 12px; pointer-events: none; }
-    .pane .tag b { color: var(--amber); }
-    .empty { color: var(--dim); text-align: center; padding: 40px; }
-    aside { border-left: 1px solid var(--line); background: var(--card); padding: 12px; display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: auto; }
-    aside h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: 0.06em; }
-    #name { font-weight: 600; word-break: break-all; }
+    .pane .tag { position: absolute; left: 10px; top: 8px; padding: 3px 10px; border: 1px solid var(--line-hi); border-radius: 999px; background: rgb(20 20 19 / 0.8); font-size: 12px; pointer-events: none; }
+    .pane .tag b { color: var(--amber); font-weight: 600; }
+    .empty { align-self: center; color: var(--dim); text-align: center; padding: 40px; }
+    aside { border: 1px solid var(--line); border-radius: 12px; background: var(--card); padding: 18px; display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: auto; }
+    aside h2 { margin: 6px 0 0; font-size: 12px; font-weight: 500; color: var(--faint); letter-spacing: 0.02em; }
+    #name { font: 400 22px/1.2 var(--serif); word-break: break-all; }
     .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-    #stars button { border: 0; background: none; padding: 0 2px; font-size: 26px; color: var(--dim); min-height: 40px; }
+    #stars button { border: 0; background: none; padding: 0 2px; font-size: 26px; color: var(--faint); min-height: 40px; }
     #stars button[aria-pressed="true"] { color: var(--amber); }
     #pick[aria-pressed="true"] { border-color: var(--green); color: var(--green); }
     #reject[aria-pressed="true"] { border-color: var(--red); color: var(--red); }
-    #colors button { width: 36px; height: 36px; padding: 0; border-radius: 50%; border: 2px solid transparent; }
+    #colors button { width: 34px; height: 34px; min-height: 0; padding: 0; border-radius: 50%; border: 2px solid transparent; }
     #colors button[aria-pressed="true"] { border-color: var(--text); }
-    #colors .none { background: var(--card-2); border-color: var(--line); font-size: 13px; }
+    #colors .none { background: var(--card-2); border-color: var(--line); color: var(--dim); font-size: 13px; }
     #comments { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-    #comments li { padding: 6px 8px; border-radius: 6px; background: var(--card-2); }
+    #comments li { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); }
     #comments small { display: block; color: var(--dim); }
     #c-form { display: flex; gap: 6px; }
-    #c-form input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
-    #strip { display: flex; gap: 6px; padding: 6px; overflow-x: auto; border-top: 1px solid var(--line); background: var(--card); }
-    .tile { position: relative; flex: 0 0 auto; width: 150px; height: 118px; padding: 0; overflow: hidden; background: #000; }
+    #c-form input { flex: 1; min-width: 0; background: var(--well); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+    #strip { display: flex; gap: 10px; margin: 0 20px 16px 24px; padding: 10px; overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+    .tile { position: relative; flex: 0 0 auto; width: 150px; height: 100px; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: #000; }
     .tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .tile[aria-current="true"] { border: 2px solid var(--amber); }
-    .tile.a::after { content: "A"; position: absolute; right: 4px; top: 2px; padding: 0 5px; border-radius: 3px; background: var(--amber); color: #000; font-size: 11px; font-weight: 700; }
+    .tile.a::after { content: "A"; position: absolute; right: 5px; top: 4px; padding: 0 5px; border-radius: 4px; background: var(--amber); color: #17130c; font-size: 11px; font-weight: 700; }
     .tile.rejected img { opacity: 0.35; }
-    .tile .b { position: absolute; left: 4px; bottom: 2px; color: var(--amber); font-size: 12px; text-shadow: 0 1px 2px #000; }
-    .tile .c { position: absolute; left: 4px; top: 4px; width: 12px; height: 12px; border-radius: 50%; }
-    .tile .n { position: absolute; right: 4px; bottom: 2px; font-size: 11px; color: var(--text); text-shadow: 0 1px 2px #000; }
-    dialog { border: 1px solid var(--line-hi); border-radius: 10px; background: var(--card); color: var(--text); padding: 20px; width: min(340px, 92vw); }
-    dialog::backdrop { background: rgba(0, 0, 0, 0.7); }
-    dialog form { display: flex; flex-direction: column; gap: 10px; }
-    dialog input { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; font-size: 20px; letter-spacing: 0.2em; text-align: center; }
+    .tile .b { position: absolute; left: 6px; bottom: 3px; color: var(--amber); font-size: 12px; text-shadow: 0 1px 2px #000; }
+    .tile .c { position: absolute; left: 6px; top: 6px; width: 11px; height: 11px; border-radius: 50%; }
+    .tile .n { position: absolute; right: 6px; bottom: 3px; font-size: 11px; color: var(--text); text-shadow: 0 1px 2px #000; }
+    dialog { border: 1px solid var(--line-hi); border-radius: 14px; background: var(--card); color: var(--text); padding: 24px; width: min(360px, 92vw); }
+    dialog::backdrop { background: rgb(0 0 0 / 0.7); }
+    dialog form { display: flex; flex-direction: column; gap: 12px; }
+    dialog h2 { font: 400 24px/1.2 var(--serif); }
+    dialog input { background: var(--well); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-size: 20px; letter-spacing: 0.2em; text-align: center; }
+    dialog button { background: var(--amber); border-color: var(--amber); color: #17130c; font-weight: 600; }
     #pin-err { color: var(--red); min-height: 1.2em; margin: 0; }
-    kbd { font-size: 11px; color: var(--dim); margin-left: 4px; }
-    @media (max-width: 800px) { main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; } aside { border-left: 0; border-top: 1px solid var(--line); max-height: 40vh; } #view.ab { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } }
+    kbd { font: 10.5px var(--sans); color: var(--faint); margin-left: 6px; }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+    @media (max-width: 800px) { main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; padding: 12px; } aside { max-height: 40vh; } #view.ab { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } #strip { margin: 0 12px 12px; } header { flex-wrap: wrap; } }
   </style>
 </head>
 <body>
   <header>
+    <span class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5v19M2.5 12h19M5.3 5.3l13.4 13.4M18.7 5.3 5.3 18.7"/></svg>KP Studio <span class="dim">Client</span></span>
     <span id="live" role="img" aria-label="Offline"></span>
-    <span class="brand"><b>KP</b> CLIENT</span>
     <span id="count" class="dim"></span>
     <span class="sp"></span>
     <label class="dim" for="filter">Show</label>
