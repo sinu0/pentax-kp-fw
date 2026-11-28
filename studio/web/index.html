@@ -101,7 +101,7 @@
       </div>
       <nav class="side-pane side-links" data-for="auto" aria-label="Automations">
         <div class="side-label">Automations</div>
-        <a href="#f-stack">Focus stacking</a><a href="#f-pull">Focus pull</a><a href="#f-interval">Intervalometer</a><a href="#f-hdr">HDR bracketing</a><a href="#h-jobs">Jobs</a><a href="#export-card">Export</a>
+        <button class="side-link" data-target="f-stack">Focus stacking</button><button class="side-link" data-target="f-pull">Focus pull</button><button class="side-link" data-target="f-interval">Intervalometer</button><button class="side-link" data-target="f-hdr">HDR bracketing</button><button class="side-link" data-target="h-jobs">Jobs</button><button class="side-link" data-target="export-card">Export</button>
       </nav>
       <div class="side-pane" data-for="body dev">
         <div class="side-label" id="tools-h">Tools</div>
@@ -497,7 +497,7 @@
           <canvas id="g-hist" width="256" height="90" aria-label="RGB histogram of the preview"></canvas>
         </details>
         <details class="card" aria-labelledby="h-rate" data-card="lib-rate" open>
-          <summary><h2 id="h-rate" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="m8 1.8 1.8 4 4.4.4-3.3 2.9 1 4.3L8 11.2l-3.9 2.2 1-4.3-3.3-2.9 4.4-.4z"/></svg>Rating &amp; notes</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <summary><h2 id="h-rate" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h5l6 6-5 5-6-6z"/><circle cx="5.3" cy="5.3" r=".9"/></svg>Rating &amp; notes</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
           <div class="rate-row">
             <button id="g-pick" class="btn-pick" aria-pressed="false" aria-keyshortcuts="P" disabled>Pick<kbd>P</kbd></button>
             <button id="g-reject" class="btn-reject" aria-pressed="false" aria-label="Reject" aria-keyshortcuts="X" disabled>✕<kbd>X</kbd></button>

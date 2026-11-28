@@ -760,9 +760,27 @@ function openCard(key) {
 for (const b of $$(".nav-i[data-go]")) b.onclick = () => {
   const go = b.dataset.go;
   if (go.startsWith("tab:")) return showTab($(`#tab-${go.slice(4)}`));
-  for (const x of $$(".nav-i[data-go]")) x.toggleAttribute("aria-current", x === b);
+  for (const x of $$(".nav-i[data-go]")) x.setAttribute("aria-current", x === b);
   openCard(go);
 };
+{ // Automations sidebar: scroll to a card without touching the URL; the card at the top is marked current
+  const links = [...$$(".side-link[data-target]")], root = $("#view-auto");
+  let clicked = 0; // a short card at the bottom cannot scroll to the top: the clicked link stays current
+  const set = (cur) => { for (const b of links) b.setAttribute("aria-current", b === cur); };
+  for (const b of links) b.onclick = () => {
+    clicked = performance.now();
+    set(b);
+    $(`#${b.dataset.target}`).scrollIntoView({ block: "start", behavior: reduceMotion.matches ? "auto" : "smooth" });
+  };
+  const mark = () => {
+    if (performance.now() - clicked < 1200) return;
+    const top = root.getBoundingClientRect().top;
+    const cur = links.findLast((b) => $(`#${b.dataset.target}`).getBoundingClientRect().top - top < 80) ?? links[0];
+    set(cur);
+  };
+  root.addEventListener("scroll", mark, { passive: true });
+  on("tab", mark);
+}
 const shell = { side: "auto", insp: true }; // side: auto = folded to icons below 1440 px (style.css), or "open" / "closed"
 function shellView(p) {
   Object.assign(shell, p);
