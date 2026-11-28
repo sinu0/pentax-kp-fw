@@ -1,6 +1,6 @@
 // KP Body tab: the rear body photo with the 17 hotspots of emu/soc/viewer.py, press-and-hold keys over
 // POST /api/key {"action": "down"|"up"}, dials by wheel/drag/click/arrows, and a live LCD on the same WebGL renderer.
-import { $, el, on, api, sendKey, beacon, renderers, showError } from "./core.js";
+import { $, el, S, on, api, sendKey, beacon, renderers, showError } from "./core.js";
 import { MD_MODES, mdPosition, backdropToAlpha } from "./logic.js";
 import { createRenderer } from "./gl.js";
 
@@ -142,16 +142,22 @@ try {
   renderers.push({ r: createRenderer($("#lcd")), tab: "body", view: () => ({ layer: "lvosd" }) });
 } catch (e) { showError(`KP Body LCD: ${e.message}`); }
 
-// The body photo has a white studio backdrop: make it transparent once (same size, so the hotspots stay aligned).
+// The body photo has a white studio backdrop: make it transparent once, the first time the tab shows (same size,
+// so the hotspots stay aligned). Any failure (no canvas, tainted image) keeps the original photo.
 const bodyImg = $(".body-img");
-const darkBackdrop = () => {
-  if (bodyImg.dataset.clean || !bodyImg.naturalWidth) return;
-  const c = el("canvas", { width: bodyImg.naturalWidth, height: bodyImg.naturalHeight }), g = c.getContext("2d");
-  g.drawImage(bodyImg, 0, 0);
-  const d = g.getImageData(0, 0, c.width, c.height);
-  backdropToAlpha(d.data, c.width, c.height);
-  g.putImageData(d, 0, 0);
-  bodyImg.dataset.clean = "1";
-  bodyImg.src = c.toDataURL("image/png");
-};
-if (bodyImg.complete) darkBackdrop(); else bodyImg.addEventListener("load", darkBackdrop, { once: true });
+let cleaned = false;
+async function darkBackdrop() {
+  if (cleaned || S.tab !== "body" || !bodyImg.complete || !bodyImg.naturalWidth) return;
+  cleaned = true;
+  try {
+    const c = el("canvas", { width: bodyImg.naturalWidth, height: bodyImg.naturalHeight }), g = c.getContext("2d", { willReadFrequently: true });
+    g.drawImage(bodyImg, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height);
+    backdropToAlpha(d.data, c.width, c.height);
+    g.putImageData(d, 0, 0);
+    const blob = await new Promise((r) => c.toBlob(r, "image/png"));
+    if (blob) bodyImg.src = URL.createObjectURL(blob);
+  } catch { /* the original photo stays */ }
+}
+on("tab", darkBackdrop);
+bodyImg.addEventListener("load", darkBackdrop, { once: true });

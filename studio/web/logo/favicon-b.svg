@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <defs><mask id="f-m" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+    <circle cx="12" cy="14.6" r="5.7" fill="#fff"/>
+    <polygon points="14.7,14.6 13.35,16.94 10.65,16.94 9.3,14.6 10.65,12.26 13.35,12.26" fill="#000"/>
+    <path d="M14.7 14.6L16.62 17.93M10.65 16.94L6.8 16.94M10.65 12.26L12.57 8.93" stroke="#000" stroke-width="1.4" stroke-linecap="round"/>
+  </mask></defs>
+  <path d="M2.5 21.5V13.2L8.4 3.5h7.2l5.9 9.7v8.3z" fill="none" stroke="#e3a04c" stroke-width="2.6" stroke-linejoin="round"/>
+  <rect width="24" height="24" fill="#e3a04c" mask="url(#f-m)"/>
+</svg>
