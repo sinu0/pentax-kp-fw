@@ -19,6 +19,8 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [x] Docs: `no_25min_limit` is 0x7FFFFFFF (~5.96 h), `loader_ram.bin` is 12288 B, `exposure.rs` user mode comment
 - [x] Loader hardening (QEMU only): a full slot table refuses loads that need a new block; pool blocks never land on the loader's first copy at 0x48F00000; a failed relocatable load frees its block; the self-copy jumps with `musttail`; build.py rejects odd or out-of-image relocations and a `loader_ram.bin` over 0x3FD0 B (a longer one crashed the boot). Kept by design: 64 KB alignment slack, blocks where code ran
 - [x] Studio: luma waveform card (GPU Assist "Wave", key W; NV12 only, empty with LV JPG on)
+- [x] FW_SETTING_SYNC: the setter writes both copies, so svc+0x18 readers (fxhold, Studio) do not lag a menu change (`docs/sysparam.md`)
+- [x] `qemu view` removes its temp dir and stops QEMU when killed (506 leftover dirs had filled the /tmp tmpfs)
 
 ## Tasks
 - [ ] Try the backport mods and apps on the real KP one at a time (start with Custom Image looks and crop; AF, SR and astro last)
