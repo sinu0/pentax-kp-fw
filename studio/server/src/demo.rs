@@ -110,7 +110,7 @@ impl Demo {
             af: false,
             mode: 3,
             // EV compensation 0 EV in 1/3 EV steps
-            settings: (0..crate::ptp::SETTING_COUNT).map(|i| [(0x2d, 64), (0x173, 1)].iter().find(|s| s.0 == i).map_or(0, |s| s.1)).collect(),
+            settings: (0..crate::ptp::SETTING_COUNT).map(|i| [(0x2d, 64), (0x173, 1), (0x69, 1), (0x6a, 32), (0x55, 34), (0xa0, 1)].iter().find(|s| s.0 == i).map_or(0, |s| s.1)).collect(),
             xv: false,
             log: Vec::new(),
             async_out: None,

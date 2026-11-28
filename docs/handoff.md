@@ -256,7 +256,10 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [x] Studio Gallery QC: focus/clipping masks and colour pins read the preview-look image when a look is on; measure the camera's image instead (or say so in the UI)
 
 **P3 — Direct camera control, Client Viewer (`/client`) and exports:**
-- [ ] Studio direct Camera Control panel: clickable value selectors for ISO, WB (presets + Kelvin), EV comp (`0x2d`), file format (PEF/DNG/JPG), metering, drive, AF mode, and LV exposure-simulation toggle (crucial with studio strobes), plus save/load Camera Presets (JSON, journaled undo)
+- [x] Studio direct Camera Control panel: selectors for ISO, WB (+ K1 Kelvin), EV comp, file format (JPEG/PEF/DNG/RAW+), metering, drive, AF mode, plus Camera Presets (`ext/camera-presets/*.json`) and undo (`camctl.rs`, `camera.js`; IDs and verdicts in `docs/sysparam.md` "Camera Control settings"); QEMU Exif checked except WB and RAW (emulator gaps); LV exposure simulation does not exist in fw 1.31
+- [ ] KP (with the owner): Camera Control card on the status screen: ISO, WB + Kelvin, format PEF/DNG, metering, AF mode, drive, EV, a preset and undo; check each shot's Exif (WB and RAW are not checkable in QEMU) and that the INFO-twice push leaves the camera on the status screen
+- [ ] Find why 3 of ~35 QEMU Studio shots hung the GUI after Camera Control writes (twice after file-format round trips; not reproduced on repeat, `docs/sysparam.md` "Camera Control settings"); until then treat format writes as the suspect on the KP
+- [ ] Re-check `exposure.rs` `af_mode` (ModeInformationService byte 2) and `metering` (byte 4): in QEMU they showed AF.A for AF.C and Center for Spot while the shots' Exif were right
 - [x] Studio Client Viewer (`/client`) & Second-Monitor window: `--listen 0.0.0.0:8732 --client-pin <PIN>`, LAN peers gated to `/client` by peer address (docs/kp-studio-api.md "Client viewer and LAN access"), QR + pop-out in the top bar's Client popover; shots, A|B, 1:1, stars, Pick/Reject, colour labels, comments live over WS, stored in `<file>.json` via `annotations::get/set` (screenshot `ext/screenshots/studio-client.png`)
 - [x] Write client annotations into `.xmp` sidecars behind `annotations::get/set` (with the Sessions XMP work)
 - [ ] Try the `/client` viewer on a real iPad over the LAN (PIN form, Safari WebSocket, 1:1 scroll)

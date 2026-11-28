@@ -290,6 +290,29 @@
           </div>
         </section>
 
+        <section class="card" id="cam-card" aria-labelledby="h-cam" aria-busy="false">
+          <h2 id="h-cam" class="card-title row-between">Camera control <button id="cam-refresh" class="btn-icon" aria-label="Read the camera's settings again" title="Read again">↻</button></h2>
+          <div class="fields">
+            <label>ISO <select id="cam-iso" disabled></select></label>
+            <label>White balance <select id="cam-wb" disabled></select></label>
+            <label>Kelvin <select id="cam-kelvin" disabled></select></label>
+            <label>EV comp <select id="cam-ev" disabled title="Set with the EV button and rear dial, as a finger does"></select></label>
+            <label>File format <select id="cam-format" disabled></select></label>
+            <label>Metering <select id="cam-metering" disabled title="Status screen only: the camera takes it with its control panel"></select></label>
+            <label>AF mode <select id="cam-af" disabled title="Viewfinder AF mode; status screen only"></select></label>
+            <label>Drive <select id="cam-drive" disabled title="Status screen only"></select></label>
+            <label class="check" title="Firmware 1.31 has no exposure-simulation setting (its Live View menu: grid, level, histogram, highlight alert, flicker)"><input type="checkbox" disabled> LV exposure sim (n/a)</label>
+          </div>
+          <div class="fields">
+            <label>Preset <select id="cam-presets"></select></label>
+            <button id="cam-load" class="btn-sec">Load</button>
+            <label>Save as <input id="cam-name" maxlength="40" placeholder="name" size="10"></label>
+            <button id="cam-save" class="btn-sec">Save</button>
+            <button id="cam-undo" class="btn-sec" disabled title="Back to the values before the last change or preset">Undo</button>
+          </div>
+          <p class="hint">Read back from the camera; "—" = not one of the panel's values. Setter writes are journaled in ext/settings-journal.tsv; EV moves by the dial.</p>
+        </section>
+
         <section class="card" id="astro-card" aria-labelledby="h-astro" hidden>
           <h2 id="h-astro" class="card-title">Astro focus <span id="astro-n" class="dim mono">0 stars</span></h2>
           <p class="mono astro-read"><b id="astro-hfr">HFR —</b><span id="astro-fwhm">FWHM —</span></p>
@@ -519,11 +542,6 @@
             <button id="ex-cancel" class="chip" hidden>Cancel</button>
           </div>
           <ul id="ex-outs" class="small"></ul>
-        </section>
-
-        <section class="card wide off" aria-labelledby="h-presets">
-          <h2 id="h-presets">Camera Setting Presets (RAM Profiles)</h2>
-          <p class="reason">Not available yet: the API has no preset calls (snapshot and restore of checked setting IDs).</p>
         </section>
       </div>
     </section>

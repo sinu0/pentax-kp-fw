@@ -20,6 +20,7 @@ import "./addons.js";
 import "./export.js";
 import "./overlay.js";
 import "./share.js";
+import "./camera.js";
 
 const FEED_FLAGS = { hud: 1, lvosd: 15, clean: 1, osd: 14 }; // KPHB_FRAME P1: LV 1, OSD0 2, OSD1 4, RLE 8
 const LV_HALF = 0x20; // KPHB_FRAME P1: LV at half size (lv_wh says the size; agents before it send it whole)

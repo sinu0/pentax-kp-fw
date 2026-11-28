@@ -405,7 +405,7 @@ mod tests {
     /// Every `.route(...)` of http.rs and of this file, so a route added later is in the table by itself.
     fn all_routes() -> Vec<(String, String)> {
         let mut out = Vec::new();
-        for src in [include_str!("http.rs"), include_str!("client.rs")] {
+        for src in [include_str!("http.rs"), include_str!("client.rs"), include_str!("camctl.rs")] {
             for line in src.lines().map(str::trim).filter(|l| l.starts_with(".route(\"")) {
                 let path = line[8..].split('"').next().unwrap().replace("{id}", "1").replace("{name}", "x.jpg").replace("{*name}", "S/Captures/x.jpg");
                 for (m, tag) in [("GET", "get("), ("POST", "post("), ("DELETE", "delete(")] {

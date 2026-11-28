@@ -20,6 +20,12 @@ The contract between `studio/server` (Rust, axum, `127.0.0.1:8732`; LAN only for
 | `GET /api/file?path=...` | | file bytes (0x9F07) |
 | `GET /api/setting?id=0x2c3` | | `{"ok": true, "id": 707, "val": 0}` |
 | `POST /api/setting` | `{"id": 707, "val": 1}` | `{"ok": true, "old": 0}`: ID < 0x2F8, val <= 0xFF, old value journaled |
+| `GET /api/camera` | | `{"ok": true, "values": Values, "options": {field: [choices]}, "undo": n, "readonly": {...}}`: Camera Control, read back from the settings |
+| `POST /api/camera` | `Values` (any subset) | `{"ok": true, "values", "undo"}`: applies the changed fields (below); the values before go on the undo stack (20, in memory) |
+| `POST /api/camera/undo` | `{}` | as above: applies the last snapshot; 400 when empty |
+| `GET /api/camera/presets` | | `{"ok": true, "presets": {name: Values}}` from `ext/camera-presets/*.json` |
+| `POST /api/camera/presets/{name}` | `Values`, or `{}` for the camera's current values | `{"ok": true, "name", "values"}`: saves `ext/camera-presets/<name>.json` (name: 1..40 of `A-Za-z0-9 _-`) |
+| `POST /api/camera/presets/{name}/load` | `{}` | as `POST /api/camera` with the preset |
 
 Errors: HTTP 4xx/5xx with `{"ok": false, "error": "text"}`. Without a camera every call that needs it answers 503, except in `--demo`.
 
@@ -126,6 +132,9 @@ SmartSave (`smartsave.rs`): `backup` in `POST /api/session` names a second folde
 One job at a time (409 if one runs). Events: `{"type": "job", "id", "state", "done", "total", "msg"}`.
 
 HDR: exposure compensation is setting 0x2d (Xv code, 64 = 0 EV, 8 per EV, lower = brighter; steps from 0x173, `docs/sysparam.md`). Writing 0x2d does not reach the AE, so the job moves it the camera's way: `hold xvavset`, `dial rd` clicks (-3..3 per line), `release xvavset`, then reads 0x2d back and fails if it is not the wanted code. The job fails (`msg`) in M or B, when an offset is not a whole number of the camera's 1/3 or 1/2 EV steps, or when current + offset leaves ±5 EV; nothing is changed then. The original compensation is dialled back at the end, also after a cancel or a failed frame; the job releases `xvavset` with `swr`/`sws`. Needs `--allow-shoot` on the KP like the other shooting jobs. QEMU (`./kp emu-link` + own server, 2026-11-28): `[-2, 0, 2]` in P wrote 3 JPEGs with Exif ExposureCompensation -2.0 / 0 / +2.0 (1/180 F5.0, 1/125 F2.8, 1/100 F2.8 ISO 400), 0x2d back to 64; a cancel after frame 1 and an Av run also restored it; 1.5 EV on 1/3 steps and M mode were refused. Not tried on the KP.
+
+## Camera Control (`studio/server/src/camctl.rs`, web `camera.js`)
+`Values`: `{"iso": "AUTO"|"100".."819200", "wb": "AWB"|"Daylight"|...|"Color K1", "kelvin": 2500..10000 (100 K steps, only with "Color K1"), "ev": -5..5 (whole 1/3 or 1/2 EV steps of the camera; 1/3 steps written as .3/.7), "format": "JPEG"|"PEF"|"DNG"|"PEF+JPEG"|"DNG+JPEG", "metering": "Multi"|"Center"|"Spot", "af": "AF.S"|"AF.C"|"AF.A" (viewfinder AF), "drive": "Single"|"Cont H"|"Cont M"|"Cont L"|"Timer 12s"|"Timer 2s"}`; unknown fields are a 400; a camera value outside these choices reads as absent. ISO, WB, Kelvin and format: journaled setter writes (settings 0x69, 0x6a, 0x32, 0x55, 0xd2, 0xd7). Metering, AF mode and drive (0xda, 0xa0, 0x0 with 0x13a and 0x1/0x2): setter, then INFO twice (control panel open and close, which sends the user data to the CC), status screen only (400 elsewhere), drive checked in `/api/exposure` after. EV: EV button + rear dial as the HDR job, refused in M and B. Nothing else is written; IDs and checks in `docs/sysparam.md` "Camera Control settings". LV exposure simulation does not exist in fw 1.31 (`readonly`). Takes the shot lock; 409 while a job runs. `--demo` and the browser demo keep the values in memory. QEMU 2026-11-28: preset (ISO 200, K1 5500 K, +0.3, Center, AF.S, Single) then undo (ISO 800, Daylight, -0.7, Spot, AF.C, Cont M): both shots' Exif matched ISO, EV, metering, focus and drive mode (WB reads "Auto" in QEMU whatever is set). Not tried on the KP.
 
 ## Dev
 - `POST /api/cmd` stays the shell/agent entry (`shell X` is checked against the denylist).

@@ -5,6 +5,7 @@
 // (setting 0x98 on); arrows move the framing, OK confirms, MENU cancels; auto power-off after 60 s of LV (`&apo=S`).
 import { buildKfrm, encodeRle } from "./kfrm.js";
 import { EASE, joinPath, MD_MODES, FRAMING_STEP, fmtFraming, renderName, safeName } from "./logic.js";
+import { createCameraMock } from "./camlogic.js";
 
 const W = 720, H = 480;
 const canvas2d = (w = W, h = H) => Object.assign(document.createElement("canvas"), { width: w, height: h }).getContext("2d", { willReadFrequently: true });
@@ -84,6 +85,7 @@ const LOGS = ["GuiApp: mode 3 LiveView", "AF: contrast scan done", "SettingDataS
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function createDemo({ onFrame, onEvent }) {
+  const cam = createCameraMock(); // /api/camera* (camlogic.js)
   const pattern = STARS ? drawStars() : drawPattern();
   const lvCtx = canvas2d();
   let focus = 0, nv12 = null, flags = 15, paused = false, shooting = false, seq = 0, shots = 4424;
@@ -373,6 +375,7 @@ export function createDemo({ onFrame, onEvent }) {
           return ok({ out: out.join("\n") });
         }
       }
+      if (route.startsWith("/api/camera")) return cam.api(route, body, method);
       const jm = route.match(/^\/api\/jobs\/(\d+)$/);
       if (jm && method === "DELETE") {
         const j = jobs.find((x) => x.id === Number(jm[1]));

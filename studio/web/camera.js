@@ -1,0 +1,63 @@
+// Camera Control card: value selectors read back from the camera, Camera Presets and undo (studio/server/src/camctl.rs).
+import { $, el, on, api, toast } from "./core.js";
+import { CAM_FIELDS, selectModel, changeBody, validPresetName } from "./camlogic.js";
+
+const card = $("#cam-card");
+let options = null, values = null, busy = false, loaded = false;
+
+function render(undo) {
+  for (const [field] of CAM_FIELDS) {
+    const sel = $(`#cam-${field}`), m = selectModel(values, options, field);
+    sel.replaceChildren(...(m.value ? [] : [el("option", { value: "", textContent: "—" })]), ...m.opts.map((o) => el("option", { value: o.value, textContent: o.label })));
+    sel.value = m.value;
+    sel.disabled = busy || m.disabled;
+    sel.closest("label").hidden = !m.show;
+  }
+  if (undo !== undefined) $("#cam-undo").disabled = !undo;
+  card.setAttribute("aria-busy", String(busy));
+}
+
+async function refresh() {
+  const j = await api("/api/camera", undefined, { quiet: true });
+  if (!j) return (loaded = false);
+  ({ options, values } = j);
+  render(j.undo);
+  const p = await api("/api/camera/presets", undefined, { quiet: true });
+  if (p) $("#cam-presets").replaceChildren(...Object.keys(p.presets).map((n) => el("option", { value: n, textContent: n })));
+}
+
+// One call that changes the camera; the selectors stay disabled until it answers (keys may take seconds).
+async function change(path, body) {
+  busy = true;
+  render();
+  const j = await api(path, body);
+  busy = false;
+  if (j?.values) values = j.values;
+  render(j?.undo);
+  if (!j) await refresh(); // show what the camera has after a failure
+  return j;
+}
+
+for (const [field] of CAM_FIELDS) $(`#cam-${field}`).addEventListener("change", (e) => e.target.value && change("/api/camera", changeBody(field, e.target.value)));
+$("#cam-refresh").addEventListener("click", refresh);
+$("#cam-undo").addEventListener("click", () => change("/api/camera/undo", {}));
+$("#cam-load").addEventListener("click", async () => {
+  const n = $("#cam-presets").value;
+  if (n && (await change(`/api/camera/presets/${encodeURIComponent(n)}/load`, {}))) toast(`Preset ${n} applied`);
+});
+$("#cam-save").addEventListener("click", async () => {
+  const n = $("#cam-name").value.trim();
+  if (!validPresetName(n)) return toast("Preset name: 1-40 letters, digits, space, _ or -", "err");
+  if (await api(`/api/camera/presets/${encodeURIComponent(n)}`, {})) {
+    toast(`Preset ${n} saved`);
+    await refresh();
+    $("#cam-presets").value = n;
+  }
+});
+// first read once the camera answers
+on("state", (s) => {
+  if (s.connected && !loaded && !busy) {
+    loaded = true; // refresh() clears it when the read fails, so the next state retries
+    refresh();
+  }
+});

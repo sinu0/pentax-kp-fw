@@ -38,7 +38,7 @@ pub struct Ctl {
     cancel: Mutex<Option<Arc<AtomicBool>>>,
     next_id: AtomicU32,
     /// One shot at a time (a job and a click must not interleave key sequences).
-    shot: tokio::sync::Mutex<()>,
+    pub(crate) shot: tokio::sync::Mutex<()>,
     /// `--allow-shoot`: shots on a real USB camera (QEMU and --demo always shoot).
     pub allow_shoot: AtomicBool,
 }
@@ -484,7 +484,7 @@ impl Ctl {
 
     /// Exposure compensation to `clicks` steps through the camera's own path (EV button held, rear dial), then
     /// read back. Writing setting 0x2d does not reach the AE: the GUI writes it back from the CC's value.
-    async fn ev_to(&self, clicks: i32, per_ev: i32) -> Result<()> {
+    pub(crate) async fn ev_to(&self, clicks: i32, per_ev: i32) -> Result<()> {
         let code = self.hub.run(|c| c.setting_get(EV_COMP)).await?;
         let cur = ev_clicks(code, per_ev).ok_or_else(|| Error::Ptp(format!("hdr: EV compensation code {code} is not on a step")))?;
         if cur == clicks {

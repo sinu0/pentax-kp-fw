@@ -86,8 +86,9 @@ pub fn router(ctl: Arc<Ctl>, gate: Arc<crate::client::Gate>) -> Router {
         .route("/ws/feed", get(feed))
         .route("/ws/events", get(events))
         .fallback(static_file)
-        .with_state(Arc::new(App { hub, root, ctl }))
+        .with_state(Arc::new(App { hub, root, ctl: ctl.clone() }))
         .merge(client)
+        .merge(crate::camctl::router(ctl))
         .layer(axum::middleware::from_fn_with_state(gate, crate::client::guard))
 }
 
