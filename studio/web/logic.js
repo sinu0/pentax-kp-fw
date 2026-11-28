@@ -204,3 +204,40 @@ export function mergePrefs(defaults, saved) {
 export const retryDelayMs = (attempt) => Math.min(10000, 2000 * 2 ** Math.min(attempt, 3)); // 2, 4, 8, 10, 10 ... s
 // Agent lines that write or delete on the camera/card: confirm first.
 export const isRiskyCmd = (line) => /\b(rm|del|delete|write|wr|format|mkfs|dd|mkdir|mv|flash)\b/i.test(line);
+
+// ---- scopes (scopes.js) ----
+// Vectorscope: density[(size-1-cr') * size + cb'] over the NV12 chroma plane (every `step`th 2x2 block).
+export function vectorscopeNv12(uv, w, h, size = 128, step = 2) {
+  const d = new Uint32Array(size * size), k = size / 256;
+  for (let r = 0; r < h >> 1; r += step) for (let c = 0; c < w; c += 2 * step) {
+    const i = r * w + c;
+    d[(size - 1 - (uv[i + 1] * k | 0)) * size + (uv[i] * k | 0)]++;
+  }
+  return d;
+}
+// Where a chroma colour (Cb, Cr offsets from 128, full-range BT.601) lands on the scope, 0..1 from the left / top.
+export const vecPos = (cb, cr) => [(128 + cb) / 256, 1 - (128 + cr) / 256];
+// RGB parade: three waveforms (cols columns each, 256 levels): p.r[v * cols + c].
+export function paradeNv12(y, uv, w, h, cols = 96, step = 4) {
+  const p = { r: new Uint32Array(cols * 256), g: new Uint32Array(cols * 256), b: new Uint32Array(cols * 256) };
+  const cl = (v) => (v < 0 ? 0 : v > 255 ? 255 : v | 0);
+  for (let r = 0; r < h; r += step) for (let x = 0; x < w; x += 2) {
+    const Y = y[r * w + x], c = (r >> 1) * w + (x & ~1), cb = uv[c] - 128, cr = uv[c + 1] - 128, col = x * cols / w | 0;
+    p.r[cl(Y + 1.402 * cr) * cols + col]++; p.g[cl(Y - 0.344 * cb - 0.714 * cr) * cols + col]++; p.b[cl(Y + 1.772 * cb) * cols + col]++;
+  }
+  return p;
+}
+// Sharpness per cell of a cols x rows grid (row-major), the sharpest cell's index and the global score (RMS over the cells).
+export function focusCells(y, w, h, cols = 6, rows = 4) {
+  const s = [];
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) s.push(sharpness(y, w, h, [i * w / cols | 0, j * h / rows | 0, (i + 1) * w / cols | 0, (j + 1) * h / rows | 0]));
+  let best = 0;
+  s.forEach((v, i) => { if (v > s[best]) best = i; });
+  return { cells: s, best, global: Math.sqrt(s.reduce((a, v) => a + v * v, 0) / s.length) };
+}
+// Append (t, v) and drop samples older than spanMs; returns the same array.
+export function pushHist(hist, t, v, spanMs = 8000) {
+  hist.push([t, v]);
+  while (hist.length && hist[0][0] < t - spanMs) hist.shift();
+  return hist;
+}

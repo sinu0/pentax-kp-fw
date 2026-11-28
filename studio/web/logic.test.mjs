@@ -150,3 +150,27 @@ test("tempChip: worst level first, then hottest; n/a for AD 0; dash before the f
   const emu = tempChip([0, 1, 2].map((id) => ({ id, name: "x", c: null, ad: 0, level: null })));
   assert.deepEqual([emu.text, emu.level, emu.rows[0].c], ["n/a", null, "n/a"]);
 });
+
+import { vectorscopeNv12, vecPos, paradeNv12, focusCells, pushHist } from "./logic.js";
+test("vectorscope: neutral grey in the centre, a colour where its Cb/Cr say", () => {
+  const w = 8, h = 8, uv = new Uint8Array(w * h / 2).fill(128);
+  assert.equal(vectorscopeNv12(uv, w, h, 128, 1)[63 * 128 + 64], 16);
+  for (let i = 0; i < uv.length; i += 2) { uv[i] = 90; uv[i + 1] = 240; }
+  assert.equal(vectorscopeNv12(uv, w, h, 128, 1)[(127 - 120) * 128 + 45], 16);
+  assert.deepEqual(vecPos(0, 0), [0.5, 0.5]);
+});
+test("parade: mid grey fills one level per channel", () => {
+  const w = 16, h = 8, y = new Uint8Array(w * h).fill(100), uv = new Uint8Array(w * h / 2).fill(128);
+  const p = paradeNv12(y, uv, w, h, 4, 1);
+  for (const c of "rgb") assert.equal(p[c][100 * 4 + 1], 8 * 2);
+});
+test("focusCells finds the textured cell; pushHist trims", () => {
+  const w = 60, h = 40, y = new Uint8Array(w * h).fill(100);
+  for (let r = 0; r < 10; r++) for (let x = 40; x < 50; x++) y[(r + 20) * w + x] = (x + r) & 1 ? 255 : 0;
+  const f = focusCells(y, w, h, 6, 4);
+  assert.equal(f.best, 2 * 6 + 4);
+  assert.ok(f.global > 0);
+  const hst = [];
+  for (const t of [0, 4000, 9000]) pushHist(hst, t, 1, 8000);
+  assert.deepEqual(hst.map((p) => p[0]), [4000, 9000]);
+});

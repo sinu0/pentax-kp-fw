@@ -5,6 +5,7 @@ import { createRenderer } from "./gl.js";
 import { createDemo } from "./demo.js";
 import { $, $$, el, S, on, emit, log, showError, api, sendKey, thumbUrl, files, addFiles, ratings, stars, loadImage, beacon, renderers, drawHist, keyHelp, registerKeys } from "./core.js";
 import { sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP, statusScreen, tempChip, helpRows, mergePrefs, retryDelayMs } from "./logic.js";
+import { scopesFrame } from "./scopes.js";
 import "./gallery.js";
 import "./auto.js";
 import "./body.js";
@@ -145,6 +146,7 @@ function onFrame(buf) {
     $("#h-hi").textContent = pct(hist.hi);
     if (view.wave) drawWave($("#wave"), waveNv12(y, w, h));
   }
+  if (f.lv && S.tab === "studio") scopesFrame(f.lv); // own ~10 Hz throttle
   const inLv = f.guiMode === 3 || f.guiMode === 12;
   if (inLv !== lvNow) { lvNow = inLv; markLayer(); }
   if (view.layer === "hud" && inLv !== lastHudInLv) {
@@ -565,7 +567,7 @@ shootBtn.onclick = async () => {
 const KEYS = [ // [key, selector of the control it clicks, description]
   ["1", '[data-layer="hud"]', "Layer: Studio HUD"], ["2", '[data-layer="lvosd"]', "Layer: camera OSD over live view"], ["3", '[data-layer="clean"]', "Layer: clean live view"], ["4", '[data-layer="osd"]', "Layer: camera OSD only"],
   ["5", "#t-half", "Half-size live view"], ["6", "#t-jpeg", "Hardware JPEG live view"],
-  ["p", "#t-peak", "Focus peaking"], ["z", "#t-zebra", "Zebra"], ["f", "#t-false", "False colour (IRE)"], ["w", "#t-wave", "Waveform"], ["g", "#t-grid", "Grid"], ["e", "#t-level", "Electronic level"],
+  ["p", "#t-peak", "Focus peaking"], ["z", "#t-zebra", "Zebra"], ["f", "#t-false", "False colour (IRE)"], ["w", "#t-wave", "Waveform"], ["v", "#t-vec", "Vectorscope"], ["r", "#t-parade", "RGB parade"], ["g", "#t-grid", "Grid"], ["e", "#t-level", "Electronic level"],
   ["l", "#t-loupe", "Loupe 1x / 2x / 4x"], ["o", "#t-onion", "Onion skin"], ["b", "#t-split", "Split A|B"], ["h", "#t-flip", "Mirror"],
   ["a", "#af-main", "Autofocus (half-press)"], ["s", "#shoot", "Shutter"], [",", '[data-focus="-25"]', "Focus -25 steps"], [".", '[data-focus="25"]', "Focus +25 steps"], ["[", '[data-focus="-100"]', "Focus -100 steps"], ["]", '[data-focus="100"]', "Focus +100 steps"],
 ];
@@ -630,8 +632,8 @@ $("#fullscreen").onclick = () => (document.fullscreenElement ? document.exitFull
 
 // ---- saved UI preferences (localStorage; the Dev tab resets them) ----
 const PREF_KEY = "kpstudio.ui";
-const PREF_TOOLS = ["half", "jpeg", "peak", "zebra", "false", "wave", "grid", "level", "flip"]; // #t-<name> buttons
-const PREF_DEFAULTS = { tab: "studio", layer: "hud", tools: { half: false, jpeg: true, peak: false, zebra: false, false: false, wave: false, grid: false, level: true, flip: false }, showHs: false };
+const PREF_TOOLS = ["half", "jpeg", "peak", "zebra", "false", "wave", "vec", "parade", "grid", "level", "flip"]; // #t-<name> buttons
+const PREF_DEFAULTS = { tab: "studio", layer: "hud", tools: { half: false, jpeg: true, peak: false, zebra: false, false: false, wave: false, vec: false, parade: false, grid: false, level: true, flip: false }, showHs: false };
 const loadPrefs = () => { try { return mergePrefs(PREF_DEFAULTS, JSON.parse(localStorage.getItem(PREF_KEY))); } catch { return mergePrefs(PREF_DEFAULTS, null); } };
 function savePrefs() {
   try {

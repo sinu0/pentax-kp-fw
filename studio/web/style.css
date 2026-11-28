@@ -384,3 +384,7 @@ select, input[type="number"], input[type="text"], textarea { padding: 5px 8px; b
 
 /* RAW view (Gallery) */
 .g-rawbadge { position: absolute; top: 8px; right: 8px; }
+
+/* Scopes (scopes.js) */
+canvas.scope { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 4px; background: #0f1116; }
+#vec { max-width: 192px; margin: 0 auto; }
