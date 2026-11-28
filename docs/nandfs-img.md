@@ -31,7 +31,7 @@ All addresses are in main.bin (base 0x40000000). Pseudo-C is in `unpacked/decomp
 
 ## Safety: does this path write to NAND or stored camera settings?
 
-Answer: no, by static reading. The NAND read call tree was checked on 2026-11-28; see `docs/developers-mode.md`, "SAVE_NANDFS as a stock read-only dump path". It is not yet checked on hardware.
+Answer: no, by static reading. The NAND read call tree was checked on 2026-11-28; see `docs/developers-mode.md`, "SAVE_NANDFS as a stock read-only dump path". The emulator agrees (same section, "Emulator run": no NAND write before the power-off). It is not yet checked on hardware.
 
 - Evidence: the only file operation is writing `C:\NANDFS.IMG`. The NAND driver is only used for geometry getters (plain field reads) and for `FUN_40357a70` with a destination RAM buffer. The RAM buffer is allocated and later freed (`FUN_4073d7d0`). No call to a NAND write, erase, or settings-store function appears in `SaveNandFsImage` or `FUN_40554af4`'s NANDFS branch.
 - Unknown: `FUN_4062d378` / `FUN_4062c5b8` (the NAND access layer) were not fully decoded, so "read only" for them rests on their use as a fill-the-buffer call and on the function name. The meaning of the first argument 0 is unknown.

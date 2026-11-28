@@ -22,8 +22,8 @@ static bool ret0(ARMCPU *cpu, void *opaque)
 
 static bool get_info(ARMCPU *cpu, void *opaque)
 {
-    /* blocks, pages per block, bytes per page, unknown; a flag byte. r0 is kept, as in nand.py. */
-    static const uint32_t geometry[5] = { 1024, 64, 2048, 0, 0 };
+    /* blocks, pages per block, sectors per page, bytes per page; a flag byte. r0 is kept, as in nand.py. */
+    static const uint32_t geometry[5] = { 1024, 64, 4, 2048, 0 };
 
     kp_write(cpu, kp_arg(cpu, 0), geometry, 17);
     return kp_jump(cpu, cpu->env.regs[14]);

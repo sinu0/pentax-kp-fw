@@ -10,9 +10,10 @@ import struct
 
 GET_INFO = 0x4062DB40   # (out): geometry, copied to driver+0x40
 GET_MODE = 0x4062DD38   # (out): controller register 0x230
-# (inferred) blocks, pages per block, bytes per page, unknown; then a flag byte. The driver divides by the
-# second and third. 128 MB covers the partition table `NandFlashDriver::IsValidPartition` expects.
-GEOMETRY = struct.pack("<4IB", 1024, 64, 2048, 0, 0)
+# Copied to driver+0x40: blocks, pages per block, 512-byte sectors per page, bytes per page (inferred);
+# then a flag byte. `SaveNandFsImage` reads +0x48 as sectors per page (block = +0x44 * +0x48 sectors).
+# 128 MB covers the partition table `NandFlashDriver::IsValidPartition` expects.
+GEOMETRY = struct.pack("<4IB", 1024, 64, 4, 2048, 0)
 SUCCEED = {  # return 0 and do nothing
     0x4062D0C8: "init(work memory 0x30000000)",
     0x4062D2D0: "reset",

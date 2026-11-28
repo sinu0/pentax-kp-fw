@@ -18,6 +18,7 @@ import struct
 TRANSMIT = 0x40707A10       # PPUControlSpiDriver::TransmitDataQueue(this) -> 1; entered with the queue mutex held
 BODY = TRANSMIT + 8         # after `push {r3-r7, lr}; mov r4, r0`
 EPILOGUE = 0x40707C04       # unlock the queue mutex, return r6
+SHUTDOWN_CIS = 0x4054F888  # "CIS Shut Down Power Mclk...": writes a PPU register, waits for PP_Hs (P0.7) low
 CC_EXECUTE_COMM = 0x40075C78  # AfPPUDriver::ExecuteComm(this, u8 *rx, const u8 *tx, size, header) -> 1 ok
 # this+0xc0: index of the slot just taken, this+0x20: 32 slot pointers.
 # Slot: +0 state (0 free), +0x18 direction (2 read), +0x24 listener, +0x30 length. As in qemu/hw/misc/kp-stub-ppu.c the
@@ -51,6 +52,8 @@ def install(machine):
             0xE3A06001,                                         # done: mov r6, #1
             branch(BODY + 76, EPILOGUE)]                        # b epilogue
     machine.write(BODY, struct.pack(f"<{len(code)}I", *code))
+    gpio = machine.dev["gpio"]  # the PPU answers the power-off request at once, as in kp-stub-ppu.c
+    machine.cpus[0].tap(SHUTDOWN_CIS, lambda cpu: gpio.levels.__setitem__(0, gpio.levels[0] & ~0x80))
     if len(machine.cpus) > 1:
         machine.write(CC_EXECUTE_COMM, struct.pack("<2I", 0xE3A00001, 0xE12FFF1E))  # mov r0, #1; bx lr
         machine.cpus[1].tap(CC_EXECUTE_COMM, lambda cpu: machine.write(cpu.arg(1), bytes(cpu.arg(3))))
