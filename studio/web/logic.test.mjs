@@ -370,3 +370,30 @@ test("tether review cues: temp rises only, jobs end, a shot counts once", () => 
   assert.equal(isNewShot(seen, null), false);
   assert.ok(CUES.warn.length && CUES.stop.length);
 });
+import { focusMask, clipMask, srgbToLab, deltaE76, patchStats } from "./logic.js";
+test("srgbToLab matches reference values", () => {
+  const near = (a, b) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < 0.1, `${a} vs ${b}`));
+  near(srgbToLab([255, 255, 255]), [100, 0, 0]);
+  near(srgbToLab([0, 0, 0]), [0, 0, 0]);
+  near(srgbToLab([255, 0, 0]), [53.24, 80.09, 67.2]);
+  near(srgbToLab([0, 255, 0]), [87.73, -86.18, 83.18]);
+  near(srgbToLab([0, 0, 255]), [32.3, 79.19, -107.86]);
+  near(srgbToLab([128, 128, 128]), [53.59, 0, 0]);
+  assert.ok(Math.abs(deltaE76(srgbToLab([255, 255, 255]), srgbToLab([0, 0, 0])) - 100) < 0.01);
+});
+test("focusMask marks edges only, thresholded", () => {
+  const w = 8, h = 8, g = Uint8Array.from({ length: 64 }, (_, i) => (i % 8 < 4 ? 0 : 255)), out = new Uint8Array(64);
+  focusMask(g, w, h, 500, out);
+  assert.equal(out[3 * 8 + 3], 1); assert.equal(out[3 * 8 + 4], 1); assert.equal(out[3 * 8 + 1], 0); assert.equal(out[0], 0);
+  out.fill(0); focusMask(g, w, h, 2000, out);
+  assert.equal(out.reduce((a, b) => a + b), 0);
+});
+test("clipMask and patchStats", () => {
+  const px = [[255, 10, 10], [0, 0, 0], [128, 128, 128], [252, 252, 252]], rgba = new Uint8Array(16);
+  px.forEach((p, i) => rgba.set([...p, 255], 4 * i));
+  const out = new Uint8Array(4); clipMask(rgba, 4, 1, out);
+  assert.deepEqual([...out], [1, 2, 0, 1]);
+  const s = patchStats(rgba, 4, 1, 1, 0, 0); // the last pixel
+  assert.equal(s.blown, 100); assert.equal(s.white, 252);
+  assert.equal(patchStats(rgba, 4, 1, 0.5, 0, 5).blown, 25);
+});

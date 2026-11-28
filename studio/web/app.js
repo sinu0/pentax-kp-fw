@@ -9,6 +9,7 @@ import { scopesFrame } from "./scopes.js";
 import { initFraming, GUIDE_DEFAULTS } from "./framing.js";
 import "./gallery.js";
 import "./review.js";
+import { qcPrefs, setQcPrefs } from "./gallery-qc.js";
 import { sweepFrame } from "./auto.js";
 import "./body.js";
 import "./dev.js";
@@ -658,17 +659,18 @@ $("#fullscreen").onclick = () => (document.fullscreenElement ? document.exitFull
 // ---- saved UI preferences (localStorage; the Dev tab resets them) ----
 const PREF_KEY = "kpstudio.ui";
 const PREF_TOOLS = ["half", "jpeg", "peak", "zebra", "false", "wave", "vec", "parade", "fmap", "grid", "spot", "look", "level", "flip"]; // #t-<name> buttons
-const PREF_DEFAULTS = { tab: "studio", layer: "hud", tools: { half: false, jpeg: true, peak: false, zebra: false, false: false, wave: false, vec: false, parade: false, fmap: false, grid: false, spot: false, look: false, level: true, flip: false }, showHs: false, review: false, sound: false, guides: GUIDE_DEFAULTS, look: "Mono", gfilter: "all" };
+const PREF_DEFAULTS = { tab: "studio", layer: "hud", tools: { half: false, jpeg: true, peak: false, zebra: false, false: false, wave: false, vec: false, parade: false, fmap: false, grid: false, spot: false, look: false, level: true, flip: false }, showHs: false, review: false, sound: false, guides: GUIDE_DEFAULTS, look: "Mono", gfilter: "all", qc: { thr: 80, pins: [], ref: "" } };
 const loadPrefs = () => { try { return mergePrefs(PREF_DEFAULTS, JSON.parse(localStorage.getItem(PREF_KEY))); } catch { return mergePrefs(PREF_DEFAULTS, null); } };
 function savePrefs() {
   try {
-    localStorage.setItem(PREF_KEY, JSON.stringify({ tab: S.tab, layer: view.layer, showHs: $("#show-hs").checked, review: $("#g-review").checked, sound: $("#g-sound").checked, guides: aids.getGuides(), look: aids.getLook(), gfilter: $("#g-filter").value, tools: Object.fromEntries(PREF_TOOLS.map((n) => [n, $(`#t-${n}`).getAttribute("aria-pressed") === "true"])) }));
+    localStorage.setItem(PREF_KEY, JSON.stringify({ tab: S.tab, layer: view.layer, showHs: $("#show-hs").checked, review: $("#g-review").checked, sound: $("#g-sound").checked, guides: aids.getGuides(), look: aids.getLook(), gfilter: $("#g-filter").value, qc: qcPrefs(), tools: Object.fromEntries(PREF_TOOLS.map((n) => [n, $(`#t-${n}`).getAttribute("aria-pressed") === "true"])) }));
   } catch { /* private mode or blocked storage: preferences just do not persist */ }
 }
 function restorePrefs() {
   const p = loadPrefs();
   aids.setGuides(p.guides);
   aids.setLookName(p.look);
+  setQcPrefs(p.qc);
   for (const n of PREF_TOOLS) if (($(`#t-${n}`).getAttribute("aria-pressed") === "true") !== p.tools[n]) $(`#t-${n}`).click(); // runs the toggle's own handler
   const layerBtn = [...$$("[data-layer]")].find((b) => b.dataset.layer === p.layer); // allowlist from the DOM: corrupt prefs cannot break a selector
   if (layerBtn && p.layer !== view.layer) layerBtn.click();

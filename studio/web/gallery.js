@@ -3,6 +3,7 @@
 import { $, $$, el, S, on, emit, api, showError, files, addFiles, ratings, rate, download, stars, thumbUrl, localUrl, loadImage, imagePixels, drawHist, registerKeys } from "./core.js";
 import { sharpness, rgbaToGray, histRgba, fmtBytes, ratingFilter, zoomPan, panClamp } from "./logic.js";
 
+export const selected = () => selB;
 let folder = null, list = [], side = false, selA = null, selB = null, compare = false, loaded = false;
 const scores = new Map(); // path -> {sharp, hist} from the preview
 

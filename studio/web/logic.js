@@ -523,3 +523,41 @@ export const tempCue = (prev, next) => (TEMP_RANK[next] > 0 && TEMP_RANK[next] >
 export const jobCue = (state) => ({ done: "done", failed: "error" })[state] ?? null;
 // True once per path: a new shot arrives as /api/shoot's answer and as a tether "file" event.
 export const isNewShot = (seen, path) => !!path && !seen.has(path) && !!seen.add(path);
+// ---- gallery QC (gallery-qc.js): focus mask, clipping mask, colour pins ----
+// Sobel magnitude >= thr marks "sharp" pixels; writes 0/1 into out for rows y0..y1 (border pixels stay 0). gray: w*h luma.
+export function focusMask(g, w, h, thr, out, y0 = 0, y1 = h) {
+  for (let y = Math.max(1, y0); y < Math.min(h - 1, y1); y++) for (let x = 1; x < w - 1; x++) {
+    const i = y * w + x;
+    const gx = g[i - w + 1] + 2 * g[i + 1] + g[i + w + 1] - g[i - w - 1] - 2 * g[i - 1] - g[i + w - 1];
+    const gy = g[i + w - 1] + 2 * g[i + w] + g[i + w + 1] - g[i - w - 1] - 2 * g[i - w] - g[i - w + 1];
+    out[i] = Math.hypot(gx, gy) >= thr ? 1 : 0;
+  }
+}
+// 1 = highlight (any channel >= hi), 2 = shadow (all channels <= lo), else 0; rows y0..y1 of an RGBA buffer.
+export function clipMask(rgba, w, h, out, y0 = 0, y1 = h, hi = 250, lo = 5) {
+  for (let i = y0 * w; i < y1 * w; i++) {
+    const r = rgba[4 * i], g = rgba[4 * i + 1], b = rgba[4 * i + 2];
+    out[i] = r >= hi || g >= hi || b >= hi ? 1 : r <= lo && g <= lo && b <= lo ? 2 : 0;
+  }
+}
+// sRGB (0-255, D65) -> CIE L*a*b* (D65 white).
+export function srgbToLab([r, g, b]) {
+  const lin = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  const [R, G, B] = [lin(r), lin(g), lin(b)];
+  const X = (0.4124564 * R + 0.3575761 * G + 0.1804375 * B) / 0.95047, Y = 0.2126729 * R + 0.7151522 * G + 0.072175 * B, Z = (0.0193339 * R + 0.119192 * G + 0.9503041 * B) / 1.08883;
+  const f = (t) => (t > 216 / 24389 ? Math.cbrt(t) : (24389 / 27 * t + 16) / 116);
+  const [fx, fy, fz] = [f(X), f(Y), f(Z)];
+  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+}
+export const deltaE76 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); // CIE76 (plain Lab distance)
+// Mean colour of the (2r+1)^2 patch around normalised (nx, ny): rgb, lab, blown = % pixels with all channels >= 250, white = mean of the weakest channel (255 = fully blown).
+export function patchStats(rgba, w, h, nx, ny, r) {
+  const cx = Math.round(nx * (w - 1)), cy = Math.round(ny * (h - 1));
+  const s = [0, 0, 0]; let n = 0, blown = 0, minSum = 0;
+  for (let y = Math.max(0, cy - r); y <= Math.min(h - 1, cy + r); y++) for (let x = Math.max(0, cx - r); x <= Math.min(w - 1, cx + r); x++) {
+    const i = 4 * (y * w + x), mn = Math.min(rgba[i], rgba[i + 1], rgba[i + 2]);
+    s[0] += rgba[i]; s[1] += rgba[i + 1]; s[2] += rgba[i + 2]; minSum += mn; blown += mn >= 250; n++;
+  }
+  const rgb = s.map((v) => v / n);
+  return { rgb, lab: srgbToLab(rgb), blown: (100 * blown) / n, white: minSum / n };
+}
