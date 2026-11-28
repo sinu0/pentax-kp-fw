@@ -332,7 +332,7 @@ select, input[type="number"], input[type="text"], textarea { padding: 5px 8px; b
 
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: 70vw; padding: 10px 16px; border: 1px solid var(--amber); border-radius: 8px; background: #1d1708; color: var(--amber); box-shadow: 0 8px 24px rgba(0,0,0,0.5); z-index: 10; }
 
-@media (max-width: 1440px) {
+@media (max-width: 1640px) {
   .topbar { gap: 10px; }
   .pill-safe .safe-txt, .btn-outline[disabled] { display: none; } /* the shield keeps its title; OBS is a disabled placeholder */
   .tabs button { padding: 0 12px; }

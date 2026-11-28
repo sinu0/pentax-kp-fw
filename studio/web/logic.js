@@ -155,10 +155,15 @@ export const FRAMING_STEP = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [
 // Top-bar temperature chip from State.temps (docs/kp-studio-api.md): the monitored value at the worst level, hottest first.
 const TEMP_RANK = { ok: 0, warn: 1, stop: 2 };
 export function tempChip(temps) {
-  if (!temps) return { text: "—", level: null, rows: [] };
+  if (!temps) return { text: "—", values: "—", level: null, rows: [] };
   const top = temps.filter((t) => t.c != null && t.level).sort((a, b) => TEMP_RANK[b.level] - TEMP_RANK[a.level] || b.c - a.c)[0];
   const rows = temps.map((t) => ({ name: t.name, c: t.c == null ? "n/a" : t.c.toFixed(1), ad: String(t.ad), level: t.level ?? "" }));
-  return { text: top ? `${Math.round(top.c)} °C` : "n/a", level: top?.level ?? null, name: top?.name ?? null, rows };
+  // the three the firmware watches for its warning/stop: sensor (id 0), body (id 2), SD card (id 5); docs/temperature.md
+  const v = (id) => { const x = temps.find((t) => t.id === id); return x?.c == null ? "n/a" : `${Math.round(x.c)}°`; };
+  const any = temps.some((t) => t.c != null);
+  const text = any ? `S ${v(0)} B ${v(2)} SD ${v(5)}` : "n/a";
+  const values = any ? `${v(0)} ${v(2)} ${v(5)}` : "n/a"; // the status panel labels them "Temp S / B / SD"
+  return { text, values, level: top?.level ?? null, name: top?.name ?? null, rows };
 }
 
 // Studio's own status screen (outside LV): display strings from /api/exposure and State, "—" when unknown.
@@ -171,7 +176,7 @@ export function statusScreen(e = {}, s = {}) {
     batt: b == null ? "—" : typeof b === "number" ? `${b}%` : b,
     shots: s.sd_free == null ? "—" : `≈${Math.floor(s.sd_free / BYTES_PER_SHOT)}`, // same per-shot guess as the job estimates
     af: d([e.af_mode, e.af_area].filter(Boolean).join(" · ") || null), wb: d(e.wb), ci: d(e.custom_image), drive: d(e.drive), meter: d(e.metering),
-    temp: tempChip(s.temps).text,
+    temp: tempChip(s.temps).values,
     gui: s.gui_mode == null ? "—" : `${s.gui_mode_name ?? "Mode"} (${s.gui_mode})`,
   };
 }

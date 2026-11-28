@@ -136,15 +136,15 @@ test("statusScreen formats and dashes unknowns", () => {
   const r = statusScreen({ mode: "Av", shutter: "1/30", aperture: "F2.8", iso: "1600", ev: "0.7" }, { battery: 80, sd_free: 12.3e9, gui_mode: 1, gui_mode_name: "StatusScreen" });
   assert.deepEqual([r.ev, r.batt, r.gui, r.shots], ["+0.7", "80%", "StatusScreen (1)", "≈439"]);
   assert.equal(statusScreen({ af_mode: "AF-S", af_area: "Auto" }).af, "AF-S · Auto");
-  assert.equal(statusScreen({}, { temps: [{ id: 0, name: "Cis", c: 41.6, ad: 552, level: "ok" }] }).temp, "42 °C");
+  assert.equal(statusScreen({}, { temps: [{ id: 0, name: "Cis", c: 41.6, ad: 552, level: "ok" }] }).temp, "42° n/a n/a");
 });
 
 import { tempChip } from "./logic.js";
 test("tempChip: worst level first, then hottest; n/a for AD 0; dash before the first read", () => {
   const t = (id, name, c, level) => ({ id, name, c, ad: 500, level });
-  assert.deepEqual(tempChip(null), { text: "—", level: null, rows: [] });
+  assert.deepEqual(tempChip(null), { text: "—", values: "—", level: null, rows: [] });
   const r = tempChip([t(0, "Cis", 61.2, "warn"), t(1, "Sd1", 70, null), t(4, "Wifi", 64, "ok"), t(5, "Sd2", 62, "ok")]);
-  assert.deepEqual([r.text, r.level, r.name], ["61 °C", "warn", "Cis"]); // Sd1 is hotter but nothing monitors it
+  assert.deepEqual([r.text, r.level, r.name], ["S 61° B n/a SD 62°", "warn", "Cis"]); // worst level wins; Sd1 is not monitored
   assert.deepEqual(r.rows[0], { name: "Cis", c: "61.2", ad: "500", level: "warn" });
   assert.equal(tempChip([t(0, "Cis", 40, "ok"), t(2, "M100", 66, "stop")]).level, "stop");
   const emu = tempChip([0, 1, 2].map((id) => ({ id, name: "x", c: null, ad: 0, level: null })));
