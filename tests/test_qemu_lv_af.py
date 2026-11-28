@@ -2,7 +2,9 @@
 detect unit's values (kp-stub-liveview.c, af_stats) and drives the body motor through FocusService (kp-stub-afmotor.c).
 With the subject 600 pulses behind and 700 pulses in front of the lens (/machine/kp-af `target`), the half press ends
 in focus with the lens near the subject. On a flat grey picture the search ends out of focus, and focus priority then
-ignores the full press: no review, no file. Skips without a QEMU build or ffmpeg."""
+ignores the full press: no review, no file. Before that, the live-view AE settles on the AE statistics of the frame
+source (kp-stub-liveview.c, ae_stats): its gain, which sets the AF noise floor, well below the 256x cap.
+Skips without a QEMU build or ffmpeg."""
 import re
 import shutil
 import subprocess
@@ -16,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 from emu.targets.qemu import QEMU, Session  # noqa: E402
 
 AF = "/machine/kp-af"
+LV = "/machine/kp-liveview"
 TOLERANCE = 100   # pulses; the depth (/machine/kp-af depth) is 300; the search ends 15..25 off
 
 
@@ -50,6 +53,9 @@ def main():
             q.hold("live")
             assert q.wait(r"New Mode Id 3$", 20_000), q.text()[-1500:]
             q.run(1500)
+            gain = q.qom_get(LV, "ae-gain")
+            print(f"live-view AE gain {gain / 0x2000:.2f}x, settled {q.qom_get(LV, 'ae-settled')}")
+            assert 0x2000 <= gain <= 0x10000 and q.qom_get(LV, "ae-settled"), f"AE gain {gain:#x} (cap 0x200000)"
             for delta in (600, -700):
                 target = q.qom_get(AF, "pos") + delta
                 line, pos, ms = search(q, target)

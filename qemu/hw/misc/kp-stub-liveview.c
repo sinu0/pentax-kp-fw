@@ -3,10 +3,12 @@
  * 33.3 ms while live view runs, ColorProcess frame done (0x20061080 / 0x20061084, GIC 81) 5 ms later, the two
  * unmodelled hardware waits skipped, and the ring buffers of the live-view recipe filled from kp-framesrc.
  * The AF detect unit (CProAfDetectUnit, 0x20042000) gets per-area focus values from the same frames at every VSYNC,
- * so the DC's contrast-AF search (ContrastAfService) runs on them: see af_stats().
+ * so the DC's contrast-AF search (ContrastAfService) runs on them: see af_stats(). The PrePro AE/AWB unit's statistics
+ * go to the AE buffer, so the live-view AE closes its loop: see ae_stats().
  * The file is named kp-stub-* so that tools/qemu/build.sh builds it with the hooks (ARM CPU state).
  */
 #include "qemu/osdep.h"
+#include <math.h>
 #include "qapi/error.h"
 #include "hw/core/sysbus.h"
 #include "qemu/timer.h"
@@ -25,10 +27,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(KpLiveView, KP_LIVEVIEW)
 #define WAIT_BIT8  0x406773C8   /* WaitForProcess(bit 8) in the frame loop */
 #define POLL_HW    0x40671D60   /* busy-poll of ColorProcess status 0x20060004 */
 #define CAF_RESULT 0x405C7C60   /* ContrastAfService (this): search result, +0xbf90 set -> +0x154 = 1 in focus, else 2 */
+#define AE_CONVERT 0x4057E72C   /* raw AE/AWB statistics -> Y/R/G/B planes (messages 0x608001 and 0x608002) */
 #define AF_BASE 0x20042000      /* AF detect unit: control, windows; results at +0x400 + 0x80 i */
 #define AF_SIZE 0x1600
 #define AF_AREAS 35             /* ContrastAfService reads +0xac of them (FUN_405c787c) */
-#define AF_HP_GAIN 32           /* [G] 4 (10 bit) x 8 (filter): the sharp test picture's H is ~9 x the noise floor */
+#define AF_HP_GAIN 32           /* [G] 4 (10 bit) x 8 (filter): the sharp test picture's H was ~9 x the noise floor at 256x */
 
 #define IRQ_VSYNC 65
 #define IRQ_CP 81
@@ -39,6 +42,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(KpLiveView, KP_LIVEVIEW)
 #define CP_MASK 0xFEF1
 #define CP_DONE 0x80
 #define MAX_RECIPES 8
+#define AE_K 26000              /* ae_stats: reference exposure (gain / 1x) x time at which linear white reads 4095 */
 
 struct KpLiveView {
     SysBusDevice parent_obj;
@@ -53,6 +57,9 @@ struct KpLiveView {
     int fw[MAX_RECIPES][2], fh[MAX_RECIPES][2];
     KpRegs af_regs;
     double af_d;                     /* defocus at the previous VSYNC: the frame whose values come out now */
+    uint32_t lva;                    /* LiveViewServiceAeAfAwb, from the first frame displayed */
+    uint32_t ae_gain, ae_k;          /* LV gain LVA+0x6870 (Q13) at the last conversion, calibration K */
+    uint8_t ae_settled;              /* LVA+0x682b, the AE's settled flag */
     char *reported;                  /* last frame source error logged */
 };
 
@@ -103,7 +110,7 @@ static const KpReg af_table[] = {
  * vertical luma steps) at +0x28 and +0x34 (FUN_405c787c; CAF_AfValueTest prints them). The sums are taken on the
  * smallest live-view frame over the same part of the picture and scaled to the window's pixel count ([G]: 10-bit
  * values, 4 x the 8-bit frame, and a high-pass gain AF_HP_GAIN). The firmware takes a noise floor off H (FUN_40917174, from Y, the gain and the
- * pixel count; measured: about 4 % of Y in still live view): below it an area has no contrast.
+ * pixel count; about 4 % of Y at the 256x gain cap, ~0.35 % at the ~2x ae_stats gives): below it an area has no contrast.
  * Defocus d = |kp_af.target - kp_af.pos| pulses scales H and V by 1 / (1 + (d / kp_af.depth)^2), so they peak where the
  * lens sees the subject; Y does not change. A flat frame has no H or V at any lens position. The values a VSYNC brings
  * are those of the frame before (d at the previous VSYNC): [G] exposure, then read-out and statistics. The firmware
@@ -111,20 +118,27 @@ static const KpReg af_table[] = {
  * shortcut: the blur is that factor on the sharp frame's sums, not an optical model, and the high-pass filter is a plain
  * difference (its coefficients were not found); upgrade if a contrast threshold or a scene's own blur matters.
  */
-static void af_stats(KpLiveView *s)
+static GBytes *smallest_frame(KpLiveView *s, int *w, int *h)
 {
-    const uint32_t *r = s->af_regs.v;
     GBytes *frame = NULL;
-    int w = 0, h = 0;
-    double g, d = s->af_d;
 
-    for (int i = 0; i < s->nrecipes; i++) {   /* the smallest frame filled */
+    for (int i = 0; i < s->nrecipes; i++) {
         for (int ch = 0; ch < 2; ch++) {
-            if (s->filled[i][ch] && (!frame || s->fw[i][ch] * s->fh[i][ch] < w * h)) {
-                frame = s->filled[i][ch], w = s->fw[i][ch], h = s->fh[i][ch];
+            if (s->filled[i][ch] && (!frame || s->fw[i][ch] * s->fh[i][ch] < *w * *h)) {
+                frame = s->filled[i][ch], *w = s->fw[i][ch], *h = s->fh[i][ch];
             }
         }
     }
+    return frame;
+}
+
+static void af_stats(KpLiveView *s)
+{
+    const uint32_t *r = s->af_regs.v;
+    int w = 0, h = 0;
+    GBytes *frame = smallest_frame(s, &w, &h);
+    double g, d = s->af_d;
+
     s->af_d = kp_af.target > kp_af.pos ? kp_af.target - kp_af.pos : kp_af.pos - kp_af.target;
     if (!frame || !r[0x28] || !r[0x24]) {
         return;
@@ -156,6 +170,60 @@ static void af_stats(KpLiveView *s)
         res[0x28] = MIN(sh * g * n, UINT32_MAX);
         res[0x34] = MIN(sv * g * n, UINT32_MAX);
     }
+}
+
+/*
+ * The PrePro AE/AWB unit (CProAeAwbUnit 0x20044000, PW6 DMA; docs/af-loop-model.md 4.4), written when the firmware
+ * converts it (AE_CONVERT, message 0x608001): the buffer and grid of the source descriptor LVA+0x6ac8 (u16 w, h,
+ * +0x24 buffer, +0x28 pixels per cell n); per grid row w u32 Y sums, then w cells of {N, R, G, B} u32 sums.
+ * A cell's level is P = 4095 lin(mean 8-bit luma) x exposure / K, with the exposure the AE takes the statistics frame to
+ * have had: LVA+0x69f8 gain / 0x2000 x LVA+0x6a70 time, which state 2 copies to engine+0x18/+0x1c (LVA+0x67f4/+0x67f8)
+ * for FUN_408ec1d8 (new exposure = that one x 2^c). With the exposure just set (+0x6870/+0x6874), the stale +0x67f4,
+ * or a buffer written at VSYNC (read one AE run later) the loop swings 2..3 EV each run instead of settling.
+ * shortcut: grey cells (R = G = B, AWB stays neutral), the whole frame as the window (AEH/AEV/AEHW/AEVW not read),
+ * gamma 2.2 for linear light, K (QOM ae-k) fixed so the test picture settles at LV gain ~2x (K 40000: ~3x, 80000:
+ * ~6x); upgrade if colour, the metering window or a scene's absolute brightness matters.
+ */
+static bool ae_stats(ARMCPU *cpu, void *opaque)
+{
+    KpLiveView *s = opaque;
+    int fw = 0, fh = 0, w, h;
+    GBytes *frame = smallest_frame(s, &fw, &fh);
+    uint16_t g[2];   /* grid w, h */
+    uint32_t dst, n, buf[5 * 32];
+    double e;
+
+    if (!s->running || !s->lva) {
+        return false;
+    }
+    s->ae_gain = kp_r32(cpu, s->lva + 0x6870);
+    kp_read(cpu, s->lva + 0x682B, &s->ae_settled, 1);
+    e = kp_r32(cpu, s->lva + 0x69F8) / 8192.0 * kp_r32(cpu, s->lva + 0x6A70) / MAX(s->ae_k, 1);
+    kp_read(cpu, s->lva + 0x6AC8, g, 4);
+    w = le16_to_cpu(g[0]), h = le16_to_cpu(g[1]);
+    dst = kp_r32(cpu, s->lva + 0x6AC8 + 0x24), n = kp_r32(cpu, s->lva + 0x6AC8 + 0x28);
+    if (!frame || !dst || !w || !h || w > 32 || h > 32 || w > fw || h > fh) {
+        return false;
+    }
+    for (int row = 0; row < h; row++) {
+        for (int col = 0; col < w; col++) {
+            const uint8_t *y = g_bytes_get_data(frame, NULL);   /* luma plane first, fw x fh */
+            int x0 = col * fw / w, x1 = (col + 1) * fw / w, y0 = row * fh / h, y1 = (row + 1) * fh / h;
+            double sum = 0, p;
+
+            for (int yy = y0; yy < y1; yy++) {
+                for (int xx = x0; xx < x1; xx++) {
+                    sum += y[yy * fw + xx];
+                }
+            }
+            p = MIN(4095, 4095 * pow(sum / ((x1 - x0) * (y1 - y0)) / 255, 2.2) * e);
+            buf[col] = cpu_to_le32(p * n);
+            buf[w + 4 * col] = cpu_to_le32(n);
+            buf[w + 4 * col + 1] = buf[w + 4 * col + 2] = buf[w + 4 * col + 3] = buf[col];
+        }
+        kp_write(cpu, dst + 20 * w * row, buf, 20 * w);
+    }
+    return false;
 }
 
 static void fill_recipe(KpLiveView *s, ARMCPU *cpu, int idx)
@@ -289,11 +357,11 @@ static bool on_stop(ARMCPU *cpu, void *opaque)
     return false;
 }
 
-/* Without PrePro AE statistics LiveViewServiceAeAfAwb+0x6ac0 never sets, so LiveViewService never sends 0x04010015
- * (LiveViewUiState+0x889f "LV running"), blocking LiveViewMode's highlight alarm. */
+/* LiveViewServiceAeAfAwb for ae_stats. Its +0x6ac0 (AE settled, gates 0x04010015 "LV running" for the highlight alarm)
+ * now sets by itself once the AE settles on the statistics. */
 static bool on_display(ARMCPU *cpu, void *opaque)
 {
-    kp_w8(cpu, kp_r32(cpu, kp_arg(cpu, 0) + 0xAA4) + 0x6AC0, 1);
+    KP_LIVEVIEW(opaque)->lva = kp_r32(cpu, kp_arg(cpu, 0) + 0xAA4);
     return false;
 }
 
@@ -329,6 +397,7 @@ static void liveview_reset(void *opaque)
     s->running = false;
     s->vsync_en = s->vsync_st = s->cp_en = s->cp_st = 0;
     s->nrecipes = 0;
+    s->lva = s->ae_gain = s->ae_settled = 0;
     for (int i = 0; i < MAX_RECIPES; i++) {
         for (int ch = 0; ch < 2; ch++) {
             g_clear_pointer(&s->filled[i][ch], g_bytes_unref);
@@ -351,6 +420,10 @@ static void liveview_realize(DeviceState *dev, Error **errp)
     s->vsync_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, vsync_tick, s);
     s->cp_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cp_done, s);
     qemu_register_reset(liveview_reset, s);
+    s->ae_k = AE_K;
+    object_property_add_uint32_ptr(OBJECT(dev), "ae-gain", &s->ae_gain, OBJ_PROP_FLAG_READ);
+    object_property_add_uint8_ptr(OBJECT(dev), "ae-settled", &s->ae_settled, OBJ_PROP_FLAG_READ);
+    object_property_add_uint32_ptr(OBJECT(dev), "ae-k", &s->ae_k, OBJ_PROP_FLAG_READWRITE);
 }
 
 static void liveview_class_init(ObjectClass *oc, const void *data)
@@ -388,8 +461,9 @@ void kp_stub_liveview_init(void)
     kp_hook(SETUP_DEV, KP_DC, on_setup_dev, KP_LIVEVIEW(dev));
     kp_hook(LV_START, KP_DC, on_start, KP_LIVEVIEW(dev));
     kp_hook(LV_STOP, KP_DC, on_stop, KP_LIVEVIEW(dev));
-    kp_hook(LV_DISPLAY, KP_DC, on_display, NULL);
+    kp_hook(LV_DISPLAY, KP_DC, on_display, KP_LIVEVIEW(dev));
     kp_hook(WAIT_BIT8, KP_DC, skip, NULL);
     kp_hook(POLL_HW, KP_DC, skip, NULL);
     kp_hook(CAF_RESULT, KP_DC, caf_result, NULL);
+    kp_hook(AE_CONVERT, KP_DC, ae_stats, KP_LIVEVIEW(dev));
 }
