@@ -1,0 +1,218 @@
+//! SmartSave (docs/kp-studio-api.md "Sessions"): a session may name a second directory (backup drive,
+//! Lightroom/Darktable watch folder); every file that changes under the session is copied there in the
+//! background (temp name, fsync, rename), keeping the session-relative layout. Never deletes in the target.
+use std::collections::VecDeque;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::ptp::{Error, Result};
+
+const SYSTEM: [&str; 12] = ["etc", "usr", "bin", "sbin", "lib", "lib64", "boot", "proc", "sys", "dev", "var", "root"];
+
+/// A target the user may pick: absolute, no `..`, not a system dir, creatable and writable, not inside
+/// the sessions dir. Returns it canonical. `""` is not handled here (it clears the target).
+pub fn validate(target: &str, sessions_dir: &Path) -> Result<PathBuf> {
+    let bad = |m: &str| Error::Refused(format!("backup target {target:?}: {m}"));
+    let p = Path::new(target);
+    if !p.is_absolute() || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err(bad("must be an absolute path without .."));
+    }
+    if p.components().count() < 2 || SYSTEM.iter().any(|s| p.starts_with(Path::new("/").join(s))) {
+        return Err(bad("system directory"));
+    }
+    std::fs::create_dir_all(p).map_err(|e| bad(&format!("cannot create it: {e}")))?;
+    let c = p.canonicalize().map_err(|e| bad(&e.to_string()))?;
+    if c.components().count() < 2 || SYSTEM.iter().any(|s| c.starts_with(Path::new("/").join(s))) {
+        return Err(bad("system directory"));
+    }
+    if sessions_dir.canonicalize().is_ok_and(|d| c.starts_with(d)) {
+        return Err(bad("inside the sessions folder"));
+    }
+    let probe = c.join(format!(".smartsave-probe-{}", std::process::id()));
+    std::fs::write(&probe, b"").map_err(|e| bad(&format!("not writable: {e}")))?;
+    let _ = std::fs::remove_file(probe);
+    Ok(c)
+}
+
+/// `root/rel` written atomically; the same content already there is a done job, other content gets
+/// `-2`, `-3`, ... before the extension. The root itself must exist (an unplugged drive is an error,
+/// not a reason to create mount point directories).
+pub fn copy_atomic(src: &Path, root: &Path, rel: &str) -> std::io::Result<PathBuf> {
+    if !root.is_dir() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{} is not available", root.display())));
+    }
+    let data = std::fs::read(src)?;
+    let dst = root.join(rel);
+    let dir = dst.parent().unwrap();
+    std::fs::create_dir_all(dir)?;
+    let name = dst.file_name().unwrap().to_string_lossy().to_string();
+    let (stem, ext) = name.rsplit_once('.').map_or((name.as_str(), String::new()), |(s, e)| (s, format!(".{e}")));
+    let mut out = dst.clone();
+    for n in 2.. {
+        match std::fs::read(&out) {
+            Ok(old) if old == data => return Ok(out),
+            Ok(_) => out = dir.join(format!("{stem}-{n}{ext}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e),
+        }
+    }
+    let part = dir.join(format!(".{name}.smartsave.part"));
+    let mut f = std::fs::File::create(&part)?;
+    f.write_all(&data)?;
+    f.sync_all()?;
+    std::fs::rename(&part, &out)?;
+    Ok(out)
+}
+
+struct Item {
+    src: PathBuf,
+    rel: String,
+    root: PathBuf,
+}
+
+#[derive(Default)]
+struct State {
+    queue: VecDeque<Item>,
+    last_error: Option<String>,
+    copied: u64,
+    wait: Duration,
+    next_try: Option<Instant>,
+}
+
+#[derive(Clone, Default)]
+pub struct SmartSave(Arc<Mutex<State>>);
+
+impl SmartSave {
+    /// Starts the background worker (a pass every 0.5 s; failures back off 1 s .. 60 s).
+    pub fn start() -> SmartSave {
+        let s = SmartSave::default();
+        let w = s.clone();
+        std::thread::spawn(move || {
+            loop {
+                w.tick();
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        });
+        s
+    }
+
+    /// A file under a session changed: queue its copy to `root` (already validated) unless queued.
+    pub fn changed(&self, src: PathBuf, rel: &str, root: &Path) {
+        let mut s = self.0.lock().unwrap();
+        if !s.queue.iter().any(|i| i.src == src && i.root == root) {
+            s.queue.push_back(Item { src, rel: rel.into(), root: root.into() });
+        }
+    }
+
+    /// One pass over the queue: copies until it is empty or an item fails (then waits out the backoff).
+    pub fn tick(&self) {
+        loop {
+            let s = self.0.lock().unwrap();
+            if s.next_try.is_some_and(|t| Instant::now() < t) {
+                return;
+            }
+            let Some(i) = s.queue.front() else { return };
+            let (src, root, rel) = (i.src.clone(), i.root.clone(), i.rel.clone());
+            drop(s); // the copy of a 25 MB RAW must not block status
+            let r = if src.is_file() { copy_atomic(&src, &root, &rel).map(|_| ()) } else { Ok(()) }; // a file deleted since is nothing to copy
+            let mut s = self.0.lock().unwrap();
+            match r {
+                Ok(()) => {
+                    s.queue.pop_front();
+                    s.copied += 1;
+                    s.last_error = None;
+                    s.wait = Duration::ZERO;
+                    s.next_try = None;
+                }
+                Err(e) => {
+                    s.last_error = Some(format!("{rel}: {e}"));
+                    s.wait = (s.wait * 2).clamp(Duration::from_secs(1), Duration::from_secs(60));
+                    s.next_try = Some(Instant::now() + s.wait);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// For `/api/state`: `{"target", "queued", "copied", "last_error"}`.
+    pub fn status(&self, target: &str) -> Value {
+        let s = self.0.lock().unwrap();
+        json!({"target": target, "queued": s.queue.len(), "copied": s.copied, "last_error": s.last_error})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("kp-smartsave-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn validation() {
+        let t = tmp("val");
+        let sess = t.join("sessions");
+        std::fs::create_dir_all(&sess).unwrap();
+        let ok = validate(t.join("backup/new").to_str().unwrap(), &sess).unwrap();
+        assert!(ok.is_dir());
+        for bad in ["relative/dir", "/", "/etc", "/etc/kp", "/usr/local", "/tmp/../etc"] {
+            assert!(validate(bad, &sess).is_err(), "{bad}");
+        }
+        assert!(validate(sess.join("A/Captures").to_str().unwrap(), &sess).is_err());
+        let file = t.join("a_file");
+        std::fs::write(&file, "x").unwrap();
+        assert!(validate(file.to_str().unwrap(), &sess).is_err());
+        std::fs::remove_dir_all(t).unwrap();
+    }
+
+    #[test]
+    fn atomic_copy_and_collision() {
+        let t = tmp("copy");
+        let (src, root) = (t.join("a.dng"), t.join("drive"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&src, "one").unwrap();
+        let p = copy_atomic(&src, &root, "Captures/L/a.dng").unwrap();
+        assert_eq!(p, root.join("Captures/L/a.dng"));
+        assert_eq!(copy_atomic(&src, &root, "Captures/L/a.dng").unwrap(), p); // same content: no new file
+        std::fs::write(&src, "two").unwrap();
+        assert_eq!(copy_atomic(&src, &root, "Captures/L/a.dng").unwrap(), root.join("Captures/L/a-2.dng"));
+        std::fs::write(&src, "three").unwrap();
+        assert_eq!(copy_atomic(&src, &root, "Captures/L/a.dng").unwrap(), root.join("Captures/L/a-3.dng"));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "one"); // never overwritten
+        let names: Vec<_> = std::fs::read_dir(root.join("Captures/L")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names.len(), 3, "no .part left: {names:?}");
+        assert!(copy_atomic(&src, &t.join("unplugged"), "a.dng").is_err());
+        assert!(!t.join("unplugged").exists());
+        std::fs::remove_dir_all(t).unwrap();
+    }
+
+    #[test]
+    fn retry_queue() {
+        let t = tmp("retry");
+        let (src, root) = (t.join("a.dng"), t.join("drive"));
+        std::fs::write(&src, "x").unwrap();
+        let s = SmartSave::default();
+        s.changed(src.clone(), "Captures/a.dng", &root);
+        s.changed(src.clone(), "Captures/a.dng", &root); // queued once
+        s.tick();
+        let st = s.status("t");
+        assert_eq!(st["queued"], 1);
+        assert!(st["last_error"].as_str().unwrap().contains("not available"));
+        s.tick(); // inside the backoff: nothing happens
+        std::fs::create_dir_all(&root).unwrap();
+        s.0.lock().unwrap().next_try = None; // the drive is back and the wait is over
+        s.tick();
+        let st = s.status("t");
+        assert_eq!((st["queued"].as_u64(), st["copied"].as_u64(), st["last_error"].is_null()), (Some(0), Some(1), true));
+        assert!(root.join("Captures/a.dng").is_file());
+        std::fs::remove_dir_all(t).unwrap();
+    }
+}

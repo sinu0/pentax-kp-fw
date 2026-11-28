@@ -613,3 +613,11 @@ export function lutApply(lut, r, g, b, out, o) {
     out[o + c] = Math.round(255 * s);
   }
 }
+
+/** SmartSave status chip (`State.session.backup`): null = no target; green = all copied, amber = queued, red = last copy failed. */
+export function backupChip(b) {
+  if (!b?.target) return null;
+  if (b.last_error) return { level: "red", text: `backup: ${b.queued} waiting`, title: b.last_error };
+  if (b.queued) return { level: "amber", text: `backup: ${b.queued} queued`, title: b.target };
+  return { level: "green", text: "backup: in sync", title: b.target };
+}

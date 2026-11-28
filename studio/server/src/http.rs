@@ -296,9 +296,17 @@ async fn session_set(State(app): S, b: Bytes) -> Result<Json<Value>> {
     struct B {
         template: Option<String>,
         sub: Option<String>,
+        backup: Option<String>,
     }
-    let B { template, sub } = body(&b)?;
-    Ok(Json(json!({"ok": true, "session": app.ctl.sessions.set(template.as_deref(), sub.as_deref())?})))
+    let B { template, sub, backup } = body(&b)?;
+    let s = &app.ctl.sessions;
+    if template.is_some() || sub.is_some() || backup.is_none() {
+        s.set(template.as_deref(), sub.as_deref())?;
+    }
+    if let Some(t) = backup {
+        s.set_backup(&t)?;
+    }
+    Ok(Json(json!({"ok": true, "session": s.info()})))
 }
 
 async fn rate(State(app): S, b: Bytes) -> Result<Json<Value>> {

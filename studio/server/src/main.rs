@@ -9,6 +9,7 @@ mod knob;
 mod mode_names;
 mod ptp;
 mod session;
+mod smartsave;
 mod temp;
 mod worker;
 

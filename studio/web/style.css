@@ -68,6 +68,9 @@ main { min-height: 0; }
 .card h2, .card-title { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 13px; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; }
 .card h2 .dim, .card h2 .mono { margin-left: auto; text-transform: none; letter-spacing: 0; }
 .chip { padding: 5px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--card-2); font-size: 13px; }
+#g-backup-chip[data-level="green"] { border-color: var(--green); background: var(--green-bg); color: var(--green); }
+#g-backup-chip[data-level="amber"] { border-color: var(--amber); background: var(--amber-bg); color: var(--amber); }
+#g-backup-chip[data-level="red"] { border-color: var(--red); background: var(--red-bg); color: var(--red); }
 .chip:hover:not(:disabled) { border-color: var(--line-hi); }
 
 /* Studio */

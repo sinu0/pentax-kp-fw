@@ -423,6 +423,9 @@ pub async fn download(hub: &Hub, sess: &Sessions, path: &str) -> Result<String> 
     let part = file.with_file_name(format!("{}.part", file.file_name().unwrap().to_string_lossy()));
     std::fs::write(&part, &data).map_err(io)?;
     std::fs::rename(&part, &file).map_err(io)?;
+    if let Some((s, rel)) = local.strip_prefix("session/").and_then(|l| l.split_once('/')) {
+        sess.changed(s, rel);
+    }
     Ok(local)
 }
 

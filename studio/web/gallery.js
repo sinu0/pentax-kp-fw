@@ -2,7 +2,7 @@
 // sharpness score, 1:1 loupe, pick/reject/stars, download, tether, "Send as onion-skin" to Studio.
 import { $, $$, el, S, on, emit, api, showError, files, addFiles, ratings, rate, download, stars, thumbUrl, localUrl, loadImage, imagePixels, drawHist, registerKeys } from "./core.js";
 import { previewSize, rawWbQuery, lookPrefs } from "./look.js";
-import { sharpness, rgbaToGray, histRgba, fmtBytes, ratingFilter, zoomPan, panClamp, renderName, safeName } from "./logic.js";
+import { backupChip, sharpness, rgbaToGray, histRgba, fmtBytes, ratingFilter, zoomPan, panClamp, renderName, safeName } from "./logic.js";
 
 export const selected = () => selB;
 let folder = null, list = [], side = false, selA = null, selB = null, compare = false, loaded = false;
@@ -37,6 +37,10 @@ function showSession(s) {
   Object.assign($("#session-pill"), { hidden: false, textContent: s.name });
   if (!$("#g-session").contains(document.activeElement)) listSessions();
   for (const [id, v] of [["#g-sub", s.sub], ["#g-template", s.template]]) if (document.activeElement !== $(id)) $(id).value = v;
+  if (document.activeElement !== $("#g-backup")) $("#g-backup").value = s.backup?.target ?? "";
+  const chip = backupChip(s.backup);
+  Object.assign($("#g-backup-chip"), { hidden: !chip, textContent: chip?.text ?? "", title: chip?.title ?? "" });
+  $("#g-backup-chip").dataset.level = chip?.level ?? "";
   $("#g-subs").replaceChildren(...s.subs.map((x) => el("option", { value: x })));
   const next = renderName(s.template, { session: s.name, sub: s.sub, date: new Date().toLocaleDateString("sv"), seq: s.seq + 1, orig: "IMGP0001", iso: 100, lens: "35mm" });
   $("#g-next").textContent = next ? `next: ${next}` : "bad template";
@@ -60,7 +64,7 @@ async function sessionCall(path, body) {
   if (j) return showSession(j.session);
   listed = ""; // refused: show the session as it is
   listSessions();
-  if (sess) { $("#g-sub").value = sess.sub; $("#g-template").value = sess.template; }
+  if (sess) { $("#g-sub").value = sess.sub; $("#g-template").value = sess.template; $("#g-backup").value = sess.backup?.target ?? ""; }
 }
 on("state", (s) => { if (s.session && JSON.stringify(s.session) !== JSON.stringify(sess)) showSession(s.session); });
 on("tab", (e) => { if (e.tab === "gallery") listSessions(); }); // sessions made by another client or a script
@@ -76,6 +80,7 @@ $("#g-sub").onchange = (e) => {
   if (sub && !safeName(sub)) return showError(`Look ${JSON.stringify(sub)}: letters, digits, . _ - only`);
   sessionCall("/api/session", { sub });
 };
+$("#g-backup").onchange = (e) => sessionCall("/api/session", { backup: e.target.value.trim() });
 $("#g-template").onchange = (e) => sessionCall("/api/session", { template: e.target.value.trim() || "{session}_{sub}_{seq:04}" });
 
 // ---- strip ----

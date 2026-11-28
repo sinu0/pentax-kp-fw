@@ -429,3 +429,12 @@ test("session names and the naming template match session.rs", () => {
   assert.equal(renderName("x".repeat(100), v("", 1)).length, 48);
   for (const bad of ["", "{nope}", "{seq:x}", "{seq:99}", "{iso:2}", "a{b", "a}b", "{"]) assert.equal(renderName(bad, v("", 1)), null, bad);
 });
+
+import { backupChip } from "./logic.js";
+test("backupChip: none, green, amber, red", () => {
+  assert.equal(backupChip({ target: "", queued: 0 }), null);
+  assert.equal(backupChip({ target: "/mnt/b", queued: 0, last_error: null }).level, "green");
+  assert.equal(backupChip({ target: "/mnt/b", queued: 2, last_error: null }).level, "amber");
+  const r = backupChip({ target: "/mnt/b", queued: 2, last_error: "x: not available" });
+  assert.deepEqual([r.level, r.title], ["red", "x: not available"]);
+});

@@ -348,6 +348,8 @@
         <label class="inline" title="Look / SKU: the Captures subfolder and {sub} of the name for the next downloads (empty = none)">Look <input id="g-sub" class="mono" size="9" list="g-subs" placeholder="none" spellcheck="false"></label>
         <datalist id="g-subs"></datalist>
         <label class="inline" title="Name of the next downloads: {session} {sub} {date} {seq} {seq:04} {orig} {iso} {lens}; the camera's file keeps its own name">Name <input id="g-template" class="mono" size="20" spellcheck="false"></label>
+        <label class="inline" title="SmartSave: every download is also copied here in the background (absolute folder: backup drive or a watch folder); empty = off">Backup to <input id="g-backup" class="mono" size="18" placeholder="/path/to/folder" spellcheck="false"></label>
+        <span id="g-backup-chip" class="chip" role="status" hidden></span>
         <span id="g-next" class="dim mono" role="status" title="The next download's name (a RAW+JPEG pair shares one)"></span>
         <span class="spacer"></span>
         <button class="chip" id="g-compare" aria-pressed="false" title="A = Shift+click or the previous selection, B = click">Compare A | B</button>

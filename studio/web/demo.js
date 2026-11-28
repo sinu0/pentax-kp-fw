@@ -165,7 +165,7 @@ export function createDemo({ onFrame, onEvent }) {
   let current = today;
   const sessInfo = () => {
     const s = sessions[current], subs = Object.values(s.files).map((l) => l.split("/")).filter((p) => p.length === 5).map((p) => p[3]);
-    return { name: current, template: s.template, sub: s.sub, seq: s.seq, subs: [...new Set(subs)].sort() };
+    return { name: current, template: s.template, sub: s.sub, seq: s.seq, subs: [...new Set(subs)].sort(), backup: { target: s.backup ?? "", queued: 0, copied: Object.keys(s.files).length, last_error: null } };
   };
   function sessDownload(f) { // shortcut: no RAW+JPEG twin (the demo card has none)
     const s = sessions[current];
@@ -345,8 +345,9 @@ export function createDemo({ onFrame, onEvent }) {
           return ok({ session: sessInfo() });
         case "/api/session": {
           if (body.template !== undefined && renderName(body.template, { session: "s", sub: "", date: "", seq: 1, orig: "o" }) === null) return fail(`bad naming template ${JSON.stringify(body.template)}`);
+          if (body.backup && !body.backup.startsWith("/")) return fail(`backup target ${JSON.stringify(body.backup)}: must be an absolute path`);
           if (body.sub && !safeName(body.sub)) return fail(`bad Look ${JSON.stringify(body.sub)}`);
-          Object.assign(sessions[current], body.template !== undefined && { template: body.template }, body.sub !== undefined && { sub: body.sub });
+          Object.assign(sessions[current], body.template !== undefined && { template: body.template }, body.sub !== undefined && { sub: body.sub }, body.backup !== undefined && { backup: body.backup });
           return ok({ session: sessInfo() });
         }
         case "/api/exif": return findFile(query.get("path")) ? ok({ exif: { shutter: "1/125", aperture: "F5.6", iso: 400, focal_mm: 35, focus_mode: "AF-S", af_point: "auto", af_defocus: 199, camera_temp_c: 24 } }) : fail("no file", 404);

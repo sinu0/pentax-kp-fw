@@ -28,11 +28,13 @@ pub struct Meta {
     pub seq: u32,
     /// Normalized camera path -> the file under the session folder (`Captures/Look1/X_0001.DNG`).
     pub files: BTreeMap<String, String>,
+    /// SmartSave target directory (smartsave.rs), `""` = none.
+    pub backup: String,
 }
 
 impl Default for Meta {
     fn default() -> Self {
-        Meta { template: DEFAULT_TEMPLATE.into(), sub: String::new(), seq: 0, files: BTreeMap::new() }
+        Meta { template: DEFAULT_TEMPLATE.into(), sub: String::new(), seq: 0, files: BTreeMap::new(), backup: String::new() }
     }
 }
 
@@ -41,6 +43,7 @@ pub struct Sessions {
     cur: Mutex<(String, Meta)>,
     /// One download at a time, so a name is picked and written before the next one picks.
     pub dl: tokio::sync::Mutex<()>,
+    pub smart: crate::smartsave::SmartSave,
 }
 
 /// What the template tokens stand for.
@@ -123,7 +126,7 @@ impl Sessions {
             .filter(|n| session_name(n).is_ok() && dir.join(n).join("session.json").is_file())
             .unwrap_or_else(|| crate::ptp::local_time()[..10].to_string());
         let meta = Self::load(&dir, &name);
-        Sessions { dir, cur: Mutex::new((name, meta)), dl: tokio::sync::Mutex::new(()) }
+        Sessions { dir, cur: Mutex::new((name, meta)), dl: tokio::sync::Mutex::new(()), smart: crate::smartsave::SmartSave::start() }
     }
 
     fn load(dir: &Path, name: &str) -> Meta {
@@ -200,6 +203,32 @@ impl Sessions {
         Ok(self.info())
     }
 
+    /// `POST /api/session {"backup": ...}`: the SmartSave target (`""` = off). The files the session has
+    /// so far are queued too (a drive plugged in later still gets them).
+    pub fn set_backup(&self, target: &str) -> Result<Value> {
+        let t = if target.is_empty() { String::new() } else { crate::smartsave::validate(target, &self.dir)?.to_string_lossy().into() };
+        let mut cur = self.cur.lock().unwrap();
+        let mut meta = cur.1.clone();
+        meta.backup = t;
+        self.save(&cur.0, &meta)?;
+        cur.1 = meta;
+        let (name, files) = (cur.0.clone(), cur.1.files.clone());
+        drop(cur);
+        for rel in files.values() {
+            self.changed(&name, rel);
+        }
+        Ok(self.info())
+    }
+
+    /// A file under a session (`Captures/Look/X.DNG`, a sidecar, ...) changed: SmartSave copies it
+    /// when that session has a backup target.
+    pub fn changed(&self, session: &str, rel: &str) {
+        let (name, m) = &*self.cur.lock().unwrap();
+        if name == session && !m.backup.is_empty() {
+            self.smart.changed(self.dir.join(name).join(rel), rel, Path::new(&m.backup));
+        }
+    }
+
     /// The current session for `/api/state`: name, template, sub, seq and the Look/SKU folders so far.
     pub fn info(&self) -> Value {
         let (name, m) = &*self.cur.lock().unwrap();
@@ -211,7 +240,7 @@ impl Sessions {
             .filter_map(|e| e.file_name().into_string().ok())
             .collect();
         subs.sort();
-        json!({"name": name, "template": m.template, "sub": m.sub, "seq": m.seq, "subs": subs})
+        json!({"name": name, "template": m.template, "sub": m.sub, "seq": m.seq, "subs": subs, "backup": self.smart.status(&m.backup)})
     }
 
     /// `session/<session>/<folder>/.../<file>` -> the file under the sessions dir (it need not exist):
