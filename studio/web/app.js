@@ -43,8 +43,20 @@ function markLayer() {
 
 // ---- top bar ----
 const fmt = (x, digits, unit) => (x == null ? "—" : `${x.toFixed(digits)}${unit}`);
+let filmFilled = false;
+function fillFilm() { // the newest folder fills the filmstrip; retried on every (re)connect until it worked
+  api("/api/gallery", undefined, { quiet: true }).then((g) => {
+    if (!g || filmFilled) return;
+    filmFilled = true;
+    const recent = g.files.slice(0, 30).reverse();
+    addFiles(recent);
+    for (const f of recent) filmAdd(f.path);
+    strip.scrollTop = strip.scrollHeight; // the newest row in view
+  });
+}
 function setState(s) {
   S.state = s;
+  if (s?.connected && !filmFilled) fillFilm();
   const pill = $("#conn");
   if (!s) {
     pill.dataset.state = "down";
@@ -970,13 +982,7 @@ if (location.hash === "#help") showHelp(); // link / screenshot straight to the 
 if (location.hash === "#temps") $("#temp-pop").showPopover();
 showFocus();
 pollExposure();
-api("/api/gallery", undefined, { quiet: true }).then((g) => { // the newest folder fills the filmstrip
-  if (!g) return;
-  const recent = g.files.slice(0, 30).reverse();
-  addFiles(recent);
-  for (const f of recent) filmAdd(f.path);
-  strip.scrollTop = strip.scrollHeight; // the newest row in view
-});
+fillFilm();
 
 // Emulator card: one /api/emu/knob call per slider release; the label follows while dragging.
 for (const r of $$("#emu-card input[data-knob]")) {
