@@ -28,6 +28,8 @@ from emu.core import ROOT, load_symbols
 from emu.soc.devices.cc_keys import lens_arg
 
 QEMU = Path(os.environ.get("KP_QEMU", ROOT / "ext/qemu/build/qemu-system-arm"))  # KP_QEMU: another build
+AUDIODEV = os.environ.get("KP_AUDIODEV", "none")  # -audiodev driver for the play stub (kp-stub-audio.c): none = silent; pipewire, pa, alsa to hear it
+AUDIO = ["-audiodev", f"{AUDIODEV},id=kp"]
 
 
 def _die_with_parent():
@@ -148,7 +150,7 @@ class Session:
         accel = {"mttcg": ["-accel", "tcg,thread=multi"], "single": ["-accel", "tcg,thread=single"],
                  "icount": ["-accel", "tcg,thread=single", "-icount", "shift=0,sleep=off"]}[self.mode]
         machine = "kp" + (f",photo={self.photo}" if self.photo else "")
-        cmd = [str(QEMU), "-M", machine, "-kernel", str(self.root / "main.bin"), "-display", "none", "-monitor", "none",
+        cmd = [str(QEMU), "-M", machine, "-kernel", str(self.root / "main.bin"), "-display", "none", "-monitor", "none", *AUDIO,
                "-serial", "stdio", "-S", "-qmp", f"unix:{sock},server=on,wait=off", *accel, *card_args(self.sdcard, self.tmp.name), *self.args]
         self.proc = spawn(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.lines, self.seen, self.carry = queue.Queue(), 0, ""
@@ -307,7 +309,7 @@ def run(argv):
     with tempfile.TemporaryDirectory() as tmp:
         sock = Path(tmp) / "qmp"
         machine = "kp" + (f",photo={opts.photo}" if opts.photo else "")
-        cmd = [str(QEMU), "-M", machine, "-kernel", str(firmware_root(opts.adjust, opts.root) / "main.bin"), "-display", display(opts.window), "-monitor", "none",
+        cmd = [str(QEMU), "-M", machine, "-kernel", str(firmware_root(opts.adjust, opts.root) / "main.bin"), "-display", display(opts.window), "-monitor", "none", *AUDIO,
                "-serial", "stdio", "-S", "-qmp", f"unix:{sock},server=on,wait=off",
                "-accel", "tcg,thread=single" if opts.single else "tcg,thread=multi", *card_args(opts.sdcard, tmp), *opts.qemu_arg]
         proc = spawn(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

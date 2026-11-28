@@ -3,6 +3,7 @@ boot -> camera (mode 1) -> GREEN+INFO opens the menu (its colours on the LCD) ->
 MODS.INI -> Hello runs and comes back -> Doom runs, ERASE comes back ->
 Doom again (same slot) -> MENU closes the menu -> the stock MENU key opens mode 74. While the menu or an app is up the
 camera must not change mode or take a picture. Skips without a QEMU build or DOOM1.WAD."""
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -85,10 +86,20 @@ def main():
             for _ in range(2):   # Doom twice: the same fixed slot may be reloaded
                 at = len(q.log)
                 run_app(["up", "ok"], r"\[DOOM\] frame 3", None)
+                # Doom's music/sfx buffers go through the play stub (kp-stub-audio.c): each done IRQ lets the
+                # driver kick the next one, so plays keep coming and the queue drains
+                q.run(1500)
+                plays = [int(m.group(1)) for _, line in q.log[at:] if (m := re.search(r"\[AUDIO\] play (\d+) bytes", line))]
+                assert len(plays) >= 5 and all(n % 4 == 0 and n > 0 for n in plays), plays
                 q.hold("erase")
                 assert q.wait(r"\[DOOM\] exit\(0\)", 10_000, at), q.text()[-2000:]
                 q.hold("erase", False)
                 assert q.wait(r"\[MENU\] back from Doom rc=0", 10_000, at), q.text()[-2000:]
+                sound = (sd / "KPHB/SOUND.LOG").read_text()
+                # shortcut: Doom's own SOUND.LOG still shows ~400 ms stalls (the next buffer is set after the done IRQ; unverified whether the KP does the same, see
+                # the handoff task "Check on the KP: Doom with 43 ms buffers"); the queue drains in bursts of 4, so only count them
+                done = int(re.findall(r"exit .* done=(\d+)", sound)[-1])
+                assert done >= 8, sound[-800:]
             q.run(300)
             q.press("menu", 150)
             assert q.wait(r"\[MENU\] close", 5000), q.text()[-2000:]

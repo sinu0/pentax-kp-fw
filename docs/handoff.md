@@ -84,7 +84,8 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [ ] Owner: find what resets the camera / loses the shot after changing a setting in P-mode live view (bisect: histogram off, Mods off one by one, startup.ttl off = debug mode only)
 - [ ] Check on the KP: Doom with 43 ms buffers and the DMA kick (0x4055f584) has no gaps (SOUND.LOG kicks/stalls)
 - [ ] Doom music (MUS -> OPL) if wanted
-- [ ] QEMU audio: hook 0x4055ee40 (source r1, bytes r2), play through a QEMU voice, raise the DMA-done IRQ (GIC 145?) so the queue drains (record side done at function level in `kp-stub-audio.c`: GIC 147 = HDMAC0 ch 4; playback id 0x91 is GIC 145 by the same rule)
+- [x] QEMU audio play: `kp-stub-audio.c` hooks 0x4055ee40 (src r1, bytes r2), writes a QEMU voice (`-audiodev none,id=kp` by default, `KP_AUDIODEV=pipewire|pa|alsa` to hear it), raises GIC 145 (0x91) after bytes/192000 s; `test_qemu_launcher.py` checks Doom plays and the queue drains (done counter). Open: `- [ ]` below
+- [ ] Find why Doom stalls ~400 ms after every 4 buffers in QEMU (SOUND.LOG: next buffer set after the done IRQ); compare with the KP check above
 - [ ] Owner earlier: "mods stopped working" after a Mods-tab save (the card's files boot fine on QEMU: patcher 22 ok) and no histogram in live view (it must be started from the menu after every power-on); recheck
 - [ ] Test eye AF on the KP: AF area = face detection in live view, `eye_af_side` 1 and 2, which physical eye is which
 - [ ] Eye frame on the LCD and "always the eye" with a guard (code cave or app); eye AF in movie AF-C
@@ -141,7 +142,7 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [ ] Save real live-view luma/chroma frames (main layer 0x200C4210) to the card and feed them to `kp-framesrc` (histogram, peaking, eye AF on real content; faces for the detector)
 - [ ] Save the camera's settings block so QEMU boots with the owner's settings (P mode, ISO, custom functions) to reproduce bugs
 - [ ] Add `./kp app --card DIR` (boot QEMU with an exact copy of the owner's SD card) and a check that prints PATCHER.LOG/SOUND.LOG side by side
-- [ ] Model audio in QEMU: start on 0x4055ee40, raise play IRQ 0x91 after bytes/192000 s, play through a QEMU audio backend (use `snap` for the IRQ number)
+- [x] Model audio in QEMU: play side done (0x4055ee40, GIC 145 confirmed by the driver chain running, QEMU audio voice)
 - [ ] Find the remaining ~1% lost RX113 presses: the DC sends 0x2a00 for both messages and the CC acks, but block byte 12 (0x41300020, written by the CC scan `FUN_400d2220`) stays 0xe4, or the release is lost (key stuck down, the next press has no edge); then drop `Session.press_until`
 - [ ] Test `usb_normal` and `eye_af_side` by behaviour, not only the patched words (needs AUTO_TEST_MODE and a cable plug in QEMU, and faces in live view)
 - [ ] Run `./kp test --no-turbo` before a merge and at least weekly (turbo starves the firmware a little and can hide or cause timing bugs)
