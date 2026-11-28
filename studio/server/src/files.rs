@@ -215,6 +215,7 @@ pub fn exif_summary(head: &[u8]) -> Option<Value> {
             match (tag, u16_at(e)) {
                 (0x000D, Some(x)) => if let Some(l) = [(3, "MF"), (16, "AF-S"), (17, "AF-C"), (18, "AF-A")].iter().find(|l| l.0 == x) { v["focus_mode"] = l.1.into() },
                 (0x000E, Some(x)) => v["af_point"] = if x == 0xFFFF { "auto" } else { "manual" }.into(),
+                (0x0047, _) => if let Some(&c) = t.get(e) { v["camera_temp_c"] = (c as i8).into() }, // CameraTemperature, int8s deg C
                 (0x021F, _) => if let Some(d) = u32_at(e).and_then(|o| t.get(m + o as usize + 6)) { v["af_defocus"] = (*d).into() }, // AFInfo byte 6
                 _ => {}
             }
@@ -647,6 +648,7 @@ mod tests {
             let e = exif_summary(&b[..HEAD]).unwrap();
             assert!(e["shutter"].is_string() && e["aperture"].is_string() && e["iso"].is_u64(), "{f}: {e}");
             assert_eq!((&e["focus_mode"], &e["af_point"], &e["af_defocus"]), (&json!("AF-S"), &json!("auto"), &json!(199)), "{f}: {e}");
+            assert_eq!(e["camera_temp_c"], json!(24), "{f}: exiftool -CameraTemperature says 24 C");
         }
     }
 

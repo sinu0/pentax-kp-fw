@@ -73,7 +73,7 @@ async function showExif(f) {
   if (!exifs.has(f.path)) exifs.set(f.path, api(`/api/exif?path=${encodeURIComponent(f.path)}`, undefined, { quiet: true }).then((j) => {
     if (!j) { exifs.delete(f.path); return "—"; } // no camera now: read again next time
     const e = j.exif || {};
-    return [e.shutter, e.aperture, e.iso && `ISO ${e.iso}`, e.focal_mm && `${e.focal_mm} mm`, e.focus_mode, e.af_point && `${e.af_point} pt`, e.af_defocus != null && `defocus ${e.af_defocus}`].filter(Boolean).join(" · ") || "no Exif";
+    return [e.shutter, e.aperture, e.iso && `ISO ${e.iso}`, e.focal_mm && `${e.focal_mm} mm`, e.focus_mode, e.af_point && `${e.af_point} pt`, e.af_defocus != null && `defocus ${e.af_defocus}`, e.camera_temp_c != null && `${e.camera_temp_c} °C`].filter(Boolean).join(" · ") || "no Exif";
   }));
   const line = await exifs.get(f.path);
   if (f === files.get(selB)) $("#g-exif").textContent = line;
