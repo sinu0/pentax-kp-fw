@@ -331,3 +331,5 @@ select, input[type="number"], input[type="text"], textarea { padding: 5px 8px; b
 .ss-main .amber { color: var(--amber); }
 .ss-sub { display: flex; gap: 5cqw; font-size: 2.6cqw; }
 .ss-foot { position: absolute; left: 3cqw; right: 3cqw; bottom: 7cqw; display: flex; justify-content: space-between; font-size: 1.6cqw; color: var(--dim); }
+#emu-card label { display: block; margin-top: 8px; }
+#emu-card input { display: block; width: 100%; }

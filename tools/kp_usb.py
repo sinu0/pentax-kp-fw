@@ -1070,14 +1070,17 @@ def emu_link(argv):
     root_dir = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(root_dir))
     from tools import kp_app
-    base = root_dir / "ext/kp-app/emu-link"
+    base = Path(os.environ.get("KP_EMU_LINK_DIR") or root_dir / "ext/kp-app/emu-link")  # short dir: unix socket paths allow ~107 chars
     root, sd = kp_app.prepare("launcher", base)
     (sd / "KPHB/HOSTLINK.ON").write_text("QEMU emulator link on (docs/usb-live.md)\r\n")
     sock = base / "hostlink.sock"
     sock.unlink(missing_ok=True)
+    (base / "qmp.sock").unlink(missing_ok=True)
     print(f"emulator link: {sock}\n  ./kp usb --emu {sock} info", flush=True)
     view = [sys.executable, "-I", str(root_dir / "tools/kpemu.py"), "qemu", "view", "--root", str(root), "--sdcard", str(sd),
-            "--qemu-arg=-chardev", f"--qemu-arg=socket,id=hostlink,path={sock},server=on,wait=off"]
+            "--qemu-arg=-chardev", f"--qemu-arg=socket,id=hostlink,path={sock},server=on,wait=off",
+            # a second QMP socket for KP Studio's emulator knobs (studio/server/src/knob.rs)
+            "--qemu-arg=-qmp", f"--qemu-arg=unix:{base / 'qmp.sock'},server=on,wait=off"]
     os.execv(sys.executable, view + (argv if "--lens" in argv else ["--lens", "kaf", *argv]))
 
 

@@ -54,6 +54,7 @@ pub fn router(ctl: Arc<Ctl>) -> Router {
         .route("/api/focus", post(focus))
         .route("/api/af", post(af))
         .route("/api/shoot", post(shoot))
+        .route("/api/emu/knob", post(emu_knob))
         .route("/api/ls", get(ls))
         .route("/api/file", get(file))
         .route("/api/setting", get(setting_get).post(setting_set))
@@ -183,6 +184,20 @@ async fn af(State(app): S, b: Bytes) -> Result<Json<Value>> {
     }
     let B { on } = body(&b)?;
     checked(app.hub.key("sws", on).await?)
+}
+
+async fn emu_knob(b: Bytes) -> Result<Response> {
+    if crate::knob::QMP.get().is_none() {
+        return Ok(not_found());
+    }
+    #[derive(Deserialize)]
+    struct B {
+        name: String,
+        value: Value,
+    }
+    let B { name, value } = body(&b)?;
+    crate::knob::set(&name, &value).await?;
+    Ok(Json(json!({"ok": true})).into_response())
 }
 
 async fn shoot(State(app): S) -> Result<Json<Value>> {

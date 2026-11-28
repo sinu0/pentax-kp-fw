@@ -41,6 +41,8 @@ function setState(s) {
     ? `${s.demo ? "DEMO" : s.usb === "emu" ? "QEMU" : "USB PTP"}${s.usb && s.usb !== "emu" ? ` ${s.usb}` : ""} · ${fmt(s.fps, 1, " FPS")} · ${fmt(s.frame_ms, 0, " ms")}`
     : "No camera";
   pill.title = [s.error, `GUI mode ${s.gui_mode ?? "—"} ${s.gui_mode_name ?? ""} · board ${s.board ?? "—"} · uptime ${fmt(s.uptime_ms && s.uptime_ms / 1000, 0, " s")}`].filter(Boolean).join("\n");
+  $("#emu-card").hidden = s.usb !== "emu"; // QEMU knobs exist only behind --emu (docs/kp-studio-api.md)
+  $("#emu-card").hidden = s.usb !== "emu"; // QEMU knobs exist only behind --emu (docs/kp-studio-api.md)
   $("#sd").textContent = s.sd_free == null ? "—" : `${(s.sd_free / 1e9).toFixed(1)} GB`;
   setBattery();
   updateHud();
@@ -597,3 +599,9 @@ api("/api/gallery", undefined, { quiet: true }).then((g) => { // the newest fold
   addFiles(recent);
   for (const f of recent) filmAdd(f.path);
 });
+
+// Emulator card: one /api/emu/knob call per slider release; the label follows while dragging.
+for (const r of $$("#emu-card input[data-knob]")) {
+  r.addEventListener("input", () => ($("#" + r.id + "-v").textContent = r.value));
+  r.addEventListener("change", () => api("/api/emu/knob", { name: r.dataset.knob, value: +r.value }));
+}

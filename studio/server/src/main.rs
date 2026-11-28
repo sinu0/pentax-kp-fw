@@ -5,6 +5,7 @@ mod files;
 mod frame;
 mod http;
 mod jobs;
+mod knob;
 mod mode_names;
 mod ptp;
 mod worker;
@@ -34,6 +35,9 @@ async fn main() {
     }
     let root = PathBuf::from(ROOT).canonicalize().unwrap_or_else(|_| ROOT.into());
     let usb = if demo { "demo" } else if emu.is_some() { "emu" } else { "25fb:017f" };
+    if let Some(e) = &emu {
+        let _ = knob::QMP.set(e.with_file_name("qmp.sock"));
+    }
     let (hub, jobs) = worker::Hub::new(demo, usb);
     let (h, r) = (hub.clone(), root.clone());
     std::thread::spawn(move || {
