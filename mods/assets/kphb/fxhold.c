@@ -45,7 +45,7 @@ static int get_setting(uint32_t id, uint32_t *out) {
     if (id >= USER_SET_MAX) return 0;
     uint32_t svc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
     if (!svc) return 0;
-    ((void (*)(uint32_t))FW_SETTING_SYNC)(svc);
+    /* Do NOT call FW_SETTING_SYNC (0x4072FE70): unlocked 22.7 KB memcpy into svc+0x18 while GUI/AF run */
     *out = ((uint32_t (*)(uint32_t, uint32_t, uint32_t))FW_SETTING_GET)(svc, id, 0xFFu) & 0xFFu;
     return 1;
 }
@@ -54,7 +54,7 @@ static int set_setting(uint32_t id, uint32_t val) {
     if (id >= USER_SET_MAX || val > 0xFFu) return 0;
     uint32_t svc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
     if (!svc) return 0;
-    ((void (*)(uint32_t))FW_SETTING_SYNC)(svc);
+    /* FW_SETTING_SET updates both svc+0x18 and *(svc+0x10) for this single ID */
     ((void (*)(uint32_t, uint32_t, uint32_t, uint32_t))FW_SETTING_SET)(svc, id, val, 0xFFu);
     return 1;
 }
@@ -95,7 +95,7 @@ static void load_config(uint8_t *key_id, uint32_t *set_id, uint32_t *hold_val) {
             else if (str_eq(eq, "raw_plus")) { *set_id = 0xD2u; *hold_val = 2u; }
             else if (str_eq(eq, "hdr")) { *set_id = 0x23u; *hold_val = 1u; }
             else if (str_eq(eq, "zebra")) { *set_id = 0x8Eu; *hold_val = 1u; }
-            else if (str_eq(eq, "mono")) { *set_id = 0xE6u; *hold_val = 9u; }
+            else if (str_eq(eq, "mono")) { *set_id = 0xE6u; *hold_val = 11u; }   /* 11 = Monochrome (9 is Cross) */
         } else if (str_eq(line, "setting_id")) {
             uint32_t v = parse_u32(eq);
             if (v < USER_SET_MAX) *set_id = v;
