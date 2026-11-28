@@ -34,6 +34,14 @@
         <svg viewBox="0 0 12 16" width="11" height="14" aria-hidden="true"><path d="M1 1h7l3 3v11H1z" fill="currentColor"/></svg>
         <span id="sd">—</span>
       </span>
+      <button id="temp" class="stat temp-chip" popovertarget="temp-pop" aria-label="Camera temperatures" title="Camera temperatures: the monitored value nearest its limit">
+        <svg viewBox="0 0 12 16" width="10" height="14" aria-hidden="true"><path d="M4 2.2a2 2 0 0 1 4 0v7.4a3.4 3.4 0 1 1-4 0z" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="6" cy="12.3" r="1.7" fill="currentColor"/></svg>
+        <span id="temp-v">—</span>
+      </button>
+      <div id="temp-pop" popover class="temp-pop">
+        <table class="mono"><thead><tr><th>Thermistor</th><th>°C</th><th>AD</th><th>Level</th></tr></thead><tbody id="temp-rows"></tbody></table>
+        <p class="dim">Names are guesses. Limits: sensor (Cis) and body (M100) warn 60, stop 65 °C; SD (Sd2) 68 / 72 °C; Wi-Fi stop 67 °C. n/a: AD code 0 (QEMU).</p>
+      </div>
       <button class="btn-outline" disabled title="Virtual webcam: Stage 6">OBS / v4l2</button>
       <button id="fullscreen" class="btn-icon" aria-label="Fullscreen" title="Fullscreen">
         <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M1 5V1h4M11 1h4v4M15 11v4h-4M5 15H1v-4"/></svg>
@@ -98,6 +106,7 @@
               <div><dt>Drive</dt><dd id="ss-drive">—</dd></div>
               <div><dt>Metering</dt><dd id="ss-meter">—</dd></div>
               <div><dt>Battery</dt><dd id="ss-batt">—</dd></div>
+              <div><dt>Temp</dt><dd id="ss-temp" title="Hottest monitored thermistor (top bar)">—</dd></div>
               <div><dt>Shots left</dt><dd id="ss-shots" title="Estimate from the free card space (top bar) at 28 MB a shot">—</dd></div>
             </dl>
             <div class="ss-foot" id="ss-gui">—</div>

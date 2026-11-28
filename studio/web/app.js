@@ -4,7 +4,7 @@ import { parseKfrm, KFRM_HDR } from "./kfrm.js";
 import { createRenderer } from "./gl.js";
 import { createDemo } from "./demo.js";
 import { $, $$, el, S, on, emit, log, showError, api, sendKey, thumbUrl, files, addFiles, ratings, stars, loadImage, beacon, renderers, drawHist, keyHelp, registerKeys } from "./core.js";
-import { sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP, statusScreen, helpRows, mergePrefs, retryDelayMs } from "./logic.js";
+import { sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP, statusScreen, tempChip, helpRows, mergePrefs, retryDelayMs } from "./logic.js";
 import "./gallery.js";
 import "./auto.js";
 import "./body.js";
@@ -44,6 +44,7 @@ function setState(s) {
   $("#emu-card").hidden = s.usb !== "emu"; // QEMU knobs exist only behind --emu (docs/kp-studio-api.md)
   $("#sd").textContent = s.sd_free == null ? "—" : `${(s.sd_free / 1e9).toFixed(1)} GB`;
   setBattery();
+  setTemps();
   updateHud();
   updateStatusScreen();
   const inLv = s.gui_mode === 3 || s.gui_mode === 12;
@@ -55,6 +56,14 @@ function setState(s) {
 function setBattery() {
   const b = S.state?.battery ?? S.exposure?.battery;
   $("#battery").textContent = b == null ? "—" : typeof b === "number" ? `${b}%` : b;
+}
+// Top-bar chip coloured by level, popover with all 7 (docs/kp-studio-api.md "temps")
+function setTemps() {
+  const t = tempChip(S.state?.temps);
+  $("#temp-v").textContent = t.text;
+  $("#temp").dataset.level = t.level ?? "";
+  $("#temp").title = t.name ? `Camera temperatures: ${t.name} ${t.text} (${t.level})` : "Camera temperatures";
+  $("#temp-rows").replaceChildren(...t.rows.map((r) => el("tr", { className: r.level }, ...[r.name, r.c, r.ad, r.level || "—"].map((x) => el("td", { textContent: x })))));
 }
 
 on("state", setState);
@@ -659,6 +668,7 @@ if (new URLSearchParams(location.search).has("demo")) {
 restorePrefs();
 emit({ type: "tab", tab: S.tab });
 if (location.hash === "#help") showHelp(); // link / screenshot straight to the overlay
+if (location.hash === "#temps") $("#temp-pop").showPopover();
 showFocus();
 pollExposure();
 api("/api/gallery", undefined, { quiet: true }).then((g) => { // the newest folder fills the filmstrip

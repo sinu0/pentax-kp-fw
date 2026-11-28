@@ -118,9 +118,26 @@ export function createDemo({ onFrame, onEvent }) {
   };
   setInterval(tick, 33);
 
-  const state = () => ({
+  // Thermistors as the server sends them (docs/kp-studio-api.md "temps"): start 42..50 °C, +0.25 °C/s, so Cis
+  // warns after ~40 s and stops after ~60 s; back to the start every 90 s. AD from the inverted formulas A/B/C.
+  const TEMP0 = [50, 45, 47, 42, 44, 46, 47], NAMES = ["Cis", "Sd1", "M100", "J300", "Wifi", "Sd2", "Ccd"];
+  const LIMITS = { 0: [60, 65], 2: [60, 65], 4: [67, 67], 5: [68, 72] };
+  const toAd = (id, c) => {
+    const k = c + 273.15;
+    if (id === 2 || id === 3) return 768 / (Math.exp(4034 / k - 13.53) + 0.06912 + 0.75);
+    const [b, a, s] = id === 4 ? [4250, 14.254, 0.2] : [4100, 13.751, 0.44118];
+    const r = Math.exp(b / k - a);
+    return (1024 * r) / (s + r);
+  };
+  const temps = () => TEMP0.map((c0, id) => {
+    const c = Math.round((c0 + (((performance.now() - t0) / 1000) % 90) * 0.25) * 10) / 10, l = LIMITS[id];
+    return { id, name: NAMES[id], c, ad: Math.round(toAd(id, c)), level: l ? (c >= l[1] ? "stop" : c >= l[0] ? "warn" : "ok") : null };
+  });
+  const tempLevel = (t) => ["stop", "warn", "ok"].find((l) => t.some((x) => x.level === l)) ?? null;
+  const state = (t = temps()) => ({
     connected: true, demo: true, usb: null, fps, frame_ms: Math.round(buildMs), gui_mode: mode, gui_mode_name: GUI[mode] ?? `Mode_${mode}`, held: [...held],
     uptime_ms: Math.round(performance.now() - t0), sd_total: 64e9, sd_free: sdFree, battery: null, board: 15, log_seq: seq, error: null, focus_pos: focus,
+    temps: t, temp_level: tempLevel(t),
   });
   const setMode = (m) => {
     if (m === 3 && mode !== 3) lvSince = performance.now();
