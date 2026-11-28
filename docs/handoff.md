@@ -28,6 +28,9 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [x] QEMU `LiveViewSvc` data abort at 0x403D907C: the PPU SPI stub skipped the listener's done callback, so PDSP write buffers leaked the 128 KB PPU pool until an allocation gave NULL; fixed in `kp-stub-ppu.c`, `tests/test_qemu_ppu_pool.py` (an emulator bug, not a KP path)
 - [x] Camera menu map in QEMU: `docs/menu-map.md`, `tools/menu_walk.py` (17 pages); loader slot-full test `tests/test_qemu_kphb_slots.py`
 - [x] KP hang on a PowerHold transition: not reproduced in QEMU at any offset tried (`docs/kp-shots.md`); next is a KP test with the owner (below)
+- [x] QEMU: viewer compose ≤ ~30 Hz host time; the AF sensor resets at PH ON->OFF; `test_qemu_viewer_kp` waits on the GUI mode (it raced on the last log line)
+- [x] Studio: Gallery shows focus mode / AF point mode / AF defocus from the Pentax MakerNote; own status screen outside LV (HUD layer, GUI mode 1)
+- [x] Docs: `usb-live.md` split into `kp-shots.md` (shots, hangs, `[DRAM]`) and `lv-jpeg.md`
 
 ## Tasks
 - [ ] Try the backport mods and apps on the real KP one at a time (start with Custom Image looks and crop; AF, SR and astro last)
