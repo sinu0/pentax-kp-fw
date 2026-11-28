@@ -38,3 +38,13 @@ Answer: no evidence of it, but not proven. Short: probably no.
 
 - Evidence for "no": the reader only opens (mode arg 1), reads, and closes the file. No write call and no settings-store call occurs in `LoadDebugInformation`. Parsed values go only into the object passed as `param_1` (RAM). The file lives on drive `C:`, which is not proven to be the SD card or NAND (not checked; the task statement says SD).
 - Unknown: whether mode arg 1 means read-only, whether the debug object is later copied to saved settings, and what the STORE* flags make other code write (they may cause other code to write images to the card). The sub-function `FUN_40725b78` was only skimmed; it also appears to only store values into the same object.
+
+## FW_SETTING_SYNC and svc+0x18 staleness (static analysis)
+
+- `FUN_4072fe70` (FW_SETTING_SYNC) is `memcpy(svc+0x18, *(svc+0x10), 0x58c8)`: master store (`*(svc+0x10)`) into the working cache at svc+0x18. It is unlocked. `FUN_4072ff20` compares the two (`FUN_4030b7cc`, 0x58c8 bytes); `FUN_406c5704` syncs only if they differ.
+- Callers: about 77 firmware functions, always as "refresh, then read" at the start of a handler (for example `FUN_403563f8`, `FUN_4036bb60`, `FUN_4040fae0`, `FUN_404e46b0`), plus `FUN_40732240` after it writes the svc+0xc store. It is not called on a timer, and not on menu close. The menu change path does not call it.
+- Writer `FW_SETTING_SET` (`FUN_407305ec`, 104 callers, the generic menu setter) writes svc+0x18 first (`FUN_4070918c`, or `FUN_40708ad4` for ids >= 0x1ae), then `*(svc+0x10)`, in the same call. The getter `FUN_40731f34` reads svc+0x18 only.
+- So a change made through the setter is visible in svc+0x18 immediately (no lag). A reader of svc+0x18 or `FW_SETTING_GET` can be stale only if some other path changes `*(svc+0x10)` or the svc+0xc store without touching svc+0x18. Not seen in the menu path, but not exhaustively excluded: `FUN_409bba40` and `FUN_409bc210` write `FUN_4070918c` on an object they allocate themselves, which is a different store.
+- fxhold get-on-press / set-on-release: no stale value is expected from menu changes. A stale restore would need a non-setter write between press and release. The risk of the sync itself (a 22.7 KB memcpy racing the GUI) is worse than the staleness, so keep skipping it in agent, fxhold and Studio.
+- Studio `/api/setting` (get/set): same reasoning, get reads svc+0x18, set goes through the dual-writing setter.
+- Residual check, only if a stale value is ever seen: in QEMU, change a setting via the menu, then compare `svc+0x18+off` with `*(svc+0x10)+off` immediately and after menu close. A difference means a path writes only the master.
