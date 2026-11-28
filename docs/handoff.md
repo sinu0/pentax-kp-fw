@@ -51,7 +51,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [ ] Confirm on a real KP that the movie menu has no star-quality line (photo of menu or settings dump, array index 0x6d)
 - [ ] Spot-check `Class::vfunc_N` names in the emulator for a few classes
 - [x] Decode the control-panel item enum and menu line tables to name popups 32..73 and dialogs 92..189 (`docs/gui-modes.md`: all but 127)
-- [ ] Read the run-time custom-menu line table (`0x41023914`, 25 x 0x20) to map the Custom 1..4 lines to 186/187/189 arguments
+- [x] Read the run-time custom-menu line table (`0x41023914`, 25 x 0x20) to map the Custom 1..4 lines to 186/187/189 arguments
 - [ ] Write AF-C mods (motion threshold W+10, AF hold High 2000 ms) once a full AF-C loop can be checked
 - [ ] Name the `Wobbling` states and thresholds
 - [ ] Owner: decide whether to flash a first, minimal mod (e.g. ×1.5 bitrate) after reviewing `docs/mods.md` (after a recovery path, decision #24)

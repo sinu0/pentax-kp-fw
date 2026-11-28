@@ -92,6 +92,42 @@ Inline only (arrows `<`/`<>`, no sub-screen): 1 AF Assist Light, AE Metering, Pr
 
 Not opened on purpose (they format, reset, run a mechanism or may confirm): 12 Create New Folder and Format; 13 Pixel Mapping, Dust Removal, Sensor Cleaning, Firmware Info/Options, Reset; 17 Reset All Custom Functions (`NO_OK` in the script). An earlier walk with a wrong skip list entered them once (QEMU, nothing confirmed, left with MENU): Create New Folder [157], Format [166], Dust Removal [164], Sensor Cleaning [165], Reset [160], Reset All Custom Functions [189]: dialogs, ids only. Development / Debug menus (TestMenu 91, `LENS CPU FWUP`, `docs/handoff.md`) are not on this path and were never touched.
 
+## Custom function table (`0x41023914`, 25 x 0x20)
+
+RAM in the ZI area that overlaps the scatter-load source (0x41012ab0..), filled at boot by the static initialiser at `0x40a357c4` (no direct caller found; `FUN_40a357d0` in the export starts mid-function): 25 `memcpy`s from the ROM templates `0x40a8e2d0 + i*0x20`. Entry: `+0x00` u8 1 = choice list (0 = Reset), `+0x04` property id (`FUN_4070a2e4(ctx, id, value)` in `FUN_40839af0`), `+0x08` / `+0x0c` short / long text (per-language `{len, ptr}`, chars minus 0x1e), `+0x10` page (Custom 1..4 = 0..3, menu page id - 0xe in `FUN_407c231c`), `+0x11` line, `+0x12` option count, `+0x14` u8 value per option, `+0x18` / `+0x1c` option label / description text pointers.
+
+OK on a line opens GUI **186** (`CustomSubMenuMode`) with argument = entry index i (= CF number - 1) and 200; i 22 (`+0x04` = 0x18b) opens **187** (AF Fine Adjustment), i 24 opens **189** (Reset). Inside 186/187 left/right step i over 0..23 with wrap (`FUN_408390b8`, `FUN_40839a40`, `FUN_4083c920`), so Reset is not reachable by scrolling. Writing 0x173/0x174 also calls `FUN_40713fe4`; writing 0x185 also sets 0x193 = 0.
+
+| i | page.line | prop | short name | n | values |
+|---|---|---|---|---|---|
+| 0 | 0.0 | 0x173 | EV Steps | 2 | 1, 0 |
+| 1 | 0.1 | 0x174 | Sensitivity Steps | 2 | 0, 1 |
+| 2 | 0.2 | 0x175 | Meter Operating Time | 4 | 0..3 (10 s, 3 s, 30 s, until off) |
+| 3 | 0.3 | 0x176 | Auto EV Compensation | 2 | 0, 1 |
+| 4 | 0.4 | 0x177 | Link AE and AF Point | 2 | 0, 1 |
+| 5 | 0.5 | 0x17a | AE-L with AF Locked | 2 | 0, 1 |
+| 6 | 0.6 | 0x178 | Bulb (B) Mode Options | 2 | 0, 1 |
+| 7 | 1.0 | 0x18e | Release While Charging | 2 | 0, 1 |
+| 8 | 1.1 | 0x17d | Bracketing Order | 4 | 0..3 |
+| 9 | 1.2 | 0x17e | One-Push Bracketing | 2 | 0, 1 |
+| 10 | 1.3 | 0x17f | Interval Shooting Options | 2 | 0, 1 |
+| 11 | 1.4 | 0x180 | AF in Interval Shooting | 2 | 0, 1 |
+| 12 | 1.5 | 0x181 | WB Adjustable Range | 2 | 1, 0 |
+| 13 | 1.6 | 0x182 | AWB in Tungsten Light | 2 | 0, 1 |
+| 14 | 2.0 | 0x183 | WB When Using Flash | 3 | 2, 3, 0 |
+| 15 | 2.1 | 0x184 | Color Temperature Steps | 2 | 0, 1 |
+| 16 | 2.2 | 0x185 | Enable/Disable Control | 2 | 0, 1 |
+| 17 | 2.3 | 0x186 | 4-way Controller Settings | 2 | 0, 1 |
+| 18 | 2.4 | 0x187 | Auto SR Off | 2 | 0, 1 |
+| 19 | 2.5 | 0x188 | Save Rotation Info | 2 | 0, 1 |
+| 20 | 2.6 | 0x189 | Save Menu Location | 2 | 0, 1 |
+| 21 | 3.0 | 0x18a | Catch-in Focus | 2 | 0, 1 |
+| 22 | 3.1 | 0x18b | AF Fine Adjustment [187] | 3 | 0, 1, 2 (Off, Apply All, Apply One) |
+| 23 | 3.2 | 0x18c | Using Aperture Ring | 2 | 0, 1 |
+| 24 | 3.3 | - | Reset Custom Functions [189] | 0 | - |
+
+Values are in option order (first option = first label). Decoded statically from `main.bin`; the table matches the QEMU walk above (page and line of every name).
+
 ## Movie lever (`movie` flag: lever held after boot, GUI mode 3 = movie standby)
 
 - MENU opens **page 6 (Movie 1, mode 79)** with the focus on the header (not page 1); `right` goes 79..90, 74..78, 79: the same 17 pages and ids, only the start differs.
