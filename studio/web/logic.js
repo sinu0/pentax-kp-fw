@@ -429,9 +429,11 @@ export function ettr(y, step = 2, clip = CLIP_LUMA) {
 // centroid, HFR (flux-weighted mean radius) and FWHM (2.355 sigma from the second moment) in a (2R+1)^2 window.
 // Window moments are biased for stars wider than ~R/3 px and by close neighbours; fine for a focus trend.
 export function detectStars(y, w, h, { k = 6, max = 30, R = 8, minPeak = 12 } = {}) {
-  const smp = [];
-  for (let i = 0; i < y.length; i += 37) smp.push(y[i]);
-  const bg = median(smp), noise = 1.4826 * median(smp.map((v) => Math.abs(v - bg))) || 1;
+  const smp = new Uint8Array(Math.ceil(y.length / 37)); // typed sort: no boxed numbers or comparator
+  for (let i = 0, j = 0; i < y.length; i += 37) smp[j++] = y[i];
+  const medT = (a) => { a.sort(); const m = a.length >> 1; return a.length ? (a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2) : NaN; };
+  const bg = medT(smp), noise = 1.4826 * medT(Float32Array.from(smp, (v) => Math.abs(v - bg))) || 1;
+
   const thr = bg + Math.max(k * noise, minPeak), cand = [];
   for (let r = 1; r < h - 1; r++) for (let x = 1; x < w - 1; x++) {
     const i = r * w + x, v = y[i];
