@@ -205,7 +205,7 @@ test("parseCube: size, order, domain, errors", () => {
   assert.throws(() => parseCube("LUT_1D_SIZE 4\n"), /1D/);
   for (const n of [17, 33, 65]) assert.equal(parseCube(`LUT_3D_SIZE ${n}\n` + "0 0 0\n".repeat(n ** 3)).data.length, n ** 3 * 3);
 });
-import { roiGrid, motionScore, bgAdapt, trapScore, trapThreshold, trapFire } from "./logic.js";
+import { roiGrid, motionScore, bgAdapt, trapScore, trapThreshold, trapFire, avgPush, nv12ToRgba } from "./logic.js";
 test("trap detector: still scene scores 0, a moving block and a flash score, noise below the threshold does not", () => {
   const w = 96, h = 64, roi = [0.25, 0.25, 0.75, 0.75], plane = (fn) => Uint8Array.from({ length: w * h }, (_, i) => fn(i % w, (i / w) | 0));
   const bg = roiGrid(plane(() => 60), w, h, roi, 16);
@@ -234,4 +234,25 @@ test("trapFire: only armed, idle, under the shot limit, over the threshold and a
   assert.equal(trapFire({ ...t, thr: 0 }, 0, 0), false); // sensitivity 100 still needs some change
   assert.equal(trapFire({ ...t, last: 1000 }, 3, 3999), false);
   assert.equal(trapFire({ ...t, last: 1000 }, 3, 4000), true);
+});
+
+test("avgPush: box mean of the last n frames, exponential mean, restart on size change", () => {
+  const a = {}, f = (v) => Uint8Array.of(v, v);
+  assert.deepEqual([...avgPush(a, f(10), 3)], [10, 10]);
+  avgPush(a, f(20), 3);
+  assert.deepEqual([...avgPush(a, f(60), 3)], [30, 30]);
+  assert.deepEqual([...avgPush(a, f(100), 3)], [60, 60]); // 10 dropped out
+  assert.deepEqual([...avgPush(a, f(0), 2)], [50, 50]); // a smaller n drops the oldest
+  assert.deepEqual([...avgPush(a, Uint8Array.of(7, 7, 7), 2)], [7, 7, 7]);
+  const e = {};
+  avgPush(e, f(0), 3, true);
+  assert.deepEqual([...avgPush(e, f(100), 3, true)], [50, 50]); // k = 2 / (3 + 1)
+  assert.deepEqual([...avgPush(e, f(100), 3, true)], [75, 75]);
+});
+
+test("nv12ToRgba: neutral chroma gives grey, Cr pushes red", () => {
+  const nv = Uint8Array.of(100, 100, 100, 100, 128, 128); // 2x2
+  assert.deepEqual([...nv12ToRgba(nv, 2, 2).slice(0, 4)], [100, 100, 100, 255]);
+  const red = nv12ToRgba(Uint8Array.of(100, 100, 100, 100, 128, 200), 2, 2);
+  assert.ok(red[0] > 190 && red[1] < 60 && red[2] === 100);
 });

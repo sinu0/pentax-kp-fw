@@ -334,3 +334,32 @@ export const trapScore = (m, lightning) => (lightning ? Math.max(0, (100 * m.jum
 export const trapThreshold = (sens) => 25 * (1 - sens / 100) ** 2;
 // Fire now? t: {armed, busy (a shot in flight), shots, max, last (ms of the last shot), cooldown (ms), thr}.
 export const trapFire = (t, score, now) => t.armed && !t.busy && t.shots < t.max && score >= t.thr && score > 0 && now - t.last >= t.cooldown;
+
+// ---- Live average, the ND simulator (trigger.js) ----
+// Mean of the last n frames (any planar bytes, e.g. NV12): a ring of copies and a running sum. ema: an exponential mean
+// with the weight of an n-frame window (2 / (n + 1)) instead. A change of size or mode starts over.
+export function avgPush(a, px, n, ema = false) {
+  if (!a.sum || a.sum.length !== px.length || a.ema !== ema) Object.assign(a, { sum: ema ? new Float32Array(px.length) : new Uint32Array(px.length), ring: [], ema, out: new Uint8Array(px.length), count: 0 });
+  const { sum, ring, out } = a;
+  if (ema) {
+    const k = a.count++ ? 2 / (n + 1) : 1;
+    for (let i = 0; i < px.length; i++) out[i] = Math.round((sum[i] += k * (px[i] - sum[i])));
+    return out;
+  }
+  while (ring.length >= n) { const old = ring.shift(); for (let i = 0; i < px.length; i++) sum[i] -= old[i]; }
+  ring.push(px.slice());
+  for (let i = 0; i < px.length; i++) sum[i] += px[i];
+  for (let i = 0, m = ring.length; i < px.length; i++) out[i] = (sum[i] + (m >> 1)) / m;
+  a.count = ring.length;
+  return out;
+}
+// NV12 (full-range BT.601, as gl.js) -> RGBA bytes.
+export function nv12ToRgba(nv, w, h, out = new Uint8ClampedArray(w * h * 4)) {
+  for (let r = 0; r < h; r++) {
+    for (let x = 0; x < w; x++) {
+      const Y = nv[r * w + x], c = w * h + (r >> 1) * w + (x & ~1), u = nv[c] - 128, v = nv[c + 1] - 128, o = (r * w + x) * 4;
+      out[o] = Y + 1.402 * v; out[o + 1] = Y - 0.344 * u - 0.714 * v; out[o + 2] = Y + 1.772 * u; out[o + 3] = 255;
+    }
+  }
+  return out;
+}

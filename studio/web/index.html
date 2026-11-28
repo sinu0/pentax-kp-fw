@@ -99,12 +99,15 @@
         <div class="group" role="group" aria-labelledby="g-host">
           <div id="g-host" class="group-label">Host aids</div>
           <button class="tool" id="t-trap" aria-pressed="false" aria-keyshortcuts="T" title="Motion / lightning trap: drag a region on the picture; armed, it fires the shutter"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9" stroke-dasharray="2 1.5"/><path d="M8 6v4M6 8h4"/></svg>Trap<kbd>T</kbd></button>
+          <button class="tool" id="t-avg" aria-pressed="false" aria-keyshortcuts="N" title="Live average (ND simulator): the mean of the last frames, so water and clouds smear like a long exposure. A preview only, nothing is shot"><span class="ico-txt" aria-hidden="true">ND</span>Live avg<kbd>N</kbd></button>
         </div>
       </aside>
 
       <div class="stage">
         <div id="screen" class="screen">
           <canvas id="lv" width="720" height="480" aria-label="Camera live view"></canvas>
+          <canvas id="avg-ov" class="avg-ov" width="720" height="480" aria-label="Live average of the last frames" hidden></canvas>
+          <div id="avg-badge" class="avg-badge" hidden>LIVE AVERAGE · preview</div>
           <canvas id="trap-ov" class="trap-ov" width="720" height="480" aria-label="Trap region: drag to draw it" hidden></canvas>
           <div id="status-screen" class="status-screen mono" aria-label="Camera status" hidden>
             <div class="ss-main">
@@ -224,6 +227,19 @@
         <section class="card" id="parade-card" aria-labelledby="h-parade" hidden>
           <h2 id="h-parade" class="card-title">RGB parade</h2>
           <canvas id="parade" class="scope" width="288" height="128" aria-label="RGB parade of the live view"></canvas>
+        </section>
+
+        <section class="card" id="avg-card" aria-labelledby="h-avg" hidden>
+          <h2 id="h-avg" class="card-title">Live average <span class="dim">ND preview</span></h2>
+          <label class="trap-l">Frames <output id="avg-n-v" class="mono">16</output><input type="range" id="avg-n" min="2" max="64" value="16"></label>
+          <label class="switch"><input type="checkbox" id="avg-ema"> Exponential (weight of an N-frame window)</label>
+          <div class="trap-row">
+            <button id="avg-freeze" class="chip" aria-pressed="false">Freeze</button>
+            <button id="avg-save" class="chip">Save PNG</button>
+          </div>
+          <p class="hint">Host-side only: the mean of the live-view frames (720×480 at ~30 fps, so 64 frames ≈ 2 s), a preview of a long exposure, not one. Save PNG keeps this preview, not a camera file.</p>
+        </section>
+
         <section class="card" id="trap-card" aria-labelledby="h-trap" hidden>
           <h2 id="h-trap" class="card-title">Trap <span id="trap-shots" class="mono" title="Shots this arming / limit">0 / 10</span></h2>
           <div class="trap-row" role="radiogroup" aria-label="Trigger on">

@@ -575,7 +575,7 @@ const KEYS = [ // [key, selector of the control it clicks, description]
   ["5", "#t-half", "Half-size live view"], ["6", "#t-jpeg", "Hardware JPEG live view"],
   ["p", "#t-peak", "Focus peaking"], ["z", "#t-zebra", "Zebra"], ["f", "#t-false", "False colour (IRE)"], ["w", "#t-wave", "Waveform"], ["v", "#t-vec", "Vectorscope"], ["r", "#t-parade", "RGB parade"], ["m", "#t-fmap", "Focus map (sharpness per cell)"], ["g", "#t-grid", "Framing guides and aspect masks"], ["u", "#t-spot", "Spot meter (IRE, EV, RGB; 2 spots = contrast)"], ["k", "#t-look", "Look preview (mono, warm, filmic, .cube LUT)"], ["e", "#t-level", "Electronic level"],
   ["l", "#t-loupe", "Loupe 1x / 2x / 4x"], ["o", "#t-onion", "Onion skin"], ["b", "#t-split", "Split A|B"], ["h", "#t-flip", "Mirror"],
-  ["t", "#t-trap", "Motion / lightning trap (arm it on its card)"],
+  ["t", "#t-trap", "Motion / lightning trap (arm it on its card)"], ["n", "#t-avg", "Live average (ND preview)"],
   ["a", "#af-main", "Autofocus (half-press)"], ["s", "#shoot", "Shutter"], [",", '[data-focus="-25"]', "Focus -25 steps"], [".", '[data-focus="25"]', "Focus +25 steps"], ["[", '[data-focus="-100"]', "Focus -100 steps"], ["]", '[data-focus="100"]', "Focus +100 steps"],
 ];
 const keyBtn = new Map(KEYS.map(([k, sel]) => [k, sel]));

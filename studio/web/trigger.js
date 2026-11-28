@@ -1,7 +1,7 @@
 // Host-side capture aids that extend the camera without changing it: the motion / lightning trap (fires the existing
-// /api/shoot through the shutter button). Frames arrive as a renderer entry (core.js renderers) that never draws.
+// /api/shoot through the shutter button) and the live average, an ND-filter preview. Frames arrive as a renderer entry (core.js renderers) that never draws.
 import { $, S, log, toast, renderers } from "./core.js";
-import { roiGrid, motionScore, bgAdapt, trapScore, trapThreshold, trapFire } from "./logic.js";
+import { roiGrid, motionScore, bgAdapt, trapScore, trapThreshold, trapFire, avgPush, nv12ToRgba } from "./logic.js";
 
 const shootBtn = $("#shoot"), ov = $("#trap-ov"), ctx = ov.getContext("2d");
 // Never armed at load: nothing here is saved, so a reload always starts disarmed.
@@ -104,10 +104,45 @@ function frame(f) {
   }
   showShots();
 }
-renderers.push({ r: { frame, draw() {} }, tab: null, view: () => null });
 
-// Screenshots and demos: #trap opens the tool; #trap-armed also arms it, only in ?demo (no camera there).
-if (location.hash.startsWith("#trap")) {
-  setOn(true);
-  if (location.hash === "#trap-armed") setTimeout(() => { if (S.demo) { $("#t-lv").click(); setArmed(true); } }, 0);
+// ---- Live average ("ND simulator"): the mean of the last N frames over the live view; a preview, nothing is shot ----
+const avgOv = $("#avg-ov"), avgCtx = avgOv.getContext("2d");
+const avg = { on: false, frozen: false, acc: {}, img: null };
+function setAvg(on) {
+  avg.on = on;
+  avg.acc = {};
+  $("#t-avg").setAttribute("aria-pressed", on);
+  $("#avg-card").hidden = avgOv.hidden = $("#avg-badge").hidden = !on;
 }
+function avgFrame(f) {
+  if (!avg.on || avg.frozen || !f.lv) return;
+  const { w, h, y } = f.lv, n = Math.round(num("#avg-n", 2, 64, 16));
+  const mean = avgPush(avg.acc, new Uint8Array(y.buffer, y.byteOffset, (w * h * 3) / 2), n, $("#avg-ema").checked); // y and uv are one NV12 block
+  if (avgOv.width !== w || avgOv.height !== h || !avg.img) { Object.assign(avgOv, { width: w, height: h }); avg.img = avgCtx.createImageData(w, h); }
+  nv12ToRgba(mean, w, h, avg.img.data);
+  avgCtx.putImageData(avg.img, 0, 0);
+  $("#avg-badge").textContent = `LIVE AVERAGE · ${$("#avg-ema").checked ? `exp. ${n}` : `${avg.acc.count}/${n}`} frames · preview`;
+}
+$("#t-avg").onclick = () => setAvg(!avg.on);
+$("#avg-n").oninput = (e) => { $("#avg-n-v").textContent = e.target.value; };
+$("#avg-ema").onchange = () => { avg.acc = {}; };
+$("#avg-freeze").onclick = (e) => { avg.frozen = !avg.frozen; e.currentTarget.setAttribute("aria-pressed", avg.frozen); };
+$("#avg-save").onclick = () => avgOv.toBlob((b) => {
+  if (!b) return toast("Live average: nothing to save yet", "err");
+  const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(b), download: `kp-liveavg-${new Date().toISOString().replace(/[:.]/g, "-")}.png` });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+
+renderers.push({ r: { frame: (f) => { frame(f); avgFrame(f); }, draw() {} }, tab: null, view: () => null });
+
+// Screenshots and demos: #liveavg and #trap open the tools; in ?demo (no camera there) they also hold the LV lever,
+// and #trap-armed arms the trap.
+const h = location.hash;
+if (h === "#liveavg") setAvg(true);
+if (h.startsWith("#trap")) setOn(true);
+setTimeout(() => {
+  if (!S.demo || !/^#(liveavg|trap)/.test(h)) return;
+  $("#t-lv").click();
+  if (h === "#trap-armed") setArmed(true);
+}, 0);
