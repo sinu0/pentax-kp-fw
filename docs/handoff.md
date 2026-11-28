@@ -94,7 +94,7 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [ ] KP: check whether the GUI comes back after vendor mode off without `camctl_setcammode 0` (in QEMU it stays in mode 0)
 - [ ] Check on the KP that OSD layers are cleared to `0x01000000` as in QEMU (else KPHB_FRAME RLE falls back to raw)
 - [ ] Agent: `shell` capture without moving the shared UART ring counters (printf hook or own buffer), so serial logs from other tasks are not lost (no clean way without a hook found; needs the ring's TX drain traced, `docs/usb-live.md` "Agent guards")
-- [ ] `kp_usb`: stock-PTP `get`/`put` fallback accepts `C:\KPHB\...` paths
+- [x] `kp_usb`: stock-PTP `get`/`put` fallback accepts `C:\KPHB\...` paths (`stock_key`; A:/E: are refused with a hint to start the agent)
 - [ ] KP: try `shoot --tether` on the full path (`remote on` with P4 = 1, `InitiatePentaxCapture (0, 2, 0, 0)`, then always `TerminatePentaxCapture (1)`), as `docs/ptp-vendor-ops.md` suggests; then change `kp_usb`
 - [ ] Name the GetAllCondition words by diffing dumps taken while turning one dial at a time (`./kp usb condition -o`)
 - [ ] Write a `fwlog` KPHB app: copy the firmware's `Log()` output (ring buffer or a hook) to `C:\KPHB\FW.LOG`, so KP runs can be diffed against QEMU logs (also the way to catch the P-mode live-view reset)

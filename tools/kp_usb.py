@@ -134,6 +134,14 @@ def check_shell_cmd(cmdline: str) -> str:
     return s
 
 
+def stock_key(cam_path: str) -> str:
+    """'C:\\KPHB\\A.LOG', 'KPHB/A.LOG' -> 'KPHB/A.LOG', the key of `Ptp.tree()`; stock PTP shows only the card (C:)."""
+    cp = norm_cam_path(cam_path)
+    if not cp.upper().startswith("C:\\"):
+        raise PtpError(f"{cp}: stock PTP shows only the SD card (C:); start AGENT.KPHB for A:/E:")
+    return cp[3:].replace("\\", "/").upper()
+
+
 def check_write_path(cam_path: str) -> str:
     cp = norm_cam_path(cam_path)
     up = cp.upper()
@@ -606,13 +614,15 @@ class Camera:
         return out
 
     def stock_get(self, path, tree=None):
-        tree = tree or self.tree()
-        h, _ = tree[path.upper().strip("/")]
+        tree, key = tree or self.tree(), stock_key(path)
+        if key not in tree:
+            raise PtpError(f"{key} is not visible over stock PTP (start AGENT.KPHB for full FS access)")
+        h, _ = tree[key]
         return self.call("GetObject", (h,), timeout=60_000)[1]
 
     def stock_put(self, data, path, tree=None):
         check_write_path(path)
-        path = path.upper().strip("/")
+        path = stock_key(path)
         tree = tree or self.tree()
         folder, _, name = path.rpartition("/")
         if path in tree:
@@ -972,6 +982,7 @@ def selftest():
     assert all(OP[n] not in (0x100F, 0x9002, 0x900A, 0x97FF, 0x1016) for n in OP)
     assert norm_cam_path("KPHB/AGENT.KPHB") == "C:\\KPHB\\AGENT.KPHB"
     assert norm_cam_path("a:/cmd_dc.txt") == "A:\\cmd_dc.txt"
+    assert stock_key("C:\\KPHB\\SOUND.LOG") == stock_key("kphb/sound.log") == "KPHB/SOUND.LOG"
     assert check_write_path("KPHB/APPS/DOOM.KPHB") == "C:\\KPHB\\APPS\\DOOM.KPHB"
     assert check_write_path("DCIM/100_PENT/IMGP0001.JPG") == "C:\\DCIM\\100_PENT\\IMGP0001.JPG"
     for bad in ("FWDC232B.BIN", "C:\\KPHB\\FWDC232B.BIN", "C:\\FWDC232B.BIN\\", "C:/FWDC232B.BIN/", "A:\\TEST.BIN"):
