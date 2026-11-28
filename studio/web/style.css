@@ -476,3 +476,4 @@ canvas.scope { display: block; width: 100%; height: auto; border: 1px solid var(
 .pin-row { padding: 3px 0; border-bottom: 1px solid var(--line); font: 11px/1.5 ui-monospace, monospace; }
 .pin-row .warn { color: var(--red); }
 .pin-row .chip { float: right; padding: 0 6px; }
+.g-lookbadge { right: auto; left: 8px; }

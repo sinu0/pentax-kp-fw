@@ -301,13 +301,14 @@ pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>) -> Res
 /// `GET /api/raw.jpg`: a PEF/DNG developed on the host with LibRaw's `dcraw_emu` (half size, camera
 /// white balance, sRGB) and encoded by ImageMagick; the original stays in the session folder (a later
 /// download is free), the JPEG in `ext/studio-session/raw/`.
-pub async fn raw_jpg(hub: &Hub, root: &Path, path: &str) -> Result<Vec<u8>> {
+pub async fn raw_jpg(hub: &Hub, root: &Path, path: &str, wb: Option<&str>) -> Result<Vec<u8>> {
     let name = base_name(path)?;
     let up = name.to_uppercase();
     if !(up.ends_with(".PEF") || up.ends_with(".DNG")) {
         return Err(Error::Refused(format!("{name}: not a PEF or DNG")));
     }
-    let out = raw_cache_path(root, path);
+    let wb = wb.map(parse_wb).transpose()?;
+    let out = raw_cache_path(root, path, wb);
     if let Ok(b) = tokio::fs::read(&out).await {
         return Ok(b);
     }
@@ -327,7 +328,7 @@ pub async fn raw_jpg(hub: &Hub, root: &Path, path: &str) -> Result<Vec<u8>> {
     };
     let (s, o, p) = (src.clone(), tmp.clone(), ppm.clone());
     let res = tokio::task::spawn_blocking(move || {
-        let r = run("dcraw_emu", dcraw_args(&s, &p))?;
+        let r = run("dcraw_emu", dcraw_args(&s, &p, wb))?;
         if !r.status.success() {
             return Err(Error::Refused(format!("dcraw_emu failed: {}", String::from_utf8_lossy(&r.stderr).trim())));
         }
@@ -356,13 +357,31 @@ fn unique_tmp(out: &Path, ext: &str) -> PathBuf {
 /// The developed-RAW cache: a half-size JPEG is ~1-2 MB.
 const RAW_CACHE_MAX: u64 = 256 << 20;
 
-/// dcraw_emu arguments: half size (-h), camera white balance (-w), sRGB (-o 1), PPM into `ppm` (-Z).
-fn dcraw_args(src: &Path, ppm: &Path) -> Vec<std::ffi::OsString> {
-    ["-h", "-w", "-o", "1", "-Z"].iter().map(Into::into).chain([ppm.into(), src.into()]).collect()
+/// dcraw_emu arguments: half size (-h), camera white balance (-w) or custom multipliers (-r r g b g), sRGB (-o 1), PPM into `ppm` (-Z).
+fn dcraw_args(src: &Path, ppm: &Path, wb: Option<[f32; 3]>) -> Vec<std::ffi::OsString> {
+    let mut a: Vec<std::ffi::OsString> = vec!["-h".into()];
+    match wb {
+        Some([r, g, b]) => a.extend(["-r".into(), r.to_string().into(), g.to_string().into(), b.to_string().into(), g.to_string().into()]),
+        None => a.push("-w".into()),
+    }
+    a.extend(["-o", "1", "-Z"].map(Into::into));
+    a.extend([ppm.into(), src.into()]);
+    a
 }
 
-fn raw_cache_path(root: &Path, path: &str) -> PathBuf {
-    root.join("ext/studio-session/raw").join(format!("{:08x}.jpg", crate::frame::hash(norm_cam_path(path).as_bytes())))
+/// The `wb` query: "r,g,b" raw-channel multipliers, each 0.05..32 (a grey card needs ~1..4).
+fn parse_wb(s: &str) -> Result<[f32; 3]> {
+    let bad = || Error::Refused(format!("wb: expected r,g,b multipliers between 0.05 and 32, got {s:?}"));
+    let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>().map_err(|_| bad())).collect::<Result<_>>()?;
+    match v[..] {
+        [r, g, b] if [r, g, b].iter().all(|x| (0.05..=32.0).contains(x)) => Ok([r, g, b]),
+        _ => Err(bad()),
+    }
+}
+
+fn raw_cache_path(root: &Path, path: &str, wb: Option<[f32; 3]>) -> PathBuf {
+    let key = format!("{}{}", norm_cam_path(path), wb.map(|[r, g, b]| format!("|wb={r:.3},{g:.3},{b:.3}")).unwrap_or_default());
+    root.join("ext/studio-session/raw").join(format!("{:08x}.jpg", crate::frame::hash(key.as_bytes())))
 }
 
 /// The thumb cache on disk: a KP PEF preview is ~3 MB, so ~170 of them.
@@ -586,12 +605,20 @@ mod tests {
 
     #[test]
     fn raw_args_and_cache_path() {
-        let a = dcraw_args(Path::new("/s/a.PEF"), Path::new("/c/x.ppm"));
-        assert_eq!(a.iter().map(|x| x.to_str().unwrap()).collect::<Vec<_>>(), ["-h", "-w", "-o", "1", "-Z", "/c/x.ppm", "/s/a.PEF"]);
+        let strs = |a: Vec<std::ffi::OsString>| a.iter().map(|x| x.to_str().unwrap().to_string()).collect::<Vec<_>>();
+        let a = dcraw_args(Path::new("/s/a.PEF"), Path::new("/c/x.ppm"), None);
+        assert_eq!(strs(a), ["-h", "-w", "-o", "1", "-Z", "/c/x.ppm", "/s/a.PEF"]);
+        let a = dcraw_args(Path::new("/s/a.PEF"), Path::new("/c/x.ppm"), Some([2.0, 1.0, 1.5]));
+        assert_eq!(strs(a), ["-h", "-r", "2", "1", "1.5", "1", "-o", "1", "-Z", "/c/x.ppm", "/s/a.PEF"]);
         let r = Path::new("/r");
-        assert_eq!(raw_cache_path(r, "C:\\DCIM\\100_0101\\A.PEF"), raw_cache_path(r, "c:/DCIM/100_0101/A.PEF"));
-        assert_ne!(raw_cache_path(r, "C:\\DCIM\\A.PEF"), raw_cache_path(r, "C:\\DCIM\\B.PEF"));
-        assert!(raw_cache_path(r, "x").starts_with("/r/ext/studio-session/raw"));
+        assert_eq!(raw_cache_path(r, "C:\\DCIM\\100_0101\\A.PEF", None), raw_cache_path(r, "c:/DCIM/100_0101/A.PEF", None));
+        assert_ne!(raw_cache_path(r, "C:\\DCIM\\A.PEF", None), raw_cache_path(r, "C:\\DCIM\\B.PEF", None));
+        assert_ne!(raw_cache_path(r, "A.PEF", None), raw_cache_path(r, "A.PEF", Some([2.0, 1.0, 1.5])));
+        assert!(raw_cache_path(r, "x", None).starts_with("/r/ext/studio-session/raw"));
+        assert_eq!(parse_wb("2, 1,1.5").unwrap(), [2.0, 1.0, 1.5]);
+        for bad in ["", "1,1", "1,1,1,1", "0,1,1", "1,1,99", "a,b,c", "1,nan,1", "-r,1,1"] {
+            assert!(parse_wb(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

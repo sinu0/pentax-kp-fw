@@ -397,3 +397,22 @@ test("clipMask and patchStats", () => {
   assert.equal(s.blown, 100); assert.equal(s.white, 252);
   assert.equal(patchStats(rgba, 4, 1, 0.5, 0, 5).blown, 25);
 });
+
+test("look: WB from a grey patch, EV/contrast table, LUT, prefs", async () => {
+  const L = await import("./logic.js");
+  const w = L.wbFromPatch(200, 180, 150); // warm cast: red down, blue up
+  assert.ok(w[0] < 1 && w[2] > 1 && w[1] === 1);
+  assert.deepEqual(L.wbFromPatch(128, 128, 128), [1, 1, 1]);
+  const m = w.map((x, c) => L.lookTable(0, 0, x)[[200, 180, 150][c]]); // the multiplied patch is neutral (within rounding)
+  assert.ok(Math.max(...m) - Math.min(...m) <= 2, String(m));
+  assert.ok(L.lookTable(0, 0, 1).every((v, i) => v === i));
+  assert.ok(L.lookTable(1, 0, 1)[100] > 100 && L.lookTable(-1, 0, 1)[100] < 100); // EV
+  const c = L.lookTable(0, 0.5, 1);
+  assert.ok(c[200] > 200 && c[50] < 50 && Math.abs(c[128] - 128) < 3); // contrast pivots at mid-grey
+  const o = [0, 0, 0];
+  L.lutApply({ size: 2, data: Float32Array.from({ length: 24 }, (_, i) => (i % 3 === 0 ? 0 : 1)) }, 255, 255, 255, o, 0); // a LUT that zeroes red
+  assert.deepEqual(o, [0, 255, 255]);
+  assert.deepEqual(L.lookClean({ ev: 99, wb: [1, 2], quality: "x", on: 1 }), { on: false, ev: 3, contrast: 0, wb: [1, 1, 1], rawWb: null, quality: "full" });
+  assert.deepEqual(L.lookClean({ rawWb: [2, 1, 1.5], quality: "raw" }).rawWb, [2, 1, 1.5]);
+  assert.ok(L.lookIdentity(L.lookClean({}), null) && !L.lookIdentity(L.lookClean({ ev: 1 }), null));
+});

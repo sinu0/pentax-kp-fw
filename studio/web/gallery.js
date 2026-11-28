@@ -1,6 +1,7 @@
 // Gallery & Tether tab: folders and files from /api/gallery, lazy thumbnails, split compare A|B with a browser-side
 // sharpness score, 1:1 loupe, pick/reject/stars, download, tether, "Send as onion-skin" to Studio.
 import { $, $$, el, S, on, emit, api, showError, files, addFiles, ratings, rate, download, stars, thumbUrl, localUrl, loadImage, imagePixels, drawHist, registerKeys } from "./core.js";
+import { previewSize, rawWbQuery, lookPrefs } from "./look.js";
 import { sharpness, rgbaToGray, histRgba, fmtBytes, ratingFilter, zoomPan, panClamp } from "./logic.js";
 
 export const selected = () => selB;
@@ -66,7 +67,7 @@ for (const pane of $$(".g-side .pane")) {
 // ---- viewer ----
 const srcFor = (p) => {
   const f = files.get(p);
-  return $("#g-view").classList.contains("one2one") && f?.local && /\.jpe?g$/i.test(f.name) ? localUrl(f.local) : thumbUrl(p);
+  return $("#g-view").classList.contains("one2one") && f?.local && /\.jpe?g$/i.test(f.name) ? localUrl(f.local) : thumbUrl(p, previewSize());
 };
 async function score(p) {
   if (!scores.has(p)) {
@@ -105,6 +106,7 @@ async function show() {
   if (!f) return;
   $("#g-b").src = srcFor(selB);
   rawReset(f);
+  if (lookPrefs().quality === "raw" && !$("#g-raw").hidden) $("#g-raw").click(); // preview quality "Host RAW"
   $("#g-b").alt = f.name;
   const sbs = side && cmp; // the large preview only, never the original
   $("#g-wrap").hidden = !f || sbs;
@@ -175,7 +177,7 @@ $("#g-raw").onclick = async () => {
   if (b.getAttribute("aria-pressed") === "true") return show(); // back to the embedded preview
   b.disabled = true;
   b.textContent = "Developing…";
-  const r = await fetch(`/api/raw.jpg?path=${encodeURIComponent(p)}`).catch((e) => ({ ok: false, status: 0, statusText: e.message, json: async () => ({}) }));
+  const r = await fetch(`/api/raw.jpg?path=${encodeURIComponent(p)}${rawWbQuery()}`).catch((e) => ({ ok: false, status: 0, statusText: e.message, json: async () => ({}) }));
   const blob = r.ok ? await r.blob() : null;
   const err = blob ? "" : (await r.json().catch(() => ({}))).error || `HTTP ${r.status} ${r.statusText}`;
   b.disabled = false;
@@ -187,6 +189,8 @@ $("#g-raw").onclick = async () => {
   b.setAttribute("aria-pressed", true);
   $("#g-rawbadge").hidden = false;
 };
+on("lookquality", () => selB && show());
+on("rawwb", () => { if ($("#g-raw").getAttribute("aria-pressed") === "true") { $("#g-raw").setAttribute("aria-pressed", false); $("#g-raw").click(); } }); // new host WB: develop again
 $("#g-onion").onclick = () => { emit({ type: "onion", path: selB }); emit({ type: "showtab", tab: "studio" }); };
 
 // Divider: drag (pointer capture) or arrow keys.

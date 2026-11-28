@@ -561,3 +561,38 @@ export function patchStats(rgba, w, h, nx, ny, r) {
   const rgb = s.map((v) => v / n);
   return { rgb, lab: srgbToLab(rgb), blown: (100 * blown) / n, white: minSum / n };
 }
+// ---- next-capture look and WB eyedropper (look.js) ----
+const lin = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+const gam = (v) => (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055);
+const lk = (v, lo, hi, d) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
+// White-balance multipliers [r, 1, b] (in linear light, green = 1) that make a grey patch of mean sRGB 0..255 neutral.
+export const wbFromPatch = (r, g, b) => {
+  const [lr, lg, lb] = [r, g, b].map((v) => Math.max(lin(v / 255), 1e-4));
+  return [lk(lg / lr, 0.1, 10, 1), 1, lk(lg / lb, 0.1, 10, 1)];
+};
+// 256-entry sRGB -> sRGB table of one channel: WB multiplier and EV stops in linear light, then contrast (-0.8..1) around mid-grey.
+export function lookTable(ev = 0, contrast = 0, mult = 1) {
+  const t = new Uint8Array(256), g = 2 ** ev * mult, k = 1 + contrast;
+  for (let i = 0; i < 256; i++) t[i] = Math.round(255 * Math.min(1, Math.max(0, (gam(Math.min(1, lin(i / 255) * g)) - 0.5) * k + 0.5)));
+  return t;
+}
+export const LOOK_DEFAULTS = { on: false, ev: 0, contrast: 0, wb: [1, 1, 1], rawWb: null, quality: "full" };
+const wb3 = (w, d) => (Array.isArray(w) && w.length === 3 && w.every((x) => Number.isFinite(x) && x >= 0.05 && x <= 32) ? w.map(Number) : d);
+// Any saved/foreign object -> valid look settings (the LUT is not saved: it is a local file).
+export const lookClean = (o) => ({
+  on: o?.on === true, ev: lk(o?.ev, -3, 3, 0), contrast: lk(o?.contrast, -0.8, 1, 0), wb: wb3(o?.wb, [1, 1, 1]), rawWb: wb3(o?.rawWb, null),
+  quality: ["fast", "full", "raw"].includes(o?.quality) ? o.quality : "full",
+});
+export const lookIdentity = (l, lut) => !lut && !l.ev && !l.contrast && l.wb.every((x) => x === 1);
+// Trilinear lookup in a parseCube() LUT; rgb 0..255 in, 0..255 out (written to out[o..o+2]).
+export function lutApply(lut, r, g, b, out, o) {
+  const n = lut.size, m = n - 1, d = lut.data, p = [r, g, b].map((v) => (v / 255) * m), i0 = p.map((v) => Math.min(m - 1, Math.floor(v))), f = p.map((v, c) => v - i0[c]);
+  for (let c = 0; c < 3; c++) {
+    let s = 0;
+    for (let k = 0; k < 8; k++) {
+      const dr = k & 1, dg = (k >> 1) & 1, db = k >> 2;
+      s += d[3 * ((i0[0] + dr) + n * ((i0[1] + dg) + n * (i0[2] + db))) + c] * (dr ? f[0] : 1 - f[0]) * (dg ? f[1] : 1 - f[1]) * (db ? f[2] : 1 - f[2]);
+    }
+    out[o + c] = Math.round(255 * s);
+  }
+}

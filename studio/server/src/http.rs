@@ -249,7 +249,7 @@ async fn thumb(State(app): S, Query(q): Query<HashMap<String, String>>) -> Resul
 }
 
 async fn raw_jpg(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<Response> {
-    let img = files::raw_jpg(&app.hub, &app.root, &param(&q, "path")?).await?;
+    let img = files::raw_jpg(&app.hub, &app.root, &param(&q, "path")?, q.get("wb").map(String::as_str)).await?;
     Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "max-age=3600")], img).into_response())
 }
 
