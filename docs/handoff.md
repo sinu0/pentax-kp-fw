@@ -258,7 +258,9 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] Studio direct Camera Control panel: clickable value selectors for ISO, WB (presets + Kelvin), EV comp (`0x2d`), file format (PEF/DNG/JPG), metering, drive, AF mode, and LV exposure-simulation toggle (crucial with studio strobes), plus save/load Camera Presets (JSON, journaled undo)
 - [ ] Studio Client Viewer (`/client`) & Second-Monitor window: optional `--listen 0.0.0.0:8732 --client-pin <PIN>` + QR code in the main UI for an iPad/laptop on set; clean read-only-camera view showing incoming shots, A|B compare, 1:1 zoom, stars, Pick/Reject, color tags and text comments synced live over WS into `.xmp`; also a clean pop-out `/client` window for a second monitor
 - [ ] Studio Selects collection, Proof Export & Contact Sheet: one-click Collect Selects (copy/hardlink Pick or `>= N★` to `Selects/`), batch Proof JPEG export to `Output/` (long edge, quality, optional filename/EXIF caption or watermark), and printable HTML/PNG Contact Sheet with ratings, color tags and client notes
-- [ ] Studio optional pro add-ons: background-evenness EV grid (flat-field check for studio backdrops), QR/barcode SKU auto-naming (USB scanner or LV QR decode setting `{sub}`), `v4l2loopback` virtual webcam output for OBS/streaming, and capture self-timer / external trigger hook
+- [x] Studio optional pro add-ons (2026-11-28): backdrop-evenness EV grid (key J), Scan SKU (key Q, USB scanner or BarcodeDetector), self-timer 2/5/10 s, `POST /api/trigger`, `--v4l2 /dev/videoN` (docs/kp-studio-api.md)
+  - [ ] Check `--v4l2` live: no v4l2loopback device here (video0-3 are a real webcam); owner runs `sudo modprobe v4l2loopback devices=1 video_nr=10 exclusive_caps=1`, then `./kp studio --demo --v4l2 /dev/video10` and opens it in OBS
+  - [ ] Try Scan SKU with a real USB barcode scanner and a printed QR in the live view (BarcodeDetector is untested outside the keystroke path)
 
 ### Mod daemon (plan 2026-11-27, owner's idea; RAM and card files only, no NAND)
 One small resident task that alone writes firmware RAM for the mods, so mods turn on and off without a restart and a

@@ -63,6 +63,7 @@ All v1 rules hold (errors, 503 without a camera, `--demo` answers everything). N
 - `--emu SOCKET`: talk to the agent in QEMU over the `kp-hostlink` unix socket (`./kp emu-link`) instead of USB. `State.usb` is then `"emu"`.
 - `./kp studio --emu` starts `./kp emu-link` and the server together.
 - `--sessions-dir DIR`: where the sessions live (default `ext/studio-session/`, see "Sessions").
+- `--v4l2 /dev/videoN`: write the composed live view (same picture as `/api/screen.png`, YUYV, BT.601 limited, at the feed rate) to a v4l2loopback device, so OBS or a browser sees a webcam. The owner creates the device once: `sudo modprobe v4l2loopback devices=1 video_nr=10 card_label="KP Studio" exclusive_caps=1`, then `--v4l2 /dev/video10`. Studio never loads modules; a node that is not a loopback device refuses the format and the thread logs it and stops. A frame of another size than the first (LV half-size) is skipped.
 
 ## Controls
 | Method, path | Body | Answer |
@@ -73,6 +74,12 @@ All v1 rules hold (errors, 503 without a camera, `--demo` answers everything). N
 
 ## Shooting
 `POST /api/shoot` pauses frame polling from just before the shutter until the camera is back on a known GUI mode (or 5 s), then resumes; the answer comes after the shot: `{"ok": true, "file": "C:\\DCIM\\101_2611\\IMGP4425.DNG"}` or `"file": null` when no new file appeared (AF did not lock, card full, ...).
+
+### External trigger (`POST /api/trigger`)
+For a footswitch, MIDI or OSC bridge (any script that can `curl`): `curl -X POST http://127.0.0.1:8732/api/trigger`. Same as `/api/shoot` (same `--allow-shoot` guard on the KP, answer `{"ok": true, "file": ...}` after the shot), but while another shot is in flight it answers 409 at once instead of queueing a second shot behind it. The server listens on 127.0.0.1 only; a bridge on another machine needs its own tunnel. The web UI's self-timer (2/5/10 s, beeps, cancel with a click or Esc) runs in the browser and then calls `/api/shoot`.
+
+### Web host aids (no server part)
+`J` backdrop-evenness grid (mean luminance per cell in EV against the median or centre cell; green within 1/3 EV, yellow 2/3, orange 1, red beyond; live view and the photo in Gallery). `Q` Scan SKU: a keyboard-wedge USB barcode scanner (keys faster than 60 ms apart, ended by Enter) or a QR/barcode in the live view (Chromium `BarcodeDetector`; other browsers show "not supported" and keep the scanner) sets the session's Look through `POST /api/session {"sub"}`, so the usual name rules apply (letters, digits, `. _ -`).
 
 ## Gallery & Tether
 | Method, path | Answer |
