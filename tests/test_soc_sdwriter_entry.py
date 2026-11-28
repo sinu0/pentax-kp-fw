@@ -80,7 +80,7 @@ def block(held):
     for (_, port, mask), down in zip(PINS, held):
         if down:
             levels[port] &= ~mask
-    assert m.run(ms=400).startswith("time:")  # afstart is debounced over several scans
+    assert m.run(ms=1000).startswith("time:")  # afstart and the door are debounced over several scans (~200-400 ms, more under load)
     return m.read(BLOCK, 17)
 
 
