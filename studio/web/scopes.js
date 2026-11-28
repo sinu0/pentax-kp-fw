@@ -70,13 +70,18 @@ function drawVec(d) {
   }
 }
 const PW = 96;
+let paradeImg = null;
 function drawParade(p) {
-  const cv = $("#parade"), c = cv.getContext("2d"), { width: W, height: H } = cv, img = c.createImageData(W, H);
+  const cv = $("#parade"), c = cv.getContext("2d"), { width: W, height: H } = cv;
+  if (!paradeImg || paradeImg.width !== W || paradeImg.height !== H) paradeImg = c.createImageData(W, H);
+  const img = paradeImg; new Uint32Array(img.data.buffer).fill(0xff000000); // opaque black (little endian); reused: no 100 KB allocation per draw
   let max = 1;
   for (const k of "rgb") for (const v of p[k]) if (v > max) max = v;
   "rgb".split("").forEach((k, ch) => {
     for (let l = 0; l < 256; l++) for (let x = 0; x < PW; x++) {
-      const v = Math.min(255, Math.sqrt(p[k][l * PW + x] / max) * 420), o = ((H - 1 - (l >> 1)) * W + ch * PW + x) * 4;
+      const n = p[k][l * PW + x];
+      if (!n) continue; // most of the 3 x 256 x 96 bins are empty
+      const v = Math.min(255, Math.sqrt(n / max) * 420), o = ((H - 1 - (l >> 1)) * W + ch * PW + x) * 4;
       img.data[o + ch] = Math.max(img.data[o + ch], v); img.data[o + 3] = 255;
       for (let q = 0; q < 3; q++) if (q !== ch) img.data[o + q] = Math.max(img.data[o + q], v * 0.25);
     }
