@@ -4,6 +4,7 @@ One line per file in `docs/`. Each file's own header says what it covers and how
 
 ## Start here
 
+- [index](index.md): This file: one line per doc in `docs/`.
 - [handoff](handoff.md): Current state and all open tasks (`- [ ]`).
 - [findings](findings.md): Stable facts: file format, platform, limits, related projects, recovery background.
 - [decisions](decisions.md): Decisions log from unattended runs, open for review.
