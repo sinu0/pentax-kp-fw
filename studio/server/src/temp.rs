@@ -6,8 +6,8 @@ use serde::Serialize;
 pub const AD_ADDR: u32 = 0x4130_1288;
 pub const AD_LEN: usize = 14;
 
-/// Names from the firmware's CSV header order: guesses (docs/temperature.md, "Sensors").
-pub const NAMES: [&str; 7] = ["Cis", "Sd1", "M100", "J300", "Wifi", "Sd2", "Ccd"];
+/// Names by id: the CSV header order (Cis, Sd1, M100, J300, Wifi, Sd2, Ccd) is a permutation of the ids, see docs/temperature.md.
+pub const NAMES: [&str; 7] = ["Cis", "Ccd", "M100", "J300", "Wifi", "Sd1", "Sd2"];
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
 pub struct Temp {

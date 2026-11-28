@@ -148,8 +148,8 @@ import { tempChip } from "./logic.js";
 test("tempChip: worst level first, then hottest; n/a for AD 0; dash before the first read", () => {
   const t = (id, name, c, level) => ({ id, name, c, ad: 500, level });
   assert.deepEqual(tempChip(null), { text: "—", values: "—", level: null, rows: [] });
-  const r = tempChip([t(0, "Cis", 61.2, "warn"), t(1, "Sd1", 70, null), t(4, "Wifi", 64, "ok"), t(5, "Sd2", 62, "ok")]);
-  assert.deepEqual([r.text, r.level, r.name], ["S 61° B n/a SD 62°", "warn", "Cis"]); // worst level wins; Sd1 is not monitored
+  const r = tempChip([t(0, "Cis", 61.2, "warn"), t(1, "Ccd", 70, null), t(4, "Wifi", 64, "ok"), t(5, "Sd1", 62, "ok")]);
+  assert.deepEqual([r.text, r.level, r.name], ["S 61° B n/a SD 62°", "warn", "Cis"]); // worst level wins; Ccd is not monitored
   assert.deepEqual(r.rows[0], { name: "Cis", c: "61.2", ad: "500", level: "warn" });
   assert.equal(tempChip([t(0, "Cis", 40, "ok"), t(2, "M100", 66, "stop")]).level, "stop");
   const emu = tempChip([0, 1, 2].map((id) => ({ id, name: "x", c: null, ad: 0, level: null })));

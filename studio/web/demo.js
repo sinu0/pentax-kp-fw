@@ -145,7 +145,7 @@ export function createDemo({ onFrame, onEvent }) {
 
   // Thermistors as the server sends them (docs/kp-studio-api.md "temps"): start 42..50 °C, +0.25 °C/s, so Cis
   // warns after ~40 s and stops after ~60 s; back to the start every 90 s. AD from the inverted formulas A/B/C.
-  const TEMP0 = [50, 45, 47, 42, 44, 46, 47], NAMES = ["Cis", "Sd1", "M100", "J300", "Wifi", "Sd2", "Ccd"];
+  const TEMP0 = [50, 45, 47, 42, 44, 46, 47], NAMES = ["Cis", "Ccd", "M100", "J300", "Wifi", "Sd1", "Sd2"];
   const LIMITS = { 0: [60, 65], 2: [60, 65], 4: [67, 67], 5: [68, 72] };
   const toAd = (id, c) => {
     const k = c + 273.15;

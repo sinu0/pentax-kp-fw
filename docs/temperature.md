@@ -83,17 +83,17 @@ Checked 2026-11-27 by reading the code and by scanning the whole image for acces
 
 ## Sensors
 
-Region/id mapping is [F] from the CC writes (`FUN_40042484`) and the DC reads (`FUN_4047998c`). The names are [G] from the CSV header at 0x40e36abc (`Cis, Sd1, M100, J300, Wifi, Sd2, Ccd, Bat, Grip`), which fits the two ids that the monitors use (id 4 = Wifi, id 5 = Sd2).
+Region/id mapping is [F] from the CC writes (`FUN_40042484`) and the DC reads (`FUN_4047998c`). The names are [F] from `DebugService::GetThermistorData` (0x405eff20): it reads info ids 7, 12, 9, 10, 11, 13, 8 (= ids 0, 5, 2, 3, 4, 6, 1) into the CSV columns of the header at 0x40e36abc (`Cis, Sd1, M100, J300, Wifi, Sd2, Ccd, Bat, Grip`), so the ids are Cis, Ccd, M100, J300, Wifi, Sd1, Sd2. This fits the ids that the monitors use (id 4 = Wifi, id 5 = Sd1, the card).
 
-| id | shm region | CC source | formula | used by | name [G] |
+| id | shm region | CC source | formula | used by | name [F] |
 |---|---|---|---|---|---|
 | 0 | 0x38 | ADC ch 0x12 (CC obj+0x1c) | A | SensorTempGuard main value (event 0x2010003) | Cis (sensor plane) |
-| 1 | 0x39 | ADC ch 2 | A | sub value (event 0x2010004), not used for status | Sd1 |
+| 1 | 0x39 | ADC ch 2 | A | sub value (event 0x2010004), not used for status | Ccd |
 | 2 | 0x3a | ADC ch 3, mux 0/1 | B | **body value in status (65 / 60)** | M100 |
 | 3 | 0x3b | ADC ch 3, other mux | B | debug only | J300 |
 | 4 | 0x3c | ADC ch 4 | C | WlanTemperatureMonitor | Wifi |
-| 5 | 0x3d | ADC ch 3, mux 2 | A | CardTemperatureMonitor | Sd2 |
-| 6 | 0x3e | copy of id 2 raw | A | debug only | Ccd |
+| 5 | 0x3d | ADC ch 3, mux 2 | A | CardTemperatureMonitor | Sd1 |
+| 6 | 0x3e | copy of id 2 raw | A | debug only | Sd2 |
 
 AD codes are treated as 10-bit (the formulas use 1024) [G]. Formulas, checked against the real float helpers in the emulator (`FUN_4030b988` = a-b, `FUN_4030c2a4` = a+b, `FUN_4030c370` = a/b, `FUN_40748728` = a*b, `FUN_4030cb4c` = log10):
 
@@ -160,4 +160,4 @@ Do not change these words without the owner's review. Mods are out of scope here
 - [ ] Check that the other listeners of the 1 s event (AeSensorService 0x40663a34, CaptureBayerService 0x4092d67c, LiveViewService 0x4066f784) do not stop anything. LiveViewService ignores 0x2010002 (`LV::fn_406708ec`); 0x2010003/4 not checked there.
 - [ ] Trace whether the movie file is finalized on cause-6 shutdown.
 - [ ] Other sources of cause 6 through `FUN_404a8414` (event table at Scheduler+0xc4, `FUN_404e1a34`) were not read.
-- [ ] Confirm sensor names (M100, J300) from a board photo or service manual; they are only a guess from the CSV header order.
+- [ ] Confirm sensor names (M100, J300) from a board photo or service manual; the Cis, Ccd, Wifi, Sd1, Sd2 order is from the firmware, the board parts are not known.
