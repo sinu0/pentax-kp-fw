@@ -37,7 +37,7 @@ One line per file in `docs/`. Each file's own header says what it covers and how
 - [gui-modes](gui-modes.md): GuiModeManager CreateMode table: mode ids, classes and groups.
 - [menu-map](menu-map.md): camera MENU pages (modes 74..90), line names and key paths, seen in QEMU.
 - [ptp-vendor-ops](ptp-vendor-ops.md): Pentax vendor PTP operations reverse engineered from the DC image.
-- [developers-mode](developers-mode.md): How the camera enters Developers mode, with real-hardware checks.
+- [developers-mode](developers-mode.md): How the camera enters Developers mode, with real-hardware checks; SAVE_NANDFS read-only verdict and the DANGEROUS items.
 - [modeset-file](modeset-file.md): Mode set file name, when it is read, and how Developers mode is chosen.
 - [debug-txt](debug-txt.md): The `C:\Debug.txt` dump-file slot: what it does and write safety.
 - [nandfs-img](nandfs-img.md): The `C:\NANDFS.IMG` writer: image size, path and write safety.

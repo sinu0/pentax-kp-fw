@@ -123,3 +123,20 @@ Re-checked in the decomp and `main.bin` (static only). Nothing new contradicts t
 - 182, 183, 185 and 184: `DEBUG_MODE` on -> `FUN_4071c3d8` (IsDebugMode) -> MENU tab step `FUN_406ed554` no longer skips tab 4 -> Mode 91 (`0x5b`) -> line 0/1/2/3 -> 183/182/185/184.
 - Spot-check: in `FUN_406ed554`, tab 4 is skipped only when its `param_6` (debug flag) is 0. The tab table at `main.bin` 0x40a5f940 (10-byte entries) holds mode ids `4a 4f 51 52 5b 57`, so entry 4 = `0x5b` = Mode 91.
 - 15 (`AeSensorAfePhaseAdjustMode`): no caller found in fw 1.31 [G: unused factory screen; a call through a data table that was not recognised cannot be excluded].
+
+## SAVE_NANDFS as a stock read-only dump path (static check, 2026-11-28)
+
+- **Name:** `C:\%08ld.%03ld` is filled from two constant words in main.bin (`*0x412fff14` = Pentax EXIF model id, `*0x412fff10` = project number; `docs/modeset-file.md`). No serial number, date or key goes into it, so the name is the same on every KP with fw 1.31.
+- **When:** only at power-on, in `FUN_404e1770` (entry A above): door open (or `DEBUG_MODE`/`SCRIPT_EN_MODE` already in NAND), the mode-set file present and `C:\DEVELOP.MOD` = the 10-byte Key A or Key B, which are constants in main.bin. There is no menu entry or key combo for the file itself.
+- **Content:** text lines ended by CR LF; each `[TOKEN]` sets one byte in a flag block that `FUN_405548b4` clears first; `!` or `;` starts a comment. For a dump the file holds only `[SAVE_NANDFS]`.
+- **One action per boot:** `FUN_40554af4` runs `USR_DAT_CLEAR` (+4) first, whatever else is set. Then one if-chain picks a single action: +5, +0x22, +0xb, +0x12, +0x10, +0x14, +0x11, +0x13, +0x15, +0x16, +0x20, +0x1b, +0x2a, +0x2b, +0x2d, +0x2f, +0x30, then +0x3a `SAVE_NANDFS`. Any earlier flag wins and the dump is skipped. The EN/DIS and value tokens, with the `CAMERA_MODE` flush `FUN_405e7080`, sit in the `+0x3a == 0` branch, so they do not run together with `SAVE_NANDFS`.
+- **The dump reads only:** `SaveNandFsImage` -> `FUN_40357a70` -> `FUN_4062d378`. That function is the sector read entry; `FUN_4062d47c` is the write entry, see `emu/soc/stubs/flash.py`. Its call tree (`FUN_4062c5b8`, `c358`, `b190`, `b264`, `b4f0`, `b400`, `b1d8`, `f6bc`, `f5e0`, `ac80`, `af6c`, `a66c` and their leaves) never reaches the sector write `FUN_4062cd74`, the page program `FUN_4062b5a8` or the erase `FUN_4062b9dc`. Every request it builds has the direction word (request +8) = 0; the program function is the one that sets it to 1. The only file it writes is `C:\NANDFS.IMG` on the card (open mode 0).
+- **Limits of the check:** indirect calls (for example the cache hook in `FUN_406d70c8`) were not followed. What a normal power-off writes after the dump was not traced; a stock camera does that on every power-off anyway. The whole image is first allocated in RAM, (N - 0xc0) * A * B * 512 bytes. If that allocation fails, an assert stops the camera: a hang, not damage.
+- **Not yet checked on hardware.** In the emulator the dump crashes on the wrong geometry stub (item 4 above).
+
+**DANGEROUS (writes NAND, flashes a chip or changes adjustment data; never put these in a mode-set file or press OK on them):**
+- Token `USR_DAT_CLEAR` (runs before any other action) and the Menu1 line `USER DATA CLEAR`.
+- Every EN/DIS and value token (`DEBUG_MODE`, `CFDOOR_OPEN`, `SW_DEBUG_MENU`, `REGION_CODE`, `RELEASE_COUNT`, ...) and the Menu1 toggles. They write `CAMERA_MODE` to NAND sector `0x1108` and `B:\Mode.bin`. Mode 184 `DEBUG MODE DISABLE` writes the same sector.
+- Tokens `CPU_ADJ_DAT_WRITE`, `DSP_ADJ_DAT_WRITE`, `DSP_USR_DAT_WRITE`, `DSP_ROM_STORE`, `ICCD_PINT_OFF_CLEAR`, `COLOR_PINT_COR_CLEAR`, `USR_CLEAR_CAM_DISP`. They are not traced one by one; their names say adjustment or user data is written or cleared.
+- Tokens `LENS_CPU_FIRMUP` and `HDMI_FW_UPDATE`, and Menu5 `LENS CPU FWUP`. They flash another chip.
+- Menu2 `SD=>CAMERA` (DSP ADJ, CPU ADJ, Wi-Fi). It overwrites the `E:` adjustment files and `B:\Mode.bin` (`docs/soc.md`).
