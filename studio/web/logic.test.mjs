@@ -205,7 +205,7 @@ test("parseCube: size, order, domain, errors", () => {
   assert.throws(() => parseCube("LUT_1D_SIZE 4\n"), /1D/);
   for (const n of [17, 33, 65]) assert.equal(parseCube(`LUT_3D_SIZE ${n}\n` + "0 0 0\n".repeat(n ** 3)).data.length, n ** 3 * 3);
 });
-import { roiGrid, motionScore, bgAdapt, trapScore, trapThreshold, trapFire, avgPush, lightenPush, nv12ToRgba } from "./logic.js";
+import { roiGrid, motionScore, bgAdapt, trapScore, trapThreshold, trapFire, avgPush, lightenPush, ratingFilter, zoomPan, panClamp, nv12ToRgba } from "./logic.js";
 test("trap detector: still scene scores 0, a moving block and a flash score, noise below the threshold does not", () => {
   const w = 96, h = 64, roi = [0.25, 0.25, 0.75, 0.75], plane = (fn) => Uint8Array.from({ length: w * h }, (_, i) => fn(i % w, (i / w) | 0));
   const bg = roiGrid(plane(() => 60), w, h, roi, 16);
@@ -307,4 +307,17 @@ test("lightenPush: per-pixel luma max, chroma follows the brighter block, restar
   assert.deepEqual([...lightenPush(a, new Uint8Array([20, 3, 3, 3, 9, 9]), 2, 2)], [20, 10, 10, 10, 9, 9]);
   for (const k of Object.keys(a)) delete a[k];
   assert.deepEqual([...lightenPush(a, f(1, 4, 4), 2, 2)], [1, 1, 1, 1, 4, 4]);
+});
+
+test("ratingFilter: all, picked, rejected, hide rejects, at least N stars", () => {
+  const p = { rating: 3, pick: true }, x = { rating: 5, pick: false };
+  assert.deepEqual(["all", "picked", "rejected", "hide", "s3", "s4"].map((m) => [p, x, undefined].map((r) => ratingFilter(m, r))),
+    [[true, true, true], [true, false, false], [false, true, false], [true, false, true], [true, true, false], [false, true, false]]);
+});
+test("zoomPan: the point under the cursor stays, never leaves the pane, 1x resets the offset", () => {
+  const v = zoomPan({ z: 1, x: 0, y: 0 }, 2, 50, 40, 100, 80);
+  assert.deepEqual(v, { z: 2, x: -50, y: -40 });
+  assert.deepEqual(zoomPan(v, 1000, 0, 0, 100, 80).z, 16);
+  assert.deepEqual(zoomPan(v, 0.1, 50, 40, 100, 80), { z: 1, x: 0, y: 0 });
+  assert.deepEqual(panClamp({ z: 2, x: 30, y: -500 }, 100, 80), { z: 2, x: 0, y: -80 });
 });

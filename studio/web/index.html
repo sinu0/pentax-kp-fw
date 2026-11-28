@@ -332,15 +332,15 @@
     <!-- GALLERY & TETHER -->
     <section id="view-gallery" class="view gallery" role="tabpanel" aria-labelledby="tab-gallery" hidden>
       <div class="toolbar">
-        <div class="seg" role="group" aria-label="Filter">
-          <button class="chip" data-filter="all" aria-pressed="true">All</button>
-          <button class="chip" data-filter="picked" aria-pressed="false">Picked ★</button>
-          <button class="chip" data-filter="rejected" aria-pressed="false">Rejected</button>
-        </div>
+        <label class="inline">Show <select id="g-filter" aria-label="Rating filter">
+          <option value="all">All</option><option value="hide">Hide rejects</option><option value="picked">Picks ✓</option><option value="rejected">Rejected</option>
+          <option value="s1">★ 1+</option><option value="s2">★ 2+</option><option value="s3">★ 3+</option><option value="s4">★ 4+</option><option value="s5">★ 5</option>
+        </select></label>
         <label class="inline">Folder <select id="g-folder"></select></label>
         <button class="chip" id="g-reload" aria-label="Reload the folder" title="Reload the folder">↻</button>
         <span class="spacer"></span>
         <button class="chip" id="g-compare" aria-pressed="false" title="A = Shift+click or the previous selection, B = click">Compare A | B</button>
+        <button class="chip" id="g-side" aria-pressed="false" aria-keyshortcuts="S" title="A and B side by side, wheel zoom and drag pan move both (large previews). A = Shift+click, ← → move B, Shift+← → move A">Side by side<kbd>S</kbd></button>
         <button class="chip" id="g-loupe" aria-pressed="false">1:1 Loupe</button>
         <button class="chip" id="g-raw" aria-pressed="false" hidden title="Develop the RAW itself on this computer (downloads the original)">RAW</button>
         <button class="chip" id="g-onion" disabled>Send as Onion-Skin to Studio</button>
@@ -351,6 +351,10 @@
           <img id="g-a" class="g-a" alt="" hidden>
           <span id="g-rawbadge" class="g-label g-rawbadge" hidden>RAW</span>
           <div id="g-divider" class="g-divider" role="slider" tabindex="0" aria-label="Compare divider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" hidden><span aria-hidden="true">◂▸</span></div>
+        </div>
+        <div id="g-side-wrap" class="g-side" hidden>
+          <div class="pane" id="g-pane-a"><img id="g-sa" alt="" draggable="false"></div>
+          <div class="pane" id="g-pane-b"><img id="g-sb" alt="" draggable="false"></div>
         </div>
         <div id="g-label-a" class="g-label g-label-a" hidden></div>
         <div id="g-label-b" class="g-label g-label-b" hidden></div>

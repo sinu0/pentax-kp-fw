@@ -361,6 +361,18 @@ export function avgPush(a, px, n, ema = false) {
   a.count = ring.length;
   return out;
 }
+// Gallery rating filter: all | picked | rejected | hide (not rejected) | s1..s5 (at least N stars). r: {rating, pick} or undefined.
+export function ratingFilter(mode, r) {
+  const n = /^s[1-5]$/.test(mode) ? +mode[1] : 0;
+  return mode === "picked" ? r?.pick === true : mode === "rejected" ? r?.pick === false : mode === "hide" ? r?.pick !== false : n ? (r?.rating ?? 0) >= n : true;
+}
+// Synchronised zoom/pan of two panes: v {z, x, y} is a CSS transform (translate(x, y) scale(z), origin top-left). Zoom by k keeping
+// the pane point (px, py) fixed; z stays within 1..16 and the picture never leaves the pane (w, h = pane size).
+export function zoomPan(v, k, px, py, w, h) {
+  const z = Math.min(16, Math.max(1, v.z * k)), f = z / v.z;
+  return panClamp({ z, x: px - (px - v.x) * f, y: py - (py - v.y) * f }, w, h);
+}
+export const panClamp = (v, w, h) => ({ z: v.z, x: Math.min(0, Math.max(w - w * v.z, v.x)), y: Math.min(0, Math.max(h - h * v.z, v.y)) });
 // Lighten (live composite): per-pixel max of the luma over all frames since the reset; a 2x2 block takes the chroma of the
 // frame that last brightened any of its pixels. Starts over on a size change. px is NV12 (w*h luma, then interleaved UV).
 export function lightenPush(a, px, w, h) {

@@ -1,9 +1,9 @@
 // Gallery & Tether tab: folders and files from /api/gallery, lazy thumbnails, split compare A|B with a browser-side
 // sharpness score, 1:1 loupe, pick/reject/stars, download, tether, "Send as onion-skin" to Studio.
 import { $, $$, el, S, on, emit, api, showError, files, addFiles, ratings, rate, download, stars, thumbUrl, localUrl, loadImage, imagePixels, drawHist, registerKeys } from "./core.js";
-import { sharpness, rgbaToGray, histRgba, fmtBytes } from "./logic.js";
+import { sharpness, rgbaToGray, histRgba, fmtBytes, ratingFilter, zoomPan, panClamp } from "./logic.js";
 
-let folder = null, list = [], filter = "all", selA = null, selB = null, compare = false, loaded = false;
+let folder = null, list = [], side = false, selA = null, selB = null, compare = false, loaded = false;
 const scores = new Map(); // path -> {sharp, hist} from the preview
 
 async function load(f) {
@@ -22,10 +22,7 @@ $("#g-reload").onclick = () => load(folder);
 on("tab", (e) => { if (e.tab === "gallery" && !loaded) load(); });
 
 // ---- strip ----
-const shown = (p) => {
-  const r = ratings.get(p);
-  return filter === "all" || (filter === "picked" ? r?.pick === true : r?.pick === false);
-};
+const shown = (p) => ratingFilter($("#g-filter").value, ratings.get(p));
 function renderStrip() {
   $("#g-strip").replaceChildren(...list.filter(shown).map((p) => {
     const f = files.get(p), r = ratings.get(p);
@@ -42,11 +39,23 @@ function renderStrip() {
     return el("li", {}, b);
   }));
 }
-for (const b of $$("[data-filter]")) b.onclick = () => {
-  filter = b.dataset.filter;
-  for (const x of $$("[data-filter]")) x.setAttribute("aria-pressed", x === b);
-  renderStrip();
-};
+$("#g-filter").onchange = renderStrip; // app.js saves it with the other UI prefs
+
+// ---- side by side: two panes, one zoom/pan (wheel = zoom at the pointer, drag = pan) ----
+let sv = { z: 1, x: 0, y: 0 };
+const paneApply = () => { for (const id of ["#g-sa", "#g-sb"]) $(id).style.transform = `translate(${sv.x}px, ${sv.y}px) scale(${sv.z})`; };
+for (const pane of $$(".g-side .pane")) {
+  const pt = (e) => { const r = pane.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top, r.width, r.height]; };
+  pane.addEventListener("wheel", (e) => { e.preventDefault(); const [x, y, w, h] = pt(e); sv = zoomPan(sv, Math.exp(-e.deltaY * 0.002), x, y, w, h); paneApply(); }, { passive: false });
+  pane.onpointerdown = (e) => { pane.setPointerCapture(e.pointerId); pane.style.cursor = "grabbing"; };
+  pane.onpointerup = () => { pane.style.cursor = ""; };
+  pane.onpointermove = (e) => {
+    if (!pane.hasPointerCapture(e.pointerId)) return;
+    sv = panClamp({ ...sv, x: sv.x + e.movementX, y: sv.y + e.movementY }, pane.clientWidth, pane.clientHeight);
+    paneApply();
+  };
+  pane.ondblclick = () => { sv = { z: 1, x: 0, y: 0 }; paneApply(); };
+}
 
 // ---- viewer ----
 const srcFor = (p) => {
@@ -91,7 +100,13 @@ async function show() {
   $("#g-b").src = srcFor(selB);
   rawReset(f);
   $("#g-b").alt = f.name;
-  $("#g-a").hidden = $("#g-divider").hidden = $("#g-label-a").hidden = !cmp;
+  const sbs = side && cmp; // the large preview only, never the original
+  $("#g-wrap").hidden = !f || sbs;
+  $("#g-side-wrap").hidden = !sbs;
+  $("#g-side").setAttribute("aria-pressed", side);
+  if (sbs) { $("#g-sa").src = thumbUrl(selA); $("#g-sb").src = thumbUrl(selB); $("#g-sa").alt = files.get(selA).name; $("#g-sb").alt = f.name; paneApply(); }
+  $("#g-a").hidden = $("#g-divider").hidden = !cmp || side;
+  $("#g-label-a").hidden = !cmp;
   if (cmp) { $("#g-a").src = srcFor(selA); $("#g-a").alt = files.get(selA).name; }
   $("#g-name").textContent = f.name;
   $("#g-name").title = f.path;
@@ -131,7 +146,8 @@ function setCompare(v) {
   $("#g-compare").setAttribute("aria-pressed", v);
   show();
 }
-$("#g-compare").onclick = () => setCompare(!compare);
+$("#g-compare").onclick = () => { side = false; setCompare(!compare); };
+$("#g-side").onclick = () => { side = !side; if (side && !compare) setCompare(true); else { if (!side) setCompare(false); else show(); } };
 $("#g-loupe").onclick = () => {
   const on1 = !$("#g-view").classList.contains("one2one");
   $("#g-view").classList.toggle("one2one", on1);
@@ -198,12 +214,18 @@ $("#g-stars").append(...[1, 2, 3, 4, 5].map((n) => {
   return b;
 }));
 on("rated", renderStrip);
-registerKeys("Gallery", [["1-5", "Rate 1-5 stars (same number again clears)"], ["0", "Clear the rating"], ["p", "Pick"], ["x", "Reject"]]);
+registerKeys("Gallery", [["S", "Side by side (A and B, one zoom and pan)"], ["← →", "Previous / next picture (Shift: A)"], ["1-5", "Rate 1-5 stars (same number again clears)"], ["0", "Clear the rating"], ["p", "Pick"], ["x", "Reject"]]);
 // keys as in Studio: 1-5 stars (the same number again clears), 0 clears, P pick, X reject
 addEventListener("keydown", (e) => {
   if (S.tab !== "gallery" || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
   if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
   const k = e.key.toLowerCase();
+  if (e.target.id !== "g-divider" && (k === "arrowleft" || k === "arrowright")) {
+    const vis = list.filter(shown), cur = e.shiftKey ? selA : selB, i = vis.indexOf(cur), n = vis[Math.max(0, Math.min(vis.length - 1, (i < 0 ? 0 : i + (k === "arrowright" ? 1 : -1))))];
+    if (n) { e.preventDefault(); if (e.shiftKey) setA(n); else select(n); }
+    return;
+  }
+  if (k === "s" && !e.shiftKey) { e.preventDefault(); $("#g-side").click(); return; }
   if (k === "0" && selB && ratings.get(selB)?.rating) { e.preventDefault(); doRate({ rating: 0 }); return; }
   const b = k === "p" ? $("#g-pick") : k === "x" ? $("#g-reject") : /^[1-5]$/.test(k) ? $$("#g-stars button")[k - 1] : null;
   if (!b || b.disabled) return;

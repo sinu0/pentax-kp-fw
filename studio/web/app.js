@@ -650,11 +650,11 @@ $("#fullscreen").onclick = () => (document.fullscreenElement ? document.exitFull
 // ---- saved UI preferences (localStorage; the Dev tab resets them) ----
 const PREF_KEY = "kpstudio.ui";
 const PREF_TOOLS = ["half", "jpeg", "peak", "zebra", "false", "wave", "vec", "parade", "fmap", "grid", "spot", "look", "level", "flip"]; // #t-<name> buttons
-const PREF_DEFAULTS = { tab: "studio", layer: "hud", tools: { half: false, jpeg: true, peak: false, zebra: false, false: false, wave: false, vec: false, parade: false, fmap: false, grid: false, spot: false, look: false, level: true, flip: false }, showHs: false, guides: GUIDE_DEFAULTS, look: "Mono" };
+const PREF_DEFAULTS = { tab: "studio", layer: "hud", tools: { half: false, jpeg: true, peak: false, zebra: false, false: false, wave: false, vec: false, parade: false, fmap: false, grid: false, spot: false, look: false, level: true, flip: false }, showHs: false, guides: GUIDE_DEFAULTS, look: "Mono", gfilter: "all" };
 const loadPrefs = () => { try { return mergePrefs(PREF_DEFAULTS, JSON.parse(localStorage.getItem(PREF_KEY))); } catch { return mergePrefs(PREF_DEFAULTS, null); } };
 function savePrefs() {
   try {
-    localStorage.setItem(PREF_KEY, JSON.stringify({ tab: S.tab, layer: view.layer, showHs: $("#show-hs").checked, guides: aids.getGuides(), look: aids.getLook(), tools: Object.fromEntries(PREF_TOOLS.map((n) => [n, $(`#t-${n}`).getAttribute("aria-pressed") === "true"])) }));
+    localStorage.setItem(PREF_KEY, JSON.stringify({ tab: S.tab, layer: view.layer, showHs: $("#show-hs").checked, guides: aids.getGuides(), look: aids.getLook(), gfilter: $("#g-filter").value, tools: Object.fromEntries(PREF_TOOLS.map((n) => [n, $(`#t-${n}`).getAttribute("aria-pressed") === "true"])) }));
   } catch { /* private mode or blocked storage: preferences just do not persist */ }
 }
 function restorePrefs() {
@@ -664,6 +664,7 @@ function restorePrefs() {
   for (const n of PREF_TOOLS) if (($(`#t-${n}`).getAttribute("aria-pressed") === "true") !== p.tools[n]) $(`#t-${n}`).click(); // runs the toggle's own handler
   if (p.layer !== view.layer) $(`[data-layer="${p.layer}"]`)?.click();
   if ($("#show-hs").checked !== p.showHs) { $("#show-hs").checked = p.showHs; $("#show-hs").dispatchEvent(new Event("change")); }
+  if ($("#g-filter").value !== p.gfilter && [...$("#g-filter").options].some((o) => o.value === p.gfilter)) { $("#g-filter").value = p.gfilter; $("#g-filter").dispatchEvent(new Event("change")); }
   const t = $(`#tab-${p.tab}`);
   if (t) showTab(t);
 }
