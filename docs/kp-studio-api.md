@@ -72,7 +72,7 @@ All v1 rules hold (errors, 503 without a camera, `--demo` answers everything). N
 | Method, path | Answer |
 |---|---|
 | `GET /api/gallery?folder=C:\DCIM\101_2611` | `{"ok": true, "folders": [...], "files": [{"path", "name", "size", "local": "session/..." or null}]}` newest first; no `folder` = newest folder |
-| `GET /api/exif?path=C:\DCIM\...\IMGP0001.PEF` | | `{"ok": true, "exif": {"shutter": "1/125", "aperture": "F2.8", "iso": 400, "focal_mm": 35}}` from the first 256 KB of a JPEG, DNG or PEF; fields the file lacks are left out, `{}` without Exif |
+| `GET /api/exif?path=C:\DCIM\...\IMGP0001.PEF` | | `{"ok": true, "exif": {"shutter": "1/125", "aperture": "F2.8", "iso": 400, "focal_mm": 35, "focus_mode": "AF-S", "af_point": "auto", "af_defocus": 199}}` (the last three from the Pentax MakerNote: FocusMode, AFPointSelected, AFInfo byte 6) from the first 256 KB of a JPEG, DNG or PEF; fields the file lacks are left out, `{}` without Exif |
 | `GET /api/thumb?path=...` | JPEG: the embedded preview of a DNG/PEF, or the JPEG itself scaled by the browser; cached on disk |
 | `POST /api/download` `{"path": "..."}` | `{"ok": true, "local": "session/IMGP4425.DNG"}`; runs between frames, does not stop the feed for more than one chunk at a time |
 | `GET /session/<name>` | a downloaded file |

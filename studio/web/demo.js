@@ -274,7 +274,7 @@ export function createDemo({ onFrame, onEvent }) {
           f.local = `session/${f.name}`;
           return ok({ local: f.local });
         }
-        case "/api/exif": return findFile(query.get("path")) ? ok({ exif: { shutter: "1/125", aperture: "F5.6", iso: 400, focal_mm: 35 } }) : fail("no file", 404);
+        case "/api/exif": return findFile(query.get("path")) ? ok({ exif: { shutter: "1/125", aperture: "F5.6", iso: 400, focal_mm: 35, focus_mode: "AF-S", af_point: "auto", af_defocus: 199 } }) : fail("no file", 404);
         case "/api/rate": return body.local ? ok() : fail("rate: local is required");
         case "/api/tether": tether = { on: !!body.on, auto_download: !!body.auto_download }; return ok();
         case "/api/jobs":

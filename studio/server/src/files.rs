@@ -111,7 +111,7 @@ pub fn tiff_preview(head: &[u8]) -> Option<(u64, u64)> {
 }
 
 /// Shot settings from the Exif of a JPEG, DNG or PEF whose start is in `head`:
-/// `{"shutter": "1/125", "aperture": "F2.8", "iso": 400, "focal_mm": 35}`, fields the file lacks left out.
+/// `{"shutter": "1/125", "aperture": "F2.8", "iso": 400, "focal_mm": 35}` plus Pentax `focus_mode` ("AF-S"), `af_point` ("auto"/"manual") and `af_defocus` (AFInfo byte 6), fields the file lacks left out.
 pub fn exif_summary(head: &[u8]) -> Option<Value> {
     let t = if head.starts_with(&[0xFF, 0xD8]) {
         let mut o = 2;
@@ -140,13 +140,29 @@ pub fn exif_summary(head: &[u8]) -> Option<Value> {
     });
     // (tag, offset of the entry's value field) of one IFD
     let entries = |off: usize| (0..u16_at(off).unwrap_or(0).min(512) as usize).filter_map(move |i| Some((u16_at(off + 2 + 12 * i)?, off + 10 + 12 * i)));
-    let exif = entries(u32_at(4)? as usize).find(|e| e.0 == 0x8769).and_then(|e| u32_at(e.1))? as usize;
+    let ifd0 = u32_at(4)? as usize;
+    let exif = entries(ifd0).find(|e| e.0 == 0x8769).and_then(|e| u32_at(e.1))? as usize;
     let ratio = |e: usize| {
         let p = u32_at(e)? as usize;
         let (n, d) = (u32_at(p)?, u32_at(p + 4)?);
         (n > 0 && d > 0).then(|| n as f64 / d as f64)
     };
+    // Pentax MakerNote ("PENTAX \0" + byte order + IFD) at the offset in the value field `e`; its own offsets count from its start in JPEG, DNG and PEF alike
+    // shortcut: read in the TIFF's byte order (the KP writes both little-endian)
+    let maker = |e: usize, v: &mut Value| {
+        let Some(m) = u32_at(e).map(|x| x as usize).filter(|&m| t.get(m..m + 8) == Some(b"PENTAX \0")) else { return };
+        for (tag, e) in entries(m + 10) {
+            match (tag, u16_at(e)) {
+                (0x000D, Some(x)) => if let Some(l) = [(3, "MF"), (16, "AF-S"), (17, "AF-C"), (18, "AF-A")].iter().find(|l| l.0 == x) { v["focus_mode"] = l.1.into() },
+                (0x000E, Some(x)) => v["af_point"] = if x == 0xFFFF { "auto" } else { "manual" }.into(),
+                (0x021F, _) => if let Some(d) = u32_at(e).and_then(|o| t.get(m + o as usize + 6)) { v["af_defocus"] = (*d).into() }, // AFInfo byte 6
+                _ => {}
+            }
+        }
+    };
     let mut v = json!({});
+    // a DNG keeps the maker note in IFD0's DNGPrivateData, JPEG and PEF in the Exif IFD
+    if let Some(e) = entries(ifd0).find(|e| e.0 == 0xC634) { maker(e.1, &mut v) }
     for (tag, e) in entries(exif) {
         match tag {
             0x829A => if let Some(x) = ratio(e) {
@@ -155,6 +171,7 @@ pub fn exif_summary(head: &[u8]) -> Option<Value> {
             0x829D => if let Some(x) = ratio(e) { v["aperture"] = format!("F{:.1}", x).into() },
             0x8827 => if let Some(x) = u16_at(e) { v["iso"] = x.into() },
             0x920A => if let Some(x) = ratio(e) { v["focal_mm"] = (x.round() as u32).into() },
+            0x927C => maker(e, &mut v),
             _ => {}
         }
     }
@@ -421,6 +438,7 @@ mod tests {
             assert_eq!(&b[got.0 as usize..][..2], &[0xFF, 0xD8]);
             let e = exif_summary(&b[..HEAD]).unwrap();
             assert!(e["shutter"].is_string() && e["aperture"].is_string() && e["iso"].is_u64(), "{f}: {e}");
+            assert_eq!((&e["focus_mode"], &e["af_point"], &e["af_defocus"]), (&json!("AF-S"), &json!("auto"), &json!(199)), "{f}: {e}");
         }
     }
 
