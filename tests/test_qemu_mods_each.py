@@ -35,7 +35,7 @@ def boot(key, line, base):
     (root / "main.bin").write_bytes(mb)
     shutil.copy2(ROOT / "mods/assets/kphb/patcher.kphb", sd / "KPHB/PATCHER.KPHB")
     (sd / "KPHB/MODS.INI").write_text(f"# {key} alone\r\n{line}\r\n")
-    with Session(sdcard=sd, root=root, lens="kaf") as q:
+    with Session(sdcard=sd, root=root, lens="kaf", mode="icount") as q:
         done = q.wait(r"\[PATCHER\] done: ok=\d+ err=\d+", 15_000)
         assert done, f"{key}: no patcher\n{q.text()[-1500:]}"
         ok, err = map(int, re.search(r"ok=(\d+) err=(\d+)", done).groups())
