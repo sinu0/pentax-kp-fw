@@ -14,7 +14,7 @@ RAM-only mods, the QEMU emulator and KP Studio. Start at `docs/handoff.md` (stat
 - Talk to the owner in Polish; code, commits and docs in English.
 - Tasks are `- [ ]` lines in `docs/handoff.md`; tick them, do not delete them. Add what is left unfinished as open tasks.
 - Decide on your own when the owner is away. A decision that was hard or really needs the owner's choice goes into `docs/decisions.md` marked **needs owner confirmation**: what you chose, the options and why.
-- Tests: `./kp test quick` (~20 s) before a card goes to the camera, `./kp test qemu` for the QEMU suite; one heavy QEMU run at a time.
+- Tests: `./kp test quick` (~50 s) before a card goes to the camera, `./kp test qemu` for the QEMU suite; one heavy QEMU run at a time.
 
 ## Context and agents
 - Context is precious: grep and line ranges, not whole files. Keep docs split by topic and short; move closed items out of the way.
