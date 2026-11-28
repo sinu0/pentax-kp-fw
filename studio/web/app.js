@@ -4,7 +4,7 @@ import { parseKfrm, KFRM_HDR } from "./kfrm.js";
 import { createRenderer } from "./gl.js";
 import { createDemo } from "./demo.js";
 import { $, $$, el, S, on, emit, log, showError, api, sendKey, thumbUrl, files, addFiles, ratings, stars, loadImage, beacon, renderers, drawHist, keyHelp, registerKeys } from "./core.js";
-import { sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP, statusScreen, helpRows, mergePrefs } from "./logic.js";
+import { sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP, statusScreen, helpRows, mergePrefs, retryDelayMs } from "./logic.js";
 import "./gallery.js";
 import "./auto.js";
 import "./body.js";
@@ -66,21 +66,40 @@ on("file", (e) => {
 });
 on("job", (e) => log(`job ${e.id} ${e.state} ${e.done}/${e.total}${e.msg ? ` ${e.msg}` : ""}`, "cam"));
 
-// ---- WebSockets (reconnect every 2 s) ----
+// ---- WebSockets (reconnect with backoff 2, 4, 8, 10 s) and the connection banner ----
 const wsUrl = (p) => `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${p}`;
+const retryAt = {}; // socket name -> when it retries (ms); present = down
+function banner() {
+  const b = $("#conn-banner"), at = Object.values(retryAt);
+  const camDown = S.state && S.state.connected === false;
+  b.hidden = !at.length && !camDown;
+  if (b.hidden) return;
+  const s = Math.max(0, Math.ceil((Math.min(...at) - Date.now()) / 1000));
+  b.textContent = at.length ? `Server connection lost: ${Object.keys(retryAt).join(", ")} — reconnecting${s ? ` in ${s} s` : "…"}` : "Camera disconnected — reconnecting…";
+}
+setInterval(banner, 500);
+on("state", banner);
+function reconnecting(name, connect, n) {
+  const d = retryDelayMs(n);
+  retryAt[name] = Date.now() + d;
+  banner();
+  setTimeout(connect, d);
+}
+let evTries = 0, feedTries = 0;
 function connectEvents() {
   const ws = new WebSocket(wsUrl("/ws/events"));
+  ws.onopen = () => { evTries = 0; delete retryAt.events; banner(); };
   ws.onmessage = (m) => {
     try { emit(JSON.parse(m.data)); } catch (err) { showError(`/ws/events: ${err.message}`); }
   };
-  ws.onclose = () => { setState(null); setTimeout(connectEvents, 2000); };
+  ws.onclose = () => { setState(null); reconnecting("events", connectEvents, evTries++); };
 }
 function connectFeed() {
   feed = new WebSocket(wsUrl("/ws/feed"));
   feed.binaryType = "arraybuffer";
-  feed.onopen = sendFeedCtl;
+  feed.onopen = () => { feedTries = 0; delete retryAt.feed; banner(); sendFeedCtl(); };
   feed.onmessage = (m) => { if (m.data instanceof ArrayBuffer) onFrame(m.data); };
-  feed.onclose = () => { feed = null; setTimeout(connectFeed, 2000); };
+  feed.onclose = () => { feed = null; reconnecting("feed", connectFeed, feedTries++); };
 }
 function feedSend(msg) {
   if (S.demo) S.demo.feed(msg);
