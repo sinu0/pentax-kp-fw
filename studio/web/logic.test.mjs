@@ -493,3 +493,18 @@ test("tempShown: the reading the chip colours by, short label; frameStaleMs adap
   assert.equal(frameStaleMs(33), 1500);
   assert.equal(frameStaleMs(2000), 6000);
 });
+
+import { frameIntervals } from "./logic.js";
+test("frameIntervals: median of recent intervals; steady rates, a rate drop, one long stall", () => {
+  const feed = (dts, st = { recent: [] }) => dts.reduce((a, dt) => frameIntervals(a.recent, dt), st);
+  const at30 = feed(Array(20).fill(33));
+  assert.equal(at30.intervalMs, 33);
+  assert.equal(frameStaleMs(at30.intervalMs), 1500);
+  const slow = feed(Array(20).fill(2000));
+  assert.equal(frameStaleMs(slow.intervalMs), 6000, "0.5 fps: the dot stays on between frames");
+  const drop = feed(Array(5).fill(2000), at30);
+  assert.equal(drop.intervalMs, 2000, "30 -> 0.5 fps: the slower rate is taken after five frames");
+  const stall = feed([60000, 33, 33], at30);
+  assert.equal(stall.intervalMs, 33, "a single 60 s stall does not stretch the timeout");
+  assert.equal(frameStaleMs(stall.intervalMs), 1500);
+});

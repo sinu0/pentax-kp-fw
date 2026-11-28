@@ -4,7 +4,7 @@ import { parseKfrm, KFRM_HDR } from "./kfrm.js";
 import { createRenderer } from "./gl.js";
 import { createDemo } from "./demo.js";
 import { $, $$, el, S, on, emit, log, showError, api, sendKey, thumbUrl, files, addFiles, ratings, stars, loadImage, beacon, renderers, drawHist, keyHelp, registerKeys } from "./core.js";
-import { ettr, sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP, statusScreen, tempChip, tempShown, helpRows, mergePrefs, retryDelayMs, LOOK_DEFAULTS, sideFolded, sideToggled, popPlace, frameStaleMs } from "./logic.js";
+import { ettr, sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP, statusScreen, tempChip, tempShown, helpRows, mergePrefs, retryDelayMs, LOOK_DEFAULTS, sideFolded, sideToggled, popPlace, frameStaleMs, frameIntervals } from "./logic.js";
 import { APP_NAME } from "./client-logic.js";
 import { scopesFrame } from "./scopes.js";
 import { initFraming, GUIDE_DEFAULTS } from "./framing.js";
@@ -187,7 +187,7 @@ function onFrame(buf) {
   tel.bytes += f.bytes;
   const now0 = performance.now();
   const fdt = now0 - (tel.last ?? now0);
-  if (tel.last && fdt < frameStaleMs(tel.gap)) tel.gap = tel.gap ? 0.8 * tel.gap + 0.2 * fdt : fdt; // smoothed frame interval, stalls left out
+  if (tel.last) ({ recent: tel.ivs, intervalMs: tel.gap } = frameIntervals(tel.ivs ?? [], fdt)); // median of recent intervals
   tel.last = now0;
   if (!f.osd[0] && !f.osd[1] && (f.osdActive[0] || f.osdActive[1])) tel.hits++;
   const now = performance.now(), dt = (now - tel.t0) / 1000;

@@ -683,3 +683,10 @@ export function tempShown(temps) {
 
 // Live-view dot: frames are late after 3 recent frame intervals, at least 1.5 s.
 export const frameStaleMs = (intervalMs) => Math.max(1500, 3 * (intervalMs || 0));
+// The frame interval the dot judges by: the median of the last 9 intervals, so a single long stall does not
+// stretch it while a lasting slower rate (0.5 fps) takes over after five slow frames.
+export function frameIntervals(recent, dtMs, n = 9) {
+  const next = [...recent, dtMs].slice(-n);
+  const sorted = [...next].sort((a, b) => a - b);
+  return { recent: next, intervalMs: sorted[(sorted.length - 1) >> 1] };
+}
