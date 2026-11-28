@@ -162,6 +162,30 @@ All of this is on the DC (CPU0). Facts are from `docs/af.md` plus the following 
 - After the ~30 Hz compose cap (`SHM_MIN_MS` 33, 2026-11-28), same ±600/700 search, Session with `-global kp-disp.shm=`, MTTCG, 5 runs x 2 searches: **0/10 in focus** (guest/host 0.87): the lens barely moves (stops within ~20 pulses of the start, out of focus after 1.2 s); the same build without the shm 2/2 (guest/host 0.89). So the cap does not fix it, the shm path under MTTCG still starves the drive; `emu-link` stays on icount. Not measured through Studio (the shm Session already fails).
 - Cause and fix (2026-11-28): one compose takes ~4.3 ms (avg 4.2, max 5.0) on the main loop with the BQL held, and each such stall breaks the drive, whatever the rate. Same Session, MTTCG + shm, 2 runs x 2 searches each: compose skipped (timer path kept) 4/4; a 4.3 ms busy wait in its place 0/4 (so a stall, not a side effect of the console surface); 200 ms cap 2/4. kp-disp now composes for the shm on its own thread (`kp-disp-shm`, woken by the LCD vsync, at most ~30 Hz, no BQL; the guest-RAM reads go through `address_space_read`): **MTTCG + shm 10/10 in focus** (lens 12..24 pulses off, guest/host 0.89). `emu-link` runs MTTCG again. The console path (`screendump`, a display window) still composes under the BQL.
 
+### 4.2 Noise floor (`FUN_40917174`) and the AF unit's filter registers (2026-11-28)
+
+- [F] `FUN_40917174(obj, H, Y, gain, npix, flag)` is no filter set-up: pure soft float, no register access. Helpers (called in unicorn on `main.bin`): `FUN_4030e3dc` u32 -> float, `FUN_4030b880` ldexpf, `FUN_4030e2e4` sqrtf, `FUN_4030cd0c` logf, `FUN_4030d0cc` float -> u32, tail `FUN_4030c368` a / b. With n = npix / 4 (Bayer quads), m = Y / n, k = gain / 2^13 and row r = `obj+0xbd` (5 if `flag`):
+  - sigma = a_r sqrt(m k) + b_r (shot noise per quad), N = n (4 c3_r / c2_r) (k / c1_r) log2(c0_r k / (c1_r m)),
+  - **contrast = ((H - N) / n - sigma) / m**; stores a, b, c3 at `+0x3c/+0x40/+0x44` and (u32)N at `+0x80` (0 when N < 0).
+- [F] `DAT_40917370` -> 0x40aa95b4: 6 x {a, b} floats, then (+0x30) 6 x {c0, c1, c2, c3}:
+
+  | row | a | b | c0 | c1 | c2 | c3 |
+  |---|---|---|---|---|---|---|
+  | 0, 1, 2 | 0.115 | 0.4 | 391 | 64 | 7772 | 1800 |
+  | 3 | 0.105 | 0 | 150 | 64 | 17956 | 8000 |
+  | 4 | 0.115 | 0.3 | 450 | 64 | 7772 | 1800 |
+  | 5 (`flag`) | 0.072 | 0.14 | 600 | 64 | 7772 | 1150 |
+
+- [F] Check: the firmware function in unicorn with the 4.1 numbers (Y 15.25 M, npix 29736, gain 0x200000, row 0) gives contrast 0.0002 at H = 615 k, the measured zero. sigma dominates (83.7 of 84.2 per quad); N is about -1.7 % of H there.
+- [F] Gain is Q13 [G: 0x2000 = 1x]: the sibling `FUN_40918fb8(obj, gain, Y, npix, flag)` (change threshold for `|c_ref - c|` in `FUN_405c7218`) interpolates over 10 gains 0x2000 .. 0x200000 (doubling), 0x2a0000 (table 0x40aa958c; 10 x 6 floats at 0x40aa949c, 0.0004 .. 0.0316 by row). QEMU live view runs at gain 0x200000 (256x), so its floor is high: H must exceed about 4 % of Y; at 1x the same area needs about 0.3 %. Why the QEMU AE asks for 256x was not traced.
+- [F] Filter registers: names from the unit's dump functions (`FUN_404d3d58` control, `FUN_404d433c` luma, `FUN_404d4a48` vertical, `FUN_404d528c` horizontal, `FUN_404d5b34` window), values read from the plain-storage stub in QEMU still live view (same before and during the half press):
+  - 0x20042080 `AFMTRXRR/GR/GB/BB` = 77, 75, 75, 29 (sum 256: one luma per Bayer quad); knee `AFKNB/INC/OFS` all 0.
+  - 0x20042280 `AFHSCTLA/B` = 1, `AFFIRHBA` = `AFFIRHBB` = 0xe0002010, 0xf0: **5 taps 16, 32, 0, -32, -16** (signed bytes; a [1 2 1]-smoothed derivative), `AFCOR1HA/B` and the coring curves `AFCORB/INC/OFS` 0, `AFGAINHA/B` = 0x40 [G: 1.0 in Q6], `AFIIRHBA/B` = 0x3921, 0xe978 (format not decoded).
+  - 0x20042200 `AFVSCTL` 3, `AFVSH` 22, `AFVSHW` 668, `AFIIRVB` 0x3921, `AFCOR2V` 0.
+  - Area block: +0x1c `AFDATAS` (Y), +0x24 `AFDATAL`, +0x28 `AFDATAH0` (the H the search reads, path A), +0x2c `AFDATAH1`, +0x34 `AFDATAV`, `AFDATAMAX/MIN` 12 bit: **luma is 12 bit**.
+- What the firmware expects: Y = sum over the window's quads of 12-bit luma (m = mean luma, 0..4095: the stub's x 4 per pixel is right, for that reason). H per quad = |FIR| of the luma rows; with the taps in Q6 a ramp of slope s gives 2 s and an edge of height D sums to 2 D (4 outputs 0.25, 0.75, 0.75, 0.25 D). A flat area gives H/n near sigma (contrast about 0); a textured area must beat sigma, which grows as sqrt(mean luma x gain).
+- Patch for review, `ext/af-hpf.patch` (not applied): `af_stats` runs the 5-tap FIR on the small frame's rows and scales it to 12-bit luma per quad (factor 16 / 64 / 4 per window pixel = 8 on a ramp instead of 32); V stays a plain step x 8 (its IIR is not decoded). Tested on a scratch build: `tests/test_qemu_lv_af.py` passes (+600: -21 pulses after 4.9 s, was -15 after 2.4 s; -700: +58, was +20), `tests/test_qemu_af.py` passes; an 8-offset sweep (+-150 .. 2000) **8/8 in focus before and after** (errors 16..49 pulses after, 15..59 before). Left [G]: the taps' Q6 scale, IIR bypassed (`AFHSCTL` = 1), and that the small frame's pixel steps stand for sensor-quad steps (the real unit sees finer detail; the old x 32 was in effect that 4x).
+
 ## 5. Parameters that set AF speed and behaviour
 
 "RAM" = a field of a live object (written by a debug stub or the monitor at run time, no patch of code). "Image" = a literal or table inside the loaded CC/DC image in DRAM (QEMU can write it at run time; on the camera it is a code patch, `docs/af.md` has patch proposals). Defaults are read from the image.
@@ -251,7 +275,7 @@ Run the same scenario with the speed parameters of 5.1 changed at run time throu
 1. [G] The 112 ms gap between the first pass (1268.4) and the first command (1380.2): what the task waits for (a DC command? the lens-info exchange?). Trace `FUN_40024f98` and the CoreCom path; if real, it dominates AF.S latency from a cold half press.
 2. [G] Encoder pulse rate per PWM duty and the meaning of `FUN_4006ea30` (timer 5 without pulse); read the rest of `AfMotor` (0x4006e95c..0x4006ea30, `FUN_4006ec38`) and `AfTestData`; the debug log ("Pwm", pulse interval array +0x98) would give real values.
 3. [G] The unit of the interpolated correlation shift and the real value of M for the user's body (`AfOperationData+0xd2`, adjust data).
-4. Answered in 4.1: no AF-unit interrupt (the frame event is `FUN_405cf04c`), inputs H, Y, gain, npix, pulses. Open: the high-pass filter, the noise table at `DAT_40917370`, and where the area windows sit in multi-area and face modes.
+4. Answered in 4.1: no AF-unit interrupt (the frame event is `FUN_405cf04c`), inputs H, Y, gain, npix, pulses. Noise table and filter registers: 4.2 (IIR format and the taps' scale open). Open: where the area windows sit in multi-area and face modes.
 5. [G] Timer 2 clock source (event count) and which pin is EXIU 16 (the model does not need it).
 6. [G] PWM register layout (`FUN_40038584`: control registers at +0x201c / +0x202c of the 0x2c010000 block) and mode 1/2/3 bit meanings (0x200, 0x201): only the argument-level hooks are used, so this is not blocking.
 7. [G] Focus confirmation: which `AfAppReturnProcess` code or CoreCom message carries "focus OK" to the DC (`AfCoreComAccessor`, `FUN_4004e5c4`, `FUN_4004e81c`); needed for the "half press to confirmation" timestamp. Until then use the AF log state ids (`FUN_4005d504`, ids 0xb..0x12) as the markers.
