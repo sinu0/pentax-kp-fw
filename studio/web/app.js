@@ -3,8 +3,8 @@
 import { parseKfrm, KFRM_HDR } from "./kfrm.js";
 import { createRenderer } from "./gl.js";
 import { createDemo } from "./demo.js";
-import { $, $$, el, S, on, emit, log, showError, api, sendKey, thumbUrl, files, addFiles, ratings, stars, loadImage, beacon, renderers, drawHist } from "./core.js";
-import { sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP, statusScreen } from "./logic.js";
+import { $, $$, el, S, on, emit, log, showError, api, sendKey, thumbUrl, files, addFiles, ratings, stars, loadImage, beacon, renderers, drawHist, keyHelp, registerKeys } from "./core.js";
+import { sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP, statusScreen, helpRows } from "./logic.js";
 import "./gallery.js";
 import "./auto.js";
 import "./body.js";
@@ -532,19 +532,42 @@ shootBtn.onclick = async () => {
   filmAdd(j.file, true);
 };
 
-// ---- Studio: keyboard shortcuts (shown as <kbd> on the controls) ----
-const KEYS = {
-  1: '[data-layer="hud"]', 2: '[data-layer="lvosd"]', 3: '[data-layer="clean"]', 4: '[data-layer="osd"]', 5: "#t-half", 6: "#t-jpeg",
-  p: "#t-peak", z: "#t-zebra", f: "#t-false", w: "#t-wave", g: "#t-grid", e: "#t-level", l: "#t-loupe", o: "#t-onion", b: "#t-split", h: "#t-flip",
-  a: "#af-main", s: "#shoot", ",": '[data-focus="-25"]', ".": '[data-focus="25"]', "[": '[data-focus="-100"]', "]": '[data-focus="100"]',
-};
+// ---- Studio: keyboard shortcuts (shown as <kbd> on the controls; the "?" overlay lists this table) ----
+const KEYS = [ // [key, selector of the control it clicks, description]
+  ["1", '[data-layer="hud"]', "Layer: Studio HUD"], ["2", '[data-layer="lvosd"]', "Layer: camera OSD over live view"], ["3", '[data-layer="clean"]', "Layer: clean live view"], ["4", '[data-layer="osd"]', "Layer: camera OSD only"],
+  ["5", "#t-half", "Half-size live view"], ["6", "#t-jpeg", "Hardware JPEG live view"],
+  ["p", "#t-peak", "Focus peaking"], ["z", "#t-zebra", "Zebra"], ["f", "#t-false", "False colour (IRE)"], ["w", "#t-wave", "Waveform"], ["g", "#t-grid", "Grid"], ["e", "#t-level", "Electronic level"],
+  ["l", "#t-loupe", "Loupe 1x / 2x / 4x"], ["o", "#t-onion", "Onion skin"], ["b", "#t-split", "Split A|B"], ["h", "#t-flip", "Mirror"],
+  ["a", "#af-main", "Autofocus (half-press)"], ["s", "#shoot", "Shutter"], [",", '[data-focus="-25"]', "Focus -25 steps"], [".", '[data-focus="25"]', "Focus +25 steps"], ["[", '[data-focus="-100"]', "Focus -100 steps"], ["]", '[data-focus="100"]', "Focus +100 steps"],
+];
+const keyBtn = new Map(KEYS.map(([k, sel]) => [k, sel]));
+registerKeys("Studio", KEYS.map(([k, , d]) => [k, d]));
+registerKeys("Studio, framing pad open", [[["Arrows"], "Move the framing"], ["Enter", "Framing: OK"], ["Esc", "Framing: back to menu"]]);
 addEventListener("keydown", (e) => {
   if (S.tab !== "studio" || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
   if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
-  const b = KEYS[e.key.toLowerCase()] && $(KEYS[e.key.toLowerCase()]);
+  const b = keyBtn.has(e.key.toLowerCase()) && $(keyBtn.get(e.key.toLowerCase()));
   if (!b || b.disabled) return;
   e.preventDefault();
   b.click();
+});
+
+// ---- "?" key help, generated from keyHelp ----
+registerKeys("Everywhere", [["?", "This help"], ["Esc", "Close it"], [["Left", "Right"], "Switch tabs (focus on a tab)"]]);
+const helpDlg = $("#help");
+function showHelp() {
+  helpDlg.replaceChildren(el("h2", { textContent: "Keyboard shortcuts" }), ...helpRows(keyHelp).flatMap(({ scope, rows }) => [
+    el("h3", { textContent: scope }),
+    el("dl", {}, ...rows.flatMap((r) => [el("dt", {}, el("kbd", { textContent: r.keys })), el("dd", { textContent: r.desc })])),
+  ]), el("button", { className: "chip", textContent: "Close", onclick: () => helpDlg.close() }));
+  helpDlg.showModal(); // Esc closes it
+  helpDlg.scrollTop = 0;
+}
+addEventListener("keydown", (e) => {
+  if (e.key !== "?" || e.ctrlKey || e.metaKey || e.altKey || helpDlg.open) return;
+  if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
+  e.preventDefault();
+  showHelp();
 });
 
 // ---- tabs ----
@@ -591,6 +614,7 @@ if (new URLSearchParams(location.search).has("demo")) {
   connectFeed();
 }
 emit({ type: "tab", tab: S.tab });
+if (location.hash === "#help") showHelp(); // link / screenshot straight to the overlay
 showFocus();
 pollExposure();
 api("/api/gallery", undefined, { quiet: true }).then((g) => { // the newest folder fills the filmstrip

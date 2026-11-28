@@ -1,6 +1,6 @@
 // Gallery & Tether tab: folders and files from /api/gallery, lazy thumbnails, split compare A|B with a browser-side
 // sharpness score, 1:1 loupe, pick/reject/stars, download, tether, "Send as onion-skin" to Studio.
-import { $, $$, el, S, on, emit, api, files, addFiles, ratings, rate, download, stars, thumbUrl, localUrl, loadImage, imagePixels, drawHist } from "./core.js";
+import { $, $$, el, S, on, emit, api, files, addFiles, ratings, rate, download, stars, thumbUrl, localUrl, loadImage, imagePixels, drawHist, registerKeys } from "./core.js";
 import { sharpness, rgbaToGray, histRgba, fmtBytes } from "./logic.js";
 
 let folder = null, list = [], filter = "all", selA = null, selB = null, compare = false, loaded = false;
@@ -170,6 +170,7 @@ $("#g-stars").append(...[1, 2, 3, 4, 5].map((n) => {
   return b;
 }));
 on("rated", renderStrip);
+registerKeys("Gallery", [["1-5", "Rate 1-5 stars (same number again clears)"], ["0", "Clear the rating"], ["p", "Pick"], ["x", "Reject"]]);
 // keys as in Studio: 1-5 stars (the same number again clears), 0 clears, P pick, X reject
 addEventListener("keydown", (e) => {
   if (S.tab !== "gallery" || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;

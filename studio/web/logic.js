@@ -164,3 +164,27 @@ export function statusScreen(e = {}, s = {}) {
     gui: s.gui_mode == null ? "—" : `${s.gui_mode_name ?? "Mode"} (${s.gui_mode})`,
   };
 }
+
+// ---- UX helpers: key help, saved UI preferences, reconnect delay, risky commands ----
+// Key table rows {scope, keys, desc} -> [{scope, rows: [{keys, desc}]}] in first-seen scope order; same keys+desc listed once.
+export function helpRows(entries) {
+  const groups = new Map();
+  for (const { scope, keys, desc } of entries) {
+    const g = groups.get(scope) || groups.set(scope, []).get(scope);
+    const k = [].concat(keys).map((x) => (x === " " ? "Space" : x.length === 1 ? x.toUpperCase() : x)).join(" / ");
+    if (!g.some((r) => r.keys === k && r.desc === desc)) g.push({ keys: k, desc });
+  }
+  return [...groups].map(([scope, rows]) => ({ scope, rows }));
+}
+// Saved prefs over defaults: only keys that exist in the defaults with the same type survive; objects merge recursively.
+export function mergePrefs(defaults, saved) {
+  const out = {};
+  for (const [k, d] of Object.entries(defaults)) {
+    const v = saved && typeof saved === "object" ? saved[k] : undefined;
+    out[k] = d && typeof d === "object" && !Array.isArray(d) ? mergePrefs(d, v) : typeof v === typeof d && v !== null ? v : d;
+  }
+  return out;
+}
+export const retryDelayMs = (attempt) => Math.min(10000, 2000 * 2 ** Math.min(attempt, 3)); // 2, 4, 8, 10, 10 ... s
+// Agent lines that write or delete on the camera/card: confirm first.
+export const isRiskyCmd = (line) => /\b(rm|del|delete|write|wr|format|mkfs|dd|mkdir|mv|flash)\b/i.test(line);

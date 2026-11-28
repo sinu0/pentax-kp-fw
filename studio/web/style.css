@@ -338,3 +338,11 @@ select, input[type="number"], input[type="text"], textarea { padding: 5px 8px; b
 .toasts { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; align-items: center; z-index: 30; pointer-events: none; }
 .toasts .toast { position: static; transform: none; padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: #12161d; color: var(--text); box-shadow: 0 8px 24px rgba(0,0,0,0.5); font-size: 13px; }
 .toasts .toast.err { border-color: var(--amber); background: #1d1708; color: var(--amber); }
+.help { width: min(760px, 92vw); max-height: 86vh; overflow: auto; padding: 16px 20px; border: 1px solid var(--line); border-radius: 10px; background: #12161d; color: var(--text); }
+.help::backdrop { background: rgba(0,0,0,0.6); }
+.help h2 { margin: 0 0 8px; font-size: 18px; }
+.help h3 { margin: 14px 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--dim); }
+.help dl { display: grid; grid-template-columns: max-content 1fr; column-gap: 14px; gap: 3px 14px; margin: 0; }
+.help dd { margin: 0; }
+.help dt kbd { display: inline-block; min-width: 1.6em; padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; font: 12px var(--mono); text-align: center; }
+.help > button { margin-top: 14px; }

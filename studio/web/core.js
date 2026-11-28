@@ -13,6 +13,10 @@ const bus = {};
 export const on = (type, fn) => (bus[type] ||= []).push(fn);
 export const emit = (e) => { for (const fn of bus[e.type] || []) fn(e); };
 
+// Key help: every key handler registers its bindings here; the "?" overlay (app.js) is generated from this list.
+export const keyHelp = [];
+export const registerKeys = (scope, rows) => keyHelp.push(...rows.map(([keys, desc]) => ({ scope, keys, desc })));
+
 // ---- log (Dev tab), filter and pause ----
 const logEl = $("#log");
 let logFilter = "", logPaused = false, logHeld = [];
