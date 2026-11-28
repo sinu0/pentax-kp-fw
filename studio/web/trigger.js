@@ -106,7 +106,7 @@ function frame(f) {
 
 // ---- Live average ("ND simulator"): the mean of the last N frames over the live view; a preview, nothing is shot ----
 const avgOv = $("#avg-ov"), avgCtx = avgOv.getContext("2d");
-const avg = { on: false, frozen: false, acc: {}, img: null };
+const avg = { on: false, frozen: false, acc: {}, img: null, drawn: 0 };
 function setAvg(on) {
   avg.on = on;
   avg.acc = {};
@@ -119,6 +119,9 @@ function avgFrame(f) {
   const { w, h, y } = f.lv, n = Math.round(num("#avg-n", 2, 64, 16));
   const nv = new Uint8Array(y.buffer, y.byteOffset, (w * h * 3) / 2), lt = $("#avg-lighten").checked; // y and uv are one NV12 block
   const mean = lt ? lightenPush(avg.acc, nv, w, h) : avgPush(avg.acc, nv, n, $("#avg-ema").checked);
+  const now = performance.now();
+  if (now - avg.drawn < 30 && avg.img) return; // every frame is accumulated, but the picture is repainted at <= ~33 Hz
+  avg.drawn = now;
   if (avgOv.width !== w || avgOv.height !== h || !avg.img) { Object.assign(avgOv, { width: w, height: h }); avg.img = avgCtx.createImageData(w, h); }
   nv12ToRgba(mean, w, h, avg.img.data);
   avgCtx.putImageData(avg.img, 0, 0);
