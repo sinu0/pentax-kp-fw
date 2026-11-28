@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use crate::ptp::{Error, Result, norm_cam_path};
+use crate::session::Sessions;
 use crate::worker::{Entry, Hub};
 
 /// One read per worker call, so the feed never stops for more than one chunk.
@@ -16,7 +17,7 @@ const MAX_FILE: u64 = 256 << 20;
 /// The IFDs of a KP DNG/PEF sit in the first 160 KB.
 const HEAD: usize = 256 << 10;
 
-/// `ext/studio-session/<date>/` (outside git).
+/// `ext/studio-session/<date>/` (outside git): the camera log's day folder; downloads go to the session (session.rs).
 pub fn session_dir(root: &Path) -> PathBuf {
     root.join("ext/studio-session").join(&crate::ptp::local_time()[..10])
 }
@@ -301,7 +302,7 @@ pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>) -> Res
 /// `GET /api/raw.jpg`: a PEF/DNG developed on the host with LibRaw's `dcraw_emu` (half size, camera
 /// white balance, sRGB) and encoded by ImageMagick; the original stays in the session folder (a later
 /// download is free), the JPEG in `ext/studio-session/raw/`.
-pub async fn raw_jpg(hub: &Hub, root: &Path, path: &str, wb: Option<&str>) -> Result<Vec<u8>> {
+pub async fn raw_jpg(hub: &Hub, root: &Path, sess: &Sessions, path: &str, wb: Option<&str>) -> Result<Vec<u8>> {
     let name = base_name(path)?;
     let up = name.to_uppercase();
     if !(up.ends_with(".PEF") || up.ends_with(".DNG")) {
@@ -312,10 +313,7 @@ pub async fn raw_jpg(hub: &Hub, root: &Path, path: &str, wb: Option<&str>) -> Re
     if let Ok(b) = tokio::fs::read(&out).await {
         return Ok(b);
     }
-    let src = local_path(root, &format!("session/{name}"))?;
-    if !src.exists() {
-        download(hub, root, path).await?;
-    }
+    let src = sess.path(&download(hub, sess, path).await?)?; // an original the session has is not read again
     let io = |e: std::io::Error| Error::Refused(format!("raw: {e}"));
     std::fs::create_dir_all(out.parent().unwrap()).map_err(io)?;
     let ppm = unique_tmp(&out, "ppm");
@@ -410,31 +408,30 @@ fn trim(dir: &Path, max: u64) {
     }
 }
 
-/// `POST /api/download`: the file into the session folder; `session/<name>`.
-pub async fn download(hub: &Hub, root: &Path, path: &str) -> Result<String> {
-    let name = base_name(path)?;
-    let dir = session_dir(root);
+/// `POST /api/download`: the file into the current session, named by its template (session.rs);
+/// `session/<session>/Captures/...`. A file the session already has is not read again.
+pub async fn download(hub: &Hub, sess: &Sessions, path: &str) -> Result<String> {
+    base_name(path)?;
+    let _one = sess.dl.lock().await;
+    if let Some(l) = sess.local_of(path) {
+        return Ok(l);
+    }
     let data = read_all(hub, path).await?;
-    let io = |e: std::io::Error| Error::Refused(format!("cannot write {}: {e}", dir.display()));
-    std::fs::create_dir_all(&dir).map_err(io)?;
-    let part = dir.join(format!("{name}.part"));
+    let (local, file) = sess.target(path, exif_summary(&data[..data.len().min(HEAD)]).as_ref())?;
+    let io = |e: std::io::Error| Error::Refused(format!("cannot write {}: {e}", file.display()));
+    std::fs::create_dir_all(file.parent().unwrap()).map_err(io)?;
+    let part = file.with_file_name(format!("{}.part", file.file_name().unwrap().to_string_lossy()));
     std::fs::write(&part, &data).map_err(io)?;
-    std::fs::rename(&part, dir.join(&name)).map_err(io)?;
-    Ok(format!("session/{name}"))
-}
-
-/// `session/<name>` -> the local file (it need not exist yet).
-pub fn local_path(root: &Path, local: &str) -> Result<PathBuf> {
-    let name = local.strip_prefix("session/").ok_or_else(|| Error::Refused(format!("not a session file: {local:?}")))?;
-    Ok(session_dir(root).join(safe_name(name)?))
+    std::fs::rename(&part, &file).map_err(io)?;
+    Ok(local)
 }
 
 /// `POST /api/rate`: `<file>.json` next to the downloaded file.
-pub fn rate(root: &Path, local: &str, rating: u8, pick: Option<bool>) -> Result<()> {
+pub fn rate(sess: &Sessions, local: &str, rating: u8, pick: Option<bool>) -> Result<()> {
     if rating > 5 {
         return Err(Error::Refused("rating: 0..5".into()));
     }
-    let f = local_path(root, local)?;
+    let f = sess.path(local)?;
     if !f.is_file() {
         return Err(Error::Refused(format!("{local} is not downloaded")));
     }
@@ -462,21 +459,21 @@ pub async fn files(hub: &Hub, folder: &str) -> Result<Vec<Entry>> {
     Ok(f)
 }
 
-pub async fn gallery(hub: &Hub, root: &Path, folder: Option<String>) -> Result<Value> {
+pub async fn gallery(hub: &Hub, sess: &Sessions, folder: Option<String>) -> Result<Value> {
     let folders = folders(hub).await?;
     let Some(folder) = folder.or_else(|| folders.first().cloned()) else {
         return Ok(json!({"ok": true, "folders": [], "files": []}));
     };
     let folder = folder.rsplit('\\').next().unwrap_or("").to_string();
-    let dir = session_dir(root);
     let files: Vec<Value> = files(hub, &folder)
         .await?
         .into_iter()
         .map(|e| {
-            let local = dir.join(&e.name).is_file().then(|| format!("session/{}", e.name));
-            let side: Value = std::fs::read(dir.join(format!("{}.json", e.name))).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            json!({"path": format!("C:\\DCIM\\{folder}\\{}", e.name), "name": e.name, "size": e.size, "local": local,
-                   "rating": side["rating"], "pick": side["pick"]})
+            let path = format!("C:\\DCIM\\{folder}\\{}", e.name);
+            let local = sess.local_of(&path);
+            let side = local.as_deref().and_then(|l| sess.path(&format!("{l}.json")).ok());
+            let side: Value = side.and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            json!({"path": path, "name": e.name, "size": e.size, "local": local, "rating": side["rating"], "pick": side["pick"]})
         })
         .collect();
     Ok(json!({"ok": true, "folder": folder, "folders": folders, "files": files}))
@@ -732,11 +729,6 @@ mod tests {
         assert_eq!(base_name("C:\\DCIM\\101_2611\\IMGP4425.DNG").unwrap(), "IMGP4425.DNG");
         for bad in ["..", ".x", "a/b", "a\\b", "", "x y"] {
             assert!(safe_name(bad).is_err(), "{bad}");
-        }
-        let root = Path::new("/r");
-        assert!(local_path(root, "session/IMGP1.JPG").unwrap().ends_with("IMGP1.JPG"));
-        for bad in ["session/../x", "x/IMGP1.JPG", "session/a/b"] {
-            assert!(local_path(root, bad).is_err(), "{bad}");
         }
     }
 

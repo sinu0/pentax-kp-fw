@@ -8,6 +8,7 @@ mod jobs;
 mod knob;
 mod mode_names;
 mod ptp;
+mod session;
 mod temp;
 mod worker;
 
@@ -17,19 +18,20 @@ use std::path::PathBuf;
 pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 fn usage() -> ! {
-    eprintln!("usage: kp-studio [--demo | --emu SOCKET] [--port N] [--allow-shoot]   (default port 8732, listens on 127.0.0.1 only)");
+    eprintln!("usage: kp-studio [--demo | --emu SOCKET] [--port N] [--allow-shoot] [--sessions-dir DIR]   (default port 8732, sessions in ext/studio-session, listens on 127.0.0.1 only)");
     std::process::exit(2)
 }
 
 #[tokio::main]
 async fn main() {
-    let (mut demo, mut port, mut emu, mut allow_shoot) = (false, 8732u16, None::<PathBuf>, false);
+    let (mut demo, mut port, mut emu, mut allow_shoot, mut sessions) = (false, 8732u16, None::<PathBuf>, false, None::<PathBuf>);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--demo" => demo = true,
             "--emu" => emu = Some(args.next().unwrap_or_else(|| usage()).into()),
             "--allow-shoot" => allow_shoot = true,
+            "--sessions-dir" => sessions = Some(args.next().unwrap_or_else(|| usage()).into()),
             "--port" => port = args.next().and_then(|p| p.parse().ok()).unwrap_or_else(|| usage()),
             _ => usage(),
         }
@@ -74,7 +76,9 @@ async fn main() {
         std::process::exit(1)
     });
     eprintln!("kp-studio: http://127.0.0.1:{port}/{}", match usb { "demo" => "  (demo, no camera)", "emu" => "  (QEMU emulator link)", _ => "" });
-    let ctl = jobs::Ctl::new(hub.clone(), root);
+    let sessions = session::Sessions::open(sessions.unwrap_or_else(|| root.join("ext/studio-session")));
+    eprintln!("kp-studio: sessions in {}", sessions.dir.display());
+    let ctl = jobs::Ctl::new(hub.clone(), root, sessions);
     ctl.allow_shoot.store(allow_shoot, std::sync::atomic::Ordering::Relaxed);
     tokio::spawn(ctl.clone().tether_loop());
     tokio::spawn(async move {

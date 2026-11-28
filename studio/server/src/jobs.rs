@@ -11,6 +11,7 @@ use serde_json::json;
 
 use crate::files;
 use crate::ptp::{Error, Result};
+use crate::session::Sessions;
 use crate::worker::Hub;
 
 /// GUI modes the camera rests in; anything else (0, 4 review, 7 wait, 259 capture) is mid-shot.
@@ -28,6 +29,8 @@ pub struct Seen {
 pub struct Ctl {
     pub hub: Arc<Hub>,
     pub root: PathBuf,
+    /// Where downloads go (`--sessions-dir`).
+    pub sessions: Sessions,
     seen: Seen,
     pub tether: AtomicBool,
     pub auto_download: AtomicBool,
@@ -169,10 +172,11 @@ pub fn ease(kind: Option<&str>, t: f64) -> f64 {
 }
 
 impl Ctl {
-    pub fn new(hub: Arc<Hub>, root: PathBuf) -> Arc<Ctl> {
+    pub fn new(hub: Arc<Hub>, root: PathBuf, sessions: Sessions) -> Arc<Ctl> {
         Arc::new(Ctl {
             hub,
             root,
+            sessions,
             seen: Seen::default(),
             tether: AtomicBool::new(false),
             auto_download: AtomicBool::new(false),
@@ -236,7 +240,7 @@ impl Ctl {
         if self.tether.load(Relaxed) && self.auto_download.load(Relaxed) {
             let (me, p) = (self.clone(), path.to_string());
             tokio::spawn(async move {
-                match files::download(&me.hub, &me.root, &p).await {
+                match files::download(&me.hub, &me.sessions, &p).await {
                     Ok(local) => {
                         let _ = me.hub.events.send(json!({"type": "file", "path": p, "size": size, "local": local}));
                     }
@@ -577,7 +581,7 @@ mod tests {
 
     #[test]
     fn shoot_gate() {
-        let ctl = |usb| Ctl::new(Hub::new(false, usb).0, PathBuf::new());
+        let ctl = |usb| Ctl::new(Hub::new(false, usb).0, PathBuf::new(), Sessions::open(PathBuf::from("/nonexistent")));
         let usb = ctl("25fb:017f");
         assert!(usb.shoot_allowed().is_err());
         let interval: Spec = serde_json::from_str(r#"{"type": "interval", "every_s": 5, "frames": 3}"#).unwrap();

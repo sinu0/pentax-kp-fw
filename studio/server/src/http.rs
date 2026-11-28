@@ -71,7 +71,10 @@ pub fn router(ctl: Arc<Ctl>) -> Router {
         .route("/api/jobs", get(jobs_list).post(jobs_start))
         .route("/api/jobs/{id}", delete(jobs_cancel))
         .route("/api/sync", post(sync))
-        .route("/session/{name}", get(session_file))
+        .route("/api/sessions", get(sessions_list).post(sessions_create))
+        .route("/api/session/select", post(session_select))
+        .route("/api/session", post(session_set))
+        .route("/session/{*name}", get(session_file))
         .route("/body.jpg", get(body_jpg))
         .route("/ws/feed", get(feed))
         .route("/ws/events", get(events))
@@ -109,6 +112,7 @@ fn state_json(app: &App, mut v: Value) -> Value {
     v["focus_pos"] = app.hub.focus_pos.load(Relaxed).into();
     v["tether"] = json!({"on": app.ctl.tether.load(Relaxed), "auto_download": app.ctl.auto_download.load(Relaxed)});
     v["job"] = json!(app.ctl.list().into_iter().find(|j| j.state == "running"));
+    v["session"] = app.ctl.sessions.info();
     v
 }
 
@@ -238,7 +242,7 @@ async fn screen(State(app): S) -> Result<Response> {
 }
 
 async fn gallery(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<Json<Value>> {
-    Ok(Json(files::gallery(&app.hub, &app.root, q.get("folder").cloned()).await?))
+    Ok(Json(files::gallery(&app.hub, &app.ctl.sessions, q.get("folder").cloned()).await?))
 }
 
 async fn thumb(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<Response> {
@@ -249,7 +253,7 @@ async fn thumb(State(app): S, Query(q): Query<HashMap<String, String>>) -> Resul
 }
 
 async fn raw_jpg(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<Response> {
-    let img = files::raw_jpg(&app.hub, &app.root, &param(&q, "path")?, q.get("wb").map(String::as_str)).await?;
+    let img = files::raw_jpg(&app.hub, &app.root, &app.ctl.sessions, &param(&q, "path")?, q.get("wb").map(String::as_str)).await?;
     Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "max-age=3600")], img).into_response())
 }
 
@@ -263,8 +267,38 @@ async fn download(State(app): S, b: Bytes) -> Result<Json<Value>> {
         path: String,
     }
     let B { path } = body(&b)?;
-    let local = files::download(&app.hub, &app.root, &path).await?;
+    let local = files::download(&app.hub, &app.ctl.sessions, &path).await?;
     Ok(Json(json!({"ok": true, "local": local})))
+}
+
+#[derive(Deserialize)]
+struct Named {
+    name: String,
+}
+
+async fn sessions_list(State(app): S) -> Json<Value> {
+    let s = &app.ctl.sessions;
+    Json(json!({"ok": true, "current": s.info()["name"], "sessions": s.list()}))
+}
+
+async fn sessions_create(State(app): S, b: Bytes) -> Result<Json<Value>> {
+    let Named { name } = body(&b)?;
+    Ok(Json(json!({"ok": true, "session": app.ctl.sessions.create(&name)?})))
+}
+
+async fn session_select(State(app): S, b: Bytes) -> Result<Json<Value>> {
+    let Named { name } = body(&b)?;
+    Ok(Json(json!({"ok": true, "session": app.ctl.sessions.select(&name)?})))
+}
+
+async fn session_set(State(app): S, b: Bytes) -> Result<Json<Value>> {
+    #[derive(Deserialize)]
+    struct B {
+        template: Option<String>,
+        sub: Option<String>,
+    }
+    let B { template, sub } = body(&b)?;
+    Ok(Json(json!({"ok": true, "session": app.ctl.sessions.set(template.as_deref(), sub.as_deref())?})))
 }
 
 async fn rate(State(app): S, b: Bytes) -> Result<Json<Value>> {
@@ -275,12 +309,12 @@ async fn rate(State(app): S, b: Bytes) -> Result<Json<Value>> {
         pick: Option<bool>,
     }
     let B { local, rating, pick } = body(&b)?;
-    files::rate(&app.root, &local, rating, pick)?;
+    files::rate(&app.ctl.sessions, &local, rating, pick)?;
     Ok(ok())
 }
 
 async fn session_file(State(app): S, UrlPath(name): UrlPath<String>) -> Response {
-    match files::local_path(&app.root, &format!("session/{name}")) {
+    match app.ctl.sessions.path(&format!("session/{name}")) {
         Ok(p) => send_file(p).await,
         Err(_) => not_found(),
     }
@@ -528,7 +562,9 @@ mod tests {
     async fn demo_smoke() {
         let root = PathBuf::from(crate::ROOT);
         let (hub, jobs) = Hub::new(true, "demo");
-        let ctl = Ctl::new(hub.clone(), root.clone());
+        let sess_dir = std::env::temp_dir().join(format!("kp-sess-http-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&sess_dir);
+        let ctl = Ctl::new(hub.clone(), root.clone(), crate::session::Sessions::open(sess_dir.clone()));
         let (h, r) = (hub.clone(), root.clone());
         std::thread::spawn(move || {
             crate::worker::run(h, jobs, move || Ok(Box::new(crate::demo::Demo::new(&r)) as Box<dyn crate::worker::Cam>))
@@ -624,7 +660,30 @@ mod tests {
         assert!(c == 200 || !root.join("ext/kp_live_status.png").exists(), "{c} {b}");
         assert_eq!(req(addr, "POST", "/api/rate", r#"{"local":"session/../x","rating":3}"#).await.0, 400);
         assert_eq!(req(addr, "GET", "/session/..%2Fx", "").await.0, 404);
+        assert_eq!(req(addr, "GET", "/session/a/..%2F..%2Fx", "").await.0, 404);
         assert_eq!(req(addr, "POST", "/api/tether", r#"{"on":false}"#).await.0, 200);
         assert_eq!(req(addr, "GET", "/../Cargo.toml", "").await.0, 404);
+
+        // sessions and naming
+        assert_eq!(req(addr, "POST", "/api/sessions", r#"{"name":"../x"}"#).await.0, 400);
+        assert_eq!(req(addr, "POST", "/api/sessions", r#"{"name":"Shoot1"}"#).await.0, 200);
+        assert_eq!(req(addr, "POST", "/api/sessions", r#"{"name":"Shoot1"}"#).await.0, 409);
+        assert_eq!(req(addr, "POST", "/api/session/select", r#"{"name":"Nope"}"#).await.0, 400);
+        assert_eq!(req(addr, "POST", "/api/session", r#"{"template":"{bad}"}"#).await.0, 400);
+        let (c, b) = req(addr, "POST", "/api/session", r#"{"sub":"Look1","template":"{session}_{sub}_{seq:03}"}"#).await;
+        assert_eq!((c, b.contains(r#""sub":"Look1""#)), (200, true), "{b}");
+        let st: Value = serde_json::from_str(&req(addr, "GET", "/api/state", "").await.1).unwrap();
+        assert_eq!(st["session"]["name"], "Shoot1", "{st}");
+        assert!(req(addr, "GET", "/api/sessions", "").await.1.contains(r#""sessions":["Shoot1"]"#));
+        if root.join("ext/kp_live_status.png").exists() {
+            let (c, b) = req(addr, "POST", "/api/download", r#"{"path":"C:\\DCIM\\100PENTX\\KP_LIVE_STATUS.PNG"}"#).await;
+            assert_eq!((c, b.as_str()), (200, r#"{"local":"session/Shoot1/Captures/Look1/Shoot1_Look1_001.PNG","ok":true}"#));
+            assert_eq!(req(addr, "GET", "/session/Shoot1/Captures/Look1/Shoot1_Look1_001.PNG", "").await.0, 200);
+            assert!(sess_dir.join("Shoot1/Captures/Look1/Shoot1_Look1_001.PNG").is_file());
+            let (_, b) = req(addr, "GET", "/api/gallery", "").await;
+            assert!(b.contains(r#""local":"session/Shoot1/Captures/Look1/Shoot1_Look1_001.PNG""#), "{b}");
+            assert_eq!(req(addr, "POST", "/api/rate", r#"{"local":"session/Shoot1/Captures/Look1/Shoot1_Look1_001.PNG","rating":3}"#).await.0, 200);
+        }
+        let _ = std::fs::remove_dir_all(&sess_dir);
     }
 }
