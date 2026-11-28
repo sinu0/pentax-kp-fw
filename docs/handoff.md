@@ -9,7 +9,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - **Emulator:** QEMU 11.1.3 with our KP board in C (`qemu/`, `docs/qemu-plan.md`) is the main tool: boot, keys and dials, SD card, capture, playback, live view from a picture/video source, AF.S, movie REC up to the codec (`docs/movie-qemu-plan.md`). The Python/Unicorn emulator (`soc run`/`soc view`) stays as the reference.
 - **On the KP (zero-flash):** debug mode loads the KPHB loader from the card; the loader relocates itself and every app into firmware pool blocks (`docs/stage4-stage6.md`). Apps: launcher menu (GREEN+INFO), patcher (MODS.INI mods in RAM, `docs/mods.md`), agent (USB vendor ops for Studio, exception catcher with blue screen and `CRASH.TXT`), Doom and others.
 - **KP Studio** (`studio/`, `docs/kp-studio-plan.md`, `docs/kp-studio-api.md`): Rust server + WebGL UI; live feed (HW JPEG LV up to 56 fps), keys/dials/focus, shoot, gallery and tether. `./kp studio --demo` and `--emu` run without the camera. `./kp e2e` runs KP checks with the owner (`docs/kp-e2e.md`).
-- **Tests:** `./kp test quick` (~50 s) before a card goes to the camera; `./kp test qemu`; `./kp test` (~75 tests, ~12 min at -j 3, needs ~1.5 GB free in `/tmp`). Timing-heavy tests run under icount; under -j 4 `test_qemu_liveview`, `test_qemu_astro3`, `test_qemu_sdwriter_entry` can fail from load: rerun with `-j 1` first. Run `./kp test --no-turbo` before a merge and weekly.
+- **Tests:** `./kp test quick` (~50 s) before a card goes to the camera; `./kp test qemu`; `./kp test` (~88 tests, ~13 min at -j 3, needs ~1.5 GB free in `/tmp`). Timing-heavy tests run under icount; under -j 4 `test_qemu_liveview`, `test_qemu_astro3`, `test_qemu_sdwriter_entry` can fail from load: rerun with `-j 1` first. Run `./kp test --no-turbo` before a merge and weekly.
 - **Known emulator issues:** RX113 buttons lose ~1 press in 100 (`press_until`); the Log-task Data Abort is a firmware log-ring race worked around in `kp.c`.
 - **Owner's priority:** emulation, understanding the firmware and better tools; no new firmware mods until the owner says so (decision #23).
 
@@ -34,6 +34,10 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [x] Studio: Gallery shows focus mode / AF point mode / AF defocus from the Pentax MakerNote; own status screen outside LV (HUD layer, GUI mode 1)
 - [x] Docs: `usb-live.md` split into `kp-shots.md` (shots, hangs, `[DRAM]`) and `lv-jpeg.md`
 - [x] `test_soc_playback`, `test_soc_sdwriter_entry`: since f13976c (real-length timer waits) the CC reads keys from ~1500 ms guest time; disp went in at ~1070 ms and the switch-block check held pins from 1200 ms, so both now wait past 1500 ms
+- [x] QEMU status screen shows Tv/Av in P: the gate is power hold + photometry done (0x4104e6e7) + AE ids 0x23/0x24; a `shortcut:` hook at the AE write-out sets photometry done (`docs/qemu-plan.md` Q8, `tests/test_qemu_ae.py`)
+- [x] QEMU serves KAF lens ROM bytes 0x13..0x2d (46-byte `kaf:HEX`, `docs/soc.md` "KAF lens ROM", `tests/test_qemu_lens_rom.py`)
+- [x] Docs: `Wobbling` states and thresholds (`docs/af.md`), contrast-AF noise floor and the AF unit's FIR (`af-loop-model.md` 4.2), LV AE gain cap and statistics unit (4.3, 4.4); FIR-based H model held back (decision 36)
+- [x] Studio `--emu` end to end on MTTCG: feed ~370 fps, AF 6/6, shot OK; full suite 85/86 (mods_each flake under load, below)
 
 ## Tasks
 - [ ] Try the backport mods and apps on the real KP one at a time (start with Custom Image looks and crop; AF, SR and astro last)
