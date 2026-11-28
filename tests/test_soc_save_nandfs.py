@@ -51,7 +51,8 @@ def boot(sd, flash, door_open, power_off=True):
     for op in ("program", "erase"):
         real, name = getattr(m.flash, op), f"controller {op}"
         setattr(m.flash, op, lambda *a, real=real, name=name: other.__setitem__(name, other[name] + 1) or real(*a))
-    m.run(ms=2500 if power_off else 1500)  # the dump says Complete! at ~1.8 s
+    r = m.run(ms=2500 if power_off else 1500)  # the dump says Complete! at ~1.8 s
+    assert r.startswith("time"), r
     before = list(writes)
     if power_off:
         keys.run(m, "-main")
