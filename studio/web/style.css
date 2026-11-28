@@ -89,7 +89,10 @@ main { min-height: 0; }
 .tool:hover:not(:disabled) { background: var(--card-2); }
 .tool svg { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; }
 .ico-txt { flex: none; width: 16px; font-size: 9px; font-weight: 700; color: var(--dim); }
-.tool.armed { border-style: dashed; border-color: var(--amber); } /* HUD chosen, waiting for live view */
+/* Layers: only the layer on screen is amber, with a solid bar. HUD chosen but waiting for live view is plain with a small amber dot. */
+.tool[data-layer][aria-pressed="true"] { box-shadow: inset 3px 0 0 var(--amber); }
+.tool.armed { position: relative; }
+.tool.armed::after { content: ""; position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--amber); }
 .tool[aria-pressed="true"] { border-color: var(--amber); background: var(--amber-bg); color: var(--amber); }
 
 .stage { grid-area: 1 / 2; display: grid; place-items: center; padding: 8px; min-height: 0; container-type: size; }
