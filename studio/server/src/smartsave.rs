@@ -38,10 +38,15 @@ pub fn validate(target: &str, sessions_dir: &Path) -> Result<PathBuf> {
     Ok(c)
 }
 
-/// `root/rel` written atomically; the same content already there is a done job, other content gets
-/// `-2`, `-3`, ... before the extension. The root itself must exist (an unplugged drive is an error,
-/// not a reason to create mount point directories).
+/// Sidecars (ratings, labels, comments; `.xmp` later) are rewritten in place by the session, so their copy is
+/// an update of the same path. A capture is written once: other content at its path is another file.
+const SIDECARS: [&str; 2] = [".json", ".xmp"];
+
+/// `root/rel` written atomically; the same content already there is a done job. Other content there is
+/// replaced for a sidecar, else kept and the copy gets `-2`, `-3`, ... before the extension. The root
+/// itself must exist (an unplugged drive is an error, not a reason to create mount point directories).
 pub fn copy_atomic(src: &Path, root: &Path, rel: &str) -> std::io::Result<PathBuf> {
+    let update = SIDECARS.iter().any(|x| rel.ends_with(x));
     if !root.is_dir() {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{} is not available", root.display())));
     }
@@ -55,6 +60,7 @@ pub fn copy_atomic(src: &Path, root: &Path, rel: &str) -> std::io::Result<PathBu
     for n in 2.. {
         match std::fs::read(&out) {
             Ok(old) if old == data => return Ok(out),
+            Ok(_) if update => break, // the rename below replaces it atomically
             Ok(_) => out = dir.join(format!("{stem}-{n}{ext}")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
             Err(e) => return Err(e),
@@ -189,6 +195,15 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "one"); // never overwritten
         let names: Vec<_> = std::fs::read_dir(root.join("Captures/L")).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names.len(), 3, "no .part left: {names:?}");
+        // a sidecar update replaces its copy, no `-2`
+        let side = t.join("a.dng.json");
+        std::fs::write(&side, r#"{"rating":1}"#).unwrap();
+        let sp = copy_atomic(&side, &root, "Captures/L/a.dng.json").unwrap();
+        std::fs::write(&side, r#"{"rating":4}"#).unwrap();
+        assert_eq!(copy_atomic(&side, &root, "Captures/L/a.dng.json").unwrap(), sp);
+        assert_eq!(std::fs::read_to_string(&sp).unwrap(), r#"{"rating":4}"#);
+        let names: Vec<_> = std::fs::read_dir(root.join("Captures/L")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names.len(), 4, "{names:?}");
         assert!(copy_atomic(&src, &t.join("unplugged"), "a.dng").is_err());
         assert!(!t.join("unplugged").exists());
         std::fs::remove_dir_all(t).unwrap();
