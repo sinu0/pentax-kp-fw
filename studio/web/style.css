@@ -388,3 +388,9 @@ select, input[type="number"], input[type="text"], textarea { padding: 5px 8px; b
 /* Scopes (scopes.js) */
 canvas.scope { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 4px; background: #0f1116; }
 #vec { max-width: 192px; margin: 0 auto; }
+.fmap { position: absolute; inset: 0; pointer-events: none; display: grid; grid-template: repeat(4, 1fr) / repeat(6, 1fr); }
+.fmap[hidden] { display: none; }
+.fmap span { display: grid; place-items: center; font: 600 13px/1 ui-monospace, monospace; color: #fff; text-shadow: 0 0 3px #000, 0 0 3px #000; border: 1px solid rgba(255,255,255,0.18); background: rgba(34,197,94, var(--a, 0)); }
+.fmap span.best { outline: 2px solid #22c55e; outline-offset: -2px; color: #bbf7d0; }
+#focus-spark { display: block; width: 100%; height: 44px; margin-top: 6px; border: 1px solid var(--line); border-radius: 4px; background: #0f1116; }
+.spark-foot { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 6px; }

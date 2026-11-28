@@ -1,9 +1,9 @@
 // Host-side scopes and focus tools computed from the NV12 live view (nothing is sent to the camera):
 // vectorscope, RGB parade, focus map (per-cell sharpness), focus peak-hold sparkline. Fed by app.js onFrame, ~10 Hz.
 import { $ } from "./core.js";
-import { vectorscopeNv12, vecPos, paradeNv12 } from "./logic.js";
+import { vectorscopeNv12, vecPos, paradeNv12, focusCells, pushHist } from "./logic.js";
 
-const on = { vec: false, parade: false };
+const on = { vec: false, parade: false, fmap: false };
 let last = 0;
 
 // Same contract as app.js `toggle`: restorePrefs clicks the button, so the state lives in aria-pressed.
@@ -16,6 +16,32 @@ function tool(id, card, key) {
 }
 tool("#t-vec", "#vec-card", "vec");
 tool("#t-parade", "#parade-card", "parade");
+tool("#t-fmap", "#fmap", "fmap");
+
+// ---- focus map and peak-hold ----
+const COLS = 6, ROWS = 4, hist = [];
+const fmap = $("#fmap");
+for (let i = 0; i < COLS * ROWS; i++) fmap.append(document.createElement("span"));
+function drawFmap(f, flip) {
+  const max = Math.max(...f.cells, 1e-9), cells = flip ? f.cells.map((_, i) => f.cells[(i / COLS | 0) * COLS + COLS - 1 - i % COLS]) : f.cells;
+  const best = flip ? (f.best / COLS | 0) * COLS + COLS - 1 - f.best % COLS : f.best;
+  [...fmap.children].forEach((s, i) => {
+    s.textContent = cells[i].toFixed(0); s.style.setProperty("--a", (0.45 * cells[i] / max).toFixed(2)); s.classList.toggle("best", i === best);
+  });
+}
+function drawSpark() {
+  const cv = $("#focus-spark"), c = cv.getContext("2d"), { width: W, height: H } = cv, t1 = hist.at(-1)[0], span = 8000;
+  const max = Math.max(...hist.map((p) => p[1]), 1e-9), pk = hist.reduce((a, p) => (p[1] > a[1] ? p : a));
+  const X = (t) => W - ((t1 - t) / span) * W, Y = (v) => H - 4 - (v / max) * (H - 10);
+  c.clearRect(0, 0, W, H);
+  c.strokeStyle = "#7dd3fc"; c.lineWidth = 1.5; c.beginPath();
+  hist.forEach((p, i) => (i ? c.lineTo(X(p[0]), Y(p[1])) : c.moveTo(X(p[0]), Y(p[1])))); c.stroke();
+  c.fillStyle = "#f59e0b"; c.beginPath(); c.arc(X(pk[0]), Y(pk[1]), 3.5, 0, 7); c.fill();
+  const now = hist.at(-1)[1];
+  c.fillStyle = now >= 0.95 * max ? "#22c55e" : "#7dd3fc"; c.beginPath(); c.arc(W - 2, Y(now), 3, 0, 7); c.fill();
+  $("#spark-peak").textContent = `peak ${pk[1].toFixed(1)}`;
+  $("#spark-now").textContent = `now ${now.toFixed(1)} (${(100 * now / max).toFixed(0)}% of peak)`;
+}
 
 const SZ = 192, DS = 64, vecBuf = new OffscreenCanvas(DS, DS); // density grid DS, shown at SZ
 const rgbCbCr = (r, g, b) => [-0.169 * r - 0.331 * g + 0.5 * b, 0.5 * r - 0.419 * g - 0.081 * b];
@@ -58,11 +84,15 @@ function drawParade(p) {
   c.putImageData(img, 0, 0);
 }
 
-export function scopesFrame(lv) { // lv: { w, h, y, uv } of an NV12 frame
+export function scopesFrame(lv, view) { // lv: { w, h, y, uv } of an NV12 frame
   const now = performance.now();
-  if (now - last < 100 || document.hidden || !lv.uv || !(on.vec || on.parade)) return;
+  if (now - last < 100 || document.hidden || !lv.uv) return;
   last = now;
   const { w, h, y, uv } = lv;
+  const f = focusCells(y, w, h, COLS, ROWS); // also feeds the sparkline, so it always runs (~2 ms)
+  pushHist(hist, now, f.global);
+  drawSpark();
+  if (on.fmap) { fmap.hidden = view.zoom > 1; drawFmap(f, view.flip); } // the loupe zoom would no longer match the cells
   if (on.vec) drawVec(vectorscopeNv12(uv, w, h, DS, 2));
   if (on.parade) drawParade(paradeNv12(y, uv, w, h, PW, 4));
 }

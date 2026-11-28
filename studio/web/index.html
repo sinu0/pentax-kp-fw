@@ -75,6 +75,7 @@
           <button class="tool" id="t-wave" aria-pressed="false" aria-keyshortcuts="W" title="Luma waveform"><span class="ico-txt" aria-hidden="true">≈</span>Wave<kbd>W</kbd></button>
           <button class="tool" id="t-vec" aria-pressed="false" aria-keyshortcuts="V" title="Vectorscope (chroma, 75% targets, skin line)"><span class="ico-txt" aria-hidden="true">◎</span>Vector<kbd>V</kbd></button>
           <button class="tool" id="t-parade" aria-pressed="false" aria-keyshortcuts="R" title="RGB parade"><span class="ico-txt" aria-hidden="true">▥</span>Parade<kbd>R</kbd></button>
+          <button class="tool" id="t-fmap" aria-pressed="false" aria-keyshortcuts="M" title="Focus map: sharpness per cell of a 6x4 grid, the sharpest cell outlined (tilt, field curvature)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 1.5h13v13h-13zM5.8 1.5v13M10.2 1.5v13M1.5 8h13"/><circle cx="8" cy="11" r="1.6"/></svg>Map<kbd>M</kbd></button>
           <button class="tool" id="t-grid" aria-pressed="false" aria-keyshortcuts="G"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13"/><path d="M6 1.5v13M10 1.5v13M1.5 6h13M1.5 10h13"/></svg>Grid<kbd>G</kbd></button>
           <button class="tool" id="t-level" aria-pressed="true" aria-keyshortcuts="E" title="2-axis electronic level (roll &amp; pitch from KP accelerometer)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8h4m5 0h4M8 3v2.5M8 10.5V13"/><circle cx="8" cy="8" r="1.5"/></svg>Level<kbd>E</kbd></button>
         </div>
@@ -158,6 +159,7 @@
             </div>
           </div>
           <div class="grid-overlay" aria-hidden="true"></div>
+          <div id="fmap" class="fmap" aria-hidden="true" hidden></div>
           <div id="flash" class="flash" aria-hidden="true"></div>
           <ul id="ire-legend" class="ire-legend" aria-label="False colour legend (IRE)" hidden></ul>
           <div id="ref-badge" class="ref-badge" hidden>Reference: <span id="ref-name">—</span></div>
@@ -232,6 +234,8 @@
             <div id="mark-a" class="focus-mark mark-a" hidden>A</div><div id="mark-b" class="focus-mark mark-b" hidden>B</div>
             <div id="focus-cursor" class="focus-cursor"></div>
           </div>
+          <canvas id="focus-spark" width="256" height="44" role="img" aria-label="Sharpness over the last 8 seconds, peak marked" title="Sharpness (all cells) over the last 8 s; the dot marks the peak"></canvas>
+          <div class="spark-foot dim"><span id="spark-peak">peak —</span><span id="spark-now">now —</span></div>
           <div class="focus-grid">
             <button data-focus="-400">-400</button><button data-focus="-100" aria-keyshortcuts="[">-100</button><button data-focus="-25" aria-keyshortcuts=",">-25</button><button data-focus="-5">-5</button>
             <button class="af" id="af-main" data-af aria-pressed="false" aria-keyshortcuts="A" title="Half-press (hold sws)">AF</button><button data-focus="5">+5</button>
