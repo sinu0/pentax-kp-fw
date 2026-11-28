@@ -667,10 +667,11 @@ function restorePrefs() {
   aids.setGuides(p.guides);
   aids.setLookName(p.look);
   for (const n of PREF_TOOLS) if (($(`#t-${n}`).getAttribute("aria-pressed") === "true") !== p.tools[n]) $(`#t-${n}`).click(); // runs the toggle's own handler
-  if (p.layer !== view.layer) $(`[data-layer="${p.layer}"]`)?.click();
+  const layerBtn = [...$$("[data-layer]")].find((b) => b.dataset.layer === p.layer); // allowlist from the DOM: corrupt prefs cannot break a selector
+  if (layerBtn && p.layer !== view.layer) layerBtn.click();
   if ($("#show-hs").checked !== p.showHs) { $("#show-hs").checked = p.showHs; $("#show-hs").dispatchEvent(new Event("change")); }
   if ($("#g-filter").value !== p.gfilter && [...$("#g-filter").options].some((o) => o.value === p.gfilter)) { $("#g-filter").value = p.gfilter; $("#g-filter").dispatchEvent(new Event("change")); }
-  const t = $(`#tab-${p.tab}`);
+  const t = tabs.find((x) => x.id === `tab-${p.tab}`);
   if (t) showTab(t);
 }
 document.addEventListener("click", () => setTimeout(savePrefs, 0)); // after the control's own handler ran

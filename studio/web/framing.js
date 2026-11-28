@@ -84,7 +84,9 @@ export function initFraming({ view, getRenderer, redraw }) {
     if (!f) return;
     try {
       const lut = parseCube(await f.text());
-      getRenderer().setLut(lut);
+      const rn = getRenderer();
+      if (!rn) throw new Error("no WebGL renderer");
+      rn.setLut(lut);
       sel.querySelector("[value='6']")?.remove();
       sel.append(el("option", { value: 6, textContent: `LUT: ${lut.title || f.name} (${lut.size}³)` }));
       sel.value = 6;

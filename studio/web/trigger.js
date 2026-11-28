@@ -101,7 +101,7 @@ function frame(f) {
     showLat();
     if (trap.shots >= max) { setArmed(false, `${max} shots taken`); toast(`Trap: ${max} shots, disarmed`); }
   }
-  showShots();
+  if (trap.armed) showShots(); // disarmed: nothing changes per frame
 }
 
 // ---- Live average ("ND simulator"): the mean of the last N frames over the live view; a preview, nothing is shot ----
@@ -132,6 +132,7 @@ $("#avg-n").oninput = (e) => { $("#avg-n-v").textContent = e.target.value; };
 $("#avg-ema").onchange = $("#avg-lighten").onchange = $("#avg-reset").onclick = () => { avg.acc = {}; };
 $("#avg-freeze").onclick = (e) => { avg.frozen = !avg.frozen; e.currentTarget.setAttribute("aria-pressed", avg.frozen); };
 $("#avg-save").onclick = () => avgOv.toBlob((b) => {
+  if (!avg.acc.count) b = null;
   if (!b) return toast("Live average: nothing to save yet", "err");
   const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(b), download: `kp-liveavg-${new Date().toISOString().replace(/[:.]/g, "-")}.png` });
   a.click();
