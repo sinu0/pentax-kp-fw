@@ -24,7 +24,10 @@ async function refresh() {
   ({ options, values } = j);
   render(j.undo);
   const p = await api("/api/camera/presets", undefined, { quiet: true });
-  if (p) $("#cam-presets").replaceChildren(...Object.keys(p.presets).map((n) => el("option", { value: n, textContent: n })));
+  if (!p) return;
+  const names = Object.keys(p.presets);
+  $("#cam-presets").replaceChildren(...(names.length ? names.map((n) => el("option", { value: n, textContent: n })) : [el("option", { value: "", textContent: "No presets", disabled: true, selected: true })]));
+  $("#cam-load").disabled = !names.length;
 }
 
 // One call that changes the camera; the selectors stay disabled until it answers (keys may take seconds).
