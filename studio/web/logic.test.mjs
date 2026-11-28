@@ -474,8 +474,10 @@ test("sidebar toggle: auto folds only when narrow; a saved closed can always be 
 });
 test("popPlace: below, flipped above, clamped, height-capped, never over the anchor", () => {
   const a = { left: 900, right: 1000, top: 500, bottom: 530 };
-  assert.deepEqual(popPlace(a, 190, 200, 1280, 800), { x: 900, y: 534, maxH: 0 });
-  assert.deepEqual(popPlace(a, 190, 418, 1280, 800), { x: 900, y: 78, maxH: 0 }); // no room below: above
+  assert.deepEqual(popPlace(a, 190, 200, 1280, 800), { x: 900, y: 534, maxH: 0, maxW: 190 });
+  assert.deepEqual(popPlace(a, 190, 418, 1280, 800), { x: 900, y: 78, maxH: 0, maxW: 190 }); // no room below: above
+  const off = popPlace({ left: 0, right: 0, top: 0, bottom: 0 }, 2000, 100, 1280, 800); // hidden anchor, too wide
+  assert.ok(off.maxW === 1264 && off.x === 8 && off.y >= 8);
   assert.equal(popPlace(a, 400, 100, 1280, 800, "right").x, 600);
   assert.equal(popPlace({ ...a, left: 1200 }, 190, 100, 1280, 800).x, 1082);
   const tall = popPlace({ left: 10, right: 50, top: 300, bottom: 330 }, 190, 900, 1280, 800);
@@ -486,6 +488,8 @@ test("tempShown: the reading the chip colours by, short label; frameStaleMs adap
   assert.equal(tempShown(null), null);
   assert.deepEqual(tempShown([t(0, "Cis", 58, "ok"), t(5, "Sd1", 69, "warn"), t(2, "M100", 61, "ok")]), { text: "SD 69°", name: "Sd1", c: 69, level: "warn" });
   assert.equal(tempShown([t(0, "Cis", 51, "ok"), t(2, "M100", 48, "ok")]).text, "S 51°");
+  assert.equal(tempShown([t(0, "Cis", 55, "ok"), t(5, "Sd1", 64, "ok")]).text, "SD 64°", "4 below the SD limit is nearer than 5 below the sensor's");
+  assert.equal(tempShown([t(4, "Wifi", 66, "warn"), t(0, "Cis", 40, "ok")]).text, "S 40°", "Wi-Fi is not on the chip");
   assert.equal(frameStaleMs(33), 1500);
   assert.equal(frameStaleMs(2000), 6000);
 });

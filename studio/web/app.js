@@ -50,6 +50,7 @@ function setState(s) {
     pill.dataset.state = "down";
     $("#conn-text").textContent = "Server offline";
     $("#link-text").textContent = "—";
+    setBattery();
     return;
   }
   pill.dataset.state = s.connected ? "live" : "off";
@@ -74,12 +75,15 @@ function setState(s) {
 function setBattery() {
   const b = S.state?.battery ?? S.exposure?.battery;
   if (b != null) $("#battery").textContent = typeof b === "number" ? `${b}%` : b; // keep the last value through a missing read
+  const stale = !S.state?.connected;
+  $("#battery").parentElement.classList.toggle("stale", stale);
+  $("#battery").parentElement.title = stale ? "Battery: last known value (camera not connected)" : "Battery charge or DC power";
 }
 // Top-bar chip coloured by level, popover with all 7 (docs/kp-studio-api.md "temps")
 function setTemps() {
   const t = tempChip(S.state?.temps);
   const shown = tempShown(S.state?.temps); // the reading nearest its limit: the chip shows and colours by it
-  $("#temp-v").textContent = shown?.text ?? t.text;
+  $("#temp-v").textContent = shown?.text ?? (t.text === "—" ? "—" : "n/a");
   $("#temp").dataset.level = shown?.level ?? "";
   $("#temp").title = `Camera temperatures${shown ? `, nearest its limit: ${shown.name} ${shown.c.toFixed(1)} °C (${shown.level})` : ""}. Sensor, body, SD: ${t.text}`;
   $("#temp-rows").replaceChildren(...t.rows.map((r) => el("tr", { className: r.level }, ...[r.name, r.c, r.ad, r.level || "—"].map((x) => el("td", { textContent: x })))));
@@ -182,7 +186,8 @@ function onFrame(buf) {
   tel.frames++;
   tel.bytes += f.bytes;
   const now0 = performance.now();
-  if (tel.last) tel.gap = tel.gap ? 0.8 * tel.gap + 0.2 * (now0 - tel.last) : now0 - tel.last; // smoothed frame interval
+  const fdt = now0 - (tel.last ?? now0);
+  if (tel.last && fdt < frameStaleMs(tel.gap)) tel.gap = tel.gap ? 0.8 * tel.gap + 0.2 * fdt : fdt; // smoothed frame interval, stalls left out
   tel.last = now0;
   if (!f.osd[0] && !f.osd[1] && (f.osdActive[0] || f.osdActive[1])) tel.hits++;
   const now = performance.now(), dt = (now - tel.t0) / 1000;
@@ -352,6 +357,7 @@ function showStars(path) {
 }
 // Filmstrip tabs (Captures, Recent, Favorites), thumbnails or list, thumbnail size; saved with the UI prefs.
 const film = { show: "all", list: false, size: 100, open: true };
+let fitLv = () => {}; // set below, once the Capture layout is known
 function filmView(p) {
   Object.assign(film, p);
   if (!["cap", "all", "fav"].includes(film.show)) film.show = "all";
@@ -366,34 +372,53 @@ function filmView(p) {
   $("#film-v-list").setAttribute("aria-pressed", film.list);
   $("#film-size").value = film.size;
   $("#film-body").style.setProperty("--film-w", `${film.size}px`);
+  fitLv(); // row height or fold changed
 }
 for (const b of $$(".ft")) b.onclick = () => filmView({ show: b.dataset.show });
 $("#film-v-grid").onclick = () => filmView({ list: false });
 $("#film-v-list").onclick = () => filmView({ list: true });
 $("#film-size").oninput = (e) => filmView({ size: +e.target.value });
 $("#film-fold").onclick = () => filmView({ open: !film.open });
-// The live view as large as fits in 3:2 right under the bar, the filmstrip directly below it: the picture gets all
-// the height but one filmstrip row; when the picture is width-bound the filmstrip grows into more rows.
+// The live view as large as fits in 3:2 right under the bar, the filmstrip card directly below it, as tall as its
+// rows (three at most, then it scrolls); what is left stays plain background under them. Sizes come from the
+// filmstrip's fixed parts (border, padding, header, one row), never from its current height.
 {
-  const studio = $("#view-studio"), stage = $(".stage"), bar = $(".cap-bar"), filmEl = $(".film"), body = $("#film-body");
-  let last = 0;
-  const fit = () => {
+  const studio = $("#view-studio"), stage = $(".stage"), bar = $(".cap-bar"), filmEl = $(".film"), head = $(".film-head");
+  const px = (v) => parseFloat(v) || 0;
+  let last = "";
+  fitLv = () => {
     if (!studio.offsetHeight) return; // hidden tab
-    const cs = getComputedStyle(studio);
-    const row = [...strip.children].find((l) => l.offsetHeight)?.offsetHeight ?? Math.round(((film.size - 6) * 2) / 3) + 8;
-    const filmMin = film.open ? filmEl.offsetHeight - body.offsetHeight + row : filmEl.offsetHeight;
-    const h = studio.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - bar.offsetHeight - 2 * parseFloat(cs.rowGap) - filmMin;
-    const lvH = Math.max(100, Math.min(Math.floor(h), Math.ceil(stage.clientWidth / 1.5)));
-    if (lvH !== last) studio.style.setProperty("--lv-h", `${(last = lvH)}px`);
+    const cs = getComputedStyle(studio), fs = getComputedStyle(filmEl);
+    const li = [...strip.children].find((l) => l.offsetHeight)?.offsetHeight ?? Math.round(((film.size - 6) * 2) / 3) + 8;
+    const band = film.list ? 3 * li + 6 : li; // one filmstrip row; the list view shows three lines
+    const chrome = px(fs.borderTopWidth) + px(fs.borderBottomWidth) + px(fs.paddingTop) + px(fs.paddingBottom) + head.offsetHeight;
+    const filmMin = film.open ? chrome + px(fs.rowGap) + band : chrome;
+    const avail = studio.clientHeight - px(cs.paddingTop) - px(cs.paddingBottom) - bar.offsetHeight - 2 * px(cs.rowGap);
+    const lvH = Math.max(100, Math.min(Math.floor(avail - filmMin), Math.ceil(stage.clientWidth / 1.5)));
+    const filmMax = film.open && !film.list ? Math.max(filmMin, Math.min(avail - lvH, filmMin + 2 * (band + 6))) : filmMin;
+    const key = `${lvH} ${filmMax}`;
+    if (key === last) return;
+    last = key;
+    studio.style.setProperty("--lv-h", `${lvH}px`);
+    studio.style.setProperty("--film-max", `${filmMax}px`);
   };
-  const ro = new ResizeObserver(fit);
-  for (const x of [studio, stage, filmEl]) ro.observe(x);
+  const ro = new ResizeObserver(() => fitLv());
+  for (const x of [studio, stage]) ro.observe(x);
+  new MutationObserver(() => fitLv()).observe(strip, { childList: true }); // the first thumbnail gives the row height
 }
 $("#film-shoot").onclick = () => $("#shoot").click();
-new MutationObserver(() => {
-  $("#film-shoot").disabled = $("#shoot").disabled;
-  $("#film-shoot").toggleAttribute("aria-busy", $("#shoot").hasAttribute("aria-busy"));
-}).observe($("#shoot"), { attributes: true, attributeFilter: ["disabled", "aria-busy"] });
+{ // the filmstrip shutter tile follows the shutter: disabled, busy, self-timer countdown (a click cancels it)
+  const tile = $("#film-shoot"), shoot = $("#shoot"), n = tile.querySelector(".film-add-n");
+  const sync = () => {
+    const timing = shoot.classList.contains("timing"), left = timing ? $("#shoot-label").textContent.replace(/\D+/g, "") : "";
+    tile.disabled = shoot.disabled;
+    tile.toggleAttribute("aria-busy", shoot.hasAttribute("aria-busy"));
+    tile.classList.toggle("timing", timing);
+    n.textContent = left;
+    tile.ariaLabel = tile.title = timing ? `Cancel the self-timer (${left} s)` : "Shutter (S)";
+  };
+  new MutationObserver(sync).observe(shoot, { attributes: true, attributeFilter: ["disabled", "aria-busy", "class"], subtree: true, childList: true, characterData: true });
+}
 on("rated", (e) => showStars(e.path));
 
 // ---- Studio: exposure & vector HUD overlay (pushed live from /ws/events + 1 s fallback) ----
@@ -671,14 +696,14 @@ function anchorPop(pop, align = "left") {
   pop.addEventListener("beforetoggle", (e) => { if (e.newState === "open") pop.style.visibility = "hidden"; });
   pop.addEventListener("toggle", (e) => {
     if (e.newState !== "open") return;
-    pop.style.maxHeight = "";
+    Object.assign(pop.style, { maxHeight: "", maxWidth: "" });
     const a = (pop.anchorEl ?? document.body).getBoundingClientRect();
     const p = popPlace(a, pop.offsetWidth, pop.offsetHeight, innerWidth, innerHeight, pop.anchorAlign ?? align);
-    Object.assign(pop.style, { left: `${p.x}px`, top: `${p.y}px`, maxHeight: p.maxH ? `${p.maxH}px` : "", visibility: "" });
+    Object.assign(pop.style, { left: `${p.x}px`, top: `${p.y}px`, maxHeight: p.maxH ? `${p.maxH}px` : "", maxWidth: `${p.maxW}px`, visibility: "" });
   });
 }
 const closePops = () => { for (const p of $$("[popover]:popover-open")) if (p.anchorEl) p.hidePopover(); };
-for (const col of $$(".inspector, .side")) col.addEventListener("scroll", closePops, { passive: true });
+for (const col of $$(".inspector, .side")) for (const ev of ["wheel", "touchmove"]) col.addEventListener(ev, closePops, { passive: true }); // user scrolls only
 addEventListener("resize", closePops);
 // Tool options: the small chevron opens them, so does a right click on the tool.
 for (const o of $$(".opt")) {
@@ -703,7 +728,7 @@ addEventListener("keydown", (e) => {
   e.preventDefault();
   b.click();
   const d = b.closest("details");
-  if (d) d.open = true; // layers and tools: the card that holds the key's control opens
+  if (d && b.getAttribute("aria-pressed") === "true") d.open = true; // a tool or layer turned on: its card opens
 });
 
 // ---- "?" key help, generated from keyHelp ----
@@ -778,6 +803,11 @@ $("#fullscreen").onclick = () => (document.fullscreenElement ? document.exitFull
   anchorPop(pop, "right");
   b.addEventListener("click", () => (pop.anchorEl = b));
   for (const i of pop.querySelectorAll("button")) i.addEventListener("click", () => pop.hidePopover());
+}
+{ // Camera presets menu (preset, load, save as; the card keeps undo and refresh)
+  const b = $("#cam-more-btn"), pop = $("#cam-more");
+  anchorPop(pop, "right");
+  b.addEventListener("click", () => (pop.anchorEl = b));
 }
 
 // ---- Capture page header: view buttons that click a rail tool (or a top-bar button) and show its state ----
@@ -886,7 +916,6 @@ function restorePrefs() {
   for (const d of cards) d.open = p.cards[d.dataset.card];
   filmView(p.film);
   shellView(p.shell);
-  restored = true;
   for (const n of PREF_TOOLS) if (($(`#t-${n}`).getAttribute("aria-pressed") === "true") !== p.tools[n]) $(`#t-${n}`).click(); // runs the toggle's own handler
   const layerBtn = [...$$("[data-layer]")].find((b) => b.dataset.layer === p.layer); // allowlist from the DOM: corrupt prefs cannot break a selector
   if (layerBtn && p.layer !== view.layer) layerBtn.click();
@@ -895,6 +924,7 @@ function restorePrefs() {
   if ($("#g-filter").value !== p.gfilter && [...$("#g-filter").options].some((o) => o.value === p.gfilter)) { $("#g-filter").value = p.gfilter; $("#g-filter").dispatchEvent(new Event("change")); }
   const t = tabs.find((x) => x.id === `tab-${p.tab}`);
   if (t) showTab(t);
+  restored = true; // from now on a tool turned on opens its card
 }
 document.addEventListener("click", () => setTimeout(savePrefs, 0)); // after the control's own handler ran
 document.addEventListener("change", () => setTimeout(savePrefs, 0));

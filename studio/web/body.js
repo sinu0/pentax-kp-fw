@@ -156,7 +156,10 @@ async function darkBackdrop() {
     backdropToAlpha(d.data, c.width, c.height);
     g.putImageData(d, 0, 0);
     const blob = await new Promise((r) => c.toBlob(r, "image/png"));
-    if (blob) bodyImg.src = URL.createObjectURL(blob);
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    bodyImg.addEventListener("load", () => URL.revokeObjectURL(url), { once: true }); // decoded: the blob can go
+    bodyImg.src = url;
   } catch { /* the original photo stays */ }
 }
 on("tab", darkBackdrop);

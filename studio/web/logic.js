@@ -662,19 +662,23 @@ export const sideToggled = (side, narrow) => (sideFolded(side, narrow) ? "open" 
 // A popover of w x h next to its anchor rect: below it, else above, else on the roomier side with a max height;
 // x starts at the anchor's left (or ends at its right) and stays 8 px inside the window. Never covers the anchor.
 export function popPlace(a, w, h, vw, vh, align = "left", gap = 4, m = 8) {
+  w = Math.min(w, vw - 2 * m);
+  if (!(a.bottom > 0 && a.top < vh && a.right > 0 && a.left < vw)) a = { left: (vw - w) / 2, right: (vw + w) / 2, top: m, bottom: m }; // hidden or off-screen anchor
   const x = Math.max(m, Math.min(align === "right" ? a.right - w : a.left, vw - w - m));
   const below = vh - a.bottom - gap - m, above = a.top - gap - m;
-  if (h <= below) return { x, y: a.bottom + gap, maxH: 0 };
-  if (h <= above) return { x, y: a.top - gap - h, maxH: 0 };
-  return below >= above ? { x, y: a.bottom + gap, maxH: Math.max(60, below) } : { x, y: m, maxH: Math.max(60, above) };
+  if (h <= below) return { x, y: a.bottom + gap, maxH: 0, maxW: w };
+  if (h <= above) return { x, y: a.top - gap - h, maxH: 0, maxW: w };
+  return below >= above ? { x, y: a.bottom + gap, maxH: Math.max(60, below), maxW: w } : { x, y: m, maxH: Math.max(60, above), maxW: w };
 }
 
-// Top-bar temperature: the reading nearest its limit (worst level, then hottest, as tempChip ranks), short label.
-const TEMP_SHORT = { 0: "S", 2: "B", 5: "SD" };
+// Top-bar temperature: of the three the firmware watches (sensor, body, SD; docs/temperature.md), the one nearest
+// its warning limit: worst level first, then the smallest margin to the limit. Short label.
+const TEMP_SHORT = { 0: "S", 2: "B", 5: "SD" }, TEMP_WARN = { 0: 60, 2: 60, 5: 68 };
 export function tempShown(temps) {
-  const top = (temps ?? []).filter((t) => t.c != null && t.level).sort((a, b) => TEMP_RANK[b.level] - TEMP_RANK[a.level] || b.c - a.c)[0];
+  const rank = (t) => TEMP_RANK[t.level] ?? 0;
+  const top = (temps ?? []).filter((t) => t.c != null && t.id in TEMP_WARN).sort((a, b) => rank(b) - rank(a) || (TEMP_WARN[a.id] - a.c) - (TEMP_WARN[b.id] - b.c))[0];
   if (!top) return null;
-  return { text: `${TEMP_SHORT[top.id] ?? top.name} ${Math.round(top.c)}°`, name: top.name, c: top.c, level: top.level };
+  return { text: `${TEMP_SHORT[top.id]} ${Math.round(top.c)}°`, name: top.name, c: top.c, level: top.level ?? "ok" };
 }
 
 // Live-view dot: frames are late after 3 recent frame intervals, at least 1.5 s.
