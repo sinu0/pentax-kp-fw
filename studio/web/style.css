@@ -490,3 +490,5 @@ canvas.scope { display: block; width: 100%; height: auto; border: 1px solid var(
 .timer-s { padding: 0 4px; border: 1px solid var(--line); border-radius: 7px; background: var(--card-2); color: inherit; font-size: 12px; }
 .timer-big { position: absolute; inset: 0; display: grid; place-items: center; z-index: 6; font-size: 140px; font-weight: 800; color: #fff; text-shadow: 0 0 24px #000; pointer-events: none; }
 .timer-big[hidden] { display: none; }
+.share-pop .qr svg { display: block; width: 100%; height: auto; margin-top: 10px; border-radius: 4px; }
+.share-pop p { margin: 8px 0 0; overflow-wrap: anywhere; }

@@ -3,6 +3,7 @@
 import { $, $$, el, S, on, emit, api, showError, files, addFiles, ratings, rate, download, stars, thumbUrl, localUrl, loadImage, imagePixels, drawHist, registerKeys } from "./core.js";
 import { previewSize, rawWbQuery, lookPrefs } from "./look.js";
 import { backupChip, sharpness, rgbaToGray, histRgba, fmtBytes, ratingFilter, zoomPan, panClamp, renderName, safeName } from "./logic.js";
+import { COLOR_HEX } from "./client-logic.js";
 
 export const selected = () => selB;
 let folder = null, list = [], side = false, selA = null, selB = null, compare = false, loaded = false;
@@ -90,13 +91,15 @@ function renderStrip() {
     const f = files.get(p), r = ratings.get(p);
     const img = el("img", { loading: "lazy", alt: "", src: thumbUrl(p, devicePixelRatio > 1.5 ? 640 : 320) });
     img.onerror = () => { img.hidden = true; };
-    const b = el("button", { type: "button", className: `film-item${r?.pick === false ? " rejected" : ""}`, title: `${p}\nClick: B · Shift+click: A` },
+    const notes = (r?.comments || []).map((c) => `\n💬 ${c.from}: ${c.text}`).join("");
+    const b = el("button", { type: "button", className: `film-item${r?.pick === false ? " rejected" : ""}`, title: `${p}${notes}\nClick: B · Shift+click: A` },
       el("div", { className: "thumb" }, el("span", { className: "ext", textContent: f.name.split(".").pop() }), img,
         el("span", { className: "stars", textContent: r ? `${r.pick ? "✓ " : ""}${stars(r.rating)}` : "" })),
       el("span", { className: "name", textContent: f.name }));
     const tag = p === selB ? "B" : compare && p === selA ? "A" : "";
     if (tag) b.prepend(el("span", { className: "ab", textContent: compare ? tag : "", hidden: !compare }));
     b.setAttribute("aria-pressed", !!tag);
+    if (r?.color) b.style.borderLeft = `4px solid ${COLOR_HEX[r.color]}`; // colour label from Studio or a client
     b.onclick = (e) => (e.shiftKey ? setA(p) : select(p));
     return el("li", {}, b);
   }));
@@ -278,7 +281,7 @@ $("#g-stars").append(...[1, 2, 3, 4, 5].map((n) => {
   b.onclick = () => doRate({ rating: ratings.get(selB)?.rating === n ? 0 : n });
   return b;
 }));
-on("rated", renderStrip);
+on("rated", (e) => { renderStrip(); if (e.path === selB) showRating(); }); // also a client viewer's change
 registerKeys("Gallery", [["S", "Side by side (A and B, one zoom and pan)"], ["← →", "Previous / next picture (Shift: A)"], ["1-5", "Rate 1-5 stars (same number again clears)"], ["0", "Clear the rating"], ["p", "Pick"], ["x", "Reject"]]);
 // keys as in Studio: 1-5 stars (the same number again clears), 0 clears, P pick, X reject
 addEventListener("keydown", (e) => {

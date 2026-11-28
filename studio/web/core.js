@@ -111,7 +111,7 @@ export const localUrl = (local) => (S.demo ? S.demo.localUrl(local) : `/${local.
 
 // ---- camera files (gallery, filmstrip) and their ratings ----
 export const files = new Map(); // path -> {path, name, size, local, folder}
-export const ratings = new Map(); // path -> {rating: 0..5, pick: true | false | null}
+export const ratings = new Map(); // path -> {rating: 0..5, pick: true | false | null, color, comments} (server annotations)
 export function addFiles(list) {
   const added = [];
   for (const f of list) {
@@ -119,11 +119,16 @@ export function addFiles(list) {
     const name = f.name || f.path.split("\\").pop();
     files.set(f.path, { ...old, ...f, name, local: f.local ?? old?.local ?? null, folder: parentPath(f.path) });
     if (!old) added.push(f.path);
+    if (f.rating != null) ratings.set(f.path, { rating: f.rating, pick: f.pick ?? null, color: f.color ?? null, comments: f.comments ?? [] }); // a sidecar exists
   }
   emit({ type: "files", added, paths: list.map((f) => f.path) });
 }
 
 on("file", (e) => addFiles([{ path: e.path, size: e.size, local: e.local }])); // first "file" listener: tabs find the file
+// Annotations set anywhere (this UI, a /client viewer), by session file (a camera name repeats across folders).
+on("annotation", (e) => {
+  for (const f of files.values()) if (f.local === e.local) { ratings.set(f.path, e.ann); emit({ type: "rated", path: f.path }); }
+});
 
 export async function download(path) {
   const f = files.get(path);
