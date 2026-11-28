@@ -11,7 +11,7 @@
 #define PAGE 2048
 
 static const uint32_t succeed[] = {  /* return 0 and do nothing; names in nand.py */
-    0x4062D0C8, 0x4062D2D0, 0x4062DCD0, 0x4062DDA0, 0x4062D128, 0x4062D710,
+    0x4062D0C8, 0x4062D2D0, 0x4062DCD0, 0x4062DDA0,   /* 0x4062D128, 0x4062D710: lib_write below, which must run */
     0x4062ECA0, 0x4062EB54, 0x4062EC18, 0x4062ED7C, 0x4062EE6C, 0x4062DE10,
 };
 
