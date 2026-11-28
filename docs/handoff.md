@@ -62,7 +62,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [ ] Level 2: trace the no-lens boot race: CC→DC 0xA001 at 460 ms vs the DC's 200 ms wait on flag 0x4c (`CameraInstructionService::vfunc_4+0x6a0`); it moved frame 1 from ~700 to ~1060 ms (measured before the real-wait change; frame 1 is now at 1506 ms)
 - [ ] Give USIO a per-channel CSIO slave hook and turn the CC port chip into a real slave
 - [ ] Confirm on a real KP that the movie menu has no star-quality line (photo of menu or settings dump, array index 0x6d)
-- [ ] Spot-check `Class::vfunc_N` names in the emulator for a few classes
+- [x] Spot-check `Class::vfunc_N` names in the emulator for a few classes
 - [x] Decode the control-panel item enum and menu line tables to name popups 32..73 and dialogs 92..189 (`docs/gui-modes.md`: all but 127)
 - [x] Read the run-time custom-menu line table (`0x41023914`, 25 x 0x20) to map the Custom 1..4 lines to 186/187/189 arguments
 - [ ] Write AF-C mods (motion threshold W+10, AF hold High 2000 ms) once a full AF-C loop can be checked

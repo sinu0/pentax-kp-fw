@@ -50,7 +50,7 @@ What the scripts do:
   | vtables | 1,039 new | `Class::vfunc_<idx>`: runs of function pointers after a 0 word with a named `Class::` entry, majority class; a function seen in several classes stays unnamed |
 
 - That is about 11 % of Ghidra's functions, or 17 % of the prologue count. The named ones are the high-level classes: services, modes, drivers. Most unnamed functions are leaves and helpers that the named ones call.
-- `vfunc_<idx>` counts from the first pointer after the 0 word, so it is a slot number, not a verified C++ vtable index. `_2`, `_3` suffixes mark duplicate names.
+- `vfunc_<idx>` counts from the first pointer after the 0 word, so it is a slot number, not a verified C++ vtable index. Spot-checked 2026-11-28 against `unpacked/main.bin` (file offset = addr - 0x40000000): the index is the true 0-based vtable slot. The vtables have no RTTI or offset-to-top header (the words before slot 0 are zero padding), so slot 0/1 are the first two functions (likely the destructors) and nothing is skipped. Examples: `AutoExposureService` vtable 0x40e1464c, slot 5 = 0x40e14660 -> 0x408ee45c (Initialize is slot 3); `CameraInstructionService` 0x40e20728, slot 4 -> 0x406cf47c; `ContrastAfService` 0x40e0e970 (slot 2 Create, 3 Initialize); `GuiApplicationBase` 0x40e11d6c (slot 3 Initialize, Operate is slot 14 at 0x40e11da4, past the named run). Limits: the walk stops at a word that is not a function start (0 or data pointer), so later slots of a vtable stay unnamed, never mis-numbered; `StatusDisplayMode` has no named-run vtable. `_2`, `_3` suffixes mark duplicate names.
 
 ## How to find code for feature X
 
