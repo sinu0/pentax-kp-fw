@@ -55,7 +55,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [ ] Studio: the RAW view and downloads cache by file name only (`session/NAME`): IMGP0001.PEF from two folders collide
 - [x] Studio host aids: vectorscope (V), RGB parade (R), focus map (M) and focus peak-hold sparkline; spot meter (U, 2 spots = EV difference), framing guides and aspect masks (G menu), look preview with .cube LUT (K); motion / lightning trap (T, disarmed at load, cooldown, shot limit) and live average ND preview (N)
 - [ ] KP check (owner): the host aids on the real live view; trap latency (host + LV transport + release lag) and the shot limit; spot EV against the camera's meter
-- [ ] Studio: the left rail grew past 1000 px high (Grid options open inline); fold tool options into popovers
+- [x] Studio: the left rail grew past 1000 px high; tool options in popovers (chevron or right-click), two-column groups, fits 1280x800; status panel 5 columns; trap ROI and live average follow loupe and mirror; test that Studio keys are unique and in the ? help
 - [ ] Read settings from the shared master `*(svc+0x10)` instead of factory+4's svc+0x18 cache in agent, fxhold and Studio `/api/setting` (6 UserDataService instances, `docs/sysparam.md`); KPHB app change, KP check with the owner
 - [ ] kp-disp `shm_thread`: wait before reset can lose a wakeup when there is no VSYNC (review note; harmless with VSYNC)
 - [x] Studio temperatures: `State.temps` / `temp_level` from the 7 thermistor AD codes (one 14-byte `KPHB_PEEK` every 2 s, `studio/server/src/temp.rs`), top-bar chip coloured by level with a popover, Temp on the status screen, demo temps that rise; Gallery Exif shows the per-shot CameraTemperature (MakerNote 0x0047)

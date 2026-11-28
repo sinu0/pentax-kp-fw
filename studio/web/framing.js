@@ -94,12 +94,11 @@ export function initFraming({ view, getRenderer, redraw }) {
   };
 
   return {
-    setGrid: (on) => { svg.toggleAttribute("hidden", !on); // SVG elements have no .hidden property
-       opts.hidden = !on; },
+    setGrid: (on) => svg.toggleAttribute("hidden", !on), // SVG elements have no .hidden property
     getGuides: () => ({ ...g }),
     setGuides: (p) => { Object.assign(g, p); syncUi(); },
     setSpot: (on) => { layer.classList.toggle("on", on); if (!on) clear(); else update(); },
-    setLook: (on) => { $("#look-opts").hidden = !on; view.look = on ? Number(sel.value) : 0; badge.hidden = !on; redraw(); },
+    setLook: (on) => { view.look = on ? Number(sel.value) : 0; badge.hidden = !on; redraw(); },
     getLook: () => LOOKS.find(([, v]) => v === Number(sel.value))?.[0] ?? "Mono",
     setLookName: (n) => { const l = LOOKS.find(([k]) => k === n); if (l) sel.value = l[1]; },
     frame: () => { if (spots.length) update(); },

@@ -206,7 +206,7 @@ toggle("#t-jpeg", (on) => {
   if (on && view.half) { view.half = false; $("#t-half").setAttribute("aria-pressed", false); }
   sendFeedCtl();
 });
-toggle("#t-peak", (on) => { view.peak = on; $("#peak-opts").hidden = !on; draw(); });
+toggle("#t-peak", (on) => { view.peak = on; draw(); });
 const PEAK_COLORS = { green: [0.133, 0.773, 0.369], red: [0.94, 0.2, 0.2], yellow: [0.98, 0.85, 0.1], blue: [0.25, 0.55, 1], white: [1, 1, 1] };
 $("#peak-color").onchange = (e) => { view.peakColor = PEAK_COLORS[e.target.value]; draw(); };
 // the slider is sensitivity: right = more edges = a lower Sobel level
@@ -275,7 +275,6 @@ function setRefMode(mode) {
   $("#t-split").setAttribute("aria-pressed", mode === 2);
   $("#screen").classList.toggle("split", mode === 2);
   $("#ref-badge").hidden = !mode;
-  $("#onion-opts").hidden = mode !== 1;
   draw();
 }
 for (const [id, mode] of [["#t-onion", 1], ["#t-split", 2]]) $(id).onclick = () => {
@@ -583,6 +582,12 @@ const KEYS = [ // [key, selector of the control it clicks, description]
   ["t", "#t-trap", "Motion / lightning trap (arm it on its card)"], ["n", "#t-avg", "Live average (ND preview)"], ["i", "#t-astro", "Astro focus aid (stars: HFR, FWHM)"],
   ["a", "#af-main", "Autofocus (half-press)"], ["s", "#shoot", "Shutter"], [",", '[data-focus="-25"]', "Focus -25 steps"], [".", '[data-focus="25"]', "Focus +25 steps"], ["[", '[data-focus="-100"]', "Focus -100 steps"], ["]", '[data-focus="100"]', "Focus +100 steps"],
 ];
+// Tool options sit in popovers beside the rail: the small chevron opens them, so does a right click on the tool.
+for (const o of $$(".opt")) {
+  const pop = $("#" + o.getAttribute("popovertarget")), row = o.parentElement;
+  pop.addEventListener("beforetoggle", (e) => { if (e.newState === "open") { const r = row.getBoundingClientRect(); pop.style.left = `${r.right + 6}px`; pop.style.top = `${Math.min(r.top, innerHeight - 200)}px`; } });
+  row.addEventListener("contextmenu", (e) => { e.preventDefault(); pop.togglePopover(); });
+}
 const keyBtn = new Map(KEYS.map(([k, sel]) => [k, sel]));
 registerKeys("Studio", KEYS.map(([k, , d]) => [k, d]));
 registerKeys("Studio, framing pad open", [[["Arrows"], "Move the framing"], ["Enter", "Framing: OK"], ["Esc", "Framing: back to menu"]]);
