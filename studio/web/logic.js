@@ -653,3 +653,29 @@ export function backdropToAlpha(rgba, w, h, lo = 170, fg = 45) {
   }
   return rgba;
 }
+
+// ---- Studio shell (app.js) ----
+// Capture sidebar: folded to icons when the user closed it, or on "auto" below 1440 px; the toggle flips what is seen.
+export const sideFolded = (side, narrow) => side === "closed" || (side === "auto" && narrow);
+export const sideToggled = (side, narrow) => (sideFolded(side, narrow) ? "open" : "closed");
+
+// A popover of w x h next to its anchor rect: below it, else above, else on the roomier side with a max height;
+// x starts at the anchor's left (or ends at its right) and stays 8 px inside the window. Never covers the anchor.
+export function popPlace(a, w, h, vw, vh, align = "left", gap = 4, m = 8) {
+  const x = Math.max(m, Math.min(align === "right" ? a.right - w : a.left, vw - w - m));
+  const below = vh - a.bottom - gap - m, above = a.top - gap - m;
+  if (h <= below) return { x, y: a.bottom + gap, maxH: 0 };
+  if (h <= above) return { x, y: a.top - gap - h, maxH: 0 };
+  return below >= above ? { x, y: a.bottom + gap, maxH: Math.max(60, below) } : { x, y: m, maxH: Math.max(60, above) };
+}
+
+// Top-bar temperature: the reading nearest its limit (worst level, then hottest, as tempChip ranks), short label.
+const TEMP_SHORT = { 0: "S", 2: "B", 5: "SD" };
+export function tempShown(temps) {
+  const top = (temps ?? []).filter((t) => t.c != null && t.level).sort((a, b) => TEMP_RANK[b.level] - TEMP_RANK[a.level] || b.c - a.c)[0];
+  if (!top) return null;
+  return { text: `${TEMP_SHORT[top.id] ?? top.name} ${Math.round(top.c)}°`, name: top.name, c: top.c, level: top.level };
+}
+
+// Live-view dot: frames are late after 3 recent frame intervals, at least 1.5 s.
+export const frameStaleMs = (intervalMs) => Math.max(1500, 3 * (intervalMs || 0));

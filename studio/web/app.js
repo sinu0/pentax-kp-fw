@@ -4,7 +4,7 @@ import { parseKfrm, KFRM_HDR } from "./kfrm.js";
 import { createRenderer } from "./gl.js";
 import { createDemo } from "./demo.js";
 import { $, $$, el, S, on, emit, log, showError, api, sendKey, thumbUrl, files, addFiles, ratings, stars, loadImage, beacon, renderers, drawHist, keyHelp, registerKeys } from "./core.js";
-import { ettr, sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP, statusScreen, tempChip, helpRows, mergePrefs, retryDelayMs, LOOK_DEFAULTS } from "./logic.js";
+import { ettr, sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP, statusScreen, tempChip, tempShown, helpRows, mergePrefs, retryDelayMs, LOOK_DEFAULTS, sideFolded, sideToggled, popPlace, frameStaleMs } from "./logic.js";
 import { scopesFrame } from "./scopes.js";
 import { initFraming, GUIDE_DEFAULTS } from "./framing.js";
 import "./gallery.js";
@@ -72,15 +72,15 @@ function setState(s) {
 }
 function setBattery() {
   const b = S.state?.battery ?? S.exposure?.battery;
-  $("#battery").textContent = b == null ? "—" : typeof b === "number" ? `${b}%` : b;
+  if (b != null) $("#battery").textContent = typeof b === "number" ? `${b}%` : b; // keep the last value through a missing read
 }
 // Top-bar chip coloured by level, popover with all 7 (docs/kp-studio-api.md "temps")
 function setTemps() {
   const t = tempChip(S.state?.temps);
-  const hot = Math.max(...(t.values.match(/-?\d+/g) ?? []).map(Number));
-  $("#temp-v").textContent = Number.isFinite(hot) ? `${hot}°` : t.text;
-  $("#temp").dataset.level = t.level ?? "";
-  $("#temp").title = `Camera temperatures (sensor, body, SD): ${t.text}${t.name ? `; ${t.name} ${t.level}` : ""}`;
+  const shown = tempShown(S.state?.temps); // the reading nearest its limit: the chip shows and colours by it
+  $("#temp-v").textContent = shown?.text ?? t.text;
+  $("#temp").dataset.level = shown?.level ?? "";
+  $("#temp").title = `Camera temperatures${shown ? `, nearest its limit: ${shown.name} ${shown.c.toFixed(1)} °C (${shown.level})` : ""}. Sensor, body, SD: ${t.text}`;
   $("#temp-rows").replaceChildren(...t.rows.map((r) => el("tr", { className: r.level }, ...[r.name, r.c, r.ad, r.level || "—"].map((x) => el("td", { textContent: x })))));
 }
 
@@ -180,7 +180,9 @@ function onFrame(buf) {
   if (f.lv) aids.frame();
   tel.frames++;
   tel.bytes += f.bytes;
-  tel.last = performance.now();
+  const now0 = performance.now();
+  if (tel.last) tel.gap = tel.gap ? 0.8 * tel.gap + 0.2 * (now0 - tel.last) : now0 - tel.last; // smoothed frame interval
+  tel.last = now0;
   if (!f.osd[0] && !f.osd[1] && (f.osdActive[0] || f.osdActive[1])) tel.hits++;
   const now = performance.now(), dt = (now - tel.t0) / 1000;
   if (dt >= 1) {
@@ -200,7 +202,7 @@ function onFrame(buf) {
 }
 const draw = () => { if (S.tab === "studio") renderer?.draw(shown()); };
 setInterval(() => { // the Live view dot goes out when frames stop (paused feed, lost camera)
-  if (performance.now() - (tel.last ?? 0) > 1500 && $("#telemetry").dataset.lv === "on") $("#telemetry").dataset.lv = "off";
+  if (performance.now() - (tel.last ?? 0) > frameStaleMs(tel.gap) && $("#telemetry").dataset.lv === "on") $("#telemetry").dataset.lv = "off";
 }, 500);
 
 // ---- Studio: layer and GPU tools ----
@@ -214,9 +216,15 @@ for (const b of $$("[data-layer]")) b.onclick = () => {
   draw();
 };
 markLayer();
+let restored = false; // saved prefs replayed: from then on a tool turned on opens its card
 const toggle = (id, fn) => {
   const b = $(id);
-  b.onclick = () => { const on = b.getAttribute("aria-pressed") !== "true"; if (fn(on) !== false) b.setAttribute("aria-pressed", on); };
+  b.onclick = () => {
+    const on = b.getAttribute("aria-pressed") !== "true";
+    if (fn(on) === false) return;
+    b.setAttribute("aria-pressed", on);
+    if (on && restored) { const d = b.closest("details"); if (d) d.open = true; } // its card opens, so the pressed state shows
+  };
 };
 toggle("#t-half", (on) => {
   view.half = on;
@@ -364,6 +372,10 @@ $("#film-v-list").onclick = () => filmView({ list: true });
 $("#film-size").oninput = (e) => filmView({ size: +e.target.value });
 $("#film-fold").onclick = () => filmView({ open: !film.open });
 $("#film-shoot").onclick = () => $("#shoot").click();
+new MutationObserver(() => {
+  $("#film-shoot").disabled = $("#shoot").disabled;
+  $("#film-shoot").toggleAttribute("aria-busy", $("#shoot").hasAttribute("aria-busy"));
+}).observe($("#shoot"), { attributes: true, attributeFilter: ["disabled", "aria-busy"] });
 on("rated", (e) => showStars(e.path));
 
 // ---- Studio: exposure & vector HUD overlay (pushed live from /ws/events + 1 s fallback) ----
@@ -635,11 +647,32 @@ const KEYS = [ // [key, selector of the control it clicks, description]
   ["t", "#t-trap", "Motion / lightning trap (arm it on its card)"], ["n", "#t-avg", "Live average (ND preview)"], ["i", "#t-astro", "Astro focus aid (stars: HFR, FWHM)"], ["j", "#t-even", "Backdrop evenness grid (EV per cell)"], ["q", "#t-sku", "Scan SKU (QR / barcode sets the session's Look)"], ["d", "#t-ad", "Art-Director layout overlay (live view and Library)"],
   ["a", "#af-main", "Autofocus (half-press)"], ["s", "#shoot", "Shutter"], [",", '[data-focus="-25"]', "Focus -25 steps"], [".", '[data-focus="25"]', "Focus +25 steps"], ["[", '[data-focus="-100"]', "Focus -100 steps"], ["]", '[data-focus="100"]', "Focus +100 steps"],
 ];
-// Tool options sit in popovers beside the rail: the small chevron opens them, so does a right click on the tool.
+// Popovers next to the control that opened them (pop.anchorEl), measured once shown: below, or above when there is
+// no room, inside the window, never over the anchor; a tall one scrolls. They close when their column scrolls.
+function anchorPop(pop, align = "left") {
+  pop.addEventListener("beforetoggle", (e) => { if (e.newState === "open") pop.style.visibility = "hidden"; });
+  pop.addEventListener("toggle", (e) => {
+    if (e.newState !== "open") return;
+    pop.style.maxHeight = "";
+    const a = (pop.anchorEl ?? document.body).getBoundingClientRect();
+    const p = popPlace(a, pop.offsetWidth, pop.offsetHeight, innerWidth, innerHeight, pop.anchorAlign ?? align);
+    Object.assign(pop.style, { left: `${p.x}px`, top: `${p.y}px`, maxHeight: p.maxH ? `${p.maxH}px` : "", visibility: "" });
+  });
+}
+const closePops = () => { for (const p of $$("[popover]:popover-open")) if (p.anchorEl) p.hidePopover(); };
+for (const col of $$(".inspector, .side")) col.addEventListener("scroll", closePops, { passive: true });
+addEventListener("resize", closePops);
+// Tool options: the small chevron opens them, so does a right click on the tool.
 for (const o of $$(".opt")) {
   const pop = $("#" + o.getAttribute("popovertarget")), row = o.parentElement;
-  pop.addEventListener("beforetoggle", (e) => { if (e.newState === "open") { const r = row.getBoundingClientRect(); pop.style.left = `${Math.max(8, Math.min(r.left, innerWidth - 200))}px`; pop.style.top = `${Math.min(r.bottom + 4, innerHeight - 220)}px`; } }); // 190 px wide (.tool-opts)
-  row.addEventListener("contextmenu", (e) => { e.preventDefault(); pop.togglePopover(); });
+  if (!pop.anchored) { anchorPop(pop); pop.anchored = true; }
+  o.addEventListener("click", () => Object.assign(pop, { anchorEl: row, anchorAlign: "left" }));
+  row.addEventListener("contextmenu", (e) => { e.preventDefault(); Object.assign(pop, { anchorEl: row, anchorAlign: "left" }); pop.togglePopover(); });
+}
+for (const b of $$(".info-i[popovertarget]")) { // (i) notes on cards
+  const pop = $("#" + b.getAttribute("popovertarget"));
+  anchorPop(pop, "right");
+  b.addEventListener("click", () => (pop.anchorEl = b));
 }
 const keyBtn = new Map(KEYS.map(([k, sel]) => [k, sel]));
 registerKeys("Studio", KEYS.map(([k, , d]) => [k, d]));
@@ -651,10 +684,12 @@ addEventListener("keydown", (e) => {
   if (!b || b.disabled) return;
   e.preventDefault();
   b.click();
+  const d = b.closest("details");
+  if (d) d.open = true; // layers and tools: the card that holds the key's control opens
 });
 
 // ---- "?" key help, generated from keyHelp ----
-registerKeys("Everywhere", [["?", "This help"], ["Esc", "Close it"], [["Left", "Right"], "Switch tabs (focus on a tab)"]]);
+registerKeys("Everywhere", [["?", "This help"], ["Esc", "Close it"], [["Left", "Right", "Up", "Down"], "Switch tabs (focus on a tab; Up / Down in the Tools sidebar too)"]]);
 const helpDlg = $("#help");
 function showHelp() {
   const tabName = { Studio: "Capture", "Studio, framing pad open": "Capture, framing pad open", Gallery: "Library" }; // scopes keep their code names
@@ -713,12 +748,9 @@ $("#fullscreen").onclick = () => (document.fullscreenElement ? document.exitFull
 
 { // Library "more" menu: under its button, right-aligned
   const b = $("#g-more-btn"), pop = $("#g-more");
-  pop.addEventListener("beforetoggle", (e) => {
-    if (e.newState !== "open") return;
-    const r = b.getBoundingClientRect();
-    Object.assign(pop.style, { left: `${Math.max(8, r.right - 220)}px`, top: `${r.bottom + 6}px` });
-  });
-  $("#g-onion").addEventListener("click", () => pop.hidePopover());
+  anchorPop(pop, "right");
+  b.addEventListener("click", () => (pop.anchorEl = b));
+  for (const i of pop.querySelectorAll("button")) i.addEventListener("click", () => pop.hidePopover());
 }
 
 // ---- Capture page header: view buttons that click a rail tool (or a top-bar button) and show its state ----
@@ -734,13 +766,7 @@ for (const b of $$("[data-proxy]")) {
 }
 { // the aspect button opens the guides popover (the Grid tool's chevron) under itself and names the mask
   const b = $("#ph-aspect"), pop = $("#grid-opts"), sync = () => (b.firstChild.textContent = $("#grid-aspect").value || "Guides");
-  let mine = false; // the popover opened from here, not from the rail (whose handler placed it beside the rail)
-  b.addEventListener("click", () => (mine = true));
-  pop.addEventListener("beforetoggle", (e) => {
-    const r = b.getBoundingClientRect();
-    if (e.newState === "open" && mine) Object.assign(pop.style, { left: `${Math.max(8, r.right - 190)}px`, top: `${r.bottom + 6}px` }); // 190 = .tool-opts width
-    mine = false;
-  });
+  b.addEventListener("click", () => Object.assign(pop, { anchorEl: b, anchorAlign: "right" }));
   pop.addEventListener("toggle", sync);
   pop.addEventListener("change", sync);
   on("tab", sync); // after the saved guides are restored
@@ -781,12 +807,13 @@ for (const b of $$(".nav-i[data-go]")) b.onclick = () => {
   root.addEventListener("scroll", mark, { passive: true });
   on("tab", mark);
 }
-const shell = { side: "auto", insp: true }; // side: auto = folded to icons below 1440 px (style.css), or "open" / "closed"
+const shell = { side: "auto", insp: true };
+const narrow = matchMedia("(max-width: 1440px)"); // the width below which "auto" folds the sidebar (style.css) // side: auto = folded to icons below 1440 px (style.css), or "open" / "closed"
 function shellView(p) {
   Object.assign(shell, p);
   if (!["auto", "open", "closed"].includes(shell.side)) shell.side = "auto";
   document.body.dataset.side = shell.side;
-  const folded = getComputedStyle($("#sidenav")).getPropertyValue("--folded").trim() === "1";
+  const folded = sideFolded(shell.side, narrow.matches);
   Object.assign($("#side-toggle"), { title: folded ? "Expand the sidebar" : "Collapse the sidebar" });
   $("#side-toggle").setAttribute("aria-expanded", !folded);
   $("#side-toggle span").textContent = folded ? "Expand" : "Collapse";
@@ -794,9 +821,9 @@ function shellView(p) {
   $("#insp-toggle").setAttribute("aria-expanded", shell.insp);
   $("#insp-toggle").ariaLabel = shell.insp ? "Hide the panels" : "Show the panels";
 }
-$("#side-toggle").onclick = () => shellView({ side: $("#side-toggle").getAttribute("aria-expanded") === "true" ? "closed" : "open" });
+$("#side-toggle").onclick = () => shellView({ side: sideToggled(shell.side, narrow.matches) });
 $("#insp-toggle").onclick = () => shellView({ insp: !shell.insp });
-matchMedia("(max-width: 1440px)").addEventListener("change", () => shellView({}));
+narrow.addEventListener("change", () => shellView({}));
 for (const d of $$("details[data-card][hidden]")) { // a tool card shows (W, V, R, N, T, I, J...): open it
   new MutationObserver(() => { if (!d.hidden) d.open = true; }).observe(d, { attributes: true, attributeFilter: ["hidden"] });
 }
@@ -809,10 +836,18 @@ const cards = [...$$("details[data-card]")]; // inspector cards: open or folded,
 PREF_DEFAULTS.cards = Object.fromEntries(cards.map((d) => [d.dataset.card, d.open]));
 PREF_DEFAULTS.film = { ...film };
 PREF_DEFAULTS.shell = { ...shell };
-const loadPrefs = () => { try { return mergePrefs(PREF_DEFAULTS, JSON.parse(localStorage.getItem(PREF_KEY))); } catch { return mergePrefs(PREF_DEFAULTS, null); } };
+const PREF_V = 3;
+PREF_DEFAULTS.v = PREF_V;
+const loadPrefs = () => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PREF_KEY));
+    if (raw && raw.v !== PREF_V && raw.cards) Object.assign(raw.cards, { exp: true, cam: true, hist: true }); // older layouts could hide the shutter
+    return mergePrefs(PREF_DEFAULTS, raw);
+  } catch { return mergePrefs(PREF_DEFAULTS, null); }
+};
 function savePrefs() {
   try {
-    localStorage.setItem(PREF_KEY, JSON.stringify({ tab: S.tab, layer: view.layer, showHs: $("#show-hs").checked, review: $("#g-review").checked, sound: $("#g-sound").checked, guides: aids.getGuides(), look: aids.getLook(), gfilter: $("#g-filter").value, qc: qcPrefs(), glook: lookPrefs(), cards: Object.fromEntries(cards.map((d) => [d.dataset.card, d.open])), film: { ...film }, shell: { ...shell }, tools: Object.fromEntries(PREF_TOOLS.map((n) => [n, $(`#t-${n}`).getAttribute("aria-pressed") === "true"])) }));
+    localStorage.setItem(PREF_KEY, JSON.stringify({ tab: S.tab, layer: view.layer, showHs: $("#show-hs").checked, review: $("#g-review").checked, sound: $("#g-sound").checked, guides: aids.getGuides(), look: aids.getLook(), gfilter: $("#g-filter").value, qc: qcPrefs(), glook: lookPrefs(), cards: Object.fromEntries(cards.map((d) => [d.dataset.card, d.open])), film: { ...film }, shell: { ...shell }, v: PREF_V, tools: Object.fromEntries(PREF_TOOLS.map((n) => [n, $(`#t-${n}`).getAttribute("aria-pressed") === "true"])) }));
   } catch { /* private mode or blocked storage: preferences just do not persist */ }
 }
 function restorePrefs() {
@@ -824,6 +859,7 @@ function restorePrefs() {
   for (const d of cards) d.open = p.cards[d.dataset.card];
   filmView(p.film);
   shellView(p.shell);
+  restored = true;
   for (const n of PREF_TOOLS) if (($(`#t-${n}`).getAttribute("aria-pressed") === "true") !== p.tools[n]) $(`#t-${n}`).click(); // runs the toggle's own handler
   const layerBtn = [...$$("[data-layer]")].find((b) => b.dataset.layer === p.layer); // allowlist from the DOM: corrupt prefs cannot break a selector
   if (layerBtn && p.layer !== view.layer) layerBtn.click();

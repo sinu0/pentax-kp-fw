@@ -461,3 +461,31 @@ test("backdropToAlpha clears the white border region only, keeps enclosed white 
   const soft = backdropToAlpha(new Uint8ClampedArray([240, 240, 240, 255]), 1, 1);
   assert.ok(soft[3] > 0 && soft[3] < 255, "near-white edge pixels fade");
 });
+
+import { sideFolded, sideToggled, popPlace, tempShown, frameStaleMs } from "./logic.js";
+test("sidebar toggle: auto folds only when narrow; a saved closed can always be opened", () => {
+  assert.equal(sideFolded("auto", true), true);
+  assert.equal(sideFolded("auto", false), false);
+  assert.equal(sideFolded("open", true), false);
+  assert.equal(sideToggled("auto", true), "open");
+  assert.equal(sideToggled("closed", false), "open");
+  assert.equal(sideToggled("open", true), "closed");
+  assert.equal(sideToggled("auto", false), "closed");
+});
+test("popPlace: below, flipped above, clamped, height-capped, never over the anchor", () => {
+  const a = { left: 900, right: 1000, top: 500, bottom: 530 };
+  assert.deepEqual(popPlace(a, 190, 200, 1280, 800), { x: 900, y: 534, maxH: 0 });
+  assert.deepEqual(popPlace(a, 190, 418, 1280, 800), { x: 900, y: 78, maxH: 0 }); // no room below: above
+  assert.equal(popPlace(a, 400, 100, 1280, 800, "right").x, 600);
+  assert.equal(popPlace({ ...a, left: 1200 }, 190, 100, 1280, 800).x, 1082);
+  const tall = popPlace({ left: 10, right: 50, top: 300, bottom: 330 }, 190, 900, 1280, 800);
+  assert.ok(tall.maxH > 0 && tall.y >= 334 && tall.y + tall.maxH <= 800 - 8);
+});
+test("tempShown: the reading the chip colours by, short label; frameStaleMs adapts", () => {
+  const t = (id, name, c, level) => ({ id, name, c, ad: 500, level });
+  assert.equal(tempShown(null), null);
+  assert.deepEqual(tempShown([t(0, "Cis", 58, "ok"), t(5, "Sd1", 69, "warn"), t(2, "M100", 61, "ok")]), { text: "SD 69°", name: "Sd1", c: 69, level: "warn" });
+  assert.equal(tempShown([t(0, "Cis", 51, "ok"), t(2, "M100", 48, "ok")]).text, "S 51°");
+  assert.equal(frameStaleMs(33), 1500);
+  assert.equal(frameStaleMs(2000), 6000);
+});
