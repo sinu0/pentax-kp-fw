@@ -8,7 +8,8 @@ the CC's elapsed-time driver counts timer 6 at 27 per µs, 0x4003ea38; timer 7 r
 CSL 2 = 100 ms) on the machine clock, so a busy-wait on it ends at the next quantum.
 SPIN_LIMIT status reads in a row without UF park the reading core until the next underflow
 (`Machine.park`): the CC busy-waits on one-shots (`FUN_4003c908`, 100 ms on timer 7), and spinning
-there cost most of a 2-core run. The wait keeps its real length; an interrupt wakes the core early.
+there cost most of a 2-core run. The wait keeps its real length; an interrupt wakes the core early, and
+its next reads poll again (spins restart) so the loop sees what the interrupt changed (the CC's ack wait FUN_400af08c).
 Within one quantum the machine clock stands still, so a core that reads one counter (TMR) SPIN_READS
 times in a quantum spins until the next one: its slice ends there (the CC's WaitFlashCom polls TMR6).
 shortcut: a loop bounded by its iteration count rather than by the time would run fewer iterations per
@@ -33,7 +34,8 @@ class Timer32(Device):
         self.acked = [0] * TIMERS    # underflows acknowledged by clearing UF
         self.count = [0] * TIMERS    # TMR while stopped
         self.seq = [0] * TIMERS      # invalidates scheduled interrupts after a reprogram
-        self.spins = [0] * TIMERS    # status reads without UF since the last control write
+        self.spins = [0] * TIMERS    # status reads without UF since the last control write or an early wake
+        self.wake = [0.0] * TIMERS   # guest ms the last park on this timer was to end
         self.polled, self.reads = None, 0  # (core, timer, guest time) of the last read, and its count
         self.last = [-1] * TIMERS    # ticks at the last TMR read
 
@@ -90,10 +92,14 @@ class Timer32(Device):
     def status(self, off):
         n = off >> 4
         if self._underflows(n) <= self.acked[n] and self.t0[n] is not None:
+            if self.machine.now_ms < self.wake[n]:  # an interrupt ended the park early: let the loop re-check its exit
+                self.spins[n], self.wake[n] = 0, 0.0
             self.spins[n] += 1
             if self.spins[n] >= SPIN_LIMIT:  # sleep until the next underflow
-                ticks, rate = self._ticks(n)  # spins stays at the limit: after an interrupt the next read parks again
-                self.machine.park(max((self.acked[n] + 1) * (self.v[off + 8] + 1) - ticks, 1) / rate)
+                ticks, rate = self._ticks(n)
+                ms = max((self.acked[n] + 1) * (self.v[off + 8] + 1) - ticks, 1) / rate
+                self.wake[n] = self.machine.now_ms + ms
+                self.machine.park(ms)
         return self.v[off] | (UF if self._underflows(n) > self.acked[n] else 0)
 
     def counter(self, off):

@@ -41,3 +41,18 @@ assert cpu.asleep and not t.status(0x70) & 4
 m.run(ms=1.5)
 assert not cpu.asleep and t.status(0x70) & 4, (m.now_ms - start)
 print("spin ok")
+# an interrupt ends the park early: the next reads poll again (the loop re-checks its exit) before parking again
+t.control(0x70, 0x803)
+m._running = cpu
+[t.status(0x70) for _ in range(SPIN_LIMIT)]
+m._running = None
+m.run(ms=10.0)
+assert cpu.asleep
+cpu.asleep = False                           # what cpu.run does on irq_line
+m._running = cpu
+reads = [t.status(0x70) & 4 for _ in range(SPIN_LIMIT - 1)]
+assert not any(reads) and not cpu.asleep
+t.status(0x70)
+m._running = None
+assert cpu.asleep
+print("early wake ok")

@@ -68,7 +68,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [x] QEMU viewfinder metering: scene EV knob (QOM `/machine scene-ev`, default 10) so Bv follows the scene: `shortcut:` at the AE program's read of the photometry Bv, AE id 0x2b (Q8, `tests/test_qemu_ae.py`)
 - [ ] QEMU viewfinder metering: model the AE sensor itself (pattern, light colour) when needed (Q8)
 - [x] Level 2: trace the no-lens boot race (0xA001 vs the 200 ms wait on flag 0x4c): gone, the wait (`FUN_406cfab0`, data 0x2600) ends within 0.4 ms, 0xA001 comes after mode 1; frame 1 is at 1268 ms (`docs/soc.md` "Boot IPCU timeline")
-- [ ] Level 2: let a core woken from a `timer32` park by an interrupt re-check its loop (reset `spins`), so the CC's ack wait `FUN_400af08c` ends at the IPCU ack; removes 4-5 `DPU Com Timeout`s, ~500 ms of the no-lens boot (`docs/soc.md` "Boot IPCU timeline")
+- [x] Level 2: let a core woken from a `timer32` park by an interrupt re-check its loop (reset `spins`), so the CC's ack wait `FUN_400af08c` ends at the IPCU ack; removes 4-5 `DPU Com Timeout`s, ~500 ms of the no-lens boot (`docs/soc.md` "Boot IPCU timeline"); done: no timeouts, mode 1 at 414 ms and frame 1 at 652 ms with and without a lens
 - [ ] Give USIO a per-channel CSIO slave hook and turn the CC port chip into a real slave
 - [ ] Confirm on a real KP that the movie menu has no star-quality line (photo of menu or settings dump, array index 0x6d)
 - [x] Spot-check `Class::vfunc_N` names in the emulator for a few classes
