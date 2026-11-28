@@ -207,7 +207,8 @@ Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0
 - [x] Draw Studio's own status screen outside LV from the camera's exposure/settings read-out instead of the camera OSD (a base for an own on-camera UI later)
 - [x] Redesign the Studio UI after the owner's reference (2026-11-28): tabs Capture / Library / Automations / Tools (KP Body and Developer as sidebar tabs), tool rail in the left sidebar, serif page headers, collapsible inspector cards and filmstrip tabs saved in the UI prefs, Exposure EV -/+ (steps the Camera card's EV comp); `ext/screenshots/redesign-*.png`
 - [x] Studio redesign iteration 2 (owner + review): live view at least as large as before at 1024-1920 px, tools in inspector cards, sidebar as a section list that folds to icons, own logo, Library sections, dark KP Body backdrop, Grid toggle fix
-- [ ] Studio redesign: owner picks the logo (`studio/web/logo/logo-{a,b,c}.svg`, sheet `ext/screenshots/logo-variants.png`; B is in use)
+- [x] Studio redesign: owner picks the logo (chose concept 05e, two blades; `studio/web/logo/prism-mark.svg`) and the name Prism Studio (`APP_NAME` in `studio/web/client-logic.js`)
+- [x] Studio redesign iteration 4: live view refits on resize, filmstrip as tall as its rows, compact Camera card, review fixes
 - [x] Studio redesign iteration 3 (review fixes): two-way sidebar toggle, popovers placed by real size, keys open the tool's card, live view fills the height with the filmstrip below, notes in (i) popovers, tidy Library info
 - [ ] Studio redesign: owner review on the real feed (Studio on 8732, owner present)
 - [ ] Studio redesign: rename the tabs in `docs/kp-studio-plan.md` and `docs/kp-studio-api.md` (Gallery & Tether = Library, Studio = Capture, KP Body / Dev = Tools)
