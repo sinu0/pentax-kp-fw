@@ -32,3 +32,11 @@ test("every Studio key is unique, has a <kbd> on its control, and is listed in t
     if (id) assert.match(html, new RegExp(`id="${id}"[^>]*aria-keyshortcuts="${k}"`, "i"), `${sel} shows key ${k}`);
   }
 });
+
+test("rail toggles: an aids setter never returns a value that vetoes the toggle (Grid stuck off, review #13)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const app = readFileSync(new URL("./app.js", import.meta.url), "utf8"), fr = readFileSync(new URL("./framing.js", import.meta.url), "utf8");
+  const used = [...app.matchAll(/toggle\("#t-\w+", \(on\) => aids\.(set\w+)\(on\)\)/g)].map((m) => m[1]);
+  assert.ok(used.includes("setGrid"));
+  for (const name of used) assert.match(fr, new RegExp(`${name}: \\(on\\) => \\{`), `${name} is block-bodied: toggle() reads a false return as "do not press"`);
+});

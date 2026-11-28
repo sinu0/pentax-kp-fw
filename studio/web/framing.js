@@ -96,7 +96,7 @@ export function initFraming({ view, getRenderer, redraw }) {
   };
 
   return {
-    setGrid: (on) => svg.toggleAttribute("hidden", !on), // SVG elements have no .hidden property
+    setGrid: (on) => { svg.toggleAttribute("hidden", !on); }, // SVG elements have no .hidden property; return nothing: false would veto the toggle
     getGuides: () => ({ ...g }),
     setGuides: (p) => { Object.assign(g, p); syncUi(); },
     setSpot: (on) => { layer.classList.toggle("on", on); if (!on) clear(); else update(); },
