@@ -244,6 +244,7 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] Studio naming: `{lens}` is the focal length (`35mm`); map the Pentax MakerNote LensType code (0x003F) to a lens name
 - [ ] Studio XMP sidecars, color tags & notes: write standard `.xmp` sidecars (`xmp:Rating`, `xmp:Label` with 5 colors, Pick/Reject, `dc:description` note) alongside downloaded RAW/JPEG files so Capture One / Lightroom / Darktable read studio culling directly; add color-tag buttons (`6-9`/`0`), per-shot note box and combined filters (stars, color, pick, text) in Gallery
 - [x] Studio dual-destination backup / watch-folder (`SmartSave`, `smartsave.rs`, docs/kp-studio-api.md "Sessions"): optional secondary target directory in session settings where every downloaded capture is atomically copied in the background (e.g. external backup drive or Lightroom/Darktable watch folder)
+- [ ] SmartSave: persist the copy queue across Studio restarts (today it is in memory; re-set the target to re-queue); updated sidecars (.xmp, ratings) must replace their copy in the target atomically instead of getting a `-2` name
 - [x] Studio Tether Review ("flash-first") mode + Audio Cues: toggle "Auto-show newest shot" so any new capture (including physical shutter release without LV) immediately opens full-stage with QC overlays; Web Audio cues (toggleable) for shot captured, transfer/AF error, temp warn/stop, and job finished
 
 **P2 — Post-capture QC & Art-Director overlay:**
