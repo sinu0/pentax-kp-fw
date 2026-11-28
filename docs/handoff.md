@@ -50,6 +50,9 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [x] Studio UX: toasts for every action, `?` key help from one key table, UI prefs in localStorage (Reset UI in Dev), connection banner with backoff, confirm before KPHB sync and destructive agent commands; status panel like the KP's, fits 1280 px
 - [ ] Studio: compare the new status panel with the KP's own status screen (owner); read the real shots-left count instead of the ~28 MB estimate
 - [ ] Studio: HUD (dashed) and OSD (solid) layer buttons both show amber in the left rail
+- [x] Studio Gallery: grid and filmstrip tiles use the Pentax MakerNote preview (720x480, ~55 KB instead of 3-12 MB); RAW view develops PEF/DNG on the host (`dcraw_emu`, ~0.4 s)
+- [ ] KP: open the Gallery with the new tiles and time it against the old build; try the RAW view on a PEF
+- [ ] Studio: the RAW view and downloads cache by file name only (`session/NAME`): IMGP0001.PEF from two folders collide
 
 ## Tasks
 - [ ] Try the backport mods and apps on the real KP one at a time (start with Custom Image looks and crop; AF, SR and astro last)
