@@ -44,6 +44,9 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [x] `SAVE_NANDFS` runs in the Python emulator: no NAND write before power-off, power-off writes equal a normal one (`docs/developers-mode.md`; owner decides on a KP try)
 - [x] No movie-standby pool leak in QEMU: Pool 0 free total constant over LV/movie cycles; the walk into the KPHB slots is the firmware's first-fit pool (`tests/test_qemu_pool_cycles.py`)
 - [x] QEMU audio playback at function level (GIC 145 done IRQ, `KP_AUDIODEV` for a real backend); `test_qemu_mods_each` and `test_qemu_status` stable (icount; no turbo)
+- [x] Python emulator boot: a timer32 park woken by an interrupt polls again; no `DPU Com Timeout`, mode 1 at 414 ms (was 863), frame 1 at 652 ms (`docs/soc.md`)
+- [x] Viewfinder metering follows `/machine scene-ev` (EV 15 -> 1/180 F14 in P); CC accelerometer answered in both emulators, live-view level gauge follows `/machine level` (`tests/test_qemu_level.py`)
+- [x] Studio `--emu`: "Emulator scene" card and `POST /api/emu/knob` (scene EV, roll, AF subject) over a second QMP socket of `./kp emu-link`
 
 ## Tasks
 - [ ] Try the backport mods and apps on the real KP one at a time (start with Custom Image looks and crop; AF, SR and astro last)
