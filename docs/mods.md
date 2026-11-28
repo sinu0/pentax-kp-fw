@@ -16,7 +16,7 @@ A mod is one file in `mods/`. `tools/kpmod.py` applies mods to the original firm
 | Mod | What it does | Its `verify(emu)` runs |
 |---|---|---|
 | `bitrate_x1_5` | Three `movw` bases × 1.5: 1080p30 ★★★ 21 → 31.5 Mbit/s. Clips shorten in proportion (`docs/bitrate.md`) | the firmware's `GetTargetBitRate`/`GetMaxBitRate` for all 60 modes, and the path into the encoder's parameter block |
-| `no_25min_limit` | Both 1500 s literals become 0xFFFFFFFF | the clip-budget function and the per-GOP runtime check, for all 60 modes |
+| `no_25min_limit` | Both 1500 s literals become 0x7FFFFFFF | the clip-budget function and the per-GOP runtime check, for all 60 modes |
 | `startup_screen` | Replaces `A:\Jpeg\StartUp.jpg` with `mods/assets/startup.jpg` | the firmware's `JpegDecoder::Create` and `LoadEncodedJpegData` on a fake file system |
 | `icon_example` | Icon 2 with yellow letters, from `mods/assets/icon_0002.png` | the firmware's `IconDecode` on the rebuilt `Icon.bin` |
 | `movie_af_speed` | Movie contrast-AF search cap 800 → 1250 pulses/s: four rows of table 0x40aaa73c and the two `movw r5, #1250` defaults; the D FA 28-105 row stays at 500 (`docs/af.md`, proposal 1) | the firmware's `ContrastAfLensInfo` movie getters for every listed lens and an unlisted one, and `ContrastAfService`'s search speed in movie mode |

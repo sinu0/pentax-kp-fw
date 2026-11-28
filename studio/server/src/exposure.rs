@@ -10,7 +10,7 @@ use crate::ptp::Result;
 /// +0x48 ShakeReductionInformationService.
 const REGISTRY: u32 = 0x4104_9d84;
 const REGISTRY_VT: u32 = 0x40e2_af58;
-/// SettingDataServiceFactory: *(+4) = SettingDataService*; +0x58e0 = active user_mode (0..5),
+/// SettingDataServiceFactory: *(+4) = SettingDataService*; +0x58e0 = active user_mode (0..6; menu slot = [0,0,2,3,4,5,6][um], um > 6 reads slot 0, see read()),
 /// +0x18 + user_mode * 0x70e + 0x97a + id = u8 user setting (0..0x1ad).
 const SETTING_FACTORY: u32 = 0x4105_c808;
 const SETTING_UM_OFF: u32 = 0x58e0;

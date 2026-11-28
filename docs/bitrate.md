@@ -147,7 +147,7 @@ The addresses are in the unpacked `main.bin`, at file offset = address − 0x400
 | 25-min cap (budget) | 0x408e7524 (0x8e7524) | `80 d1 f0 08` | `ff ff ff ff` | `ff ff ff ff` |
 | 25-min cap (runtime check) | 0x408e910c (0x8e910c) | `80 d1 f0 08` | `ff ff ff ff` | `ff ff ff ff` |
 
-Only the limit code reads these literals: `ldr` at 0x408e73b4 and 0x408e73d4 for the first, 0x408e8e2c for the second. No other pc-relative load can reach them. With 0xFFFFFFFF the cap is about 11.9 h, after which the 32-bit multiply at 0x408e8e30 wraps. The 4 GB cap ends every clip long before that.
+Only the limit code reads these literals: `ldr` at 0x408e73b4 and 0x408e73d4 for the first, 0x408e8e2c for the second. No other pc-relative load can reach them. With 0x7FFFFFFF (what the mod writes since cb75990) the cap is about 5.96 h, after which the 32-bit multiply at 0x408e8e30 wraps. The 4 GB cap ends every clip long before that, so the wrap cannot be reached on the KP and the smaller value is a margin, not a bug fix.
 
 `--patch` writes these words with `emu.patch()` and runs the whole measurement again (verified):
 

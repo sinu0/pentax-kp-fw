@@ -90,7 +90,7 @@ Defined in `mods/assets/kphb/kphb_api.h`:
   - Runs synchronously at boot (`0x404AA268`) **before** GUI, Live View, Movie, or AF start, reads `C:\KPHB\MODS.INI`, verifies every expected original word before writing, logs every patch to UART and `C:\KPHB\PATCHER.LOG`, and returns to stock boot — **zero firmware re-flashing needed** after flashing `mods/dump.py` once!
   - Supported `C:\KPHB\MODS.INI` keys:
     - `bitrate_factor_pct=100..200` (e.g. `150` -> 31.5 / 21 / 12 Mbit/s at `0x409AAA2C`/`0x409AAA18`/`0x409AAA24`)
-    - `no_25min_limit=1` (lifts 1500 s clip cap `150000000` -> `0xFFFFFFFF` at `0x408E7524`/`0x408E910C`)
+    - `no_25min_limit=1` (lifts 1500 s clip cap `150000000` -> `0x7FFFFFFF` at `0x408E7524`/`0x408E910C`)
     - `zebra_high=1..255` (highlights blink red, stock 254; patches `0x4052255C` & `0x40527260`)
     - `zebra_low=0..254` (shadows blink yellow, stock 0=off; patches `0x40522554` & `0x40527258`)
     - `movie_af_speed=400..2500` (pulses/s, stock 800; patches lens speed table `0x40AAA740..0x40AAA760` + defaults `0x406CA02C`/`0x406CA0D4`)
@@ -136,7 +136,7 @@ The patched firmware (`mods/dump.py`) and KPHB payloads (`hello.kphb`, `patcher.
 
 Instead of flashing `mods/dump.py` into NAND, Pentax's own built-in `SCRIPT_EN_MODE` (`Development Menu1` -> `SCRIPT EN MODE <EN>`, or `[SCRIPT_EN_MODE EN]` in `00078380.581`) executes **`C:\script\startup.ttl`** (TeraTerm Language) in the background at every boot while the stock GUI continues normally:
 
-1. `SYS_rcftb C:\KPHB\LOADER.BIN 0x48F00000 0x4000` loads the 4 KiB-padded `mods/assets/kphb/loader_ram.bin` (8192 B, linked at `0x48F00000`) directly into RWX DRAM.
+1. `SYS_rcftb C:\KPHB\LOADER.BIN 0x48F00000 0x4000` loads the 4 KiB-padded `mods/assets/kphb/loader_ram.bin` (12288 B, linked at `0x48F00000`) directly into RWX DRAM.
 2. `SYS_reg set` writes a 4-word trampoline over the never-called `SYS_mm` shell command (`0x4055D590`) via the non-cacheable RW DRAM alias `0xC055D590`: `svc #10` (Clean+Invalidate ALL L1 D-cache + DSB), `isb`, `ldr pc, [pc, #-4]`, `0x48F00000`.
 3. `SYS_reg set 0xF81027BC 4 0x000000FF` + `mpause 20` cleans+invalidates all 8 PL310 L2 ways.
 4. `SYS_mm` jumps to `kphb_ram_entry` at `0x48F00000`, which restores the 4 original `SYS_mm` words and runs `run_stage4_dump()` + `run_kphb_loader()`.
