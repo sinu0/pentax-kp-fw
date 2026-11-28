@@ -122,7 +122,7 @@ The lens is identified by two numbers from `LensInformationService` (ids 1 and 0
 | 4 226 DA★ 55 SDM, 4 227 DA★ 60-250 SDM, 4 232 DA 17-70 SDM, 4 234 DA★ 300 SDM, 4 235 DA★ 200 SDM, 4 241 DA★ 50-135 SDM, 4 242 DA★ 16-50 SDM | 6944 / 3003 | 800 (default) |
 | 8 210 DA★ 70-200 DC | 6944 / 250 | 800 (default) |
 | 8 215 DA 18-135 DC | 6944 / 250 | 800 / 503 (1250 / 1990 µs) |
-| 8 209 DA 16-85 DC | not in the table | 1001 / 1001 (999 µs) |
+| 8 209 HD DA 20-40 DC (exiftool; the 16-85 DC is 8 200) | not in the table | 1001 / 1001 (999 µs) |
 | 8 61 D FA 28-105 DC | not in the table | 500 / 333 (2000 / 3000 µs) |
 | 8 199 and 8 198 DA 18-50 DC RE | not in the table | 800 / 800 (1250 µs) |
 | any other lens | not in the table | 800 (default `movw r5, #1250` at 0x406ca02c and 0x406ca0d4) |

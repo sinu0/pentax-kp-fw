@@ -85,9 +85,10 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [ ] Focus bracketing / scripts tab in the launcher (`camctl_drivefocus`, `rlsdrv_rls` and other shell commands from `C:\script\*.TTL`)
 - [ ] Owner: pick a launcher hotkey the stock GUI ignores (GREEN+INFO opens the control panel; candidates AF/AE-L, AF, AF-mode button)
 - [ ] Check on the KP: menu Info tab no longer flickers, `[MENU] close (OSD1 taken back N times)`, Mods tab save + restart
-- [ ] Owner: take one JPEG/PEF per lens on the KP (lens ROM is in MakerNote tag 0x207, `LensInfo5` from byte 20; checked on QEMU)
-- [ ] KP: check the lens ROM offset on a real photo: copy one JPEG from the card, run `.venv/bin/python -I -c "from emu.soc.devices.cc_keys import photo_lens_rom; print(photo_lens_rom('IMGP0001.JPG').hex())"` and compare with `exiftool -LensInfo5 -b`; QEMU shots have the ROM at byte 16 of tag 0x207, not 20
-- [ ] Serve KAF2/3 bytes 0x13..0x2d: no CC read of them found (`FUN_400bac2c` only clears this+0xf7..); find who reads them, then extend `KAF_ROM_READ` stub
+- [ ] Owner: take one JPEG/PEF per lens on the KP (lens ROM is in MakerNote tag 0x207 from byte 16, 0x00..0x2d; soc.md "KAF lens ROM")
+- [x] KP: check the lens ROM offset on a real photo (two KP photos in `ext/`: byte 16, the id 0x13 at byte 35 matches `LensType`): copy one JPEG from the card, run `.venv/bin/python -I -c "from emu.soc.devices.cc_keys import photo_lens_rom; print(photo_lens_rom('IMGP0001.JPG').hex())"` and compare with `exiftool -LensInfo5 -b`; QEMU shots have the ROM at byte 16 of tag 0x207, not 20
+- [x] Find who reads KAF2/3 lens ROM bytes 0x13..0x2d: CC `FUN_400bae7c` via `FUN_400ba930`/`FUN_400ba904` (soc.md "KAF lens ROM")
+- [ ] Serve lens ROM 0x13..0x2d: hook `FUN_400ba864`, 46-byte `kaf:HEX` from tag 0x207 bytes 16..61 (proposal in soc.md "KAF lens ROM")
 - Warning: never press OK on Development Menu5 `LENS CPU FWUP` (flashes the lens CPU, no product check); DAT SD/CAMERA lines are empty in fw 1.31
 - [ ] Use the real `NAND_B0.BIN` (62/64 pages, rc=-7) for the recovery plan: PAR values and the first-stage loader
 - [ ] Owner: decide whether to flash the Doom build after the recovery path is verified

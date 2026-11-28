@@ -324,6 +324,36 @@ The status screen now draws at about 0.7 s (see the table at the top of this fil
 - The CC polls 0xD0004008 (unmodelled, reads 0) from its SwitchService at 0x4003FB38, and logs `PPU ... Comm Rx Count Error` and the assertion `AfSensor.cpp:360`: PPU and AF sensor answers are missing.
 - Key injection through the CC was not tested: there is no keys stub yet.
 
+## KAF lens ROM (CC lens object, static analysis)
+
+The CC keeps the lens ROM at `this+0xe4` of its lens object. `FUN_400bae7c` (lens attach) reads it in three steps, all through `FUN_400ba864(this, first, count)` / `FUN_400ba9ec` (one serial byte each, `FUN_400ba7e0`):
+1. `FUN_400bab20` (`KAF_ROM_READ`, stubbed): bytes 0x00..0x12. Byte 0 `& 7 == 0` gives lens state 8 (KAF).
+2. If state 8 and byte 0x07 bit 5: `FUN_400ba930` reads 0x13..0x1f. Byte 0x14 bit 5 clear: state 0x18, done.
+3. Else `FUN_400ba904` reads 0x20..0x2d, except for byte 0x13 in {0xf4 0xf3 0xee 0xe7 0xe1 0xec 0xe9 0xe6 0xe5 0xdf 0x39} (older series-7 lenses: DA 21/70 Ltd, DA 18-250, DA 55-300, DA 18-55 II and others), which get lens command 0x22 instead. `FUN_400ba7c8` sets byte 0x25 = 0x88 for 0xd5/0xd0 (DA 40 XS, HD DA 40 Ltd). State 0x1018, or 0x3018 if byte 0x23 bit 6. With bit 0x1000, `FUN_400ba5cc` fills a second 0x40-byte block at `this+0x114` from other lens channels (command 0x2a if byte 0x23 bit 3).
+
+`FUN_400bd850` and `FUN_400bb794` read 0x00..0x2d in one go (re-read paths). `FUN_400bac2c` clears 0x13..0x2c on detach.
+
+Fields (getter `FUN_400bb7f8(this, n)`, callers are the CC `AfLens` getters at 0x40065884..0x40066ec0):
+
+| Byte | Use |
+|---|---|
+| 0x13 | lens model id, the low byte of exiftool `LensType` (24-70 SDM = 62, 16-85 DC = 200); quirk lists in `FUN_40065890`, `FUN_40066d3c` (0xd7) |
+| 0x14 | bit 0 (`FUN_40066978`), bit 2 (`FUN_40066e18`), bit 3 (`FUN_40066e30`, many phase-AF callers), bit 5 = 0x20..0x2d present |
+| 0x15..0x18 | a second AF parameter set, same packing as KAF bytes 4..6 (exiftool LC3 K value, LC4, LC5); `AfLens` pass 2 in `FUN_400663fc` (`+0x34`/`+0x3a`, pass 1 on bytes 4..6 gives `+0x32`/`+0x38`); 0x18 bits 6..7 pick an offset, bits 0..3 `FUN_40066e60` |
+| 0x1f, 0x21 | raw; 0x21 goes to the lens with command 0x8922 (`FUN_400689a0`) |
+| 0x23 | bit 3: read the 0x2a block; bit 4 `FUN_40066e90`; bit 6: state 0x3018, used by `FUN_40068ea8` (lens-drive busy) |
+| 0x29 | bits 0..3 signed (sign bit 3), bits 4..7 |
+| 0x2b | bit 7 enables `AfLens +0x36/+0x3c` (`FUN_40065a38`), bits 0..6 a value |
+| 0x2c | bit 0 (`FUN_40066d18`) |
+
+MakerNote tag 0x207 (128 bytes) is the lens object from `this+0xd4`: byte 1 low nibble is the series (`this+0xd5`, read by `FUN_40065890`), bytes 16..61 are ROM 0x00..0x2d, 64..127 the `this+0x114` block (inferred from the layout; the DC writer was not traced). Two KP photos in `ext/` confirm ROM byte 0 at tag byte 16 and the id at byte 35. ROM 0x13..0x2d there:
+- HD D FA 24-70 SDM WR: `3e 21 73 e4 8f 20 97 65 00 00 00 00 00 ef e4 3e 78 04 3c 00 10 7f 0f 00 bf 01 40`
+- HD DA 16-85 DC WR: `c8 21 65 42 8c 10 b7 99 00 00 00 10 00 bf b3 c8 f8 00 90 00 30 7f 02 00 00 01 00`
+
+Both are state 0x3018. For other lenses only the id is known (exiftool): DA 18-55 WR 0xda (series 7), DA* 16-50 SDM 0xf2, HD DA 20-40 DC 0xd1.
+
+The QEMU stub serves bytes 0..0x12 only; the built-in test ROM has byte 7 bit 5 clear, so steps 2 and 3 never run with `lens=kaf`. With `lens=file:` of a newer lens they run on the unmodelled serial port. Proposal (not done): `photo_lens_rom` returns tag bytes 16..61 (46 bytes), `kaf:HEX` takes 19 or 46 bytes, and a second hook in `qemu/hw/misc/kp-stub-keys.c` at `FUN_400ba864` (0x400BA864) copies `rom[first..first+count)` to `this+0xe4+first` and returns (the same as `cc.stub` in `emu/soc/devices/cc_keys.py`); the test ROM is padded with zeros. A second step serves tag bytes 64..127 at `FUN_400ba5cc`. With state 0x3018 the CC then takes the lens-motor path (command 0x8922 and others), which QEMU does not answer yet, so a screw-drive lens photo is the first test.
+
 ## CC AF sensor (M100)
 
 File: `emu/soc/stubs/afsensor.py` (taps on CPU1, pin levels in `gpio.levels`); test `tests/test_soc_afsensor.py`. The start-up now logs `M100 Connect OK` and `M100 Communication OK. 1ms Timer Start.` (no lens about 448 ms, KAF lens about 820 ms) and the integrate / read-out loop runs without errors.
