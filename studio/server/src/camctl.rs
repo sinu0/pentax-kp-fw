@@ -25,14 +25,16 @@ const WB: u32 = 0x32;
 const KELVIN_K1: u32 = 0x55;
 const ISO_AUTO: u32 = 0x69;
 const ISO: u32 = 0x6a;
+const ISO_SV: u32 = 0x2e; // Sv mode's own ISO, same Sv code (KP 2026-11-29: ISO 3200 -> 1000 in Sv changed only 0x2e, 72 -> 59)
+const SV_MODE: u32 = 0x1_0000; // not a setting: read_raw puts 1 here when the camera is in Sv
 const AF: u32 = 0xa0;
 const FORMAT: u32 = 0xd2;
 const RAW_FORMAT: u32 = 0xd7;
 const METERING: u32 = 0xda;
 const ISO_STEPS: u32 = 0x174; // Custom 1 "Sensitivity Steps": 0 = 1 EV, 1 = as EV steps (0x173)
 /// The only settings this module writes (checked in QEMU, docs/sysparam.md).
-pub const WRITABLE: [u32; 12] = [DRIVE, DRIVE_CONT, DRIVE_TIMER, DRIVE_LAST, WB, KELVIN_K1, ISO_AUTO, ISO, AF, FORMAT, RAW_FORMAT, METERING];
-const READ: [u32; 15] = [DRIVE, DRIVE_CONT, DRIVE_TIMER, DRIVE_LAST, WB, KELVIN_K1, ISO_AUTO, ISO, AF, FORMAT, RAW_FORMAT, METERING, EV_COMP, EV_STEPS, ISO_STEPS];
+pub const WRITABLE: [u32; 13] = [DRIVE, DRIVE_CONT, DRIVE_TIMER, DRIVE_LAST, WB, KELVIN_K1, ISO_AUTO, ISO, ISO_SV, AF, FORMAT, RAW_FORMAT, METERING];
+const READ: [u32; 16] = [DRIVE, DRIVE_CONT, DRIVE_TIMER, DRIVE_LAST, WB, KELVIN_K1, ISO_AUTO, ISO, ISO_SV, AF, FORMAT, RAW_FORMAT, METERING, EV_COMP, EV_STEPS, ISO_STEPS];
 /// Settings the CC keeps its own copy of: they need the push.
 const PUSHED: [u32; 6] = [DRIVE, DRIVE_CONT, DRIVE_TIMER, DRIVE_LAST, AF, METERING];
 
@@ -115,6 +117,7 @@ pub fn decode(raw: &Raw) -> Values {
     let wb = g(WB).and_then(white_balance);
     Values {
         iso: match (g(ISO_AUTO), g(ISO)) {
+            _ if g(SV_MODE) == Some(1) => g(ISO_SV).and_then(|c| crate::exposure::iso(c, false)),
             (Some(1), _) => Some("AUTO".into()),
             (Some(0), Some(c)) => crate::exposure::iso(c, false),
             _ => None,
@@ -147,12 +150,15 @@ pub struct Plan {
 pub fn plan(raw: &Raw, want: &Values) -> std::result::Result<Plan, String> {
     let mut w: Vec<(u32, u8)> = Vec::new();
     if let Some(iso) = &want.iso {
-        if iso == "AUTO" {
+        let sv = raw.get(&SV_MODE) == Some(&1);
+        if iso == "AUTO" && sv {
+            return Err("iso: Sv has no ISO AUTO".into());
+        } else if iso == "AUTO" {
             w.push((ISO_AUTO, 1));
         } else {
             let opts = iso_options(raw);
             let c = code(&opts.iter().map(|(s, c)| (s.as_str(), *c)).collect::<Vec<_>>(), "iso (AUTO or on the camera's ISO step)", iso)?;
-            w.extend([(ISO_AUTO, 0), (ISO, c)]);
+            w.extend(if sv { vec![(ISO_SV, c)] } else { vec![(ISO_AUTO, 0), (ISO, c)] });
         }
     }
     if let Some(wb) = &want.wb {
@@ -213,9 +219,12 @@ pub fn plan(raw: &Raw, want: &Values) -> std::result::Result<Plan, String> {
 static UNDO: Mutex<Vec<Values>> = Mutex::new(Vec::new());
 
 async fn read_raw(ctl: &Ctl) -> Result<Raw> {
-    ctl.hub
-        .run(|c| READ.iter().map(|&id| c.setting_get(id).map(|v| (id, v))).collect::<Result<Raw>>())
-        .await
+    let mut raw = ctl.hub.run(|c| READ.iter().map(|&id| c.setting_get(id).map(|v| (id, v))).collect::<Result<Raw>>()).await?;
+    if !ctl.hub.demo {
+        let sv = ctl.hub.run(|c| c.exposure()).await?.mode.as_deref() == Some("Sv");
+        raw.insert(SV_MODE, sv as u8);
+    }
+    Ok(raw)
 }
 
 /// The camera's push of the user data to the CC: open and close the control panel (INFO on the status screen,
@@ -313,7 +322,7 @@ fn options(raw: &Raw) -> Value {
     let names = |t: &[(&'static str, u8)]| t.iter().map(|e| e.0).collect::<Vec<&str>>();
     let per = per_ev(raw);
     json!({
-        "iso": std::iter::once("AUTO".to_string()).chain(iso_options(raw).into_iter().map(|e| e.0)).collect::<Vec<_>>(),
+        "iso": std::iter::once("AUTO".to_string()).filter(|_| raw.get(&SV_MODE) != Some(&1)).chain(iso_options(raw).into_iter().map(|e| e.0)).collect::<Vec<_>>(),
         "wb": wb_options().into_iter().map(|e| e.0).collect::<Vec<_>>(),
         "kelvin": kelvin_options(),
         "ev": (-5 * per..=5 * per).map(|n| (n as f64 / per as f64 * 10.0).round() / 10.0).collect::<Vec<_>>(),
@@ -452,6 +461,11 @@ mod tests {
         assert!(plan(&r, &v(r#"{"ev":0.5}"#)).is_err());
         assert!(plan(&r, &v(r#"{"ev":5.3}"#)).is_err());
         assert!(plan(&r, &v(r#"{"drive":"Interval"}"#)).is_err());
+        let mut sv = r.clone();
+        sv.extend([(SV_MODE, 1), (ISO_SV, 72)]);
+        assert_eq!(decode(&sv).iso.as_deref(), Some("3200"));
+        assert_eq!(plan(&sv, &v(r#"{"iso":"400"}"#)).unwrap().writes, vec![(ISO_SV, 48)]);
+        assert!(plan(&sv, &v(r#"{"iso":"AUTO"}"#)).is_err());
         assert!(serde_json::from_str::<Values>(r#"{"shutter":"1/125"}"#).is_err());
         // every write is in the verified list
         let all = plan(&r, &v(r#"{"iso":"100","wb":"Color K1","kelvin":3000,"format":"PEF","metering":"Center","af":"AF.A","drive":"Timer 12s"}"#)).unwrap();
