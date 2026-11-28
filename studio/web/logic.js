@@ -139,6 +139,23 @@ export function parentPath(p) {
 }
 export const joinPath = (dir, name) => (dir.endsWith("\\") ? dir + name : `${dir}\\${name}`);
 
+// ---- sessions (server: session.rs; keep the two in step) ----
+// A session or Look name the server takes: A-Z a-z 0-9 . _ -, no leading dot, at most 64, not a cache folder.
+export const safeName = (n) => /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/.test(n) && !/^(thumbs|raw)$/i.test(n);
+// The naming template as a file stem (no extension); null for a bad template.
+export function renderName(template, v) {
+  if (!template || template.length > 128) return null;
+  let bad = false;
+  const val = { session: v.session, sub: v.sub, date: v.date, seq: String(v.seq), orig: v.orig, iso: v.iso ?? "", lens: v.lens ?? "" };
+  const out = template.replace(/\{([a-z]+)(?::(\d+))?\}|[{}]/g, (_, tok, w) => {
+    if (!tok || !(tok in val) || (w !== undefined && (tok !== "seq" || Number(w) > 9))) { bad = true; return ""; }
+    return w === undefined ? String(val[tok]) : val.seq.padStart(Number(w), "0");
+  });
+  if (bad) return null;
+  const stem = out.replace(/[^A-Za-z0-9._-]/g, "-").split("_").filter(Boolean).join("_").replace(/^[.-]+/, "").slice(0, 48);
+  return stem || v.orig;
+}
+
 // Mode dial for /api/dial md: label as /api/exposure names the mode, SW_md index (docs/usb-live.md "Keys, levers
 // and dials"; not the 4-bit dial code). Body order. AUTO = 0 ("Green"): QEMU turns index 0 into dial code 9, not 3.
 export const MD_MODES = [["P", 1], ["Sv", 2], ["Tv", 3], ["Av", 4], ["TAv", 5], ["M", 6], ["B", 7], ["AUTO", 0],

@@ -1,7 +1,7 @@
 // node --test studio/web/
 import test from "node:test";
 import assert from "node:assert/strict";
-import { detectStars, ettr, histPercentile, sharpness, rgbaToGray, histNv12, waveNv12, histRgba, validateJob, jobSeconds, jobBytes, hdrOffsets, fmtDuration, fmtBytes, EASE, parentPath, joinPath, FALSE_COLOR, SHOT_S, BYTES_PER_SHOT } from "./logic.js";
+import { detectStars, ettr, histPercentile, sharpness, rgbaToGray, histNv12, waveNv12, histRgba, validateJob, jobSeconds, jobBytes, hdrOffsets, fmtDuration, fmtBytes, EASE, parentPath, joinPath, safeName, renderName, FALSE_COLOR, SHOT_S, BYTES_PER_SHOT } from "./logic.js";
 
 const W = 32, H = 32;
 const checker = (cell) => Uint8Array.from({ length: W * H }, (_, i) => (((i % W) / cell | 0) + ((i / W | 0) / cell | 0)) % 2 ? 230 : 20);
@@ -415,4 +415,17 @@ test("look: WB from a grey patch, EV/contrast table, LUT, prefs", async () => {
   assert.deepEqual(L.lookClean({ ev: 99, wb: [1, 2], quality: "x", on: 1 }), { on: false, ev: 3, contrast: 0, wb: [1, 1, 1], rawWb: null, quality: "full" });
   assert.deepEqual(L.lookClean({ rawWb: [2, 1, 1.5], quality: "raw" }).rawWb, [2, 1, 1.5]);
   assert.ok(L.lookIdentity(L.lookClean({}), null) && !L.lookIdentity(L.lookClean({ ev: 1 }), null));
+});
+test("session names and the naming template match session.rs", () => {
+  assert.ok(safeName("Client_2026-11-28"));
+  for (const bad of ["", "..", ".x", "a/b", "a\\b", "x y", "thumbs", "RAW", "x".repeat(65)]) assert.equal(safeName(bad), false, bad);
+  const v = (sub, seq) => ({ session: "Shoot1", sub, date: "2026-11-28", seq, orig: "IMGP0001", iso: 400, lens: "35mm" });
+  assert.equal(renderName("{session}_{sub}_{seq:04}", v("LookA", 7)), "Shoot1_LookA_0007");
+  assert.equal(renderName("{session}_{sub}_{seq:04}", v("", 7)), "Shoot1_0007");
+  assert.equal(renderName("{date}_{orig}_ISO{iso}_{lens}_{seq}", v("", 12)), "2026-11-28_IMGP0001_ISO400_35mm_12");
+  assert.equal(renderName("a b/c\\d {seq:2}", v("", 3)), "a-b-c-d-03");
+  assert.equal(renderName("{sub}", v("", 1)), "IMGP0001");
+  assert.equal(renderName("..{session}", v("", 1)), "Shoot1");
+  assert.equal(renderName("x".repeat(100), v("", 1)).length, 48);
+  for (const bad of ["", "{nope}", "{seq:x}", "{seq:99}", "{iso:2}", "a{b", "a}b", "{"]) assert.equal(renderName(bad, v("", 1)), null, bad);
 });

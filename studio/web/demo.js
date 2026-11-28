@@ -4,7 +4,7 @@
 // The lever: `live`/`movie` held -> live view (mode 3), or composition adjustment (mode 12) first with `?demo&compose`
 // (setting 0x98 on); arrows move the framing, OK confirms, MENU cancels; auto power-off after 60 s of LV (`&apo=S`).
 import { buildKfrm, encodeRle } from "./kfrm.js";
-import { EASE, joinPath, MD_MODES, FRAMING_STEP, fmtFraming } from "./logic.js";
+import { EASE, joinPath, MD_MODES, FRAMING_STEP, fmtFraming, renderName, safeName } from "./logic.js";
 
 const W = 720, H = 480;
 const canvas2d = (w = W, h = H) => Object.assign(document.createElement("canvas"), { width: w, height: h }).getContext("2d", { willReadFrequently: true });
@@ -159,10 +159,27 @@ export function createDemo({ onFrame, onEvent }) {
     return { id, name: NAMES[id], c, ad: Math.round(toAd(id, c)), level: l ? (c >= l[1] ? "stop" : c >= l[0] ? "warn" : "ok") : null };
   });
   const tempLevel = (t) => ["stop", "warn", "ok"].find((l) => t.some((x) => x.level === l)) ?? null;
+  // ---- sessions as session.rs keeps them: per session the camera path -> local index, sequence, Look and template ----
+  const today = new Date().toLocaleDateString("sv"), TEMPLATE = "{session}_{sub}_{seq:04}";
+  const sessions = { [today]: { template: TEMPLATE, sub: "", seq: 0, files: {} } };
+  let current = today;
+  const sessInfo = () => {
+    const s = sessions[current], subs = Object.values(s.files).map((l) => l.split("/")).filter((p) => p.length === 5).map((p) => p[3]);
+    return { name: current, template: s.template, sub: s.sub, seq: s.seq, subs: [...new Set(subs)].sort() };
+  };
+  function sessDownload(f) { // shortcut: no RAW+JPEG twin (the demo card has none)
+    const s = sessions[current];
+    if (s.files[f.path]) return s.files[f.path];
+    const ext = f.name.split(".").pop(), dir = ["session", current, "Captures", s.sub].filter(Boolean).join("/");
+    const stem = renderName(s.template, { session: current, sub: s.sub, date: today, seq: ++s.seq, orig: f.name.replace(/\.[^.]*$/, ""), iso: 400, lens: "35mm" });
+    let local = `${dir}/${stem}.${ext}`;
+    for (let i = 2; Object.values(s.files).includes(local); i++) local = `${dir}/${stem}-${i}.${ext}`;
+    return (s.files[f.path] = local);
+  }
   const state = (t = temps()) => ({
     connected: true, demo: true, usb: null, fps, frame_ms: Math.round(buildMs), gui_mode: mode, gui_mode_name: GUI[mode] ?? `Mode_${mode}`, held: [...held],
     uptime_ms: Math.round(performance.now() - t0), sd_total: 64e9, sd_free: sdFree, battery: null, board: 15, log_seq: seq, error: null, focus_pos: focus,
-    temps: t, temp_level: tempLevel(t),
+    temps: t, temp_level: tempLevel(t), session: sessInfo(),
   });
   const setMode = (m) => {
     if (m === 3 && mode !== 3) lvSince = performance.now();
@@ -216,10 +233,7 @@ export function createDemo({ onFrame, onEvent }) {
     const folder = folders[0], f = mkFile(folder, ++shots, "DNG", Math.abs(focus) / 60);
     gallery[folder].unshift(f);
     sdFree -= f.size;
-    if (tether.on) setTimeout(() => {
-      if (tether.auto_download) f.local = `session/${f.name}`;
-      onEvent({ type: "file", path: f.path, size: f.size, local: f.local });
-    }, 300);
+    if (tether.on) setTimeout(() => onEvent({ type: "file", path: f.path, size: f.size, local: tether.auto_download ? sessDownload(f) : null }), 300);
     return f;
   }
 
@@ -276,7 +290,7 @@ export function createDemo({ onFrame, onEvent }) {
       if ("pause" in msg) paused = !!msg.pause;
     },
     thumbUrl,
-    localUrl: (local) => thumbUrl(Object.values(gallery).flat().find((f) => f.local === local)?.path ?? local),
+    localUrl: (local) => thumbUrl(Object.values(sessions).flatMap((s) => Object.entries(s.files)).find(([, l]) => l === local)?.[0] ?? local),
     camFileUrl: (path) => (findFile(path) ? thumbUrl(path) : URL.createObjectURL(new Blob([`demo contents of ${path}\n`]))),
     async api(path, body = {}, method) {
       const [route, qs] = path.split("?"), query = new URLSearchParams(qs);
@@ -310,14 +324,30 @@ export function createDemo({ onFrame, onEvent }) {
         case "/api/gallery": {
           const folder = query.get("folder") || folders[0];
           if (!gallery[folder]) return fail(`no folder ${folder}`, 404);
-          return ok({ folders, files: gallery[folder].map(({ blur, ...f }) => f) });
+          return ok({ folders, files: gallery[folder].map(({ blur, ...f }) => ({ ...f, local: sessions[current].files[f.path] ?? null })) });
         }
         case "/api/download": {
           const f = findFile(body.path);
           if (!f) return fail(`no file ${body.path}`, 404);
           await sleep(400);
-          f.local = `session/${f.name}`;
-          return ok({ local: f.local });
+          return ok({ local: sessDownload(f) });
+        }
+        case "/api/sessions":
+          if (!("name" in body)) return ok({ current, sessions: Object.keys(sessions).sort() });
+          if (!safeName(body.name)) return fail(`bad session name ${JSON.stringify(body.name)}`);
+          if (sessions[body.name]) return fail(`session ${body.name} exists`, 409);
+          sessions[body.name] = { template: TEMPLATE, sub: "", seq: 0, files: {} };
+          current = body.name;
+          return ok({ session: sessInfo() });
+        case "/api/session/select":
+          if (!sessions[body.name]) return fail(`no session ${body.name}`);
+          current = body.name;
+          return ok({ session: sessInfo() });
+        case "/api/session": {
+          if (body.template !== undefined && renderName(body.template, { session: "s", sub: "", date: "", seq: 1, orig: "o" }) === null) return fail(`bad naming template ${JSON.stringify(body.template)}`);
+          if (body.sub && !safeName(body.sub)) return fail(`bad Look ${JSON.stringify(body.sub)}`);
+          Object.assign(sessions[current], body.template !== undefined && { template: body.template }, body.sub !== undefined && { sub: body.sub });
+          return ok({ session: sessInfo() });
         }
         case "/api/exif": return findFile(query.get("path")) ? ok({ exif: { shutter: "1/125", aperture: "F5.6", iso: 400, focal_mm: 35, focus_mode: "AF-S", af_point: "auto", af_defocus: 199, camera_temp_c: 24 } }) : fail("no file", 404);
         case "/api/rate": return body.local ? ok() : fail("rate: local is required");
