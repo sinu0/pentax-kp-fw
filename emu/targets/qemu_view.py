@@ -18,8 +18,10 @@ import heapq
 import json
 import mmap
 import queue
+import signal
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -227,6 +229,9 @@ def main(argv):
     ap.add_argument("--window", action="store_true", help="also show QEMU's own window (-display gtk), keys map as in the page")
     ap.add_argument("--qemu-arg", action="append", default=[], metavar="ARG", help="extra QEMU argument; repeatable")
     opts = ap.parse_args(argv)
+    # kill / a closed terminal unwind like Ctrl-C: the finally below stops QEMU and the temp dir is removed (506 were left in /tmp)
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda *_: sys.exit(0))
     if not q.QEMU.exists():
         raise SystemExit(f"{q.QEMU} is missing: run tools/qemu/build.sh")
     if opts.adjust is None:
