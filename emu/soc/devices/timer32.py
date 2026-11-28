@@ -59,7 +59,7 @@ class Timer32(Device):
         if not value & UF:
             self.acked[n] = self._underflows(n)
         self.v[off] = value & ~(TRG | UF)
-        self.spins[n] = 0
+        self.spins[n], self.wake[n] = 0, 0.0
         self.polled = None
         if value & TRG:
             self.last[n] = -1

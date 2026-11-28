@@ -11,6 +11,8 @@ sys.path.insert(0, str(ROOT))
 from emu import png  # noqa: E402
 from emu.targets.qemu import QEMU, Session  # noqa: E402
 
+_TMP = tempfile.TemporaryDirectory()  # removed at exit
+
 BLOCK10 = 0x413009C0         # CC shared data block 10: orientation, roll, pitch (half degrees) ... (docs/soc.md)
 GAUGE = (448, 690, 50, 78)   # x0, x1, y0, y1: the horizontal level gauge, top right of the live-view screen
 DEFAULT, TILT = "-707,-707,0", "-669,-743,0"   # level; roll 3 degrees
@@ -32,7 +34,7 @@ def main():
     if not QEMU.exists():
         print(f"skip: {QEMU} is missing (tools/qemu/build.sh)")
         return
-    tmp = Path(tempfile.mkdtemp())
+    tmp = Path(_TMP.name)
     png.write(tmp / "gray.png", 320, 240, bytes((128, 128, 128, 255)) * 320 * 240)  # a still: only the gauge may change
     with Session() as q:
         assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]

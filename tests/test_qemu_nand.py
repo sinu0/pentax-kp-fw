@@ -14,6 +14,8 @@ sys.path.insert(0, str(ROOT))
 
 from emu.targets.qemu import spawn  # noqa: E402
 
+_TMP = tempfile.TemporaryDirectory()  # removed at exit
+
 QEMU = ROOT / "ext/qemu/build/qemu-system-arm"
 PORT, CTRL, GLUE, RAM = 0x32000000, 0x32800000, 0x3F000000, 0x40000000
 PAGE, SPARE, PAGES = 2048, 64, 64
@@ -114,7 +116,7 @@ def main():
         finally:
             q.close()
     relc = ROOT / "tests/qemu/relc_selftest.c"
-    exe = Path(tempfile.mkdtemp()) / "relc"
+    exe = Path(_TMP.name) / "relc"
     subprocess.run(["cc", "-O2", "-Wall", "-o", str(exe), str(relc)], check=True)
     out = subprocess.run([str(exe), str(ROOT / "download/fwdc232b.bin"), "0x200", str(ROOT / "unpacked/main.bin")],
                          capture_output=True, text=True)

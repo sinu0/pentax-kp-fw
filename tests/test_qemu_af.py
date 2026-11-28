@@ -14,6 +14,8 @@ sys.path.insert(0, str(ROOT))
 
 from emu.targets.qemu import QEMU, Session  # noqa: E402
 
+_TMP = tempfile.TemporaryDirectory()  # removed at exit
+
 AF = "/machine/kp-af"
 TOLERANCE = 60   # pulses
 POINTS = re.compile(r"af: (\d+) ns (pass|integrate|algorithm|decide_ok|decision|drive_start|drive_stop) ?(.*)")
@@ -59,7 +61,7 @@ def lcd_half_press():
     """The firmware itself blanks the LCD during a half press (the DC's UiService::DoSwitch path writes FDOEN = 1 and clears the OSD
     area enables of the LCD; the Python emulator does the same, its PNG writer only skips single-colour frames) and draws the status
     screen again after the release. kp-disp must show both: a picture before, one colour during, the same picture after."""
-    shot = Path(tempfile.mkdtemp()) / "lcd.png"
+    shot = Path(_TMP.name) / "lcd.png"
     with Session(mode="icount", lens="kaf") as q:
         assert q.wait(r"New Mode Id 1$", 20_000), q.text()[-1500:]
         q.run(1700, turbo=True)

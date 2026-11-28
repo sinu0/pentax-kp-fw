@@ -14,6 +14,8 @@ sys.path.insert(0, str(ROOT))
 
 from emu.targets.qemu import QEMU, Session  # noqa: E402
 
+_TMP = tempfile.TemporaryDirectory()  # removed at exit
+
 REGISTRY = 0x41049D84
 
 
@@ -42,7 +44,7 @@ def main():
     if not QEMU.exists():
         print(f"skip: {QEMU} is missing (tools/qemu/build.sh)")
         return
-    shot = Path(tempfile.mkdtemp()) / "lcd.png"
+    shot = Path(_TMP.name) / "lcd.png"
     with Session(mode="icount", lens="kaf") as q:
         assert q.wait(r"New Mode Id 1$", 20_000), q.text()[-1500:]
         q.run(1700, turbo=True)
