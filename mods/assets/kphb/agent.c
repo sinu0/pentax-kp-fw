@@ -296,7 +296,8 @@ static void cache_inv_dma_range(uint32_t addr, uint32_t len) {
         __asm__ volatile("dsb" ::: "memory");
         register uint32_t r0 __asm__("r0") = start;
         register uint32_t r1 __asm__("r1") = size;
-        __asm__ volatile("svc #13" : "+r"(r0), "+r"(r1) :: "memory");
+        /* SVC 11: pure L1 D-cache invalidate by MVA (DCIMVAC, 0x01004464) so no dirty line overwrites DMA */
+        __asm__ volatile("svc #11" : "+r"(r0), "+r"(r1) :: "memory");
     }
     __asm__ volatile("dsb\n\tisb" ::: "memory");
 }
@@ -465,7 +466,7 @@ static uint32_t get_setting(uint32_t id) {
     if (id >= SETTING_COUNT) return 0xFFFFFFFFu;
     uint32_t svc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
     if (!svc) return 0xFFFFFFFFu;
-    ((void (*)(uint32_t))FW_SETTING_SYNC)(svc);
+    /* Do NOT call FW_SETTING_SYNC (0x4072FE70): unlocked 22.7 KB memcpy into svc+0x18 while GUI/AF run */
     return ((uint32_t (*)(uint32_t, uint32_t, uint32_t))FW_SETTING_GET)(svc, id, 0xFFu);
 }
 
@@ -473,7 +474,7 @@ static int set_setting(uint32_t id, uint32_t val) {
     if (id >= SETTING_COUNT || val > 0xFFu) return 0;
     uint32_t svc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
     if (!svc) return 0;
-    ((void (*)(uint32_t))FW_SETTING_SYNC)(svc);
+    /* FW_SETTING_SET updates both svc+0x18 and *(svc+0x10) for this single ID */
     ((void (*)(uint32_t, uint32_t, uint32_t, uint32_t))FW_SETTING_SET)(svc, id, val, 0xFFu);
     return 1;
 }
@@ -526,12 +527,18 @@ static int usb_start(void) {
     if (!g_extcom) g_extcom = find_extcom();
     if (!g_extcom) return -2;
     g_ptp_tid = 0;   /* a new USB session makes new ExtOprationSvc/ExtTransferSvc tasks at 18/22: boost them again */
-    /* Reap previous dormant task & stack if any */
+    /* Reap previous dormant task & stack if any (free stack only if del_tsk confirmed dormant) */
     if (g_usb_tid > 0) {
-        ((int (*)(int))FW_DEL_TSK)(g_usb_tid);
-        g_usb_tid = 0;
-    }
-    if (g_usb_stk) {
+        if (((int (*)(int))FW_DEL_TSK)(g_usb_tid) == 0) {
+            g_usb_tid = 0;
+            if (g_usb_stk) {
+                api->free(g_usb_stk);
+                g_usb_stk = 0;
+            }
+        } else {
+            g_usb_stk = 0;   /* keep leaked stack rather than freeing a live task's stack */
+        }
+    } else if (g_usb_stk) {
         api->free(g_usb_stk);
         g_usb_stk = 0;
     }
@@ -568,8 +575,14 @@ static int usb_stop(void) {
         api->sleep_ms(50);
     }
     if (g_usb_state == 0 && g_usb_tid > 0) {
-        ((int (*)(int))FW_DEL_TSK)(g_usb_tid);
-        g_usb_tid = 0;
+        api->sleep_ms(10);   /* let usb_task finish ext_tsk() before del_tsk() */
+        if (((int (*)(int))FW_DEL_TSK)(g_usb_tid) == 0) {
+            g_usb_tid = 0;
+            if (g_usb_stk) {
+                api->free(g_usb_stk);
+                g_usb_stk = 0;
+            }
+        }
     }
     return (g_usb_state == 0) ? 1 : -1;
 }
@@ -1889,6 +1902,15 @@ static uint32_t hw_jpeg_encode_1pass(uint32_t jcs, uint32_t ysa, uint32_t csa, u
     return n;
 }
 
+static void jpg_buf_init(void) {
+    if (g_jpg_buf) return;
+    void *raw = api->alloc(JPG_BUF_ALLOC);
+    if (!raw) return;
+    g_jpg_buf = (uint8_t *)(((uint32_t)raw + 63u) & ~63u);
+    /* Clean+invalidate once at allocation so no dirty cache lines ever remain in g_jpg_buf */
+    cache_sync_range((uint32_t)g_jpg_buf, JPG_MAX_SIZE);
+}
+
 static uint32_t hw_jpeg_encode_lv(uint32_t ysa, uint32_t csa, uint32_t w, uint32_t h,
                                   uint32_t pitch, uint8_t *dst, uint32_t dst_cap, uint32_t target_sz) {
     if (g_jpg_off || g_jpg_busy || !ysa || !csa || w < 16u || h < 16u || w > 1024u || h > 768u
@@ -1900,13 +1922,8 @@ static uint32_t hw_jpeg_encode_lv(uint32_t ysa, uint32_t csa, uint32_t w, uint32
     uint32_t pipe = *(const volatile uint32_t *)(bp + 0x18u);
     if (!pipe) return 0u;
 
-    if (!g_jpg_buf) {
-        void *raw = api->alloc(JPG_BUF_ALLOC);
-        if (!raw) return 0u;
-        g_jpg_buf = (uint8_t *)(((uint32_t)raw + 63u) & ~63u);
-        /* Clean+invalidate once at allocation so no dirty cache lines ever remain in g_jpg_buf */
-        cache_sync_range((uint32_t)g_jpg_buf, JPG_MAX_SIZE);
-    }
+    jpg_buf_init();
+    if (!g_jpg_buf) return 0u;
     if (!g_jpg_eflg_ok) {
         mem_zero(g_jpg_eflg, sizeof(g_jpg_eflg));
         g_jpg_eflg[2] = (uint32_t)"KphbJpg";
@@ -2051,9 +2068,11 @@ static int frame_pack_exp(uint8_t out[28]) {
     }
     uint32_t ssvc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
     if (ram_ptr_ok(ssvc)) {
+        /* UserModeInformation::GetUserModeMenuIndex (0x4031a2f0, table 0x40d9a15e):
+         * for these 8 user settings, um 0..6 map to slots [0, 0, 2, 3, 4, 5, 6] (um=1 uses 0; um=6 is U5). */
         uint32_t um = *(const volatile uint8_t *)(ssvc + 0x58E0u);
-        if (um > 5u) um = 0u;
-        const uint8_t *st = (const uint8_t *)(ssvc + 0x18u + um * 0x70Eu + 0x97Au);
+        uint32_t slot = (um == 1u || um > 6u) ? 0u : um;
+        const uint8_t *st = (const uint8_t *)(ssvc + 0x18u + slot * 0x70Eu + 0x97Au);
         mask |= 32u;
         out[19] = st[0x32];
         out[20] = st[0x69];
@@ -2149,6 +2168,8 @@ static uint32_t frame_check(kphb_ptp_op_t *op) {
             g_last_lv_ysa = ysa;
             hdr[2] = api->ticks_ms();
             d_wait = hdr[2];
+            /* Refresh GUI mode after the up-to-16 ms VSYNC wait so a shutter press mid-wait never runs HW JPEG */
+            hdr[3] = get_gui_mode_id();
         }
         /* The JPEG codec is the capture's too: an encode during a shot (GUI 259 capture, 4 review) took the codec from
          * it, the camera hung in WaitProcessMode (7) and wrote no file (QEMU, 2026-11-27). Encode only in live view:
@@ -2692,6 +2713,7 @@ static void usb_hotplug_tick(void) {
  * handler. Only RAM changes: the pointer is set again by nothing but this agent. */
 #define FW_EXC_HANDLER_PTR  0x41011B80u
 #define FW_EXC_STOCK        0x404757A8u   /* fw 1.31; another value: not installed */
+#define FW_CURR_TID_ADDR    0x410120B4u   /* int16 current task id (get_tid 0x40316954 literal; safe in ABT!) */
 #define FW_TASK_NAME        0x407402C8u   /* const char *(int tid), as the stock dump uses it */
 #define EXC_FRAME_BYTES     0x60u
 #define CRASH_PATH          "C:\\KPHB\\CRASH.TXT"
@@ -2726,9 +2748,21 @@ static void exc_park(void) {
     for (;;) api->sleep_ms(60000u);
 }
 
-/* Exception return to `pc` (Thumb, bit 0 clear) with `spsr`, the abort stack back where the vector found it. */
-__attribute__((naked)) static void exc_return(uint32_t pc, uint32_t spsr, uint32_t sp_abt) {
-    __asm__ volatile("clrex\n\tmsr spsr_cxsf, r1\n\tmov sp, r2\n\tmov lr, r0\n\tsubs pc, lr, #0\n");
+/* Exception return to `pc` (Thumb, bit 0 clear) with `spsr`, the abort stack (and sp_und for UNDEF, cause==4)
+ * restored to where the vector found it. */
+__attribute__((naked)) static void exc_return(uint32_t pc, uint32_t spsr, uint32_t sp_abt, uint32_t cause) {
+    __asm__ volatile(
+        "clrex\n\t"
+        "cmp r3, #4\n\t"
+        "bne 1f\n\t"
+        "cps #0x1b\n\t"
+        "mov sp, r2\n\t"
+        "cps #0x17\n\t"
+        "1:\n\t"
+        "msr spsr_cxsf, r1\n\t"
+        "mov sp, r2\n\t"
+        "mov lr, r0\n\t"
+        "subs pc, lr, #0\n");
 }
 
 static void exc_hook(uint32_t *f) {
@@ -2738,15 +2772,24 @@ static void exc_hook(uint32_t *f) {
         || sp < 0x40000000u || sp > 0x7FFFFF00u || (sp & 3u))
         ((void (*)(uint32_t *))g_exc_orig)(f);   /* never returns */
     g_exc_busy = 1;
-    short tid = 0;
-    ((void (*)(short *))FW_GET_TID)(&tid);
+    /* Read current TID directly: FW_GET_TID calls FUN_4073fdd8 which enables IRQ/FIQ in ABT mode! */
+    short tid = *(const volatile int16_t *)FW_CURR_TID_ADDR;
     if (!g_crash_full) {
+        /* Identify whether pc belongs to a loaded KPHB module in g_sh */
+        const volatile uint32_t *hit_mod = 0;
+        if (g_sh) {
+            uint32_t nm = g_sh[KPHB_SH_MODS];
+            for (uint32_t i = 0; i < nm && i < KPHB_SH_MAX_MODS; i++) {
+                const volatile uint32_t *m = &g_sh[KPHB_SH_MOD0 + 4u * i];
+                if (pc >= m[2] && pc < m[2] + m[3]) { hit_mod = m; break; }
+            }
+        }
         g_crash_len = 0;
         cr_str("[CRASH] ");
         cr_str(cause == 16u ? "data abort" : cause == 12u ? "prefetch abort" : "undefined instruction");
         cr_str(" at ");
         cr_hex(pc);
-        cr_str(pc >= 0x44000000u && pc < 0x80000000u ? " (KPHB module)" : " (firmware)");   /* pool: ours */
+        cr_str((hit_mod || (pc >= 0x44000000u && pc < 0x80000000u)) ? " (KPHB module)" : " (firmware)");
         cr_str(" task ");
         cr_dec((uint32_t)tid);
         const char *name = ((const char *(*)(int))FW_TASK_NAME)(tid);
@@ -2758,6 +2801,15 @@ static void exc_hook(uint32_t *f) {
         cr_hex(f[cause == 12u ? 5 : 4]);
         cr_str(cause == 12u ? " ifsr " : " dfsr ");
         cr_hex(f[cause == 12u ? 3 : 2]);
+        if (hit_mod) {
+            char mn[9];
+            for (uint32_t k = 0; k < 8u; k++) mn[k] = (char)(hit_mod[k / 4u] >> (8u * (k % 4u)));
+            mn[8] = 0;
+            cr_str(" mod ");
+            cr_str(mn);
+            cr_str("+");
+            cr_hex(pc - hit_mod[2]);
+        }
         cr_str("\n[CRASH] r0 ");
         cr_hex(f[22]);
         cr_str(" r1 ");
@@ -2788,7 +2840,8 @@ static void exc_hook(uint32_t *f) {
         g_sh[KPHB_SH_CRASH_SEQ]++;   /* the resident menu shows the record on the LCD */
     }
     g_exc_busy = 0;
-    exc_return((uint32_t)exc_park & ~1u, (spsr & ~0x0600FC00u) | 0x20u, (uint32_t)f + EXC_FRAME_BYTES);
+    /* Clear IT bits and I/F mask (0xC0) so a SYS-mode task parked from a critical section sleeps with IRQs on */
+    exc_return((uint32_t)exc_park & ~1u, (spsr & ~0x0600FCC0u) | 0x20u, (uint32_t)f + EXC_FRAME_BYTES, cause);
 }
 
 static void exc_install(void) {
@@ -2846,6 +2899,7 @@ __attribute__((section(".text.entry")))
 void app_main(const kphb_api_t *a) {
     api = a;
     api->printf("[AGENT] resident, polling %s (PTP auto-connect=%d)\n", CMD_PATH, g_usb_auto);
+    jpg_buf_init();   /* allocate once at boot so it never splits Pool 0 mid-session during LV */
     g_hl_on = hostlink_enabled();
     exc_install();
     uint32_t tick = 0;
