@@ -289,3 +289,13 @@ test("ettr: headroom and clipped share", () => {
   assert.equal(c.clipped, 0.02); assert.ok(c.ev <= 0.01);
   assert.equal(histPercentile([0, 5, 5], 0.5), 1);
 });
+test("roiToSource and viewTransform follow flip and loupe like screenToSource", async () => {
+  const { roiToSource, viewTransform } = await import("./logic.js");
+  const close = (a, b) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < 1e-9, `${a} vs ${b}`));
+  close(roiToSource([0.2, 0.3, 0.4, 0.5], false, 1, [0.5, 0.5]), [0.2, 0.3, 0.4, 0.5]);
+  close(roiToSource([0.2, 0.3, 0.4, 0.5], true, 1, [0.5, 0.5]), [0.6, 0.3, 0.8, 0.5]); // mirrored: min/max swap back
+  close(roiToSource([0.25, 0.25, 0.75, 0.75], false, 2, [0.25, 0.25]), [0.125, 0.125, 0.375, 0.375]);
+  close(roiToSource([0, 0, 1, 1], false, 2, [0.25, 0.25]), [0, 0, 0.5, 0.5]);
+  assert.equal(viewTransform(false, 1, [0.5, 0.5]), "translate(0%,0%) scale(1)");
+  assert.equal(viewTransform(true, 2, [0.25, 0.25]), "translate(100%,0) scale(-1,1) translate(0%,0%) scale(2)");
+});

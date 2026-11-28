@@ -1,7 +1,7 @@
 // Host-side capture aids that extend the camera without changing it: the motion / lightning trap (fires the existing
 // /api/shoot through the shutter button) and the live average, an ND-filter preview. Frames arrive as a renderer entry (core.js renderers) that never draws.
 import { $, S, log, toast, renderers } from "./core.js";
-import { roiGrid, motionScore, bgAdapt, trapScore, trapThreshold, trapFire, avgPush, nv12ToRgba } from "./logic.js";
+import { roiToSource, viewTransform, roiGrid, motionScore, bgAdapt, trapScore, trapThreshold, trapFire, avgPush, nv12ToRgba } from "./logic.js";
 
 const shootBtn = $("#shoot"), ov = $("#trap-ov"), ctx = ov.getContext("2d");
 // Never armed at load: nothing here is saved, so a reload always starts disarmed.
@@ -65,8 +65,7 @@ $("#trap-max").onchange = showShots;
 for (const r of document.querySelectorAll('input[name="trap-mode"]')) r.onchange = () => { trap.bg = null; };
 showThr();
 
-// Drag on the picture: the region, as fractions of the screen (shortcut: ignores loupe zoom and mirror, the GL view's
-// transform lives in gl.js; map through view.zoom/center if the trap must work zoomed).
+// Drag on the picture: the region, as fractions of the screen; roiToSource maps it through flip and loupe for the detector.
 const at = (e) => { const r = ov.getBoundingClientRect(); return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))]; };
 ov.onpointerdown = (e) => { drag = { a: at(e), b: at(e) }; ov.setPointerCapture(e.pointerId); };
 ov.onpointermove = (e) => { if (drag) { drag.b = at(e); drawRoi(); } };
@@ -82,7 +81,7 @@ function frame(f) {
   const now = performance.now();
   if (trap.pending && !shootBtn.disabled) { trap.rt = now - trap.pending; trap.pending = 0; showLat(); }
   if (!trap.on || !f.lv || f.guiMode !== 3) return; // live view only: outside it the frame is no picture to shoot
-  const { w, h, y } = f.lv, cur = roiGrid(y, w, h, trap.roi), key = `${w}x${h}`;
+  const { w, h, y } = f.lv, sroi = roiToSource(trap.roi, S.view.flip, S.view.zoom, S.view.center), cur = roiGrid(y, w, h, sroi), key = `${w}x${h}${sroi}`; // a changed view restarts the background
   const gap = now - trap.lastT > 500; // a shot pauses the feed: compare against the scene after it, not before
   trap.lastT = now;
   if (!trap.bg || key !== trap.key || gap) { trap.bg = cur.g; trap.key = key; return; }
@@ -115,6 +114,7 @@ function setAvg(on) {
   $("#avg-card").hidden = avgOv.hidden = $("#avg-badge").hidden = !on;
 }
 function avgFrame(f) {
+  if (avg.on) avgOv.style.transform = viewTransform(S.view.flip, S.view.zoom, S.view.center); // follows loupe and mirror, also while frozen
   if (!avg.on || avg.frozen || !f.lv) return;
   const { w, h, y } = f.lv, n = Math.round(num("#avg-n", 2, 64, 16));
   const mean = avgPush(avg.acc, new Uint8Array(y.buffer, y.byteOffset, (w * h * 3) / 2), n, $("#avg-ema").checked); // y and uv are one NV12 block

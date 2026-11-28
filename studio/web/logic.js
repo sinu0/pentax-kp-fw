@@ -251,6 +251,14 @@ export function screenToSource(x, y, flip, zoom, center) {
   const vx = flip ? 1 - x : x;
   return [center[0] + (vx - 0.5) / zoom, center[1] + (y - 0.5) / zoom];
 }
+// A screen-space box [x0, y0, x1, y1] as the source-image box under flip and loupe (clamped to the picture).
+export function roiToSource(roi, flip, zoom, center) {
+  const a = screenToSource(roi[0], roi[1], flip, zoom, center), b = screenToSource(roi[2], roi[3], flip, zoom, center), c = (v) => Math.min(1, Math.max(0, v));
+  return [c(Math.min(a[0], b[0])), c(Math.min(a[1], b[1])), c(Math.max(a[0], b[0])), c(Math.max(a[1], b[1]))];
+}
+// CSS transform that lays a full-frame overlay over the screen the way the shader shows the source (same maths as screenToSource).
+export const viewTransform = (flip, zoom, center) =>
+  `${flip ? "translate(100%,0) scale(-1,1) " : ""}translate(${(0.5 - center[0] * zoom) * 100}%,${(0.5 - center[1] * zoom) * 100}%) scale(${zoom})`;
 // Mean colour of a (2r+1)^2 box around source fraction (u, v) of a full-range BT.601 NV12 frame (uv is half size, interleaved Cb Cr).
 export function spotSample(y, uv, w, h, u, v, r = 2) {
   const cx = Math.min(w - 1, Math.max(0, Math.round(u * (w - 1)))), cy = Math.min(h - 1, Math.max(0, Math.round(v * (h - 1))));

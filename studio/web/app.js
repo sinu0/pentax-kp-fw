@@ -19,7 +19,7 @@ const LV_HALF = 0x20; // KPHB_FRAME P1: LV at half size (lv_wh says the size; ag
 const LV_JPEG = 0x40; // KPHB_FRAME P1: LV hardware JPEG compressed on camera (server decodes to 720x480 NV12)
 const FEED_TABS = ["studio", "body"]; // tabs that show the live view; the feed pauses elsewhere
 // Studio live view: default to Studio HUD + HW JPEG (60 FPS clean LV in Mode 3, native OSD auto-enabled in Menu/Playback).
-const view = { layer: "hud", half: false, jpeg: true, level: true, peak: false, peakThr: 0.45, peakColor: [0.133, 0.773, 0.369], onion: 0.5, zebra: false, falseColor: false, wave: false, flip: false, refMode: 0, split: 0.5, zoom: 1, center: [0.5, 0.5] };
+const view = S.view = { layer: "hud", half: false, jpeg: true, level: true, peak: false, peakThr: 0.45, peakColor: [0.133, 0.773, 0.369], onion: 0.5, zebra: false, falseColor: false, wave: false, flip: false, refMode: 0, split: 0.5, zoom: 1, center: [0.5, 0.5] };
 let feed = null, renderer = null, lastHudInLv = null, lvNow = false;
 // HUD is live view only: outside LV (status screen, menu, playback) Studio shows the camera OSD and goes back to HUD in LV.
 const shown = () => (view.layer === "hud" && !lvNow ? { ...view, layer: "osd" } : view);
