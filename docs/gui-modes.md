@@ -25,11 +25,13 @@ Scripts (not in the repo) parsed the switch, read each ctor's vtable from `main.
 - `vt`: those own methods are named `Class::...` in `index.tsv` or assert with `Class.cpp` (`strings.tsv`). Counted as confident.
 - `range`: the code from the ctor to the next ctor holds `Class::` functions or `Class.cpp` asserts. Marked (inferred).
 - `emu`: the id was seen in the level-2 emulator log `New Mode Id N` and the ctor in the `--trace` output.
-- `opened by control-panel item k`: `FUN_4079eea8` (a `StillControlPanelMode` vtable method) maps control-panel item index k to the popup mode id. The item names behind k were not decoded.
+- `cp item`: `FUN_4079eea8` (still, `StillControlPanelMode` vtable method) and `FUN_407a6d30` (movie, `MovieControlPanelMode`) switch over the control-panel item enum (`UserData::GetStillControlPanelItem` / `GetMovieControlPanelItem` of the cursor slot) and pass the popup mode id to `FUN_406e34bc`. The item names are the GUI text-list tables `0x40a687d4` (still, 39 entries 0..38) and `0x40a6a1cc` (movie, 20 entries): `{u16 item, u16 0, u32 text}` entries ending in `0x40eced4c`, read by `FUN_4093fe94` (component `+0x1b8`). Texts are per-language `{len, ptr}` arrays, English first; each byte is the character minus `0x1e`. A row named this way is (confirmed) when the switch maps the item to one id; `LV`/`OVF` variants pick by `+0x92` = `FUN_4070b3e8` (inferred live view: the LV AF Mode popup cycles 2 values, the viewfinder one 3), the movie AF Mode picks 56 or 31 by `+0x47`.
+- `Capture/Movie/Playback/Setup line i`: the `*MenuLineParts::SetMenuLineInfo` functions index a line-descriptor table (`0x410001d4` capture, 34 lines; `0x41000340` movie, 12; `0x410003b4` playback, 7; `0x410003e0` setup, 28; pointers at `DAT_408b3d28`, `DAT_408b7a14`, `DAT_40901704`, `DAT_408bb6ac`). Descriptor `+0x10` = line type, `+0x12` = mode id that OK opens (0 = inline value), `+0x14` / `+0x18` = short / long text. Ids also walked in QEMU ([menu-map](menu-map.md), sub-screens table) say so; the walk matches every one of them. The custom-menu table (`DAT_407c2474` -> `0x41023914`, 25 x 0x20) reads as code in `main.bin` (run-time or relocated data) and was not decoded; per the QEMU walk its lines open 186 and 187.
+- `range text` / `opened by`: deeper sub-dialogs, named by the text arrays their code range references (the ctor starts each class's code) and by the parent whose range passes the id to `FUN_406e34bc`. Always (inferred).
 
 All 125 `*Mode.cpp` assert names in the binary that belong to GUI modes are used; about 100 classes have no assert, log or name string at all (header-only or assert-free code), so they stay `unnamed`, with the base and a neighbour hint.
 
-Count: 253 classes; 123 named with confidence, 26 named or described as (inferred), 104 unnamed.
+Count: 253 classes; 179 named with confidence, 49 named or described as (inferred) (17 of them the MENU pages 74..90), 25 unnamed. Of the popups 31..73 and dialogs 92..189 only 127 is still unnamed (no strings, no caller with a constant id).
 
 ## Table
 
@@ -56,58 +58,58 @@ Count: 253 classes; 123 named with confidence, 26 named or described as (inferre
 | 19 | 0x13 | `FUN_4075782c` | WhiteBalanceSetMode | vt: own methods assert WhiteBalanceSetMode.cpp; base S |
 | 20 | 0x14 | `FUN_40754c74` | WbFineTuneSetMode | vt: own methods assert WbFineTuneSetMode.cpp; base S |
 | 21 | 0x15 | `FUN_40752eb0` | ManualWhiteBalanceSetMode | vt: own methods assert ManualWhiteBalanceSetMode.cpp; base S |
-| 22 | 0x16 | `FUN_40766534` | IsoSetMode | vt: own methods assert IsoSetMode.cpp; opened by control-panel item 7; base S |
-| 23 | 0x17 | `FUN_40768d28` | CustomImageMode | vt: own methods assert CustomImageMode.cpp; opened by control-panel item 1; base S |
+| 22 | 0x16 | `FUN_40766534` | IsoSetMode | cp item: still 7 Sensitivity; vt: own methods assert IsoSetMode.cpp; base S |
+| 23 | 0x17 | `FUN_40768d28` | CustomImageMode | cp item: still 1 Custom Image; movie 1 Custom Image; vt: own methods assert CustomImageMode.cpp; base S |
 | 24 | 0x18 | `FUN_4076d2f8` | CustomImageParameterMode | vt: own methods assert CustomImageParameterMode.cpp; base S |
-| 25 | 0x19 | `FUN_40774b88` | ShootingDigitalFilterMode | vt: own methods assert ShootingDigitalFilterMode.cpp; base S |
+| 25 | 0x19 | `FUN_40774b88` | ShootingDigitalFilterMode | cp item: still 20 Digital Filter; movie 12 Digital Filter; vt: own methods assert ShootingDigitalFilterMode.cpp; base S |
 | 26 | 0x1a | `FUN_40777164` | ShootingDigitalFilterParameterMode | vt: own methods assert ShootingDigitalFilterParameterMode.cpp; base S |
 | 27 | 0x1b | `FUN_40781b34` | ScenePalletMode | vt: own methods assert ScenePalletMode.cpp; base S |
 | 28 | 0x1c | `FUN_4079fe90` | StillControlPanelMode | vt: own methods assert StillControlPanelMode.cpp; emu: INFO; base S |
 | 29 | 0x1d | `FUN_407a76e0` | MovieControlPanelMode | vt: own method asserts MovieControlPanelMode.cpp; base S |
 | 30 | 0x1e | `FUN_407b46b0` | ResetControlPanelMode | vt: own methods assert ResetControlPanelMode.cpp; base G |
-| 31 | 0x1f | `FUN_407bce5c` | unnamed (G) | no strings; base G |
-| 32 | 0x20 | `FUN_407b07ec` | unnamed (CP) | opened by control-panel item 3; no strings; base CP |
-| 33 | 0x21 | `FUN_407b1eec` | ShootingHdrPanelMode | vt: own methods assert ShootingHdrPanelMode.cpp; opened by control-panel item 21; base CP |
-| 34 | 0x22 | `FUN_407a7c10` | unnamed (CP) | opened by control-panel item 28; no strings; base CP |
-| 35 | 0x23 | `FUN_4079404c` | control-panel popup, unnamed (inferred) | ctor sits inside StillControlPanelMode.cpp code; opened by control-panel item 30; base CP |
-| 36 | 0x24 | `FUN_407a8584` | unnamed (CP) | opened by control-panel item 14; no strings; base CP |
-| 37 | 0x25 | `FUN_407aefe8` | unnamed (CP) | opened by control-panel item 15; code after ResolutionPanelMode; base CP |
-| 38 | 0x26 | `FUN_407a9310` | TextureEmphasisPanelMode | vt: own methods assert TextureEmphasisPanelMode.cpp; opened by control-panel item 18; base CP |
-| 39 | 0x27 | `FUN_407ab2f0` | unnamed (CP) | opened by control-panel item 25; no strings; base CP |
-| 40 | 0x28 | `FUN_407ac218` | unnamed (CP) | opened by control-panel item 11; no strings; base CP |
-| 41 | 0x29 | `FUN_407ae68c` | ResolutionPanelMode | vt: own methods assert ResolutionPanelMode.cpp; opened by control-panel item 12; base CP |
-| 42 | 0x2a | `FUN_407acb70` | unnamed (CP) | opened by control-panel item 13; no strings; base CP |
-| 43 | 0x2b | `FUN_407ab828` | unnamed (CP) | opened by control-panel item 24; no strings; base CP |
-| 44 | 0x2c | `FUN_407b92fc` | unnamed (CP) | opened by control-panel item 35; no strings; base CP |
-| 45 | 0x2d | `FUN_407b9fec` | unnamed (CP) | opened by control-panel item 36; no strings; base CP |
-| 46 | 0x2e | `FUN_407b9a84` | unnamed (CP) | opened by control-panel item 38; no strings; base CP |
-| 47 | 0x2f | `FUN_407aa58c` | unnamed (CP) | strings "%dx%d", "1234x5678"; code after TextureEmphasisPanelMode; base CP |
-| 48 | 0x30 | `FUN_407a9834` | unnamed (CP) | code after TextureEmphasisPanelMode; base CP |
-| 49 | 0x31 | `FUN_407af7c8` | unnamed (CP) | opened by control-panel item 3; code after ResolutionPanelMode; base CP |
-| 50 | 0x32 | `FUN_407b15fc` | unnamed (CP) | opened by control-panel item 17; no strings; base CP |
-| 51 | 0x33 | `FUN_407ae150` | unnamed (CP) | opened by control-panel item 16; no strings; base CP |
-| 52 | 0x34 | `FUN_407aab4c` | unnamed (CP) | opened by control-panel item 29; no strings; base CP |
-| 53 | 0x35 | `FUN_407a8ee0` | unnamed (CP) | opened by control-panel item 31; no strings; base CP |
-| 54 | 0x36 | `FUN_407ad190` | unnamed (CP) | opened by control-panel item 6; no strings; base CP |
-| 55 | 0x37 | `FUN_407ad838` | unnamed (CP) | opened by control-panel item 2; no strings; base CP |
-| 56 | 0x38 | `FUN_407add3c` | unnamed (CP) | opened by control-panel item 2; no strings; base CP |
-| 57 | 0x39 | `FUN_407a77e8` | unnamed (CP) | opened by control-panel item 5; no strings; base CP |
-| 58 | 0x3a | `FUN_407a8040` | unnamed (CP) | opened by control-panel item 4; no strings; base CP |
+| 31 | 0x1f | `FUN_407bce5c` | AF Mode popup (inferred) | cp item: movie 2 AF Mode else; no strings; base G |
+| 32 | 0x20 | `FUN_407b07ec` | AF Active Area (live view) popup (inferred) | cp item: still 3 AF Active Area LV; movie 3 AF Active Area; no strings; base CP |
+| 33 | 0x21 | `FUN_407b1eec` | ShootingHdrPanelMode | cp item: still 21 HDR Capture; vt: own methods assert ShootingHdrPanelMode.cpp; base CP |
+| 34 | 0x22 | `FUN_407a7c10` | Distortion Correction popup (confirmed) | cp item: still 28 Distortion Correction; no strings; base CP |
+| 35 | 0x23 | `FUN_4079404c` | Lat-Chromatic-Ab Adj popup (confirmed) | cp item: still 30 Lat-Chromatic-Ab Adj; ctor sits inside StillControlPanelMode.cpp code; base CP |
+| 36 | 0x24 | `FUN_407a8584` | Highlight Correction popup (confirmed) | cp item: still 14 Highlight Correction; movie 10 Highlight Correction; no strings; base CP |
+| 37 | 0x25 | `FUN_407aefe8` | Shadow Correction popup (confirmed) | cp item: still 15 Shadow Correction; movie 11 Shadow Correction; code after ResolutionPanelMode; base CP |
+| 38 | 0x26 | `FUN_407a9310` | TextureEmphasisPanelMode | cp item: still 18 Clarity; vt: own methods assert TextureEmphasisPanelMode.cpp; base CP |
+| 39 | 0x27 | `FUN_407ab2f0` | Shake Reduction popup (confirmed) | cp item: still 25 Shake Reduction; movie 13 Movie SR; no strings; base CP |
+| 40 | 0x28 | `FUN_407ac218` | File Format popup (confirmed) | cp item: still 11 File Format; no strings; base CP |
+| 41 | 0x29 | `FUN_407ae68c` | ResolutionPanelMode | cp item: still 12 JPEG Recorded Pixels; vt: own methods assert ResolutionPanelMode.cpp; base CP |
+| 42 | 0x2a | `FUN_407acb70` | JPEG Quality popup (confirmed) | cp item: still 13 JPEG Quality; no strings; base CP |
+| 43 | 0x2b | `FUN_407ab828` | AA Filter Simulator popup (confirmed) | cp item: still 24 AA Filter Simulator; no strings; base CP |
+| 44 | 0x2c | `FUN_407b92fc` | Outdoor View Setting popup (confirmed) | cp item: still 35 Outdoor View Setting; movie 16 Outdoor View Setting; no strings; base CP |
+| 45 | 0x2d | `FUN_407b9fec` | Night Vision LCD Display popup (confirmed) | cp item: still 36 Night Vision LCD Display; movie 17 Night Vision LCD Display; no strings; base CP |
+| 46 | 0x2e | `FUN_407b9a84` | External Input Devices popup (confirmed) | cp item: still 38 External Input Devices; movie 19 External Input Devices; no strings; base CP |
+| 47 | 0x2f | `FUN_407aa58c` | Recorded Pixels popup (confirmed) | cp item: movie 7 Recorded Pixels; strings "%dx%d", "1234x5678"; code after TextureEmphasisPanelMode; base CP |
+| 48 | 0x30 | `FUN_407a9834` | Framerate popup (confirmed) | cp item: movie 8 Framerate; code after TextureEmphasisPanelMode; base CP |
+| 49 | 0x31 | `FUN_407af7c8` | AF Active Area (viewfinder) popup (inferred) | cp item: still 3 AF Active Area OVF; code after ResolutionPanelMode; base CP |
+| 50 | 0x32 | `FUN_407b15fc` | High-ISO NR popup (confirmed) | cp item: still 17 High-ISO NR; no strings; base CP |
+| 51 | 0x33 | `FUN_407ae150` | Slow Shutter Speed NR popup (confirmed) | cp item: still 16 Slow Shutter Speed NR; no strings; base CP |
+| 52 | 0x34 | `FUN_407aab4c` | Peripheral Illumin. Corr. popup (confirmed) | cp item: still 29 Peripheral Illumin. Corr.; no strings; base CP |
+| 53 | 0x35 | `FUN_407a8ee0` | Diffraction Correction popup (confirmed) | cp item: still 31 Diffraction Correction; no strings; base CP |
+| 54 | 0x36 | `FUN_407ad190` | AE Metering popup (confirmed) | cp item: still 6 AE Metering; movie 6 AE Metering; no strings; base CP |
+| 55 | 0x37 | `FUN_407ad838` | AF Mode (viewfinder) popup (inferred) | cp item: still 2 AF Mode OVF; no strings; base CP |
+| 56 | 0x38 | `FUN_407add3c` | AF Mode (live view) popup (inferred) | cp item: still 2 AF Mode LV; movie 2 AF Mode +0x47=1; no strings; base CP |
+| 57 | 0x39 | `FUN_407a77e8` | AF Assist Light popup (confirmed) | cp item: still 5 AF Assist Light; movie 5 AF Assist Light; no strings; base CP |
+| 58 | 0x3a | `FUN_407a8040` | Focus Peaking popup (confirmed) | cp item: still 4 Focus Peaking; movie 4 Focus Peaking; no strings; base CP |
 | 59 | 0x3b | - | (no case) | NoCreateMode assert |
 | 60 | 0x3c | - | (no case) | NoCreateMode assert |
-| 61 | 0x3d | `FUN_407bbd14` | unnamed (CP) | opened by control-panel item 9; code after IsoAutoPanelMode; base CP |
-| 62 | 0x3e | `FUN_407b4fa8` | unnamed (CP) | opened by control-panel item 19; code after ResetControlPanelMode; base CP |
-| 63 | 0x3f | `FUN_407b5524` | RealResolutionPanelMode | vt: own methods assert RealResolutionPanelMode.cpp; opened by control-panel item 22; base CP |
-| 64 | 0x40 | `FUN_407b6714` | unnamed (CP) | opened by control-panel item 23; code after RealResolutionPanelMode; base CP |
-| 65 | 0x41 | `FUN_407b6b44` | unnamed (CP) | opened by control-panel item 26; code after RealResolutionPanelMode; base CP |
-| 66 | 0x42 | `FUN_407bc60c` | unnamed (CP) | opened by control-panel item 27; code after IsoAutoPanelMode; base CP |
-| 67 | 0x43 | `FUN_407b6f64` | GridLvPanelMode | vt: own methods assert GridLvPanelMode.cpp; opened by control-panel item 33; base CP |
-| 68 | 0x44 | `FUN_407b8628` | unnamed (CP) | opened by control-panel item 34; code after GridLvPanelMode; base CP |
-| 69 | 0x45 | `FUN_407b8a58` | unnamed (CP) | opened by control-panel item 34; code after GridLvPanelMode; base CP |
-| 70 | 0x46 | `FUN_407b8e90` | unnamed (CP) | opened by control-panel item 37; code after GridLvPanelMode; base CP |
-| 71 | 0x47 | `FUN_407b36b8` | unnamed (CP) | code after ShootingHdrPanelMode; base CP |
-| 72 | 0x48 | `FUN_407bca3c` | unnamed (CP) | opened by control-panel item 10; no strings; base CP |
-| 73 | 0x49 | `FUN_407ba4bc` | IsoAutoPanelMode | vt: own methods assert IsoAutoPanelMode.cpp; opened by control-panel item 8; base CP |
+| 61 | 0x3d | `FUN_407bbd14` | Program Line popup (confirmed) | cp item: still 9 Program Line; code after IsoAutoPanelMode; base CP |
+| 62 | 0x3e | `FUN_407b4fa8` | Skin Tone popup (confirmed) | cp item: still 19 Skin Tone; code after ResetControlPanelMode; base CP |
+| 63 | 0x3f | `FUN_407b5524` | RealResolutionPanelMode | cp item: still 22 Pixel Shift Resolution; vt: own methods assert RealResolutionPanelMode.cpp; base CP |
+| 64 | 0x40 | `FUN_407b6714` | ASTROTRACER popup (confirmed) | cp item: still 23 ASTROTRACER; code after RealResolutionPanelMode; base CP |
+| 65 | 0x41 | `FUN_407b6b44` | Horizon Correction popup (confirmed) | cp item: still 26 Horizon Correction; code after RealResolutionPanelMode; base CP |
+| 66 | 0x42 | `FUN_407bc60c` | Composition Adjust. popup (confirmed) | cp item: still 27 Composition Adjust.; code after IsoAutoPanelMode; base CP |
+| 67 | 0x43 | `FUN_407b6f64` | GridLvPanelMode | cp item: still 33 Grid Display; movie 14 Grid Display; vt: own methods assert GridLvPanelMode.cpp; base CP |
+| 68 | 0x44 | `FUN_407b8628` | Electronic Level (viewfinder) popup (inferred) | cp item: still 34 Electronic Level OVF; code after GridLvPanelMode; base CP |
+| 69 | 0x45 | `FUN_407b8a58` | Electronic Level (live view) popup (inferred) | cp item: still 34 Electronic Level LV; movie 15 Electronic Level; code after GridLvPanelMode; base CP |
+| 70 | 0x46 | `FUN_407b8e90` | Wi-Fi popup (confirmed) | cp item: still 37 Wi-Fi; movie 18 Wi-Fi; code after GridLvPanelMode; base CP |
+| 71 | 0x47 | `FUN_407b36b8` | Recording Sound Level popup (confirmed) | cp item: movie 9 Recording Sound Level; code after ShootingHdrPanelMode; base CP |
+| 72 | 0x48 | `FUN_407bca3c` | Shutter Mode Selection popup (confirmed) | cp item: still 10 Shutter Mode Selection; no strings; base CP |
+| 73 | 0x49 | `FUN_407ba4bc` | IsoAutoPanelMode | cp item: still 8 ISO Sensitivity Options; vt: own methods assert IsoAutoPanelMode.cpp; base CP |
 | 74 | 0x4a | `FUN_407bd08c` | unnamed MenuModeBase subclass: still-capture menu, page 1 (inferred) | ctor = MenuModeBase ctor 408f8054 + vtable 0x40e0b8c0; BuildUp FUN_407bd0b4 draws the tab bar; slot-74 method FUN_407bd560 fills 7 lines with SetMenuLineInfoCapture; emu: MENU, first line Custom Image; base M |
 | 75 | 0x4b | `FUN_407bd6b0` | unnamed MenuModeBase subclass: capture menu page 2 (inferred) | SetMenuLineInfoCapture; base M |
 | 76 | 0x4c | `FUN_407bdd2c` | unnamed MenuModeBase subclass: capture menu page 3 (inferred) | SetMenuLineInfoCapture; base M |
@@ -126,96 +128,96 @@ Count: 253 classes; 123 named with confidence, 26 named or described as (inferre
 | 89 | 0x59 | `FUN_407c2a80` | unnamed MenuModeBase subclass: custom menu page 3 (inferred) | own line table (FUN_407c231c), no SetMenuLineInfo*; base M |
 | 90 | 0x5a | `FUN_407c3090` | unnamed MenuModeBase subclass: custom menu page 4 (inferred) | own line table (FUN_407c231c), no SetMenuLineInfo*; base M |
 | 91 | 0x5b | `FUN_407c36a0` | TestMenuMode (hidden 6th MENU tab, Tab 4) | 4 `TestMenuLineParts` lines (`0x33..0x36`, table `0x41000474`) opening modes 183, 182, 185, 184; skipped in `FUN_406ed554` unless `IsDebugMode()` (`FUN_4071c3d8`, `CAMERA_MODE` `DEBUG_MODE`) is enabled; emu: verified via `MENU` + front e-dial; base M |
-| 92 | 0x5c | `FUN_407c3a74` | unnamed (G) | no strings; base G |
-| 93 | 0x5d | `FUN_407c61ec` | PhaseDetectionAfSettingMode | vt: own methods assert PhaseDetectionAfSettingMode.cpp; base G |
-| 94 | 0x5e | `FUN_407c7e98` | unnamed (G) | no strings; base G |
-| 95 | 0x5f | `FUN_407c95a8` | ContrastAfSettingMode | vt: own methods assert ContrastAfSettingMode.cpp; base G |
-| 96 | 0x60 | `FUN_407cb36c` | unnamed (G) | no strings; base G |
-| 97 | 0x61 | `FUN_407fbcc0` | unnamed (G) | no strings; base G |
-| 98 | 0x62 | `FUN_407cca6c` | unnamed (G) | no strings; base G |
-| 99 | 0x63 | `FUN_407ce200` | LensCorrectionMode | vt: own methods assert LensCorrectionMode.cpp; base G |
-| 100 | 0x64 | `FUN_407fcde4` | unnamed (G) | no strings; base G |
-| 101 | 0x65 | `FUN_407cff4c` | unnamed (G) | code after LensCorrectionMode; base G |
-| 102 | 0x66 | `FUN_407d1058` | unnamed (G) | no strings; base G |
-| 103 | 0x67 | `FUN_407d24ec` | unnamed (G) | no strings; base G |
-| 104 | 0x68 | `FUN_407fd948` | unnamed (G) | no strings; base G |
-| 105 | 0x69 | `FUN_407d4a4c` | AstroTracerSettingMode | vt: own methods assert AstroTracerSettingMode.cpp; base G |
-| 106 | 0x6a | `FUN_407d59b8` | unnamed (G) | code after AstroTracerSettingMode; base G |
-| 107 | 0x6b | `FUN_407d6b44` | unnamed (G) | no strings; base G |
-| 108 | 0x6c | `FUN_407d872c` | unnamed (G) | no strings; base G |
-| 109 | 0x6d | `FUN_407dc8a0` | unnamed (G) | code after FocalLengthMode; base G |
-| 110 | 0x6e | `FUN_407e0158` | StillButtonCustomizeMode | vt: own methods assert StillButtonCustomizeMode.cpp; base G |
+| 92 | 0x5c | `FUN_407c3a74` | Image Capture Settings sub-screen (confirmed) | Capture line 10 "Image Capture Settings" opens it, confirmed in QEMU (menu-map); no strings; base G |
+| 93 | 0x5d | `FUN_407c61ec` | PhaseDetectionAfSettingMode | Capture line 1 "AF with Viewfinder" opens it, confirmed in QEMU (menu-map); vt: own methods assert PhaseDetectionAfSettingMode.cpp; base G |
+| 94 | 0x5e | `FUN_407c7e98` | option sub-popup of AF with Viewfinder (93) (inferred) | opened by 93 (`FUN_407c7d28`, arg 0xa6..0xa9 per line), returns to 93 (`FUN_407c94d0`); no strings; base G |
+| 95 | 0x5f | `FUN_407c95a8` | ContrastAfSettingMode | Capture line 2 "AF with Live View" opens it, confirmed in QEMU (menu-map); vt: own methods assert ContrastAfSettingMode.cpp; base G |
+| 96 | 0x60 | `FUN_407cb36c` | option sub-popup of AF with Live View (95) (inferred) | opened by 95 (`FUN_407cb1d8`), returns to 95 (`FUN_407cc98c`); no strings; base G |
+| 97 | 0x61 | `FUN_407fbcc0` | Exposure Mode sub-screen (inferred: line not shown on the KP, menu-map page 1) | Capture line 8 "Exposure Mode" opens it (static, not walked in QEMU); no strings; base G |
+| 98 | 0x62 | `FUN_407cca6c` | HDR Capture sub-screen (confirmed) | Capture line 18 "HDR Capture" opens it, confirmed in QEMU (menu-map); no strings; base G |
+| 99 | 0x63 | `FUN_407ce200` | LensCorrectionMode | Capture line 25 "Lens Correction" opens it (static, not walked in QEMU); vt: own methods assert LensCorrectionMode.cpp; base G |
+| 100 | 0x64 | `FUN_407fcde4` | Shutter Mode Selection sub-screen (confirmed) | Capture line 9 "Shutter Mode Selection" opens it, confirmed in QEMU (menu-map); no strings; base G |
+| 101 | 0x65 | `FUN_407cff4c` | D-Range Settings sub-screen (confirmed) | Capture line 13 "D-Range Settings" opens it, confirmed in QEMU (menu-map); code after LensCorrectionMode; base G |
+| 102 | 0x66 | `FUN_407d1058` | Noise Reduction sub-screen (confirmed) | Capture line 14 "Noise Reduction" opens it, confirmed in QEMU (menu-map); no strings; base G |
+| 103 | 0x67 | `FUN_407d24ec` | High-ISO NR sub-screen of Noise Reduction (102) (inferred) | range text "High-ISO NR"; opened by 102 (`FUN_407d23bc`); no strings; base G |
+| 104 | 0x68 | `FUN_407fd948` | Pixel Shift Resolution sub-screen (confirmed) | Capture line 19 "Pixel Shift Resolution" opens it, confirmed in QEMU (menu-map); no strings; base G |
+| 105 | 0x69 | `FUN_407d4a4c` | AstroTracerSettingMode | Capture line 20 "ASTROTRACER" opens it, confirmed in QEMU (menu-map); vt: own methods assert AstroTracerSettingMode.cpp; base G |
+| 106 | 0x6a | `FUN_407d59b8` | Viewfinder Overlay sub-screen (confirmed) | Capture line 27 "Viewfinder Overlay" opens it, confirmed in QEMU (menu-map); code after AstroTracerSettingMode; base G |
+| 107 | 0x6b | `FUN_407d6b44` | Live View sub-screen (confirmed) | Capture line 28 "Live View" opens it, confirmed in QEMU (menu-map); no strings; base G |
+| 108 | 0x6c | `FUN_407d872c` | Grid Display sub-screen of Live View (107) (inferred) | range text "Grid Display"; opened by 107 (`FUN_407d85c4`); no strings; base G |
+| 109 | 0x6d | `FUN_407dc8a0` | Instant Review sub-screen (confirmed) | Capture line 29 "Instant Review" opens it, confirmed in QEMU (menu-map); code after FocalLengthMode; base G |
+| 110 | 0x6e | `FUN_407e0158` | StillButtonCustomizeMode | Capture line 31 "Button Customization" opens it, confirmed in QEMU (menu-map); vt: own methods assert StillButtonCustomizeMode.cpp; base G |
 | 111 | 0x6f | `FUN_407e1d98` | StillButtonCustomizeFxMode | vt: own methods assert StillButtonCustomizeFxMode.cpp; base G |
-| 112 | 0x70 | `FUN_407e5bfc` | unnamed (G) | code after StillButtonCustomizeFxMode; base G |
+| 112 | 0x70 | `FUN_407e5bfc` | AF/AE-L Button setting (Button Customization) (inferred) | range text "AF/AE-L Button"; opened by 111 (`FUN_407e1b40`); code after StillButtonCustomizeFxMode; base G |
 | 113 | 0x71 | - | (no case) | NoCreateMode assert |
 | 114 | 0x72 | `FUN_407e673c` | StillEDialCustomizeSelectMode | vt: own methods assert StillEDialCustomizeSelectMode.cpp; base G |
 | 115 | 0x73 | `FUN_407e9440` | StillEDialCustomizeSettingMode | vt: own methods assert StillEDialCustomizeSettingMode.cpp; base G |
-| 116 | 0x74 | `FUN_407edd44` | unnamed (G) | code after StillEDialCustomizeSettingMode; base G |
-| 117 | 0x75 | `FUN_407eed38` | unnamed (G) | no strings; base G |
-| 118 | 0x76 | `FUN_407de460` | unnamed (G) | no strings; base G |
+| 116 | 0x74 | `FUN_407edd44` | E-Dial Rotation Direction (inferred) | range text "Rotation Direction"; opened by 115 (`HandleSwitchDown_407e9178`); code after StillEDialCustomizeSettingMode; base G |
+| 117 | 0x75 | `FUN_407eed38` | Function Dial setting (Button Customization) (inferred) | range text "Function Dial"; opened by 111 (`FUN_407e1b40`); no strings; base G |
+| 118 | 0x76 | `FUN_407de460` | Memory sub-screen (confirmed) | Capture line 32 "Memory" opens it, confirmed in QEMU (menu-map); no strings; base G |
 | 119 | 0x77 | - | (no case) | NoCreateMode assert |
-| 120 | 0x78 | `FUN_407da39c` | FocalLengthMode | vt: own methods assert FocalLengthMode.cpp; opened by control-panel item 32; base G |
-| 121 | 0x79 | `FUN_407f0558` | UserMode | vt: own methods assert UserMode.cpp; base G |
+| 120 | 0x78 | `FUN_407da39c` | FocalLengthMode | cp item: still 32 Input Focal Length; vt: own methods assert FocalLengthMode.cpp; base G |
+| 121 | 0x79 | `FUN_407f0558` | UserMode | Capture line 33 "Save USER Mode" opens it, confirmed in QEMU (menu-map); vt: own methods assert UserMode.cpp; base G |
 | 122 | 0x7a | `FUN_407f11c4` | UserSelectMode | vt: own methods assert UserSelectMode.cpp; base G |
-| 123 | 0x7b | `FUN_407f233c` | unnamed (G) | code after UserSelectMode; base G |
+| 123 | 0x7b | `FUN_407f233c` | Save USER Mode: Save Settings (inferred) | range text "Save Settings"; opened by 121 (`FUN_407f2180`); code after UserSelectMode; base G |
 | 124 | 0x7c | `FUN_407f2b90` | UserSetConfirmMode | vt: own methods assert UserSetConfirmMode.cpp; base G |
-| 125 | 0x7d | `FUN_407f7278` | unnamed (G) | code after UserSetConfirmMode; base G |
-| 126 | 0x7e | `FUN_407f8cd8` | IsoAutoSettingMode | vt: own methods assert IsoAutoSettingMode.cpp; base G |
+| 125 | 0x7d | `FUN_407f7278` | Save USER Mode: Reset USER Mode (inferred) | range text "Reset USER Mode"; opened by 121 (`FUN_407f2180`); code after UserSetConfirmMode; base G |
+| 126 | 0x7e | `FUN_407f8cd8` | IsoAutoSettingMode | Capture line 6 "ISO AUTO Setting" opens it, confirmed in QEMU (menu-map); vt: own methods assert IsoAutoSettingMode.cpp; base G |
 | 127 | 0x7f | `FUN_407d98f0` | unnamed (G) | no strings; base G |
 | 128 | 0x80 | - | (no case) | NoCreateMode assert |
-| 129 | 0x81 | `FUN_407f79e0` | DisplaySetMode | vt: own methods assert DisplaySetMode.cpp; base G |
-| 130 | 0x82 | `FUN_407fed30` | MovieContrastAfSettingMode | vt: own methods assert MovieContrastAfSettingMode.cpp; base G |
-| 131 | 0x83 | `FUN_40800804` | unnamed (G) | code after MovieContrastAfSettingMode; base G |
-| 132 | 0x84 | `FUN_40801ce0` | unnamed (G) | no strings; base G |
-| 133 | 0x85 | `FUN_40803168` | unnamed (G) | no strings; base G |
-| 134 | 0x86 | `FUN_40805418` | unnamed (G) | no strings; base G |
-| 135 | 0x87 | `FUN_40804254` | unnamed (G) | no strings; base G |
-| 136 | 0x88 | `FUN_40807b40` | MovieButtonCustomizeMode | vt: own methods assert MovieButtonCustomizeMode.cpp; base G |
-| 137 | 0x89 | `FUN_40807000` | unnamed (G) | no strings; base G |
+| 129 | 0x81 | `FUN_407f79e0` | DisplaySetMode | Capture line 30 "Other Display Settings" opens it, confirmed in QEMU (menu-map); vt: own methods assert DisplaySetMode.cpp; base G |
+| 130 | 0x82 | `FUN_407fed30` | MovieContrastAfSettingMode | Movie line 0 "AF with Live View" opens it, confirmed in QEMU (menu-map); vt: own methods assert MovieContrastAfSettingMode.cpp; base G |
+| 131 | 0x83 | `FUN_40800804` | movie Capture Settings sub-screen (confirmed) | Movie line 3 "Movie Capture Settings" opens it, confirmed in QEMU (menu-map); code after MovieContrastAfSettingMode; base G |
+| 132 | 0x84 | `FUN_40801ce0` | movie Recording Sound Level sub-screen (confirmed) | Movie line 5 "Recording Sound Level" opens it, confirmed in QEMU (menu-map); no strings; base G |
+| 133 | 0x85 | `FUN_40803168` | movie D-Range Settings sub-screen (confirmed) | Movie line 7 "D-Range Settings" opens it, confirmed in QEMU (menu-map); no strings; base G |
+| 134 | 0x86 | `FUN_40805418` | movie Live View sub-screen (confirmed) | Movie line 10 "Live View" opens it, confirmed in QEMU (menu-map); no strings; base G |
+| 135 | 0x87 | `FUN_40804254` | movie Grid Display sub-screen of Live View (134) (inferred) | range text "Grid Display"; opened by 134 (`FUN_4080534c`); no strings; base G |
+| 136 | 0x88 | `FUN_40807b40` | MovieButtonCustomizeMode | Movie line 11 "Button Customization" opens it, confirmed in QEMU (menu-map); vt: own methods assert MovieButtonCustomizeMode.cpp; base G |
+| 137 | 0x89 | `FUN_40807000` | movie AF/AE-L Button setting (inferred) | range text "AF/AE-L Button"; opened by 136 (`FUN_408085a4`); no strings; base G |
 | 138 | 0x8a | `FUN_408096c4` | MovieEDialCustomizeSelectMode | vt: own methods assert MovieEDialCustomizeSelectMode.cpp; base G |
 | 139 | 0x8b | `FUN_4080c3c8` | MovieEDialCustomizeSettingMode | vt: own methods assert MovieEDialCustomizeSettingMode.cpp; base G |
-| 140 | 0x8c | `FUN_408086d0` | unnamed (G) | code after MovieButtonCustomizeMode; base G |
-| 141 | 0x8d | `FUN_4083dc78` | ProtectAllMode | vt: own methods assert ProtectAllMode.cpp; base P |
-| 142 | 0x8e | `FUN_4083e7c4` | DeleteAllMode | vt: own methods assert DeleteAllMode.cpp; base P |
-| 143 | 0x8f | `FUN_4083f658` | SlideShowSettingMode | vt: own methods assert SlideShowSettingMode.cpp; base P |
+| 140 | 0x8c | `FUN_408086d0` | movie E-Dial Rotation Direction (inferred) | range text "Rotation Direction"; opened by 139 (`HandleSwitchDown_4080c100`); code after MovieButtonCustomizeMode; base G |
+| 141 | 0x8d | `FUN_4083dc78` | ProtectAllMode | Playback line 1 "Protect All Images" opens it (static, not walked in QEMU); vt: own methods assert ProtectAllMode.cpp; base P |
+| 142 | 0x8e | `FUN_4083e7c4` | DeleteAllMode | Playback line 2 "Delete All Images" opens it (static, not walked in QEMU); vt: own methods assert DeleteAllMode.cpp; base P |
+| 143 | 0x8f | `FUN_4083f658` | SlideShowSettingMode | Playback line 0 "Slideshow" opens it (static, not walked in QEMU); vt: own methods assert SlideShowSettingMode.cpp; base P |
 | 144 | 0x90 | - | (no case) | NoCreateMode assert |
-| 145 | 0x91 | `FUN_408423b0` | unnamed (G) | code after SlideShowSettingMode; base G |
-| 146 | 0x92 | `FUN_40843354` | unnamed (G) | no strings; base G |
-| 147 | 0x93 | `FUN_4082e47c` | unnamed (G) | code after FormatMode; base G |
-| 148 | 0x94 | `FUN_40810040` | LanguageSetMode | vt: own methods assert LanguageSetMode.cpp; base G |
-| 149 | 0x95 | `FUN_40812ba0` | DateTimeSetMode | vt: own methods assert DateTimeSetMode.cpp; base G |
-| 150 | 0x96 | `FUN_40816640` | WorldTimeSetMode | vt: own methods assert WorldTimeSetMode.cpp; base G |
+| 145 | 0x91 | `FUN_408423b0` | playback LCD Display sub-screen (confirmed) | Playback line 5 "LCD Display" opens it, confirmed in QEMU (menu-map); code after SlideShowSettingMode; base G |
+| 146 | 0x92 | `FUN_40843354` | playback Grid Display sub-screen of LCD Display (145) (inferred) | range text "Grid Display"; opened by 145 (`FUN_4084444c`); no strings; base G |
+| 147 | 0x93 | `FUN_4082e47c` | initial-setting screen (inferred: first boot) | opens Language 148 (`FUN_40812a30`) and World Time 150 (`FUN_408190d8`), both check "came from 147" (`+0x4e == 0x93`); no strings; code after FormatMode; base G |
+| 148 | 0x94 | `FUN_40810040` | LanguageSetMode | Setup line 0 "Language/~" opens it, confirmed in QEMU (menu-map); vt: own methods assert LanguageSetMode.cpp; base G |
+| 149 | 0x95 | `FUN_40812ba0` | DateTimeSetMode | Setup line 1 "Date Adjustment" opens it, confirmed in QEMU (menu-map); vt: own methods assert DateTimeSetMode.cpp; base G |
+| 150 | 0x96 | `FUN_40816640` | WorldTimeSetMode | Setup line 2 "World Time" opens it, confirmed in QEMU (menu-map); vt: own methods assert WorldTimeSetMode.cpp; base G |
 | 151 | 0x97 | `FUN_40817be8` | WorldTimeLocalSetMode | vt: own methods assert WorldTimeLocalSetMode.cpp; base G |
-| 152 | 0x98 | `FUN_408192a0` | unnamed (G) | code after WorldTimeLocalSetMode; base G |
-| 153 | 0x99 | `FUN_4081abc0` | unnamed (G) | no strings; base G |
-| 154 | 0x9a | `FUN_4083450c` | unnamed (G) | no strings; base G |
-| 155 | 0x9b | `FUN_4081bc28` | unnamed (G) | no strings; base G |
+| 152 | 0x98 | `FUN_408192a0` | Sound Effects sub-screen (confirmed) | Setup line 4 "Sound Effects" opens it, confirmed in QEMU (menu-map); code after WorldTimeLocalSetMode; base G |
+| 153 | 0x99 | `FUN_4081abc0` | Sound Effects second page / item (inferred) | range text "Sound Effects"; opened by 152 (`FUN_4081a98c`); no strings; base G |
+| 154 | 0x9a | `FUN_4083450c` | Indicator Lamps sub-screen (confirmed) | Setup line 8 "Indicator Lamps" opens it, confirmed in QEMU (menu-map); no strings; base G |
+| 155 | 0x9b | `FUN_4081bc28` | LCD Display Settings sub-screen (confirmed) | Setup line 5 "LCD Display Settings" opens it, confirmed in QEMU (menu-map); no strings; base G |
 | 156 | 0x9c | `FUN_4052f588` | DustAlertMode | vt: own methods assert DustAlertMode.cpp; base G |
-| 157 | 0x9d | `FUN_40821e78` | FolderCreateMode | vt: own methods assert FolderCreateMode.cpp; base G |
-| 158 | 0x9e | `FUN_4082468c` | CopyrightInfoMode | vt: own methods assert CopyrightInfoMode.cpp; base G |
+| 157 | 0x9d | `FUN_40821e78` | FolderCreateMode | Setup line 15 "Create New Folder" opens it (static, not walked in QEMU); vt: own methods assert FolderCreateMode.cpp; base G |
+| 158 | 0x9e | `FUN_4082468c` | CopyrightInfoMode | Setup line 19 "Copyright Information" opens it, confirmed in QEMU (menu-map); vt: own methods assert CopyrightInfoMode.cpp; base G |
 | 159 | 0x9f | `FUN_408255fc` | CopyrightInfoSetMode | vt: own methods assert CopyrightInfoSetMode.cpp; base G |
-| 160 | 0xa0 | `FUN_4082f6f4` | ResetMode | vt: own methods assert ResetMode.cpp; base G |
-| 161 | 0xa1 | `FUN_4083517c` | unnamed (G) | no strings; base G |
+| 160 | 0xa0 | `FUN_4082f6f4` | ResetMode | Setup line 27 "Reset" opens it (static, not walked in QEMU); vt: own methods assert ResetMode.cpp; base G |
+| 161 | 0xa1 | `FUN_4083517c` | GPS/E-Compass sub-screen (confirmed) | Setup line 10 "GPS/E-Compass" opens it, confirmed in QEMU (menu-map); no strings; base G |
 | 162 | 0xa2 | `FUN_40835d98` | GpsCalibrationMode | vt: own methods assert GpsCalibrationMode.cpp; base G |
-| 163 | 0xa3 | `FUN_4052e490` | PixelMappingMode | vt: own methods assert PixelMappingMode.cpp; base G |
-| 164 | 0xa4 | `FUN_4082b0e4` | unnamed (G) | code after CopyrightInfoSetMode; base G |
-| 165 | 0xa5 | `FUN_405310d8` | SensorCleaningMode | vt: own methods assert SensorCleaningMode.cpp; base G |
-| 166 | 0xa6 | `FUN_4082cf58` | FormatMode | vt: own methods assert FormatMode.cpp; base G |
-| 167 | 0xa7 | `FUN_4082de38` | unnamed (G) | code after FormatMode; base G |
-| 168 | 0xa8 | `FUN_40832f78` | unnamed (G) | string "UPDATING"; code after WirelessAccessCardErrorMode; base G |
-| 169 | 0xa9 | `FUN_40834224` | unnamed (G) | no strings; base G |
-| 170 | 0xaa | `FUN_4081d230` | FolderNameMode | vt: own methods assert FolderNameMode.cpp; base G |
-| 171 | 0xab | `FUN_408226c4` | unnamed (G) | code after FolderCreateMode; base G |
-| 172 | 0xac | `FUN_4082be74` | unnamed (G) | no strings; base G |
-| 173 | 0xad | `FUN_408233f0` | unnamed (G) | code after FolderCreateMode; base G |
+| 163 | 0xa3 | `FUN_4052e490` | PixelMappingMode | Setup line 21 "Pixel Mapping" opens it (static, not walked in QEMU); vt: own methods assert PixelMappingMode.cpp; base G |
+| 164 | 0xa4 | `FUN_4082b0e4` | Dust Removal sub-screen (confirmed) | Setup line 22 "Dust Removal" opens it (static, not walked in QEMU); code after CopyrightInfoSetMode; base G |
+| 165 | 0xa5 | `FUN_405310d8` | SensorCleaningMode | Setup line 23 "Sensor Cleaning" opens it (static, not walked in QEMU); vt: own methods assert SensorCleaningMode.cpp; base G |
+| 166 | 0xa6 | `FUN_4082cf58` | FormatMode | Setup line 20 "Format" opens it (static, not walked in QEMU); vt: own methods assert FormatMode.cpp; base G |
+| 167 | 0xa7 | `FUN_4082de38` | Firmware Info/Options sub-screen (confirmed) | Setup line 26 "Firmware Info/Options" opens it (static, not walked in QEMU); code after FormatMode; base G |
+| 168 | 0xa8 | `FUN_40832f78` | update progress screen (inferred: firmware/lens update) | strings "Ver:%01d.%02d", "NOW LOADING", "UPDATING", "COMPLETE", "ERROR"; code after WirelessAccessCardErrorMode; string "UPDATING"; code after WirelessAccessCardErrorMode; base G |
+| 169 | 0xa9 | `FUN_40834224` | Certification Marks sub-screen (confirmed) | Setup line 25 "Certification Marks" opens it, confirmed in QEMU (menu-map); no strings; base G |
+| 170 | 0xaa | `FUN_4081d230` | FolderNameMode | Setup line 16 "Folder Name" opens it, confirmed in QEMU (menu-map); vt: own methods assert FolderNameMode.cpp; base G |
+| 171 | 0xab | `FUN_408226c4` | File Name sub-screen (confirmed) | Setup line 17 "File Name" opens it, confirmed in QEMU (menu-map); code after FolderCreateMode; base G |
+| 172 | 0xac | `FUN_4082be74` | Select Battery sub-screen (confirmed) | Setup line 24 "Select Battery" opens it, confirmed in QEMU (menu-map); no strings; base G |
+| 173 | 0xad | `FUN_408233f0` | File No. sub-screen (confirmed) | Setup line 18 "File No." opens it, confirmed in QEMU (menu-map); code after FolderCreateMode; base G |
 | 174 | 0xae | `FUN_40823e50` | FileNumberResetMode (inferred) | own method references the string "FileNumberResetMode"; base G |
 | 175 | 0xaf | `FUN_4081e0a0` | FileNameUserSetMode | vt: own methods assert FileNameUserSetMode.cpp; base G |
-| 176 | 0xb0 | `FUN_408303b8` | unnamed (G) | code after ResetMode; base G |
+| 176 | 0xb0 | `FUN_408303b8` | Wi-Fi sub-screen (confirmed) | Setup line 9 "Wi-Fi" opens it, confirmed in QEMU (menu-map); code after ResetMode; base G |
 | 177 | 0xb1 | `FUN_408313a0` | WirelessAccessInfoMode | vt: own methods assert WirelessAccessInfoMode.cpp; base G |
 | 178 | 0xb2 | `FUN_40831d1c` | WirelessAccessInfoP2Mode | vt: own methods assert WirelessAccessInfoP2Mode.cpp; base G |
-| 179 | 0xb3 | `FUN_40832414` | unnamed (G) | calls CaptureAssociatedDataHelper::ResetWlanSetting; code after WirelessAccessInfoP2Mode; base G |
+| 179 | 0xb3 | `FUN_40832414` | Wi-Fi: Reset Settings (inferred) | range text "Reset Settings"; calls ResetWlanSetting; opened by 176 (`FUN_40831250`); calls CaptureAssociatedDataHelper::ResetWlanSetting; code after WirelessAccessInfoP2Mode; base G |
 | 180 | 0xb4 | `FUN_40832bdc` | WirelessAccessCardErrorMode | vt: own methods assert WirelessAccessCardErrorMode.cpp; base G |
-| 181 | 0xb5 | `FUN_408372d0` | unnamed (G) | code after GpsCalibrationMode; base G |
+| 181 | 0xb5 | `FUN_408372d0` | External Input Devices sub-screen (confirmed) | Setup line 13 "External Input Devices" opens it, confirmed in QEMU (menu-map); code after GpsCalibrationMode; base G |
 | 182 | 0xb6 | `FUN_408458a8` | AfTestMode | vt: own methods assert AfTestMode.cpp; opened from Mode 91 (`0x5b`) line 1 (`AF TEST`); MENU returns to Mode 91; emu: verified; base G |
 | 183 | 0xb7 | `FUN_40844518` | CapSysTestMode | vt: own methods assert CapSysTestMode.cpp; opened from Mode 91 (`0x5b`) line 0 (`CAPTURE SYSTEM TEST`, writes `DebugInfoOfferer` items 0..4 via `FUN_407293f4`); MENU returns to Mode 91; emu: verified; base G |
 | 184 | 0xb8 | `FUN_408453d0` | DebugModeDisableMode (inferred) | opened from Mode 91 (`0x5b`) line 3 (`DEBUG MODE DISABLE`); OK calls `CaptureAssociatedDataHelper::EnableDebugMode(0)` clearing all 6 `CAMERA_MODE` flags; MENU returns to Mode 91; emu: verified; base G |
@@ -326,7 +328,7 @@ Count: 253 classes; 123 named with confidence, 26 named or described as (inferre
 ## Open questions
 
 - Mode-74 class name: no string names it. The 18 menu pages are small `MenuModeBase` subclasses with 5 own methods each and no asserts; a page number per id is inferred from the `SetMenuLineInfo*` variant and the order. Check which ids MENU + left/right tab moves enter.
-- About 100 classes are unnamed. Next sources: decode the control-panel item enum (`UserData::GetStillControlPanelItem`) to name popups 32..73, and the menu line tables to name dialogs 92..189.
+- 25 classes are unnamed (13, 17, 127, playback and RAW-development helpers). Popups 31..73 and dialogs 92..189 are named from the control-panel and menu-line tables (see "How the names were found"); the deeper sub-dialogs (range text) and the LV/OVF split are inferred and could be checked by opening them in QEMU.
 - Bases S, D, PS, PR, CP have no name string.
 - Service modes 182..185 are solved (hidden MENU Tab 4 = Mode 91 `0x5b`, unlocked by `DEBUG_MODE` `0x5aa5a55a` in `CAMERA_MODE`, verified in L2 emulator); mode 15 (`AeSensorAfePhaseAdjustMode`) has no caller in fw 1.31.
 - Missing ids 59, 60, 113, 119, 128, 144: removed or other-model modes (NoCreateMode).
