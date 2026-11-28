@@ -53,6 +53,8 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [x] Studio Gallery: grid and filmstrip tiles use the Pentax MakerNote preview (720x480, ~55 KB instead of 3-12 MB); RAW view develops PEF/DNG on the host (`dcraw_emu`, ~0.4 s)
 - [ ] KP: open the Gallery with the new tiles and time it against the old build; try the RAW view on a PEF
 - [ ] Studio: the RAW view and downloads cache by file name only (`session/NAME`): IMGP0001.PEF from two folders collide
+- [ ] Read settings from the shared master `*(svc+0x10)` instead of factory+4's svc+0x18 cache in agent, fxhold and Studio `/api/setting` (6 UserDataService instances, `docs/sysparam.md`); KPHB app change, KP check with the owner
+- [ ] kp-disp `shm_thread`: wait before reset can lose a wakeup when there is no VSYNC (review note; harmless with VSYNC)
 
 ## Tasks
 - [ ] Try the backport mods and apps on the real KP one at a time (start with Custom Image looks and crop; AF, SR and astro last)
