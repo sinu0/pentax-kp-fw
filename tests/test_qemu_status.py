@@ -2,7 +2,7 @@
 (no lens and `--lens kaf`; skips without a QEMU build).
 
 The reference is `soc run --cores 2 --ms 3000 --png` (the screen is still by then). QEMU runs 1.5 s after the first
-"New Mode Id 1" (guest time, turbo under KP_TURBO) and takes a QMP screendump; MTTCG QEMU_STATUS_RUNS times (default 3)
+"New Mode Id 1" (guest time, never turbo: under KP_TURBO the metering timer ran out and the ISO box changed) and takes a QMP screendump; MTTCG QEMU_STATUS_RUNS times (default 3)
 per lens, and once with -icount (3 s of guest time after the line).
 The PNG encoders differ (palette vs RGBA), so the pixels are compared, not the files. The one allowance is the
 blinking "F --" box of the no-lens screen (a real firmware blink, see same_frame); with a lens the frame is exact.
