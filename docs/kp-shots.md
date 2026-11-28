@@ -1,0 +1,88 @@
+# Shots, hangs and memory on the KP over USB
+
+Investigations of Studio/agent shots, KP hangs and pool memory, moved out of `docs/usb-live.md` on 2026-11-28 (the USB architecture stays there).
+
+## Shutter over PTP: GUI stuck on mode 259 after an agent shot (2026-11-26, fixed in QEMU, KP check open)
+
+**What happened on the KP** (agent proto v2, server v2). `POST /api/shoot` (async `KPHB_CMD`: `hold sws`, `sleep 400`, `hold swr`, `sleep 150`, `release swr`, `release sws`; frame polling paused) took `C:\DCIM\101_2611\IMGP4426.DNG` (32 MB, complete). Then the GUI stayed on mode 259 (startup mode) for minutes: LCD black, the camera's own buttons did nothing, `live` and half press from the agent did nothing, `/api/key` timed out for a while. Agent, USB PTP and `ping` kept working, uptime kept growing (no reboot). Firmware log (ms): `[11356] PH ON->OFF.` (idle, PowerHoldService), then `[2565783] PH OFF->ON.` `[2566106] SKIP ExcuteWaveDetectExposure` `[2566108] New Mode Id 259` `[2566469] ## RAW ENCODE OK ( 29 MB) 058 percent ##` `[2567398] CANCEL ExcuteWaveDetectExposure` `[2568665] [DRAM] 0: 649863168(596787200)` and nothing after. The same keys through `./kp usb shoot` had not fired (AF did not lock) and had not hung.
+
+**Root cause: the agent drove the CC's key emulation backwards and never ended it.**
+- `FW_KEY_EMULATE` 0x40a57538 → `FUN_40374b78` (DC) only formats `"sw_swr %d"` and sends it to the CC's shell (`FUN_4073ec20` → ring write `FUN_40490008`); the CC's `SW_swr` (0x400d4b58) / `SW_sws` (0x400d4a5c) call `FUN_400d41c0` → `FUN_400d1f34`, which adds one record per switch to the CC's `KeyEmulate` list (constructor `FUN_400d19c4`). Values: 0, 1, 2 (click), 0xFF (`FUN_400d1f10`); a new record replaces the old one of the same switch (`FUN_400d1d50`).
+- Every CC scan `FUN_400d2220` reads the 16-byte switch block, applies each record and writes it back: 0 clears the switch bit, 1 sets it; 0xFF calls `FUN_400d1714(id, 0xFF)` and deletes the record. Records with 0 or 1 are never deleted. A single-bit switch is pressed while its bit is 0 (`emu/soc/keys.py`; QEMU: MENU held clears 0x40 of byte 5 at 0x41300020, sws clears 0x10). So **0 = down, 1 = up, 0xFF = end, the hardware owns the key again**.
+- For swr, `FUN_400d1714` also drives the pin itself: 0 makes P0.5 an output (0xD0002100 bit 5) and drives it low (0xD0002000 bit 5), which is an electrical full press (kp-keys: swr = P0.5 low); 1 drives it high; 0xFF makes it an input again. afstart and door are driven as pins the same way (their own port objects at +0x28 and +0x30).
+- The agent sent `hold` = 1 and `release` = 0, so `hold sws`/`hold swr` were "up", and `release swr` drove P0.5 low for ever: the shot fired on the *release*, and the shutter then stayed fully pressed, with sws "pressed" in the block too. Every `press KEY` likewise left KEY emulated as down, masking the physical key. gdb on QEMU (`break *0x400d1714` on the CC) after the old sequence: `APPLY swr val=0`, PDR0 0x8f (bit 5 low), DDR0 0x24 (bit 5 output), every scan, for good.
+- That also explains the KP's `./kp usb shoot`: the shot depends on AF locking with sws really down, which it never was; whether it fired was luck of focus priority.
+
+**Fix (agent, `mods/assets/kphb/agent.c`):** `hold` = 0, `release` = 1 then 0xFF, `press` = 0, wait, 1, 0xFF. The CC applies each value for 3 scans before it takes the next (`FUN_400d1f34` waits for state 0), so the GUI always sees the release edge before the hardware gets the key back. The fd/rd dials are unchanged (their records delete themselves). `dial md` and `dial sfd` are positions; see "Keys, levers and dials".
+
+**Proof in QEMU** (`tests/test_qemu_shutter.py`, launcher card + emulator link, `lens=kaf`, status screen): a shot by QEMU's keys and then one by the agent's async `KPHB_CMD` both go 259 -> 4 -> 1 (QEMU keys 1.9 s, agent 2.3 s of guest time to mode 1), both files on the card, power hold goes ON->OFF ~2 s later as with QEMU keys, QEMU's MENU opens mode 74 afterwards, and also after an agent `press menu`. With the old agent the same test fails: `modes [259]`, stuck; `tests/test_studio_emu.py` with the old agent ends with `gui_mode 259`, agent up, uptime growing, as on the KP.
+
+**Checked on the KP (2026-11-26):** the new agent shot twice from the status screen with KP Studio (`IMGP4427.DNG`, `IMGP4428.DNG`): GUI 259 -> 4 -> 1 in about 2.3 s, and MENU by the agent and the physical MENU worked afterwards. A shot from live view is not tested on the KP yet.
+
+**Until the KP check (kept for the history):** the server refuses `/api/shoot`, stack and interval jobs and `/api/key swr` on a real USB camera unless started with `--allow-shoot` (QEMU `--emu` and `--demo` shoot); `./kp usb shoot` exits on USB unless `--force`. The camera still has the old agent until `AGENT.KPHB` is deployed. With it every agent key press stays down (the physical key stays masked until power-off), and every `release swr` is a full press held for ever: the server sends one when it stops (SIGINT/SIGTERM), when a job ends (pull too) and when the last client leaves holding keys. So deploy the new agent before running the server on the KP again.
+
+## Shutter over PTP: the reboot on the KP (2026-11-26, open)
+
+**What happened on the KP.** The KP Studio server of `7825f62` shot with one synchronous `KPHB_CMD` (`hold sws`, `sleep 400`, `hold swr`, `sleep 150`, `release swr`, `release sws`) and polled `KPHB_FRAME` between commands. The camera rebooted: USB "Fault", agent uptime reset, no file. The same keys through `./kp usb shoot` (no polling) did not crash, but the shutter did not fire either (AF did not lock). So no shot over PTP has been seen on the KP yet, and the cause is not known.
+
+**QEMU over the emulator link** (the agent, the stock PTP holder and the key path are the same as on the KP; status screen, `lens=kaf`; every shot waits until the camera is back on mode 1):
+| Shot | Polling | File | Reboot |
+|---|---|---|---|
+| sync `KPHB_CMD` | none | yes | no |
+| sync `KPHB_CMD` | `KPHB_FRAME` right after the command returns (~1000 frames in 4 s, modes 4, 0, 1, 259) | yes | no |
+| async `KPHB_CMD` (P1 bit 0) | `KPHB_FRAME` during the whole capture (~430 frames, modes 1, 0, 259; `lv_len` 0 in modes 0/259) | yes | no |
+- Agent uptime only grew, and there was no exception, abort or new assert. The only asserts were `LastCommand_StandbyExposure==false` and `0` on DspCore. They also come in a stock QEMU capture by QEMU keys with no agent, with the agent and no PTP, and with the PTP session up. All three give the same modes, 259 -> 4 -> 1, and the same file.
+- A shot from live view (mode 3) now writes the file in QEMU (`tests/test_qemu_lv_capture.py`, `lens=kaf`: 259 -> 4 -> 3, `IMGP0001.JPG` 6016x4000, live view runs again). The cause was contrast AF, not the capture path. With an AF lens, the half press runs the DC's contrast-AF search (`ContrastAfService`, frame wait `FUN_405ce3d4`), and focus priority drops the full press unless it ends in focus (`FUN_405c7c60`: `+0xbf90` set -> result `+0x154` = 1, else 2). QEMU now models the AF detect unit (per-area Y, H, V at 0x20042400 + 0x80i from the live-view frame, blurred by the distance of the lens from QOM `/machine/kp-af` `target`) and the DC's own body-motor drive (`FocusService`, UDC ch 3), so the search really finds focus (`docs/af-loop-model.md` 4.1, `tests/test_qemu_lv_af.py`); the earlier forced in-focus shortcut is gone. In the test the search takes 1.5 to 6 guest s, so a full press within about 1.5 s of the half press is still ignored, as focus priority does: the Studio's `sleep 400` is too short in QEMU too. On a flat picture the search ends out of focus and no shot is taken. `dwBufferAddress` (`AhipService::FdStart`, face detection has no buffer) comes on every entry into live view, with or without a shot. `LiveviewApertureControl Error 2` (`FUN_40358cb0`: the 100 ms wait `FUN_40358bc8` timed out) is logged after the return to mode 3. Neither one stops the shot.
+- After a shot by agent keys, QEMU's GUI goes 4 -> 1 -> 259 and stays on 259 for about 30 s. With QEMU's own keys it goes 259 -> 4 -> 1. Explained above: the old agent's `release swr` held P0.5 low (fixed).
+- QEMU cannot test (b). The hostlink answers OpenSession itself and moves containers without mwusb or the USB device stack, so there is no interrupt endpoint and no real USB session.
+
+**Firmware reading** (`unpacked/decomp/`):
+- The stock PTP stack registers only four events, in `FUN_40a096d4`: 0x4003 ObjectRemoved, 0x4004 StoreAdded, 0x4005 StoreRemoved and 0xC101 (live-view frame created). `CreatePtpEvents` 0x40a09794 builds just those. Nothing sends ObjectAdded (0x4002) or CaptureComplete (0x400D).
+- `FUN_409e7214` sets 0x4009 RequestObjectTransfer. `FUN_409e7250` looks the code up in that table, finds nothing and returns. Event sending (`FUN_40a2a90c`) runs on the PTP side; the capture side only sets a code and a flag. Nothing found waits on the PTP task or on a transaction.
+- `assert` (`_global/assert_40742290.c`) only logs. A reboot needs a CPU exception (data abort, undefined instruction) or a watchdog; their handlers are not traced yet.
+- `ReleaseCheckService` (`Create` 0x4045c208, `vfunc_3` 0x4045c4d4) reads no ExtCom or USB state. A tether path exists (`TetherFileService::GetCandidateFileInfoCapture` 0x40927278, `TetherFileSequencer`); what turns it on is not known.
+- During capture `ScreenLcdController::ChangeDisplaySettingVram` (0x406c3890) switches the VRAM layer off. `UpdateDriverDataAddress` (0x406c3c18) can write layer address 0. `KPHB_FRAME` skips 0 addresses and inactive layers, but not a stale non-zero address read while the registers are rewritten. `KPHB_INFO` and `KPHB_FRAME` also read the LCD MMIO registers themselves. On silicon, a read from a gated block can fault; QEMU always answers.
+- `PtpExtendBuffer` (16 MB) comes from Pool 0, the same pool capture uses. A capture peaks at +47 MB, with about 423 MB of Pool 0 untouched (`docs/stage4-stage6.md`), so it should not starve capture (inference).
+
+**What the server does now (all three causes covered).** `POST /api/shoot` and every job shot:
+1. List the newest DCIM folders, while the camera rests.
+2. Stop frame polling and the status tick, so there are no LCD reads and no storage ops.
+3. Send the keys as an async `KPHB_CMD`, so the PTP op returns at once and no op stays open during the capture.
+4. Poll only `KPHB_CMD_RES` (agent memory) until the keys are done.
+5. Read the GUI mode with the agent's `ping`, not `KPHB_INFO` (no LCD registers), until it is on a resting mode (1, 2, 3, 74, 190, 191) twice 200 ms apart, or for at most 5 s.
+6. Resume polling, list again, and wait until the new file's size stops changing.
+`tests/test_studio_emu.py` checks that the feed pauses and that the file is on the card.
+
+**Still needs the real camera:**
+- A shot from live view and one from the status screen with `./kp studio` (async keys, no polling). Note whether the file appears, whether the camera stays up, and the GUI modes it passes through (`/ws/events` state).
+- If it still reboots, read `PATCHER.LOG` and the firmware log for an exception before the reset, and try the same keys with `./kp usb do` and the cable pulled during the shot. That separates the PTP session from the agent's keys.
+- If it does not reboot, poll `KPHB_FRAME` during a capture on purpose, once, to test (a).
+- Whether AF locks with `hold sws` in live view (`sleep 400` may be too short for contrast AF; a longer half press, or MF, for the first test).
+
+## Shutter keys on a PowerHold transition (QEMU, 2026-11-28: hang not reproduced)
+
+**The KP case** (`ext/studio-session/2026-11-27/camera.log`, lines ~2112-2136): shots at 721.7 s and 737.2 s fine (PH OFF 10-12 s before each), then 88 s with no keys and no frames (`[F] gap 197126`: Studio polled frames again just before), `[830251] PH OFF->ON.`, no mode 259, `[839355] PH ON->OFF.`, then the next boot. No `TriggerShutDown(1)` in any KP log with USB (auto power-off does not fire while connected). The first Studio hang (old agent) was also a shot after a long idle (2554 s).
+
+**PowerHold** is the CC main loop `FUN_40023e50` (1 ms): `FUN_400cdf64` OFF->ON (AF sensor pull-up check `FUN_4005e118`, lens/AF power, ~6 ms of waits) and `FUN_400cdff4` ON->OFF (~62 ms of waits, inline: a key in that window is only seen later). Off ~10.3 s after a half press ends (icount; 8.9-10.3 s under MTTCG), ~2 s after a shot is back on mode 1.
+
+**Tried** (Studio `SHOT` through the agent, emulator link, launcher card, `lens=kaf`, status screen; `d` = shot's `hold sws` minus the wake half press's `PH ON->OFF`, from agent `ping` ticks and the CC log stamps):
+| Run | Offsets | Result |
+|---|---|---|
+| icount, one sync script (wake, sleep, SHOT) | d -700, -665 (shot keeps PH on), +109, +450 | 4/4 shots 259 -> 4 -> 1 |
+| MTTCG, async SHOT sent when `PH ON->OFF` shows, `sleep X` first | X 0, 100, 450, 450, 900, 2000, 4000 (d +69 .. +4058) | 7/7 shots |
+| MTTCG, one sync script | 6 x d < -500 (PH still on); then d +449, +835, +927 (run 1), +693, +552 (run 2) | 6/6 shots, then 5/5 **no shot**, `PH ON->OFF` ~9 s after |
+| same, QEMU with the PPU pool fix of 13:14 (run 3) | 5 x, all before the off (PH on ~10 s that run) | 5/5 shots, no M100 line |
+| icount, auto power-off 30 min, 90 s idle, 20 `KPHB_FRAME`, SHOT | twice | 2/2 shots |
+After every trial: agent `ping` mode=1, QEMU MENU (74) and a QEMU-key shot worked. No hang, no fault in any run.
+
+**The lost shots are an emulator gap**: every one has `AFSENSOR_SP_PULL_UP_CHECK_ERROR M100 No Connect` at its `PH OFF->ON` (the check reads the AF sensor's SP line with the pull-up on). `kp-stub-afsensor.c` keeps SP at the last SIO register 0xFD value and only clears it at machine reset, while the real sensor loses power at PH OFF; under MTTCG an ON->OFF lands with SP high, and from then on AF cannot run and the full press is dropped (focus priority, inference). Same log shape as the KP (OFF->ON, no 259, ON->OFF ~9 s later), but the KP log has no M100 line and the QEMU camera stays up. So QEMU shows no key timing at a PH transition that hangs or loses a shot; the agent and server keys are unchanged. Not modelled: USB/mwusb (the hostlink bypasses it), the real AF sensor and lens power, the KP's state after a long idle with USB connected.
+
+## The `[DRAM] 0: A(B)` line: Pool 0 free and largest free block, no leak (2026-11-28, static + KP logs)
+
+- Printer: `DRAM::fn_4073b1bc` (0x4073b1bc), format `[DRAM] 0: %d(%d)`, called once at the end of a capture's post-processing by `FUN_4063c9b8` (0x4063c9b8, CaptureProcessService, after `OnStoreDustAlertCalibrationData`).
+- Path: `FUN_4073b194` -> `FUN_4073d92c(mgr, 0, &A, &B)` (pool index 0 of the 11-entry table that `FUN_4073d4e0` builds with `acre_mpl`) -> `ref_mpl` (0x4043e9e4). `ref_mpl` walks the pool's free list: **A = sum of all free blocks (fmplsz), B = largest free block (fblksz)**, both in bytes. Pool 0 is `IMAGE`, the pool `MemoryPool::Alloc_2` (0x4073d680) / `FUN_4073d7d0` (free) and our `api->alloc` use.
+- KP logs (`ext/studio-session/2026-11-27`, `-28/camera.log`): after the first PTP session A drops once 699573248 -> 649863168 (47.4 MB taken for good, ~150 s after boot, before any shot; owner not traced; the 16 MB `PtpExtendBuffer` may be part of it). From then on **A is the same after every shot** (649863168 in the evening session through 531 -> 414 -> 211 -> 168 MB of B; 649731072 in the afternoon, 649407488 -> 649275392 on 11-28, a 132 KB step once). A real leak would lower A; it does not.
+- B goes both ways: 218 -> 328 -> 428 -> 488 -> 428 -> 428 MB (afternoon), 168 MB at 741 s and back to 569 MB at 1675 s. So it is **fragmentation**: a block that survives a capture (same size each time, new address, e.g. a last-image or review buffer) splits the free range; the next capture can merge it again.
+- Not near starving: the smallest B seen, 168 MB, is far above the biggest single capture block (57 MB, `docs/stage4-stage6.md`; RAW ~29 MB). The first Studio LV hang printed `[DRAM] 0: 649863168(596787200)` (B = 569 MB) right before it stopped, and the mono A/B hang (2026-11-27) never reached a capture. Pool 0 does not explain either hang.
+- Our side allocates nothing per shot: the agent takes its 128 KB JPEG buffer (`jpg_buf_init`), the hostlink task stack and the USB task stack once; the server's list/GetObject path leaves no Pool 0 block (A unchanged at the next shot).
+- Not covered: the other 10 pools (`SYS_mplt` 0x40469c10 prints all of them on the debug shell); a leak there would not show in this line.

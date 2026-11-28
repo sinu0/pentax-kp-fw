@@ -57,6 +57,8 @@ One line per file in `docs/`. Each file's own header says what it covers and how
 - [kp-studio-plan](kp-studio-plan.md): KP Studio engineering plan, safety contract and staged roadmap.
 - [kp-studio-api](kp-studio-api.md): Server and web contract for KP Studio: HTTP, WebSocket, controls.
 - [usb-live](usb-live.md): Live USB PTP control of the running camera: implementation and tests.
+- [kp-shots](kp-shots.md): Studio/agent shots, KP hangs (mode 259, reboot, PowerHold) and the `[DRAM]` pool line.
+- [lv-jpeg](lv-jpeg.md): Live view JPEG from the hardware encoder: producer, agent op, FPS.
 
 ## Recovery and flashing research
 

@@ -1,4 +1,4 @@
-"""Live view JPEG from the hardware encoder (docs/usb-live.md, "Live view JPEG (hardware encoder)"), over the emulator
+"""Live view JPEG from the hardware encoder (docs/lv-jpeg.md), over the emulator
 link (qemu/hw/misc/kp-hostlink.c; the JPEG stub encodes with ImageMagick).
 - Lever live view (StartLiveView kind 0) runs no JPEG encode.
 - (a) Stock vendor path: SetPentaxVendorMode(0xD, 78380, 1, 0, 0) -> GUI mode 0; SetDevicePropValue(0xD035, u8 1)

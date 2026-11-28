@@ -3,7 +3,7 @@ sends it) leaves the camera as a shot by QEMU's own keys (kp-keys, the hardware 
 in about the same guest time, the file is on the card, and the physical keys work afterwards (QEMU MENU -> mode 74),
 also after an agent `press menu`.
 Before the fix the agent sent 1 for down and 0 for up and never ended the CC's emulation: `release swr` drove P0.5
-low for ever (a held full press), the GUI stayed on 259 and no key worked (docs/usb-live.md, "Shutter over PTP").
+low for ever (a held full press), the GUI stayed on 259 and no key worked (docs/kp-shots.md, "Shutter over PTP").
 Skips without a QEMU build."""
 import re
 import sys

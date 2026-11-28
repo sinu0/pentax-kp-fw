@@ -91,7 +91,7 @@ Currently `./kp usb screen` issues 4 separate PTP transactions totaling ~3.3 MB/
     - `bit 1` (`0x02`): include `OSD0` if active (`osd0_aren & 1`) AND `osd0_hash != P2`.
     - `bit 2` (`0x04`): include `OSD1` if valid AND `osd1_hash != P3`.
     - `bit 3` (`0x08`): RLE-compress OSD layers (transparent-pixel run-length encoding; shrinks ~90%-transparent LV OSD from 1.38 MB to ~40–100 KB!).
-    - `bit 5` (`0x20`, 2026-11-26): LV at half size: every other row (read in bursts) and every other pixel of `Y`, every other `Cb/Cr` pair of `UV`. 720x480 -> 360x240, 129,600 B instead of 518,400 B (a quarter of the bytes, half of the reads). Needs `w % 8 == 0`, `h % 4 == 0` and word-aligned planes, else the LV goes whole. Agents before it ignore the bit and send the LV whole; `lv_wh` always gives the size sent. Point sampling, no averaging (averaging would read every row). The hardware JPEG is not an option in lever LV: see `docs/usb-live.md`, "Live view JPEG".
+    - `bit 5` (`0x20`, 2026-11-26): LV at half size: every other row (read in bursts) and every other pixel of `Y`, every other `Cb/Cr` pair of `UV`. 720x480 -> 360x240, 129,600 B instead of 518,400 B (a quarter of the bytes, half of the reads). Needs `w % 8 == 0`, `h % 4 == 0` and word-aligned planes, else the LV goes whole. Agents before it ignore the bit and send the LV whole; `lv_wh` always gives the size sent. Point sampling, no averaging (averaging would read every row). The hardware JPEG is not an option in lever LV: see `docs/lv-jpeg.md`.
   - `P2 = client_osd0_hash` (0 forces full send)
   - `P3 = client_osd1_hash` (0 forces full send)
 - **Response data layout** (written into `op->tbuf[2] + 12`, max ~8 MB):
@@ -157,7 +157,7 @@ Currently `./kp usb screen` issues 4 separate PTP transactions totaling ~3.3 MB/
 
 **Server v2** (2026-11-26, `studio/server`, API v2 of `docs/kp-studio-api.md`):
 - `--emu SOCKET` (`UnixTransport` over the QEMU hostlink). `./kp studio --emu` also starts `./kp emu-link`; its log goes to `ext/studio-emu-link.log`.
-- Shot after the v2 "Shooting" rule. Why, and what QEMU showed: `docs/usb-live.md`, "Shutter over PTP".
+- Shot after the v2 "Shooting" rule. Why, and what QEMU showed: `docs/kp-shots.md`, "Shutter over PTP".
 - Jobs: stack, pull and interval with bulb (`src/jobs.rs`). Gallery, thumbs (embedded DNG/PEF JPEG), download, rate, tether, sync (`src/files.rs`). Key down/up, with held keys released on the last client disconnect, job end and SIGINT/SIGTERM.
 - Exposure answers `null` fields: GetAllCondition answers 0x2017 in QEMU, so none of its fields could be checked against the screen.
 - Timeouts: 5 s per transfer, 20 s for commands and reads. A camera stuck in a call gets 503 at once, and calls older than 25 s are dropped, never run late.

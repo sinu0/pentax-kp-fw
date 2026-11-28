@@ -887,7 +887,7 @@ static void run_line(char *line) {
         /* The CC's key emulation (KeyEmulate, FUN_400d1f34 adds, FUN_400d2220 applies each scan): 0 = down (the
          * switch-block bit is 0 while pressed; swr also drives P0.5 low), 1 = up, 0xFF = end, the hardware owns the
          * key again. A 0 or 1 stays in force until 0xFF: it masks the physical key, and a swr left on 0 is a full
-         * press held for ever (the GUI stuck on mode 259; docs/usb-live.md "Shutter over PTP"). So release is up,
+         * press held for ever (the GUI stuck on mode 259; docs/kp-shots.md "Shutter over PTP"). So release is up,
          * then end: the CC applies each value for 3 scans before it takes the next. */
         int rc = 0;
         if (!streq(cmd, "release")) rc = key_emu(k, 0u);
