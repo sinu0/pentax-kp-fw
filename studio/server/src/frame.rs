@@ -237,11 +237,12 @@ impl Frame {
 
 /// The LCD as the camera shows it, as RGB: LV (nearest-scaled to the OSD size) under the active
 /// OSD0 and OSD1, the same full-range BT.601 and alpha blend as the web shader (`gl.js`).
-pub fn compose(f: &Frame) -> Result<(usize, usize, Vec<u8>), String> {
+/// `osd` false: the clean LV alone (the webcam), whatever OSD another client asked for.
+pub fn compose(f: &Frame, osd: bool) -> Result<(usize, usize, Vec<u8>), String> {
     let dims = |v: u32| ((v & 0xFFFF) as usize, (v >> 16) as usize);
     let mut layers = vec![];
     for i in 0..2 {
-        let Some(o) = &f.osd[i] else { continue };
+        let Some(o) = f.osd[i].as_ref().filter(|_| osd) else { continue };
         if f.hdr[1] & (0x20 << i) == 0 || o.hash != f.hdr[7 + 3 * i] {
             continue;
         }
@@ -290,7 +291,7 @@ pub fn compose(f: &Frame) -> Result<(usize, usize, Vec<u8>), String> {
 
 /// `compose` as a PNG file.
 pub fn screen_png(f: &Frame) -> Result<Vec<u8>, String> {
-    let (w, h, rgb) = compose(f)?;
+    let (w, h, rgb) = compose(f, true)?;
     let mut out = vec![];
     let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
     enc.set_color(png::ColorType::Rgb);
@@ -445,9 +446,11 @@ mod tests {
         let mut hdr = [0u32; 12];
         (hdr[0], hdr[1], hdr[4], hdr[6]) = (MAGIC, 0x21, (2 << 16) | 4, (1 << 16) | 2);
         let f = Frame::build(hdr, lv, [Some(osd), None], false, &mut cache);
-        let (w, h, rgb) = compose(&f).unwrap();
+        let (w, h, rgb) = compose(&f, true).unwrap();
         assert_eq!((w, h), (2, 1));
         assert_eq!(&rgb, &[255, 0, 0, 100, 100, 100]);
+        let (w, h, rgb) = compose(&f, false).unwrap(); // the webcam without --v4l2-osd: LV only, at LV size
+        assert_eq!((w, h, rgb), (4, 2, vec![100; 24]));
         assert!(screen_png(&f).unwrap().starts_with(b"\x89PNG"));
     }
 }

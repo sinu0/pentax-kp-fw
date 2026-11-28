@@ -26,7 +26,7 @@ use std::path::PathBuf;
 pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 fn usage() -> ! {
-    eprintln!("usage: kp-studio [--demo | --emu SOCKET] [--port N | --listen ADDR:PORT --client-pin PIN] [--allow-shoot] [--sessions-dir DIR] [--v4l2 /dev/videoN]");
+    eprintln!("usage: kp-studio [--demo | --emu SOCKET] [--port N | --listen ADDR:PORT --client-pin PIN] [--allow-shoot] [--sessions-dir DIR] [--v4l2 /dev/videoN [--v4l2-osd]]");
     eprintln!("  default 127.0.0.1:8732 only, sessions in ext/studio-session; --listen 0.0.0.0:8732 opens the /client viewer to the LAN and needs --client-pin");
     std::process::exit(2)
 }
@@ -34,7 +34,7 @@ fn usage() -> ! {
 #[tokio::main]
 async fn main() {
     let (mut demo, mut port, mut emu, mut allow_shoot, mut sessions, mut v4l2) = (false, 8732u16, None::<PathBuf>, false, None::<PathBuf>, None::<String>);
-    let (mut listen, mut pin) = (None::<SocketAddr>, None::<String>);
+    let (mut listen, mut pin, mut v4l2_osd) = (None::<SocketAddr>, None::<String>, false);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -43,6 +43,7 @@ async fn main() {
             "--allow-shoot" => allow_shoot = true,
             "--sessions-dir" => sessions = Some(args.next().unwrap_or_else(|| usage()).into()),
             "--v4l2" => v4l2 = Some(args.next().unwrap_or_else(|| usage())),
+            "--v4l2-osd" => v4l2_osd = true,
             "--port" => port = args.next().and_then(|p| p.parse().ok()).unwrap_or_else(|| usage()),
             "--listen" => listen = Some(args.next().and_then(|a| a.parse().ok()).unwrap_or_else(|| usage())),
             "--client-pin" => pin = Some(args.next().unwrap_or_else(|| usage())),
@@ -109,7 +110,7 @@ async fn main() {
     ctl.allow_shoot.store(allow_shoot, std::sync::atomic::Ordering::Relaxed);
     tokio::spawn(ctl.clone().tether_loop());
     if let Some(p) = v4l2 {
-        v4l2::start(hub.clone(), p);
+        v4l2::start(hub.clone(), p, v4l2_osd);
     }
     tokio::spawn(async move {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
