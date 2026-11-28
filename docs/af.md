@@ -19,7 +19,7 @@ A line marked **verified** was produced by the firmware's own code running in th
 - The wobble step is **0.01275 × F × K pulses** (verified), about a fifth of the 0.06 × F depth used by the search. One float literal sets it.
 - A debug override exists: `CAF_SetSearchParam <pulses/s>` stores a value at service +0x15d68 that replaces the computed speed (verified). It is the way to try speeds on a camera with a debug shell before patching.
 - Phase AF-C (viewfinder) is a closed-loop servo with per-block motion classification, not a velocity predictor: see [Phase AF-C](#phase-af-c-viewfinder). The AF hold times are 400 / 800 / 1200 ms (verified).
-- Not found: what the contrast thresholds inside `Wobbling` mean. The constants are listed below with their addresses.
+- `Wobbling` is two engines chosen per lens; the scan engine's step is 0.012 × F × K, which the 1275.0 patch does not touch. States, thresholds and the addresses a RAM mod could tune are in [`Wobbling` states and thresholds](#wobbling-states-and-thresholds) (read, not run).
 
 ## The two systems
 
@@ -140,7 +140,66 @@ The lens is identified by two numbers from `LensInformationService` (ids 1 and 0
 - `0x4091de10` computes the steps (verified): **+0xd2 = F × K × 1275 / 100000 pulses**, at least 4. With K = 1000 that is 36 pulses at f/2.8 and 71 at f/5.6. +0xd0 and +0xd4 follow from it (equal to it or twice it).
 - The same function estimates the time of one wobble cycle from the steps, the backlash and the speed. If it is 6.0 s or more it gives up (status 2, state 0xe).
 - The backlash per reversal (+0xd6) comes from a table for eight lenses, interpolated over the focal length (verified): DA★ 55: 8 pulses; DA★ 60-250: 11..12; DA 17-70: 22..64; DA★ 300: 12; DA★ 200: 22; DA★ 50-135: 33..42; DA★ 16-50: 0; DA 18-135: 93. A lens outside the table gets 30, or its ROM backlash if `LensInformation(3)` is not available.
-- Contrast-change thresholds in the state machine (float literals, **meaning not traced**): 0.008 (0x4091fc00, 0x4092135c, 0x409213e8, 0x409228f0), 0.016 (0x4091fc24), 0.02 (0x4091fda0, 0x409203a8, 0x40921e7c), 0.05 (0x40920440, 0x40923340, 0x4092335c, 0x40923440), 0.012 (0x40921c4c, 0x40922114), 0.01 (0x4092056c), 0.001 (0x4091e814, 0x4091ea28). These are the hunting sensitivity: how much the AF value must change before the direction is trusted or the search restarts (inferred).
+- Contrast-change thresholds: the addresses once listed here (0x4091fc00, 0x40921c4c, ...) are the instructions that load them. The literals, their meaning and the states are in the next section.
+
+### `Wobbling` states and thresholds
+
+Source: Ghidra pseudo-C and capstone disassembly of 0x4091cc68..0x40923a84, 2026-11-28. Nothing here was run: **read** = taken from the code, **inferred** = meaning guessed from the data flow. Every threshold is a hard-coded literal or immediate.
+
+**Two engines (read).** `0x405cbfb0` picks one per lens: 0x406c9d08 returns bit 2 of the lens byte from lens command 0x820b (0x406c9c20; 0 when bit 0 of the lens flags 0x406c87f8 is clear). Which lenses set the bit is not known.
+- Bit clear: the **classic wobble** (state +0xc4, 0x405cbe54 → 0x4091e154), step from 1275.0 at 0x4091e7b0.
+- Bit set: the **scan engine** (phase +0x1ac, sub-state +0x1ad, 0x405cbb90 → 0x40921a7c). Its step is **+0xd0 = 0.012 × F × K pulses, recomputed every frame** from 0x40921cc4, capped at +0xde = 12 pulses (0x40922408 `mov r5, #0xc`). It never reads 1275.0, so `movie_af_wobble` does not change it.
+
+**Classic wobble, +0xc4 (transitions read, names inferred).** N = +0x184 frames per dwell. +0xc9 = lens moving; the move-done callback 0x4091e4e4 (from 0x405c50d4) clears it. Status +0x174 goes to the service through 0x4091e548.
+
+| State | Meaning | Next |
+|---|---|---|
+| 0 | dwell at the start position; frame 2 computes the steps (0x4091de10) | 1 after N−2 frames; 14 (status 2) if one cycle takes ≥ 6.0 s |
+| 1, 2, 3 | move to side A by step + backlash, arrive, reverse to take up the backlash | 4 (3 is skipped when backlash +0xd6 = 0) |
+| 4, 5, 6 | dwell N frames at A, move 2 × step to B, dwell at B | 7; evaluation 0x4091dd2c |
+| 7 | evaluated | 14 with status ±1 (direction) or 2 (unknown); 13 on vote 3; 8 on status 0 (in focus) |
+| 8, 9, 10 | move to the interpolated peak of the best area (0x4091d228, 0x4091d574), then a backlash move | 11 after the park move 0x4091d12c (7000 pulses/s) |
+| 11 | wait for the lens | 14 |
+| 12 | stop requested by the service (0x4091e520, status 8) | 11 |
+| 13 | restart (0x4091d034) | 1 |
+| 14 | idle | 0 on the next start (0x4091cd04) |
+
+- Each area (0x4091d6a4) compares its means at start, A and B and votes −4..7. 0x4091d314 weights the votes for 1/9/15/25/35 areas (tables 0x40aaa8fc..0x40aaaab0) and returns status −1/0/1/2, or 3 (restart).
+- Thresholds: **double 0.05** at 0x4091e79c (a difference counts only above 5 % of the start mean), **10.0** at 0x4091e7a4 (largest A/B difference ratio for a direction vote), 0.5 as the immediate `0x3f000001` (both sides lower by more than half → peak). The noise term is the largest frame deviation / √(N−2) (inferred). The "1.325" listed before is the high word of the 0.05 double.
+
+**Scan engine (read; names inferred).** Phase 0 = (re)start (0x4091e58c), 1 = run 0x40921a7c every frame, 4 = finished: the service reads "found" (+0x17c) and the best area (+0x688) through 0x4091e568, then sets phase 0 again, so AF-C loops. Phases 2 and 3 are set only by 0x40922d70. Nothing references it or 0x40922874 (no BL, B or pointer in `main.bin`), so their 0.008 and 0.05 (pools 0x40923598, 0x409235a0) are dead.
+
+| Sub | Meaning | Exit |
+|---|---|---|
+| 0 | wobble ± step × m (+0xedc) and judge the direction (0x40921530) | 7 on a peak; 5 on a direction; 5 in the second-best direction once the amplitude sum +0xee8 reaches 11 |
+| 1 | direction reversal | 2 |
+| 2 | follow (0x40920bc8): walk while contrast rises; m grows 1..4 every 6 frames (3 when +0xfa0) | 1 on reversal, 7 on a peak, 0 when undecided at low contrast, else 5 |
+| 5 | climb (0x4091ff74); fast drive +0xed4: 0 off, 1 start, 2 driving, 3 stop, 4 stopped | 7 on a peak; 4 with +0x17c = 0 after both range ends, or one end 3 times |
+| 7 | return to the peak position +0xe38 (0x4091ea1c) | 8 if the value there is within the drop limit; 0 if not, or after two falling frames |
+| 8 | hold and watch (0x4091e7e0) | 0 when over half the areas change for 4 frames; 4 after 16 frames |
+
+- Data: 16-frame histories per area of H-filter/Y (+0x1b4 `m_dwPHpfData`), second filter/Y (+0x1b8 `m_dwPHpfData2`) and Y (+0x1bc `m_dwPYData`), filled by 0x40921984 through 0x40917174. The noise floors T1/T2 come from the sensor-noise model 0x40918fb8 (gain mode, Y, integration time). Values are contrast ratios without a unit (inferred).
+- Area vote 0x4091f06c: class weights 4/4/2/1/1 for peak / move with +0xe1 = 0 / move with +0xe1 = 1 / flat / none (0x40aaaad4). In the climb, a peak needs ≥ 5 peak votes and the peaks of two areas within 10 × step.
+
+| Literal (float unless noted) | Value | Loaded at | Role (inferred unless marked read) |
+|---|---|---|---|
+| 0x40921cc4 | 0.012 | 0x40921c4c, 0x40922114 | step = 0.012 × F × K pulses (read) |
+| 0x40920898 | 0.008 | 0x4091fc00, 0x4091fc28, 0x4092135c, 0x409213e8 | margin over T1: climb drop limit = max(T1 + 0.008, 0.2 × max); wobble "near the recent max" test |
+| 0x409208a0 | 0.016 | 0x4091fc24 | same margin, only when 0.2 × max is negative |
+| 0x409208a8 | 0.02 | 0x4091fda0, 0x409203a8 | margin over T2 for the second filter; fast drive 1 → 2 above this second-filter value |
+| 0x40922714 | 0.02 | 0x40921e7c | fast drive above this value: speed max(2/3 × frame-rate cap, 12 × 40) |
+| 0x409208b4 | 0.05 | 0x40920440 | fast drive stops at this value |
+| 0x409208b8 | 0.01 | 0x4092056c | fast drive starts at ≤ 0.01 after moving > 2.5 × the last fast run |
+| 0x409208a4, 0x409208ac | 1.15, 2.99 | 0x4091fd74, 0x4091fdfc | after a drop, an area votes "turn back" only within 1.15 (or 2.99, both filters dropped) × F × K pulses of its max |
+| 0x40920890 | double 0.001 | 0x4091fb98 | compared with T1, role not traced ("0.814" listed before is its high word) |
+| 0x4091f004 | 0.001 | 0x4091e814, 0x4091ea28 | hold/return limit = max(T1 + 0.001, 0.6 × peak) |
+| 0x4091e7dc | 0.6 | 0x4091e780 (→ +0xf98) | the 0.6 above: how much a held focus may change before AF restarts |
+| 0x4091e7a8 | 0.2 | 0x4091e788 (→ +0xf9c), 0x4091ded0 (classic) | the 0.2 of the climb drop limit; **shared** with the classic step code |
+| 0x40921cb8 | 66.625 | 0x40920d50 | follow: below this H/Y, re-test with the T2 model before giving up |
+
+- Integer limits: amplitude sum 11 (`cmp #0xa` at 0x40921794), direction history of 11 frames with 7 votes (0x4092159c) or 6 votes (0x40920c20), hold 16 frames (0x4091e810), scene change 4 frames (0x4091e908), H/Y 0xb50 (0x409218b0).
+- Run-time inputs (read): F (+0xf0), K (+0xfc), frame-rate speed cap (+0xce), integration time (+0x10c), area count (+0xc6, from 0x405ccdc8), sensor mode (+0xbd), quick flag +0xfa0 (argument 3 of 0x405cbb90 or service +0x13124, which is set after the first start; a scene change sets it too), +0xfb2 from service +0x3ec3 (copied from the request at 0x4054c470()+0x18; only passed to 0x40918bb0). No setting or property id reaches these functions, so no AF-C or movie-AF sensitivity setting tunes them (read for the setters 0x4091e26c..0x40922428).
+- RAM-only tuning: each pool is within 4 KB of its loaders, all inside `Wobbling`, so a 32-bit write at boot changes exactly the comparisons listed (as the 1275.0 patch does). Avoid 0x4091e7a8. First candidates: 0x40921cc4 (scan-engine step), 0x4091e7dc (restart after a held focus), 0x409208b8 / 0x409208b4 (fast-drive start/stop).
 
 The movie menu has a mode for the contrast-AF setting (`MovieContrastAfSettingMode` 0x407ffec0), and `LiveViewUiState::StartContrastAfMovieRec` 0x406cd8c4 starts AF during recording through action 0xb. `ExecuteMicromotionFocus` 0x406cd990 → 0x405cf6f0 is a small fixed focus move (focus bracketing or fine adjust, inferred).
 
@@ -155,7 +214,7 @@ The movie menu has a mode for the contrast-AF setting (`MovieContrastAfSettingMo
 | Depth constant 0.06 | double 0x3faeb851eb851eb8 in the literal pool at 0x405cb2c8 (a second copy at 0x405d1ef4 serves `CAF_SetSearchParam`) | scales every step |
 | Wobble step | float 1275.0 at 0x4091e7b0 | visible focus breathing against tracking reliability |
 | Wobble backlash per lens | table 0x40aaa90c (values), 0x40aaa94c (focal range) | wrong values make the wobble asymmetric; leave alone |
-| Hunting thresholds | the float literals listed above | not understood yet; do not patch |
+| Hunting thresholds | literal table in [`Wobbling` states and thresholds](#wobbling-states-and-thresholds) | meaning inferred from code only; check in QEMU before any patch |
 
 ## Patch proposals
 
@@ -191,7 +250,7 @@ Notes:
 - [ ] Map the DC menu settings to CoreCom ids 0x180 / 0x181 and find the AF.C priority settings.
 - [ ] Read the AF-C block-selection functions 0x400879f8..0x4008b4f8.
 - [x] Move the AF-C check script into `emu/targets/afc.py` (`kpemu.py afc [--patch]`).
-- `Wobbling`: name the 15 states and the meaning of each contrast threshold.
+- `Wobbling`: states and thresholds named from the code (see the section above); still open: which lenses take the scan engine, and a run in QEMU.
 - Where the temperature status 0..4 is computed, and its thresholds.
 - The exact meaning of the mode flags +0xbf93, +0xbfc7, +0xc011, +0xc013 in the speed function.
 
