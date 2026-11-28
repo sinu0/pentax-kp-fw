@@ -240,6 +240,7 @@ export function pushHist(hist, t, v, spanMs = 8000) {
   hist.push([t, v]);
   while (hist.length && hist[0][0] < t - spanMs) hist.shift();
   return hist;
+}
 // ---- framing helpers: spot meter, aspect masks, .cube LUTs ----
 // Assumption: the camera's live view is sRGB-like (display-referred), so linear = sRGB EOTF of the 0..1 luma and
 // "middle grey" is 18% linear (about 46% / 46 IRE after the sRGB curve). EV offsets are therefore approximate.

@@ -88,10 +88,6 @@ main { min-height: 0; }
 .stage { grid-area: 1 / 2; display: grid; place-items: center; padding: 8px; min-height: 0; container-type: size; }
 .screen { position: relative; width: min(100cqw, 100cqh * 1.5); aspect-ratio: 3 / 2; background: #000; }
 .screen canvas { display: block; width: 100%; height: 100%; }
-.grid-overlay { position: absolute; inset: 0; pointer-events: none; display: none;
-  background: linear-gradient(90deg, transparent calc(33.33% - 0.5px), rgba(255,255,255,0.35) 33.33%, transparent calc(33.33% + 0.5px), transparent calc(66.67% - 0.5px), rgba(255,255,255,0.35) 66.67%, transparent calc(66.67% + 0.5px)),
-              linear-gradient(0deg, transparent calc(33.33% - 0.5px), rgba(255,255,255,0.35) 33.33%, transparent calc(33.33% + 0.5px), transparent calc(66.67% - 0.5px), rgba(255,255,255,0.35) 66.67%, transparent calc(66.67% + 0.5px)); }
-.screen.grid .grid-overlay { display: block; }
 /* Vector Studio HUD (drawn over 60 FPS clean HW-JPEG LV; zero camera OSD1 overhead) */
 .studio-hud { position: absolute; inset: 0; pointer-events: none; }
 .hud-top { position: absolute; left: 12px; right: 12px; top: 10px; display: flex; align-items: center; gap: 6px; }
@@ -394,3 +390,22 @@ canvas.scope { display: block; width: 100%; height: auto; border: 1px solid var(
 .fmap span.best { outline: 2px solid #22c55e; outline-offset: -2px; color: #bbf7d0; }
 #focus-spark { display: block; width: 100%; height: 44px; margin-top: 6px; border: 1px solid var(--line); border-radius: 4px; background: #0f1116; }
 .spark-foot { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 6px; }
+/* Framing guides, spot meter, looks (framing.js) */
+.guides { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.guides path { stroke: rgba(255, 255, 255, 0.4); stroke-width: 1; fill: none; vector-effect: non-scaling-stroke; }
+.guides path.gold { stroke: rgba(245, 158, 11, 0.6); }
+.guides path.cross { stroke: rgba(255, 255, 255, 0.85); }
+.guides path.mask { fill: rgba(0, 0, 0, 0.6); stroke: none; }
+.guides .edge, .guides .safe { fill: none; stroke: rgba(255, 255, 255, 0.5); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.guides .safe { stroke-dasharray: 5 4; stroke: rgba(34, 197, 94, 0.7); }
+.chk { flex-direction: row !important; align-items: center; gap: 6px !important; }
+.file input { width: 100%; font-size: 11px; }
+.spot-layer { position: absolute; inset: 0; display: none; }
+.spot-layer.on { display: block; cursor: crosshair; }
+.spot { position: absolute; width: 20px; height: 20px; margin: -10px 0 0 -10px; border: 2px solid var(--amber); border-radius: 50%; box-shadow: 0 0 0 1px #000; color: var(--amber); font: 700 10px/16px var(--sans); text-align: center; text-shadow: 0 1px 2px #000; cursor: grab; touch-action: none; }
+.spot-readout { position: absolute; left: 10px; bottom: 10px; max-width: 70%; padding: 6px 9px; border: 1px solid var(--amber); border-radius: 7px; background: rgba(12, 14, 18, 0.85); font-size: 12px; font-variant-numeric: tabular-nums; cursor: default; }
+.spot-readout .dim { color: var(--dim); }
+.spot-readout .small { font-size: 10px; }
+.spot-readout .diff { color: var(--amber); font-weight: 700; }
+.spot-readout .chip { margin: 3px 0; padding: 1px 8px; font-size: 11px; }
+.look-badge { position: absolute; right: 10px; bottom: 10px; padding: 3px 10px; border: 1px solid #a78bfa; border-radius: 7px; background: rgba(12, 14, 18, 0.85); color: #a78bfa; font-size: 12px; pointer-events: none; }

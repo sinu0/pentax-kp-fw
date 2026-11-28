@@ -76,7 +76,14 @@
           <button class="tool" id="t-vec" aria-pressed="false" aria-keyshortcuts="V" title="Vectorscope (chroma, 75% targets, skin line)"><span class="ico-txt" aria-hidden="true">◎</span>Vector<kbd>V</kbd></button>
           <button class="tool" id="t-parade" aria-pressed="false" aria-keyshortcuts="R" title="RGB parade"><span class="ico-txt" aria-hidden="true">▥</span>Parade<kbd>R</kbd></button>
           <button class="tool" id="t-fmap" aria-pressed="false" aria-keyshortcuts="M" title="Focus map: sharpness per cell of a 6x4 grid, the sharpest cell outlined (tilt, field curvature)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 1.5h13v13h-13zM5.8 1.5v13M10.2 1.5v13M1.5 8h13"/><circle cx="8" cy="11" r="1.6"/></svg>Map<kbd>M</kbd></button>
-          <button class="tool" id="t-grid" aria-pressed="false" aria-keyshortcuts="G"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13"/><path d="M6 1.5v13M10 1.5v13M1.5 6h13M1.5 10h13"/></svg>Grid<kbd>G</kbd></button>
+          <button class="tool" id="t-grid" aria-pressed="false" aria-keyshortcuts="G" title="Framing guides and aspect masks"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13"/><path d="M6 1.5v13M10 1.5v13M1.5 6h13M1.5 10h13"/></svg>Grid<kbd>G</kbd></button>
+          <div class="tool-opts" id="grid-opts" hidden></div>
+          <button class="tool" id="t-spot" aria-pressed="false" aria-keyshortcuts="T" title="Spot meter: click the picture, drag to move; two spots show the EV difference"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1v3M8 12v3M1 8h3M12 8h3"/></svg>Spot<kbd>T</kbd></button>
+          <button class="tool" id="t-look" aria-pressed="false" aria-keyshortcuts="K" title="Look preview on the live view (mono, warm, filmic, .cube LUT); the camera's file is unchanged"><span class="ico-txt" aria-hidden="true">LUT</span>Look<kbd>K</kbd></button>
+          <div class="tool-opts" id="look-opts" hidden>
+            <select id="look-sel" aria-label="Look"></select>
+            <label class="file">Load .cube LUT <input type="file" id="look-file" accept=".cube"></label>
+          </div>
           <button class="tool" id="t-level" aria-pressed="true" aria-keyshortcuts="E" title="2-axis electronic level (roll &amp; pitch from KP accelerometer)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8h4m5 0h4M8 3v2.5M8 10.5V13"/><circle cx="8" cy="8" r="1.5"/></svg>Level<kbd>E</kbd></button>
         </div>
         <div class="group" role="group" aria-labelledby="g-viewtools">
@@ -158,8 +165,10 @@
               <span class="hud-chip" id="hud-sr" title="Shake Reduction" hidden>SR</span>
             </div>
           </div>
-          <div class="grid-overlay" aria-hidden="true"></div>
           <div id="fmap" class="fmap" aria-hidden="true" hidden></div>
+          <svg id="guides" class="guides" viewBox="0 0 300 200" preserveAspectRatio="none" aria-hidden="true" hidden></svg>
+          <div id="spot-layer" class="spot-layer"></div>
+          <div id="look-badge" class="look-badge" hidden>Look preview · camera file unchanged</div>
           <div id="flash" class="flash" aria-hidden="true"></div>
           <ul id="ire-legend" class="ire-legend" aria-label="False colour legend (IRE)" hidden></ul>
           <div id="ref-badge" class="ref-badge" hidden>Reference: <span id="ref-name">—</span></div>

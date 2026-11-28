@@ -6,6 +6,7 @@ import { createDemo } from "./demo.js";
 import { $, $$, el, S, on, emit, log, showError, api, sendKey, thumbUrl, files, addFiles, ratings, stars, loadImage, beacon, renderers, drawHist, keyHelp, registerKeys } from "./core.js";
 import { sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP, statusScreen, tempChip, helpRows, mergePrefs, retryDelayMs } from "./logic.js";
 import { scopesFrame } from "./scopes.js";
+import { initFraming, GUIDE_DEFAULTS } from "./framing.js";
 import "./gallery.js";
 import "./auto.js";
 import "./body.js";
@@ -154,6 +155,7 @@ function onFrame(buf) {
     sendFeedCtl();
   }
   updateHud(!!f.lv && f.guiMode === 3);
+  if (f.lv) aids.frame();
   tel.frames++;
   tel.bytes += f.bytes;
   if (!f.osd[0] && !f.osd[1] && (f.osdActive[0] || f.osdActive[1])) tel.hits++;
@@ -220,7 +222,10 @@ function drawWave(canvas, counts) {
   }
   c.putImageData(img, 0, 0);
 }
-toggle("#t-grid", (on) => $("#screen").classList.toggle("grid", on));
+const aids = initFraming({ view, getRenderer: () => renderer, redraw: draw });
+toggle("#t-grid", (on) => aids.setGrid(on));
+toggle("#t-spot", (on) => aids.setSpot(on));
+toggle("#t-look", (on) => aids.setLook(on));
 toggle("#t-level", (on) => { view.level = on; updateHud(); });
 toggle("#t-flip", (on) => { view.flip = on; draw(); });
 $("#ire-legend").append(...FALSE_COLOR.filter((b) => b[1]).map(([, c, label]) =>
@@ -567,7 +572,7 @@ shootBtn.onclick = async () => {
 const KEYS = [ // [key, selector of the control it clicks, description]
   ["1", '[data-layer="hud"]', "Layer: Studio HUD"], ["2", '[data-layer="lvosd"]', "Layer: camera OSD over live view"], ["3", '[data-layer="clean"]', "Layer: clean live view"], ["4", '[data-layer="osd"]', "Layer: camera OSD only"],
   ["5", "#t-half", "Half-size live view"], ["6", "#t-jpeg", "Hardware JPEG live view"],
-  ["p", "#t-peak", "Focus peaking"], ["z", "#t-zebra", "Zebra"], ["f", "#t-false", "False colour (IRE)"], ["w", "#t-wave", "Waveform"], ["v", "#t-vec", "Vectorscope"], ["r", "#t-parade", "RGB parade"], ["m", "#t-fmap", "Focus map (sharpness per cell)"], ["g", "#t-grid", "Grid"], ["e", "#t-level", "Electronic level"],
+  ["p", "#t-peak", "Focus peaking"], ["z", "#t-zebra", "Zebra"], ["f", "#t-false", "False colour (IRE)"], ["w", "#t-wave", "Waveform"], ["v", "#t-vec", "Vectorscope"], ["r", "#t-parade", "RGB parade"], ["m", "#t-fmap", "Focus map (sharpness per cell)"], ["g", "#t-grid", "Framing guides and aspect masks"], ["t", "#t-spot", "Spot meter (IRE, EV, RGB; 2 spots = contrast)"], ["k", "#t-look", "Look preview (mono, warm, filmic, .cube LUT)"], ["e", "#t-level", "Electronic level"],
   ["l", "#t-loupe", "Loupe 1x / 2x / 4x"], ["o", "#t-onion", "Onion skin"], ["b", "#t-split", "Split A|B"], ["h", "#t-flip", "Mirror"],
   ["a", "#af-main", "Autofocus (half-press)"], ["s", "#shoot", "Shutter"], [",", '[data-focus="-25"]', "Focus -25 steps"], [".", '[data-focus="25"]', "Focus +25 steps"], ["[", '[data-focus="-100"]', "Focus -100 steps"], ["]", '[data-focus="100"]', "Focus +100 steps"],
 ];
@@ -632,16 +637,18 @@ $("#fullscreen").onclick = () => (document.fullscreenElement ? document.exitFull
 
 // ---- saved UI preferences (localStorage; the Dev tab resets them) ----
 const PREF_KEY = "kpstudio.ui";
-const PREF_TOOLS = ["half", "jpeg", "peak", "zebra", "false", "wave", "vec", "parade", "fmap", "grid", "level", "flip"]; // #t-<name> buttons
-const PREF_DEFAULTS = { tab: "studio", layer: "hud", tools: { half: false, jpeg: true, peak: false, zebra: false, false: false, wave: false, vec: false, parade: false, fmap: false, grid: false, level: true, flip: false }, showHs: false };
+const PREF_TOOLS = ["half", "jpeg", "peak", "zebra", "false", "wave", "vec", "parade", "fmap", "grid", "spot", "look", "level", "flip"]; // #t-<name> buttons
+const PREF_DEFAULTS = { tab: "studio", layer: "hud", tools: { half: false, jpeg: true, peak: false, zebra: false, false: false, wave: false, vec: false, parade: false, fmap: false, grid: false, spot: false, look: false, level: true, flip: false }, showHs: false, guides: GUIDE_DEFAULTS, look: "Mono" };
 const loadPrefs = () => { try { return mergePrefs(PREF_DEFAULTS, JSON.parse(localStorage.getItem(PREF_KEY))); } catch { return mergePrefs(PREF_DEFAULTS, null); } };
 function savePrefs() {
   try {
-    localStorage.setItem(PREF_KEY, JSON.stringify({ tab: S.tab, layer: view.layer, showHs: $("#show-hs").checked, tools: Object.fromEntries(PREF_TOOLS.map((n) => [n, $(`#t-${n}`).getAttribute("aria-pressed") === "true"])) }));
+    localStorage.setItem(PREF_KEY, JSON.stringify({ tab: S.tab, layer: view.layer, showHs: $("#show-hs").checked, guides: aids.getGuides(), look: aids.getLook(), tools: Object.fromEntries(PREF_TOOLS.map((n) => [n, $(`#t-${n}`).getAttribute("aria-pressed") === "true"])) }));
   } catch { /* private mode or blocked storage: preferences just do not persist */ }
 }
 function restorePrefs() {
   const p = loadPrefs();
+  aids.setGuides(p.guides);
+  aids.setLookName(p.look);
   for (const n of PREF_TOOLS) if (($(`#t-${n}`).getAttribute("aria-pressed") === "true") !== p.tools[n]) $(`#t-${n}`).click(); // runs the toggle's own handler
   if (p.layer !== view.layer) $(`[data-layer="${p.layer}"]`)?.click();
   if ($("#show-hs").checked !== p.showHs) { $("#show-hs").checked = p.showHs; $("#show-hs").dispatchEvent(new Event("change")); }

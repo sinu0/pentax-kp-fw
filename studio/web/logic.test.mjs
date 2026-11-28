@@ -173,6 +173,7 @@ test("focusCells finds the textured cell; pushHist trims", () => {
   const hst = [];
   for (const t of [0, 4000, 9000]) pushHist(hst, t, 1, 8000);
   assert.deepEqual(hst.map((p) => p[0]), [4000, 9000]);
+});
 import { srgbToLin, evFromGrey, screenToSource, spotSample, aspectRect, parseCube } from "./logic.js";
 test("spot meter: middle grey is 0 EV, one stop is +-1, flip and loupe map like the shader", () => {
   const g = 0.4614; // sRGB code of 18% linear
