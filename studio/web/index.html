@@ -102,6 +102,7 @@
           <button class="tool" id="t-trap" aria-pressed="false" aria-keyshortcuts="T" title="Motion / lightning trap: drag a region on the picture; armed, it fires the shutter"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9" stroke-dasharray="2 1.5"/><path d="M8 6v4M6 8h4"/></svg>Trap<kbd>T</kbd></button>
           <button class="tool" id="t-avg" aria-pressed="false" aria-keyshortcuts="N" title="Live average (ND simulator): the mean of the last frames, so water and clouds smear like a long exposure. A preview only, nothing is shot"><span class="ico-txt" aria-hidden="true">ND</span>Live avg<kbd>N</kbd></button>
           <button class="tool" id="t-astro" aria-pressed="false" aria-keyshortcuts="I" title="Astro focus aid: finds stars in the live view, shows their median HFR / FWHM; focus for the smallest value"><span class="ico-txt" aria-hidden="true">&#9733;</span>Astro<kbd>I</kbd></button>
+          <button class="tool" id="t-even" aria-pressed="false" aria-keyshortcuts="J" title="Backdrop evenness: a grid of mean luminance in EV against the median cell (green within 1/3 EV, yellow 2/3, orange 1, red beyond); on the live view and on the photo in Gallery. Nothing is sent to the camera"><span class="ico-txt" aria-hidden="true">&#9638;</span>Even<kbd>J</kbd></button>
           <div class="trow"><button class="tool" id="t-ad" aria-pressed="false" aria-keyshortcuts="D" title="Art-Director overlay: a layout guide (PNG/SVG/JPG) over the live view and the photos in Gallery"><span class="ico-txt" aria-hidden="true">AD</span>Layout<kbd>D</kbd></button><button class="opt" popovertarget="ad-opts" aria-label="Layout overlay options" title="Layout overlay options (or right-click the button)">▾</button></div>
           <div class="tool-opts" id="ad-opts" popover></div>
         </div>
@@ -113,6 +114,7 @@
           <canvas id="avg-ov" class="avg-ov" width="720" height="480" aria-label="Live average of the last frames" hidden></canvas>
           <div id="avg-badge" class="avg-badge" hidden>LIVE AVERAGE · preview</div>
           <canvas id="astro-ov" class="astro-ov" width="720" height="480" aria-label="Stars measured by the astro focus aid" hidden></canvas>
+          <canvas id="even-ov" class="even-ov" width="720" height="480" aria-label="Backdrop evenness grid in EV" hidden></canvas>
           <canvas id="trap-ov" class="trap-ov" width="720" height="480" aria-label="Trap region: drag to draw it" hidden></canvas>
           <div id="status-screen" class="status-screen mono" aria-label="Camera status" hidden>
             <div class="ss-main">
@@ -285,6 +287,13 @@
           <p class="mono astro-read"><b id="astro-hfr">HFR —</b><span id="astro-fwhm">FWHM —</span></p>
           <canvas id="astro-spark" width="256" height="44" role="img" aria-label="Median HFR over the last 30 seconds, best marked" title="Median HFR over the last 30 s (lower is sharper); the dot marks the best"></canvas>
           <div class="spark-foot dim"><span id="astro-best">best —</span><span id="astro-hint">In live-view pixels. Focus for the lowest HFR.</span></div>
+        </section>
+
+        <section class="card" id="even-card" aria-labelledby="h-even" hidden>
+          <h2 id="h-even" class="card-title">Backdrop evenness <span id="even-spread" class="dim mono">—</span></h2>
+          <label class="inline">Grid <select id="even-grid" aria-label="Evenness grid size"><option value="4x3">4 × 3</option><option value="6x4" selected>6 × 4</option><option value="8x6">8 × 6</option></select></label>
+          <label class="inline">Reference <select id="even-ref" aria-label="Evenness reference"><option value="median">median cell</option><option value="center">centre cell</option></select></label>
+          <p class="hint">Green ±⅓ EV, yellow ±⅔, orange ±1, red beyond. Works on the live view and on the photo open in Gallery.</p>
         </section>
 
         <section class="card" aria-labelledby="h-focus">

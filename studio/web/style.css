@@ -480,3 +480,8 @@ canvas.scope { display: block; width: 100%; height: auto; border: 1px solid var(
 .pin-row .warn { color: var(--red); }
 .pin-row .chip { float: right; padding: 0 6px; }
 .g-lookbadge { right: auto; left: 8px; }
+
+/* pro add-ons (addons.js) */
+.even-ov, .even-g { position: absolute; pointer-events: none; z-index: 4; }
+.even-ov { inset: 0; width: 100%; height: 100%; }
+.even-ov[hidden], .even-g[hidden], #even-card[hidden] { display: none; }
