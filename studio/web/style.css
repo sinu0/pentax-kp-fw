@@ -335,7 +335,7 @@ kbd { margin-left: auto; padding: 0 4px; border: 1px solid var(--line); border-r
 .side-form .chip { min-height: 30px; }
 .side-form #g-next { display: block; margin: 2px 6px; overflow: hidden; font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
 .side-form #g-backup-chip { display: inline-block; margin: 0 4px 6px; }
-.side-form input[type="checkbox"], .switch input, .check input { accent-color: var(--amber); }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--amber); }
 select, input[type="number"], input[type="text"], input[type="search"], input:not([type]), textarea { min-height: 30px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; background-color: var(--well); color: var(--text); font: inherit; font-size: 12.5px; }
 select { appearance: none; padding-right: 26px; background: var(--well) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 6.5 8 10l3.5-3.5' fill='none' stroke='%239d9b94' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 7px center / 13px; }
 select:hover:not(:disabled), input:hover:not(:disabled), textarea:hover:not(:disabled) { border-color: var(--line-hi); }
@@ -532,17 +532,17 @@ input[type="range"] { accent-color: var(--amber); }
 
 /* ---- UX additions (toasts, help overlay, connection banner) ---- */
 .toasts { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; align-items: center; z-index: 30; pointer-events: none; }
-.toasts .toast { position: static; transform: none; padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); box-shadow: 0 8px 24px rgba(0,0,0,0.5); font-size: 13px; }
+.toasts .toast { position: static; transform: none; padding: 9px 16px; border: 1px solid var(--line-hi); border-radius: 10px; background: var(--card-2); color: var(--text); box-shadow: 0 12px 32px rgb(0 0 0 / 0.5); font-size: 13px; }
 .toasts .toast.err { border-color: var(--amber); background: var(--amber-deep); color: var(--amber); }
-.help { width: min(760px, 92vw); max-height: 86vh; overflow: auto; padding: 16px 20px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); }
+.help { width: min(760px, 92vw); max-height: 86vh; overflow: auto; padding: 22px 26px; border: 1px solid var(--line-hi); border-radius: 14px; background: var(--card); color: var(--text); box-shadow: 0 24px 64px rgb(0 0 0 / 0.55); }
 .help::backdrop { background: rgba(0,0,0,0.6); }
-.help h2 { margin: 0 0 8px; font-size: 18px; }
-.help h3 { margin: 14px 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--dim); }
+.help h2 { margin: 0 0 6px; font: 400 26px/1.2 var(--serif); }
+.help h3 { margin: 18px 0 6px; color: var(--faint); font-size: 12px; font-weight: 500; letter-spacing: 0.02em; }
 .help dl { display: grid; grid-template-columns: max-content 1fr; column-gap: 14px; gap: 3px 14px; margin: 0; }
 .help dd { margin: 0; }
-.help dt kbd { display: inline-block; min-width: 1.6em; padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; font: 12px var(--mono); text-align: center; }
+.help dt kbd { display: inline-block; min-width: 1.8em; padding: 1px 6px; border: 1px solid var(--line-hi); border-radius: 5px; color: var(--text); font: 11.5px var(--mono); text-align: center; }
 .help > button { margin-top: 14px; }
-.conn-banner { position: fixed; top: 52px; left: 0; right: 0; z-index: 20; padding: 6px 16px; background: var(--amber-deep); border-bottom: 1px solid var(--amber); color: var(--amber); font-size: 13px; text-align: center; }
+.conn-banner { position: fixed; top: 56px; left: 0; right: 0; z-index: 20; padding: 7px 16px; background: var(--amber-deep); border-bottom: 1px solid rgb(227 160 76 / 0.5); color: var(--amber); font-size: 12.5px; text-align: center; }
 .conn-banner[hidden] { display: none; }
 
 /* RAW view (Gallery) */
@@ -599,7 +599,8 @@ canvas.scope { display: block; width: 100%; height: auto; border: 1px solid var(
 #avg-freeze[aria-pressed="true"] { border-color: var(--amber); color: var(--amber); }
 
 /* ETTR advisor (histogram card) */
-.ettr { display: flex; justify-content: space-between; margin: 6px 0 0; font-size: 12px; }
+.ettr { display: flex; justify-content: space-between; margin: 8px 0 0; color: var(--dim); font: 12px var(--sans); font-variant-numeric: tabular-nums; }
+.ettr b { color: var(--text); font-weight: 500; }
 .ettr b.warn { color: var(--amber); }
 
 /* astro focus aid */

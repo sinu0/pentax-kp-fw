@@ -295,7 +295,7 @@ for (const [id, mode] of [["#t-onion", 1], ["#t-split", 2]]) $(id).onclick = () 
   if (view.refMode === mode) return setRefMode(0);
   if (refPath) return setRefMode(mode);
   const last = [...filmItems.keys()].pop();
-  if (!last) return showError("No reference image yet: take a shot, or pick one in Gallery & Tether");
+  if (!last) return showError("No reference image yet: take a shot, or pick one in Library");
   setRef(last, mode);
 };
 on("onion", (e) => setRef(e.path, 1));
@@ -640,8 +640,9 @@ addEventListener("keydown", (e) => {
 registerKeys("Everywhere", [["?", "This help"], ["Esc", "Close it"], [["Left", "Right"], "Switch tabs (focus on a tab)"]]);
 const helpDlg = $("#help");
 function showHelp() {
+  const tabName = { Studio: "Capture", "Studio, framing pad open": "Capture, framing pad open", Gallery: "Library" }; // scopes keep their code names
   helpDlg.replaceChildren(el("h2", { textContent: "Keyboard shortcuts" }), ...helpRows(keyHelp).flatMap(({ scope, rows }) => [
-    el("h3", { textContent: scope }),
+    el("h3", { textContent: tabName[scope] ?? scope }),
     el("dl", {}, ...rows.flatMap((r) => [el("dt", {}, el("kbd", { textContent: r.keys })), el("dd", { textContent: r.desc })])),
   ]), el("button", { className: "chip", textContent: "Close", onclick: () => helpDlg.close() }));
   helpDlg.showModal(); // Esc closes it
