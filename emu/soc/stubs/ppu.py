@@ -4,8 +4,8 @@ Every PPU register driver (SYS, ISP, PDSP, PWM, AEWD ...; 270 call sites) takes 
 fills it, calls `PPUControlSpiDriver::TransmitDataQueue` and usually waits up to 1 s on its
 own event flag for the answer. Nothing answers on the SPI side, so each access would end in
 `PPU_xxx_REG TIMEOUT` and a queue dump. Here the transfer completes at once: the body of
-TransmitDataQueue is replaced by five instructions that set the caller's event flag and
-return 1, and a tap frees the slot. Writes go nowhere; a read leaves its result as it was (0).
+TransmitDataQueue is replaced by ARM code that frees the slot, calls the slot listener's done callback
+(which sets the caller's event flag) and returns 1. Writes go nowhere; a read leaves its result as it was (0).
 
 The CC (`--cores 2`) talks to the PPU too, over its SPI1 (`AfPPUDriver`, the AF sensor side:
 GPIO, AFADSET ... packets). Nothing answers there either, and every packet logs
@@ -18,32 +18,39 @@ import struct
 TRANSMIT = 0x40707A10       # PPUControlSpiDriver::TransmitDataQueue(this) -> 1; entered with the queue mutex held
 BODY = TRANSMIT + 8         # after `push {r3-r7, lr}; mov r4, r0`
 EPILOGUE = 0x40707C04       # unlock the queue mutex, return r6
-EVENT_FLAG_SET = 0x40741084  # EventFlag::Set(this, pattern)
 CC_EXECUTE_COMM = 0x40075C78  # AfPPUDriver::ExecuteComm(this, u8 *rx, const u8 *tx, size, header) -> 1 ok
 # this+0xc0: index of the slot just taken, this+0x20: 32 slot pointers.
-# Slot: +0 state (0 free), +0x24 listener = register driver + 0x10; the driver waits on bit 0 of its flag at +0x1c.
-SLOT_INDEX, SLOTS, SLOT_LISTENER, LISTENER_TO_FLAG = 0xC0, 0x20, 0x24, 0x0C
+# Slot: +0 state (0 free), +0x18 direction (2 read), +0x24 listener, +0x30 length. As in qemu/hw/misc/kp-stub-ppu.c the
+# listener's done callback (vfunc 2, event 0x1200001) runs: it copies a read's rx (0 bytes here), frees the type-4
+# slot's buffers (PPU pool, ~4.4 KB per PDSP write) and sets the driver's event flag.
 
 
 def branch(src, dst, cond=0xE, link=False):
     return cond << 28 | (0x0B if link else 0x0A) << 24 | (dst - src - 8) >> 2 & 0xFFFFFF
 
 
-def complete(cpu):
-    m = cpu.machine
-    this = cpu.reg("r4")
-    slot = m.r32(this + SLOTS + 4 * (m.r32(this + SLOT_INDEX) & 0x1F))
-    m.write(slot, struct.pack("<I", 0))
-    cpu.reg("r0", m.r32(slot + SLOT_LISTENER) + LISTENER_TO_FLAG)
-
-
 def install(machine):
-    code = [0xE3A01001,                                         # mov r1, #1
-            branch(BODY + 4, EVENT_FLAG_SET, link=True),        # bl EventFlag::Set   (r0 = the driver's flag, from the tap)
-            0xE3A06001,                                         # mov r6, #1
-            branch(BODY + 12, EPILOGUE)]                        # b epilogue
+    code = [0xE59400C0,                                         # ldr r0, [r4, #0xc0]       slot index
+            0xE200001F,                                         # and r0, r0, #0x1f
+            0xE0840100,                                         # add r0, r4, r0, lsl #2
+            0xE5905020,                                         # ldr r5, [r0, #0x20]       slot
+            0xE3A01000,                                         # mov r1, #0
+            0xE5851000,                                         # str r1, [r5]              state: free
+            0xE5952018,                                         # ldr r2, [r5, #0x18]       direction
+            0xE3520002,                                         # cmp r2, #2
+            0x05851030,                                         # streq r1, [r5, #0x30]     a read returns 0 bytes
+            0xE5950024,                                         # ldr r0, [r5, #0x24]       listener
+            0xE3500000,                                         # cmp r0, #0
+            branch(BODY + 44, BODY + 72, cond=0),               # beq done
+            0xE3001001,                                         # movw r1, #1
+            0xE3401120,                                         # movt r1, #0x120           r1 = 0x1200001
+            0xE1A02005,                                         # mov r2, r5
+            0xE5903000,                                         # ldr r3, [r0]
+            0xE5933008,                                         # ldr r3, [r3, #8]
+            0xE12FFF33,                                         # blx r3
+            0xE3A06001,                                         # done: mov r6, #1
+            branch(BODY + 76, EPILOGUE)]                        # b epilogue
     machine.write(BODY, struct.pack(f"<{len(code)}I", *code))
-    machine.cpus[0].tap(BODY, complete)
     if len(machine.cpus) > 1:
         machine.write(CC_EXECUTE_COMM, struct.pack("<2I", 0xE3A00001, 0xE12FFF1E))  # mov r0, #1; bx lr
         machine.cpus[1].tap(CC_EXECUTE_COMM, lambda cpu: machine.write(cpu.arg(1), bytes(cpu.arg(3))))
