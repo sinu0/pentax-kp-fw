@@ -57,7 +57,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [ ] Write AF-C mods (motion threshold W+10, AF hold High 2000 ms) once a full AF-C loop can be checked
 - [x] Name the `Wobbling` states and thresholds (from code only, `docs/af.md` "`Wobbling` states and thresholds")
 - [ ] Find which lenses take the `Wobbling` scan engine (bit 2 of the lens command 0x820b byte, 0x406c9c20) and which the classic wobble
-- [ ] Note in `docs/mods.md` that `movie_af_wobble` (1275.0) only affects classic-wobble lenses; the scan-engine step is 0.012 at 0x40921cc4
+- [x] Note in `docs/mods.md` that `movie_af_wobble` (1275.0) only affects classic-wobble lenses; the scan-engine step is 0.012 at 0x40921cc4
 - [ ] QEMU: run movie AF-C with a scan-engine lens and log +0x1ad, +0xed4 and +0xd0/+0xda per frame to check the state table (needs `kp-afcaf` contrast values)
 - [ ] QEMU: break on 0x40922d70 and 0x40922874 during movie AF to confirm they are dead code
 - [ ] Explain why the scan-engine step cap +0xde is 12 pulses when 0.012 × F × K is about 34 at f/2.8 with K = 1000 (K of scan-engine lenses?)
