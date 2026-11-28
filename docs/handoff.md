@@ -17,6 +17,8 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [x] Keep feed flags and pause per WebSocket client (the last tab no longer wins)
 - [x] Give the AI a cheaper way to see the camera screen: `GET /api/screen.png` (LV + OSD composed on the server)
 - [x] Docs: `no_25min_limit` is 0x7FFFFFFF (~5.96 h), `loader_ram.bin` is 12288 B, `exposure.rs` user mode comment
+- [x] Loader hardening (QEMU only): a full slot table refuses loads that need a new block; pool blocks never land on the loader's first copy at 0x48F00000; a failed relocatable load frees its block; the self-copy jumps with `musttail`; build.py rejects odd or out-of-image relocations and a `loader_ram.bin` over 0x3FD0 B (a longer one crashed the boot). Kept by design: 64 KB alignment slack, blocks where code ran
+- [x] Studio: luma waveform card (GPU Assist "Wave", key W; NV12 only, empty with LV JPG on)
 
 ## Tasks
 - [ ] Try the backport mods and apps on the real KP one at a time (start with Custom Image looks and crop; AF, SR and astro last)
@@ -46,7 +48,6 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [ ] Reserve the KPHB slots in Pool 0 at boot (hardening: nothing keeps the firmware from handing them out under heavy pool use)
 - [ ] Measure the lowest IMAGE-pool address during movie recording in QEMU (the free-RAM proof covers live view and stills only; KPHB app slots are 0x48000000..0x49C00000); REC start measured 2026-11-27: lowest 0x5B6E9800 (`docs/stage4-stage6.md`); remeasure once the encoder runs (S1 step 3)
 - [ ] Owner: find what resets the camera / loses the shot after changing a setting in P-mode live view (bisect: histogram off, Mods off one by one, startup.ttl off = debug mode only)
-- [x] Add waveform (luma, CPU, `W` key, card under the histogram), false colour and focus peaking to the overlay
 - [ ] Check on the KP: Doom with 43 ms buffers and the DMA kick (0x4055f584) has no gaps (SOUND.LOG kicks/stalls)
 - [ ] Doom music (MUS -> OPL) if wanted
 - [ ] QEMU audio: hook 0x4055ee40 (source r1, bytes r2), play through a QEMU voice, raise the DMA-done IRQ (GIC 145?) so the queue drains (record side done at function level in `kp-stub-audio.c`: GIC 147 = HDMAC0 ch 4; playback id 0x91 is GIC 145 by the same rule)
@@ -152,12 +153,10 @@ checked before the write and read back after, as `./kp e2e mods` does from the h
 - [ ] KP live: check the zebra mods' off → on direction in the next LV entry (this run only went on → off, since MODS.INI had them on at boot)
 - [ ] Make `./kp e2e mods` note which mods MODS.INI on the card turns on at boot (most of them on the owner's KP), so on/off A/B results are read right
 - [ ] KP 1080 movie fails since 2026-11-28 (720p records): `Frame Drop by Process`, `Index Of Bank ERROR! %d %d` (MovieService `FUN_408e9b24`: the next of the 9 YCC banks is still busy, the encoder fell behind; stop bit 0x10), `[FDS] FD ERROR! (-6)`, `FAIL STOP`; the camera UI stops answering keys, the KPHB menu combination still works. Not a Pool 0 allocation failure (that logs `[MS] Fail Alocate Movie Buffer!` in SetupMovieMain first). Suspect `movie_progressive=1` (only 1080 at 50/60 fps: progressive doubles the YCC lines per frame). A/B on the KP: note the frame rate, then 1080 with `movie_progressive` off, then with no movie mods in MODS.INI (rules out the KPHB pool blocks)
-- [ ] Loader (uncommitted reload staging, `loader.c` `slot_matches_sum`/`slot_record`): refuse a load again when the 24-entry slot table is full; today a changed binary is then copied in place over old code (stale I-cache)
-- [ ] Loader: keep pool blocks off the RAM loader's old copy at 0x48F00000..+0x4000 (that memory was never allocated and held executed code; no I-cache invalidate after the jump), or find a firmware SVC that invalidates the I-cache
-- [ ] Loader: stop leaking Pool 0: `pool_block` keeps size+64 KB per module for alignment, a failed relocatable load and every grown reload abandon their block, resident bases are never released
-- [ ] Loader: the self-copy relies on `return f(base)` compiling to a tail call (clang -Os: `pop; bx r1`); make the jump not return into the old copy
+- [ ] Loader: `loader_ram.bin` has 60 B left: `SYS_rcftb ... 0x4000` reads at most 0x3FD0 B and a longer file aborts the Script task at boot (build.py asserts it); to grow, drop the 4 KiB padding or load more than 0x4000
+- [ ] Loader: a `load_addr 0` (dyn_alloc) app's code block is freed after it ran, so a later pool block may run other code there (stale I-cache); keep it allocated or load it through `pool_block`
+- [ ] Loader: no QEMU test reaches a full slot table or a pool block over 0x48F00000; add one (e.g. a test build with MAX_SLOTS 2)
 - [ ] Check in QEMU whether settings read without `FW_SETTING_SYNC` (agent, fxhold, Studio peek of svc+0x18) lag a change made in the camera menu; if so fxhold restores a stale value on release
-- [ ] build.py `relocate()`/`link_relocs`: reject odd offsets as the C loader does, so such a build fails at build time
 - [ ] Review what each mod gives on the KP: `custom_image_mono` only reweights Muted into B&W while the KP has its own Monochrome with filters (drop it, or move it onto Monochrome?)
 - [ ] Review the KPHB apps the same way: `lvhist` (live view histogram box) repeats the KP's own histogram (owner, 2026-11-27: not needed); zebra only changes the stock Highlight Alert threshold
 - [ ] `crop_43_mode`: the KP's still menu has no aspect ratio (only JPEG L/M/S/XS), so the 4:3 L entry it patches is never used when shooting; check whether playback Crop (4:3 choice) reads the same table; then drop or rework the mod
