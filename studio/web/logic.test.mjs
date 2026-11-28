@@ -338,3 +338,20 @@ test("sweepPlan finds near and far subjects from synthetic curves", () => {
   assert.ok(plan.step > 40 && plan.step < 160 && plan.frames >= 2 && plan.frames * plan.step >= 500);
   assert.equal(sweepPlan(pos, [pos.map(() => 3)]).plan, null);
 });
+
+import { tempCue, jobCue, isNewShot, CUES } from "./logic.js";
+test("tether review cues: temp rises only, jobs end, a shot counts once", () => {
+  assert.equal(tempCue("ok", "warn"), "warn");
+  assert.equal(tempCue("warn", "stop"), "stop");
+  assert.equal(tempCue(null, "ok"), null);
+  assert.equal(tempCue("stop", "warn"), null);
+  assert.equal(tempCue("warn", "warn"), null);
+  assert.equal(jobCue("done"), "done");
+  assert.equal(jobCue("failed"), "error");
+  assert.equal(jobCue("running"), null);
+  const seen = new Set();
+  assert.equal(isNewShot(seen, "a"), true);
+  assert.equal(isNewShot(seen, "a"), false);
+  assert.equal(isNewShot(seen, null), false);
+  assert.ok(CUES.warn.length && CUES.stop.length);
+});

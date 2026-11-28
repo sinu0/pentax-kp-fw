@@ -20,6 +20,11 @@ async function load(f) {
 $("#g-folder").onchange = (e) => load(e.target.value);
 $("#g-reload").onclick = () => load(folder);
 on("tab", (e) => { if (e.tab === "gallery" && !loaded) load(); });
+on("review", async (e) => { // "Auto-show newest shot": the newest folder, the new picture in the single view
+  emit({ type: "showtab", tab: "gallery" });
+  await load();
+  if (list.includes(e.path)) select(e.path);
+});
 
 // ---- strip ----
 const shown = (p) => ratingFilter($("#g-filter").value, ratings.get(p));

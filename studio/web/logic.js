@@ -494,3 +494,13 @@ export function sweepPlan(pos, curves, maxFrames = 500) {
   const step = Math.max(1, Math.round(0.6 * w)), frames = Math.min(maxFrames, Math.max(2, Math.ceil((hi - lo) / step) + 1));
   return { cells, plan: { start: Math.round(lo), end: Math.round(hi), step, frames } };
 }
+
+// ---- tether review + audio cues (review.js) ----
+// Synthesized beeps: [frequency Hz, seconds] per note, played one after another.
+export const CUES = { shot: [[1200, 0.05]], error: [[330, 0.12], [220, 0.2]], warn: [[880, 0.1], [880, 0.1]], stop: [[880, 0.12], [660, 0.12], [440, 0.25]], done: [[660, 0.09], [990, 0.15]] };
+// The cue for a temp_level change: only a rise to warn / stop beeps, falling or staying is silent.
+export const tempCue = (prev, next) => (TEMP_RANK[next] > 0 && TEMP_RANK[next] > (TEMP_RANK[prev] ?? 0) ? next : null);
+// Cue for a job event: "done" or "error" when it ends; null while running or cancelled.
+export const jobCue = (state) => ({ done: "done", failed: "error" })[state] ?? null;
+// True once per path: a new shot arrives as /api/shoot's answer and as a tether "file" event.
+export const isNewShot = (seen, path) => !!path && !seen.has(path) && !!seen.add(path);
