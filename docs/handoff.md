@@ -52,6 +52,8 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [ ] KP check (owner): Find range on a real macro scene (settle time, step vs the focus map; the feed is kept on while sweeping from the Automation tab)
 - [ ] Studio: compare the new status panel with the KP's own status screen (owner); read the real shots-left count instead of the ~28 MB estimate
 - [ ] Studio: HUD (dashed) and OSD (solid) layer buttons both show amber in the left rail
+- [x] Studio HDR bracketing job and Automation card: exposure compensation is setting 0x2d (Xv code, 64 = 0 EV; `docs/sysparam.md`), set by EV button + rear dial because a setter write does not reach the AE; QEMU 3 frames -2/0/+2 EV in Exif, value restored
+- [ ] KP check (owner): Studio HDR job on the real camera (EV button + rear dial path, restore after cancel), and whether the dial needs other timings there
 - [x] Studio Gallery: grid and filmstrip tiles use the Pentax MakerNote preview (720x480, ~55 KB instead of 3-12 MB); RAW view develops PEF/DNG on the host (`dcraw_emu`, ~0.4 s)
 - [ ] KP: open the Gallery with the new tiles and time it against the old build; try the RAW view on a PEF
 - [ ] Studio: the RAW view and downloads cache by file name only (`session/NAME`): IMGP0001.PEF from two folders collide

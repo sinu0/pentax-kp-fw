@@ -1,6 +1,6 @@
-// Automation tab: stack, pull and interval jobs (POST /api/jobs), live progress from `job` events, cancel.
+// Automation tab: stack, pull, interval and hdr jobs (POST /api/jobs), live progress from `job` events, cancel.
 import { $, $$, el, S, on, emit, api } from "./core.js";
-import { focusCells, sweepPlan, SWEEP_MAX_STEPS, validateJob, jobSeconds, jobBytes, fmtDuration, fmtBytes, EASE } from "./logic.js";
+import { focusCells, sweepPlan, SWEEP_MAX_STEPS, validateJob, jobSeconds, jobBytes, fmtDuration, fmtBytes, EASE, hdrOffsets } from "./logic.js";
 
 const jobs = new Map(); // id -> {id, type, state, done, total, msg}
 const forms = [...$$("#view-auto form[data-type]")];
@@ -15,6 +15,7 @@ function readJob(form, dir) {
     const [a, b] = [num("from"), num("to")];
     return { type: t, from: dir === "ba" ? b : a, to: dir === "ba" ? a : b, duration_s: num("duration_s"), ease: v("ease") };
   }
+  if (t === "hdr") return { type: t, ev: hdrOffsets(num("frames"), num("step")) };
   return { type: t, every_s: num("every_s"), frames: num("frames"), bulb_s: num("bulb_s") };
 }
 
@@ -52,7 +53,7 @@ for (const form of forms) {
     }
     const j = await api("/api/jobs", job);
     if (!j) return;
-    if (j.id != null) setJob({ id: j.id, type: job.type, state: "running", done: 0, total: job.frames ?? 0, msg: "" });
+    if (j.id != null) setJob({ id: j.id, type: job.type, state: "running", done: 0, total: job.frames ?? job.ev?.length ?? 0, msg: "" });
     else refresh();
   };
   estimate(form);

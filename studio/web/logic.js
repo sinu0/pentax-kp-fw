@@ -94,6 +94,9 @@ export function validateJob(j) {
       if (!(j.bulb_s >= 1 && j.bulb_s <= 3600)) return "Bulb: 1 to 3600 s";
       if (j.bulb_s + SHOT_S > j.every_s) return `Interval must be at least bulb + ${SHOT_S} s`;
     }
+  } else if (j.type === "hdr") {
+    if (!Array.isArray(j.ev) || j.ev.length < 1 || j.ev.length > 9) return "Frames: 1 to 9";
+    if (j.ev.some((e) => !(Math.abs(e) <= 5))) return "Offsets: -5 to +5 EV";
   } else return `Unknown job type ${j.type}`;
   return null;
 }
@@ -103,10 +106,14 @@ export function jobSeconds(j) {
   if (j.type === "stack") return j.frames * (SHOT_S + j.settle_ms / 1000);
   if (j.type === "pull") return j.duration_s;
   if (j.type === "interval") return (j.frames - 1) * j.every_s + (j.bulb_s ?? SHOT_S);
+  if (j.type === "hdr") return j.ev.length * (SHOT_S + 1.5); // + EV button and dial clicks, read back
   return 0;
 }
 
-export const jobBytes = (j) => (j.type === "pull" ? 0 : j.frames * BYTES_PER_SHOT);
+export const jobBytes = (j) => (j.type === "pull" ? 0 : (j.frames ?? j.ev.length) * BYTES_PER_SHOT);
+
+// HDR offsets centred on 0: 5 frames of 1 EV -> [-2, -1, 0, 1, 2] (thirds kept exact for the server's step check).
+export const hdrOffsets = (frames, step) => Array.from({ length: frames }, (_, i) => (i - (frames - 1) / 2) * step);
 
 export function fmtDuration(s) {
   s = Math.round(s);

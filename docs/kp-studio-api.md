@@ -92,10 +92,13 @@ Session folder: `ext/studio-session/<date>/` (outside git). Pick/reject/star go 
 | `POST /api/jobs` | `{"type": "stack", "frames": 10, "step": 40, "settle_ms": 300, "return": true}` focus stacking (`camctl_drivefocus` steps between shots) |
 | | `{"type": "pull", "from": 0, "to": 800, "duration_s": 5, "ease": "inout"}` focus pull A->B |
 | | `{"type": "interval", "every_s": 10, "frames": 100, "bulb_s": null}` intervalometer (bulb = hold `swr` for that time, Bulb mode only) |
+| | `{"type": "hdr", "ev": [-2, 0, 2]}` HDR bracketing: one frame per EV offset from the current exposure compensation (1..9 frames, each -5..5) |
 | `GET /api/jobs` | `{"ok": true, "jobs": [{"id", "type", "state": "running"|"done"|"failed"|"cancelled", "done", "total", "msg"}]}` |
 | `DELETE /api/jobs/<id>` | cancel; the job releases every key it holds |
 
-One job at a time (409 if one runs). Events: `{"type": "job", "id", "state", "done", "total", "msg"}`. HDR bracketing waits until the exposure-compensation setting ID is known.
+One job at a time (409 if one runs). Events: `{"type": "job", "id", "state", "done", "total", "msg"}`.
+
+HDR: exposure compensation is setting 0x2d (Xv code, 64 = 0 EV, 8 per EV, lower = brighter; steps from 0x173, `docs/sysparam.md`). Writing 0x2d does not reach the AE, so the job moves it the camera's way: `hold xvavset`, `dial rd` clicks (-3..3 per line), `release xvavset`, then reads 0x2d back and fails if it is not the wanted code. The job fails (`msg`) in M or B, when an offset is not a whole number of the camera's 1/3 or 1/2 EV steps, or when current + offset leaves ±5 EV; nothing is changed then. The original compensation is dialled back at the end, also after a cancel or a failed frame; the job releases `xvavset` with `swr`/`sws`. Needs `--allow-shoot` on the KP like the other shooting jobs. QEMU (`./kp emu-link` + own server, 2026-11-28): `[-2, 0, 2]` in P wrote 3 JPEGs with Exif ExposureCompensation -2.0 / 0 / +2.0 (1/180 F5.0, 1/125 F2.8, 1/100 F2.8 ISO 400), 0x2d back to 64; a cancel after frame 1 and an Av run also restored it; 1.5 EV on 1/3 steps and M mode were refused. Not tried on the KP.
 
 ## Dev
 - `POST /api/cmd` stays the shell/agent entry (`shell X` is checked against the denylist).

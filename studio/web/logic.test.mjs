@@ -1,7 +1,7 @@
 // node --test studio/web/
 import test from "node:test";
 import assert from "node:assert/strict";
-import { detectStars, ettr, histPercentile, sharpness, rgbaToGray, histNv12, waveNv12, histRgba, validateJob, jobSeconds, jobBytes, fmtDuration, fmtBytes, EASE, parentPath, joinPath, FALSE_COLOR, SHOT_S, BYTES_PER_SHOT } from "./logic.js";
+import { detectStars, ettr, histPercentile, sharpness, rgbaToGray, histNv12, waveNv12, histRgba, validateJob, jobSeconds, jobBytes, hdrOffsets, fmtDuration, fmtBytes, EASE, parentPath, joinPath, FALSE_COLOR, SHOT_S, BYTES_PER_SHOT } from "./logic.js";
 
 const W = 32, H = 32;
 const checker = (cell) => Uint8Array.from({ length: W * H }, (_, i) => (((i % W) / cell | 0) + ((i / W | 0) / cell | 0)) % 2 ? 230 : 20);
@@ -48,13 +48,18 @@ test("validateJob accepts the contract examples and refuses bad input", () => {
   assert.equal(validateJob({ type: "pull", from: 0, to: 800, duration_s: 5, ease: "inout" }), null);
   assert.equal(validateJob({ type: "interval", every_s: 10, frames: 100, bulb_s: null }), null);
   assert.match(validateJob({ type: "stack", frames: 1, step: 40, settle_ms: 300 }), /Frames/);
+  assert.equal(validateJob({ type: "hdr", ev: [-2, 0, 2] }), null);
+  assert.match(validateJob({ type: "hdr", ev: hdrOffsets(9, 2) }), /Offsets/);
+  assert.deepEqual(hdrOffsets(5, 1), [-2, -1, 0, 1, 2]);
+  assert.equal(jobBytes({ type: "hdr", ev: [0, 1, 2] }), 3 * BYTES_PER_SHOT);
   assert.match(validateJob({ type: "stack", frames: 5, step: 0, settle_ms: 300 }), /step/);
   assert.match(validateJob({ type: "stack", frames: 5.5, step: 10, settle_ms: 300 }), /Frames/);
   assert.match(validateJob({ type: "pull", from: 10, to: 10, duration_s: 5 }), /same/);
   assert.match(validateJob({ type: "pull", from: 0, to: 10, duration_s: NaN }), /Duration/);
   assert.match(validateJob({ type: "interval", every_s: 30, frames: 10, bulb_s: 30 }), /bulb/);
   assert.equal(validateJob({ type: "interval", every_s: 35, frames: 10, bulb_s: 30 }), null);
-  assert.match(validateJob({ type: "hdr" }), /Unknown/);
+  assert.match(validateJob({ type: "hdr" }), /Frames/);
+  assert.match(validateJob({ type: "bracket" }), /Unknown/);
 });
 
 test("job time and space estimates", () => {

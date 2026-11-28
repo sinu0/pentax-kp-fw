@@ -21,6 +21,8 @@ pub struct Demo {
     focus: i32,
     dials: [i32; 4], // fd, rd, md, sfd
     af: bool,
+    /// The EV button: the rear dial then moves exposure compensation (setting 0x2d), as on the camera.
+    xv: bool,
     mode: u32,
     settings: Vec<u8>,
     log: Vec<String>,
@@ -107,7 +109,9 @@ impl Demo {
             dials: [0; 4],
             af: false,
             mode: 3,
-            settings: vec![0; crate::ptp::SETTING_COUNT as usize],
+            // EV compensation 0 EV in 1/3 EV steps
+            settings: (0..crate::ptp::SETTING_COUNT).map(|i| [(0x2d, 64), (0x173, 1)].iter().find(|s| s.0 == i).map_or(0, |s| s.1)).collect(),
+            xv: false,
             log: Vec::new(),
             async_out: None,
             written: Default::default(),
@@ -144,6 +148,7 @@ impl Demo {
                 let down = *verb != "release";
                 match *key {
                     "sws" => self.af = down,
+                    "xvavset" => self.xv = *verb == "hold",
                     // lever positions: held = live view (movie standby is mode 3 too), released or flicked = status screen
                     "live" | "movie" => self.mode = if *verb == "hold" { 3 } else { 1 },
                     "menu" if down => self.mode = if self.mode == 74 { 1 } else { 74 },
@@ -157,6 +162,10 @@ impl Demo {
             ["dial", d, v] => match (["fd", "rd", "md", "sfd"].iter().position(|x| x == d), num(v)) {
                 (Some(i), Some(v)) => {
                     self.dials[i] = if i < 2 { self.dials[i] + v as i32 } else { v as i32 };
+                    let ev = crate::jobs::ev_clicks(self.settings[0x2d], 3);
+                    if let (true, 1, Some(n)) = (self.xv, i, ev) {
+                        self.settings[0x2d] = crate::jobs::ev_code((n + v as i32).clamp(-15, 15), 3);
+                    }
                     format!("dial ok {d} {v}")
                 }
                 _ => "dial err bad dial".into(),

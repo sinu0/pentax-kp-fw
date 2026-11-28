@@ -1,4 +1,4 @@
-//! The shot (v2 "Shooting" rule), automation jobs (stack, pull, interval; one at a time,
+//! The shot (v2 "Shooting" rule), automation jobs (stack, pull, interval, hdr; one at a time,
 //! cancellable, keys always released) and tether (new card files found and downloaded).
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -75,6 +75,46 @@ pub enum Spec {
         #[serde(default)]
         bulb_s: Option<f64>,
     },
+    /// EV offsets from the current exposure compensation, one frame each.
+    Hdr {
+        ev: Vec<f64>,
+    },
+}
+
+/// Exposure compensation (docs/sysparam.md "Exposure compensation"): setting 0x2d is an Xv code, 64 = 0 EV,
+/// 8 per EV, lower = brighter; setting 0x173 (EV Steps) 1 = 1/3 EV, else 1/2 EV.
+pub const EV_COMP: u32 = 0x2d;
+pub const EV_STEPS: u32 = 0x173;
+
+/// The 0x2d code of `clicks` EV steps (1/`per_ev` EV each) from 0, as the camera rounds it (1/3: 64, 61, 59, 56).
+pub fn ev_code(clicks: i32, per_ev: i32) -> u8 {
+    (64 - (clicks as f64 * 8.0 / per_ev as f64).round() as i32) as u8
+}
+
+/// Steps from 0 EV of a 0x2d code; None when it is not on a step.
+pub fn ev_clicks(code: u8, per_ev: i32) -> Option<i32> {
+    let n = ((64 - code as i32) as f64 * per_ev as f64 / 8.0).round() as i32;
+    (ev_code(n, per_ev) == code).then_some(n)
+}
+
+/// The steps from 0 EV of each HDR frame: the current code plus each offset, which must be a whole number
+/// of steps and stay inside +-5 EV.
+pub fn hdr_plan(code: u8, per_ev: i32, offsets: &[f64]) -> std::result::Result<Vec<i32>, String> {
+    let cur = ev_clicks(code, per_ev).ok_or(format!("hdr: EV compensation code {code} is not on a 1/{per_ev} EV step"))?;
+    offsets
+        .iter()
+        .map(|&o| {
+            let n = o * per_ev as f64;
+            let t = cur + n.round() as i32;
+            if (n - n.round()).abs() > 0.02 {
+                Err(format!("hdr: {o} EV is not a multiple of the camera's 1/{per_ev} EV step"))
+            } else if t.abs() > 5 * per_ev {
+                Err(format!("hdr: {o} EV from the current {:+.1} EV leaves +-5 EV", cur as f64 / per_ev as f64))
+            } else {
+                Ok(t)
+            }
+        })
+        .collect()
 }
 
 fn settle() -> u32 {
@@ -106,6 +146,12 @@ impl Spec {
                     return bad("interval: frames 1..100000, every_s 0.5..86400, bulb_s 0..3600");
                 }
                 Ok(("interval".into(), frames))
+            }
+            Spec::Hdr { ref ev } => {
+                if !(1..=9).contains(&ev.len()) || ev.iter().any(|e| !(-5.0..=5.0).contains(e)) {
+                    return bad("hdr: 1..9 frames, each EV offset -5..5");
+                }
+                Ok(("hdr".into(), ev.len() as u32))
             }
         }
     }
@@ -299,7 +345,7 @@ impl Ctl {
 
     pub fn start(self: &Arc<Self>, spec: Spec) -> Result<u32> {
         let (kind, total) = spec.check()?;
-        if matches!(spec, Spec::Stack { .. } | Spec::Interval { .. }) {
+        if matches!(spec, Spec::Stack { .. } | Spec::Interval { .. } | Spec::Hdr { .. }) {
             self.shoot_allowed()?;
         }
         let mut cancel = self.cancel.lock().unwrap();
@@ -319,7 +365,7 @@ impl Ctl {
         tokio::spawn(async move {
             let r = me.run_job(id, &spec, &flag).await;
             // keys are always released, whatever the job did
-            let rel = me.hub.release_all(&["swr", "sws"]).await;
+            let rel = me.hub.release_all(if matches!(spec, Spec::Hdr { .. }) { &["swr", "sws", "xvavset"] } else { &["swr", "sws"] }).await;
             let (state, msg) = match (r, rel) {
                 (Ok(()), _) if flag.load(Relaxed) => ("cancelled", String::new()),
                 (Ok(()), Ok(())) => ("done", String::new()),
@@ -400,6 +446,54 @@ impl Ctl {
                     }
                 }
             }
+            Spec::Hdr { ev } => {
+                let mode = self.hub.run(|c| c.exposure()).await?.mode;
+                if matches!(mode.as_deref(), Some("M" | "B")) {
+                    return Err(Error::Refused("hdr: EV compensation brackets in P, Sv, Tv, Av and TAv, not M or B".into()));
+                }
+                let per_ev = if self.hub.run(|c| c.setting_get(EV_STEPS)).await? == 1 { 3 } else { 2 };
+                let orig = self.hub.run(|c| c.setting_get(EV_COMP)).await?;
+                let plan = hdr_plan(orig, per_ev, &ev).map_err(Error::Refused)?;
+                let r = async {
+                    for (i, &t) in plan.iter().enumerate() {
+                        if cancel.load(Relaxed) {
+                            break;
+                        }
+                        self.ev_to(t, per_ev).await?;
+                        let f = self.shoot(None).await?;
+                        done(i as u32 + 1, format!("{:+} EV: {}", ev[i], f.unwrap_or_else(|| "no new file".into())));
+                    }
+                    Ok(())
+                }
+                .await;
+                // the original compensation comes back whatever happened (hdr_plan checked it is on a step)
+                let back = self.ev_to(ev_clicks(orig, per_ev).unwrap_or(0), per_ev).await;
+                r.and(back)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Exposure compensation to `clicks` steps through the camera's own path (EV button held, rear dial), then
+    /// read back. Writing setting 0x2d does not reach the AE: the GUI writes it back from the CC's value.
+    async fn ev_to(&self, clicks: i32, per_ev: i32) -> Result<()> {
+        let code = self.hub.run(|c| c.setting_get(EV_COMP)).await?;
+        let cur = ev_clicks(code, per_ev).ok_or_else(|| Error::Ptp(format!("hdr: EV compensation code {code} is not on a step")))?;
+        if cur == clicks {
+            return Ok(());
+        }
+        let mut lines = vec!["hold xvavset".to_string(), "sleep 300".into()];
+        let mut d = clicks - cur;
+        while d != 0 {
+            let k = d.clamp(-3, 3); // the agent's dial takes -3..3 clicks
+            lines.extend([format!("dial rd {k}"), "sleep 150".into()]);
+            d -= k;
+        }
+        lines.extend(["sleep 350".into(), "release xvavset".into()]);
+        self.hub.run(move |c| c.cmd(&lines)).await?;
+        let (now, want) = (self.hub.run(|c| c.setting_get(EV_COMP)).await?, ev_code(clicks, per_ev));
+        if now != want {
+            return Err(Error::Ptp(format!("hdr: EV compensation code {now}, wanted {want} (the dial did not take)")));
         }
         Ok(())
     }
@@ -449,6 +543,36 @@ mod tests {
             assert!(serde_json::from_str::<Spec>(bad).unwrap().check().is_err(), "{bad}");
         }
         assert!(serde_json::from_str::<Spec>(r#"{"type": "hdr"}"#).is_err());
+        let h: Spec = serde_json::from_str(r#"{"type": "hdr", "ev": [-2, 0, 2]}"#).unwrap();
+        assert_eq!(h.check().unwrap(), ("hdr".into(), 3));
+        for bad in [r#"{"type": "hdr", "ev": []}"#, r#"{"type": "hdr", "ev": [0, 6]}"#] {
+            assert!(serde_json::from_str::<Spec>(bad).unwrap().check().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn ev_encoding() {
+        // QEMU, rear dial with the EV button, 1/3 steps: 64 -> 61 -> 59 -> 56 (+1.0), six clicks back -> 72 (-1.0)
+        assert_eq!((0..=3).map(|n| ev_code(n, 3)).collect::<Vec<_>>(), [64, 61, 59, 56]);
+        assert_eq!((ev_code(-3, 3), ev_code(15, 3), ev_code(-15, 3)), (72, 24, 104));
+        assert_eq!((ev_code(1, 2), ev_code(-10, 2)), (60, 104));
+        for per_ev in [2, 3] {
+            for n in -5 * per_ev..=5 * per_ev {
+                assert_eq!(ev_clicks(ev_code(n, per_ev), per_ev), Some(n));
+            }
+        }
+        assert_eq!((ev_clicks(62, 3), ev_clicks(61, 2)), (None, None));
+    }
+
+    #[test]
+    fn hdr_plans() {
+        assert_eq!(hdr_plan(64, 3, &[-2.0, 0.0, 2.0]).unwrap(), [-6, 0, 6]);
+        assert_eq!(hdr_plan(61, 3, &[-1.0 / 3.0, 0.0, 1.0 / 3.0]).unwrap(), [0, 1, 2]); // +0.3 now
+        assert_eq!(hdr_plan(64, 2, &[-1.5, 0.5]).unwrap(), [-3, 1]);
+        assert!(hdr_plan(64, 2, &[1.0 / 3.0]).is_err()); // not a 1/2 step
+        assert!(hdr_plan(48, 3, &[0.0, 4.0]).is_err()); // +2 now, +6 is out of range
+        assert!(hdr_plan(62, 3, &[0.0]).is_err()); // not on a step
+        assert_eq!(hdr_plan(48, 3, &[3.0]).unwrap(), [15]); // +5 is the end
     }
 
     #[test]

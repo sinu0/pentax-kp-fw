@@ -600,6 +600,20 @@ mod tests {
         }
         assert!(req(addr, "GET", "/api/jobs", "").await.1.contains(r#""state":"cancelled""#));
         assert_eq!(req(addr, "POST", "/api/jobs", r#"{"type":"hdr"}"#).await.0, 400);
+        assert_eq!(req(addr, "POST", "/api/jobs", r#"{"type":"hdr","ev":[0,6]}"#).await.0, 400);
+        // one +1 EV frame: the demo's rear dial moves 0x2d while the EV button is held; 0 EV comes back
+        // (the demo writes no file, so the shot waits its 8 s for one)
+        assert_eq!(req(addr, "POST", "/api/jobs", r#"{"type":"hdr","ev":[1]}"#).await.0, 200);
+        let mut jobs = String::new();
+        for _ in 0..150 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            jobs = req(addr, "GET", "/api/jobs", "").await.1;
+            if !jobs.contains("running") {
+                break;
+            }
+        }
+        assert!(jobs.contains(r#""done":1,"id":2,"msg":"","state":"done","total":1,"type":"hdr""#), "{jobs}");
+        assert!(req(addr, "GET", "/api/setting?id=0x2d", "").await.1.contains(r#""val":64"#));
         let (c, b) = req(addr, "POST", "/api/sync", "{}").await;
         assert_eq!((c, b.contains("AGENT.KPHB") || !root.join("mods/assets/kphb/agent.kphb").exists()), (200, true), "{b}");
         assert!(req(addr, "POST", "/api/sync", "{}").await.1.contains(r#""updated":[]"#)); // the second time all is the same
