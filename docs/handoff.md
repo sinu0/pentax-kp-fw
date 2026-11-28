@@ -205,6 +205,9 @@ Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0
 - [x] Gallery: show the focus position (Pentax MakerNote) next to the Exif line: FocusMode, AFPointSelected, AFDefocus; AFPointsInFocus (bitfield elsewhere) and FocusRangeIndex (LensData) not decoded
 - [ ] Check KP Body key hold and the shutter progress on the real KP (and QEMU via `--emu`)
 - [x] Draw Studio's own status screen outside LV from the camera's exposure/settings read-out instead of the camera OSD (a base for an own on-camera UI later)
+- [x] Redesign the Studio UI after the owner's reference (2026-11-28): tabs Capture / Library / Automations / Tools (KP Body and Developer as sidebar tabs), tool rail in the left sidebar, serif page headers, collapsible inspector cards and filmstrip tabs saved in the UI prefs, Exposure EV -/+ (steps the Camera card's EV comp); `ext/screenshots/redesign-*.png`
+- [ ] Studio redesign: owner review against the reference; look at it on the real feed and a 1280x800 screen (the sidebar goes two columns below 1020 px height)
+- [ ] Studio redesign: rename the tabs in `docs/kp-studio-plan.md` and `docs/kp-studio-api.md` (Gallery & Tether = Library, Studio = Capture, KP Body / Dev = Tools)
 
 ### KP Studio server (`studio/server`, Stage 2 of `docs/kp-studio-plan.md`)
 

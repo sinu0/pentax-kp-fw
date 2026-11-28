@@ -34,7 +34,7 @@ html, body { height: 100%; margin: 0; }
 body { display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); grid-template-rows: 56px minmax(0, 1fr); background: var(--bg); color: var(--text); font: 13px/1.4 var(--sans); overflow: hidden; -webkit-font-smoothing: antialiased; }
 button { font: inherit; color: inherit; cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: 0.45; }
-button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; } /* off the border, so it differs from the amber "on" state */
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible, summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; } /* off the border, so it differs from the amber "on" state */
 .tabs button:focus-visible, .tool:focus-visible, .side-tabs button:focus-visible, .side-links a:focus-visible { outline-offset: -2px; }
 .dim { color: var(--dim); }
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
