@@ -2,7 +2,7 @@
 name = "kp-studio"
 version = "0.1.0"
 edition = "2024"
-description = "KP Studio server: live view and control of a Pentax KP over USB PTP (docs/kp-studio-api.md)"
+description = "Prism Studio web app server (KP Studio server): live view and control of a Pentax KP over USB PTP (docs/kp-studio-api.md)"
 publish = false
 
 [dependencies]
