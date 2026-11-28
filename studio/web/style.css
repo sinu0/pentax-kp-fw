@@ -223,16 +223,36 @@ kbd { margin-left: auto; padding: 0 4px; border: 1px solid var(--line); border-r
 .hint kbd { margin: 0; }
 
 .film { grid-area: 4 / 1; display: flex; flex-direction: column; gap: 8px; min-width: 0; margin-top: 14px; padding: 10px 14px 12px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card); }
-.film-head { display: flex; gap: 12px; align-items: baseline; font-size: 12px; }
-.film-head .card-title { margin: 0; font-size: 12px; }
+.film-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.film-tabs { display: flex; gap: 2px; }
+.ft { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px; border: 0; border-radius: 7px; background: none; color: var(--dim); font-size: 12.5px; white-space: nowrap; }
+.ft:hover { color: var(--text); }
+.ft[aria-pressed="true"] { background: var(--card-2); color: var(--text); }
+.ft-n { color: var(--amber); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.film-hint { overflow: hidden; color: var(--faint); font-size: 12px; white-space: nowrap; text-overflow: ellipsis; }
+.film-view { display: flex; gap: 2px; }
+.film-view .vc { min-width: 28px; height: 28px; border-color: transparent; background: none; }
+.film-view .vc[aria-pressed="true"] { border-color: transparent; background: var(--card-2); color: var(--text); }
+#film-size { width: 120px; accent-color: var(--amber); }
+#filmstrip { --film-w: 150px; }
+#filmstrip .film-item { width: var(--film-w); }
+#filmstrip .thumb { flex: none; aspect-ratio: 3 / 2; }
+#filmstrip[data-show="cap"] li:not(.cap), #filmstrip[data-show="fav"] li:not(.fav) { display: none; }
+#filmstrip[data-show="cap"]:not(:has(li.cap))::after { content: "No captures yet: press S or the Shutter."; }
+#filmstrip[data-show="fav"]:not(:has(li.fav))::after { content: "No favourites yet: picks and 4-star shots show here."; }
+#filmstrip::after { align-self: center; padding: 0 6px; color: var(--faint); font-size: 12.5px; }
+#filmstrip.as-list { display: grid; grid-auto-flow: column; grid-template-rows: repeat(3, auto); grid-auto-columns: calc(var(--film-w) + 70px); gap: 4px 10px; }
+#filmstrip.as-list .film-item { width: 100%; flex-direction: row; align-items: center; gap: 8px; padding: 3px; }
+#filmstrip.as-list .thumb { width: 42px; }
+#filmstrip.as-list .thumb .stars, #filmstrip.as-list .thumb .ext { display: none; }
 .film-list { display: flex; gap: 10px; margin: 0; padding: 0; list-style: none; overflow-x: auto; flex: 1; }
-.film .film-list { height: 124px; flex: none; }
 .film-list li { flex: none; display: flex; }
-.film-item { width: 170px; display: flex; flex-direction: column; gap: 4px; padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); font-size: 13px; text-align: left; }
+.film-item { width: 170px; display: flex; flex-direction: column; gap: 5px; padding: 5px; border: 1px solid var(--line); border-radius: var(--r); background: var(--bg-2); font-size: 12px; text-align: left; }
 .film-item:hover { border-color: var(--line-hi); }
 .film-item[aria-pressed="true"] { border-color: var(--amber); color: var(--amber); }
-.film-item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.thumb { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; border-radius: 4px; background: var(--card-2); color: var(--dim); font-size: 12px; }
+.film-item .name { overflow: hidden; padding: 0 2px; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+.film-item[aria-pressed="true"] .name { color: var(--amber); }
+.thumb { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; border-radius: 5px; background: var(--card-2); color: var(--dim); font-size: 12px; }
 .thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .thumb .stars { position: absolute; left: 4px; bottom: 2px; z-index: 1; color: var(--amber); font-size: 11px; text-shadow: 0 1px 2px #000; }
 .thumb .ext { position: absolute; right: 4px; bottom: 3px; z-index: 1; padding: 0 4px; border-radius: 3px; background: rgb(20 20 19 / 0.8); color: var(--text); font-size: 11px; }
@@ -441,6 +461,7 @@ select:hover:not(:disabled), input:hover:not(:disabled), textarea:hover:not(:dis
   .pill-safe .safe-txt, .btn-outline[disabled] { display: none; } /* the shield keeps its title; OBS is a disabled placeholder */
 }
 @media (max-width: 1440px) {
+  .film-hint { display: none; }
   :root { --side-w: 200px; --insp-w: 300px; }
   .topbar { gap: 12px; }
   .tb-right { gap: 10px; }

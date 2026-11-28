@@ -314,10 +314,12 @@ function filmAdd(path, scroll) {
   b.setAttribute("aria-pressed", path === refPath);
   b.onclick = () => setRef(path);
   const li = el("li", {}, b);
+  if (scroll) li.classList.add("cap"); // a shot or download now, not one of the folder's newest at start (Captures tab)
   strip.append(li);
   filmItems.set(path, { li, b, st });
   showStars(path);
   while (filmItems.size > 200) { const [p, it] = filmItems.entries().next().value; it.li.remove(); filmItems.delete(p); }
+  $("#film-n").textContent = strip.querySelectorAll("li.cap").length;
   if (scroll) li.scrollIntoView({ inline: "end", block: "nearest" });
 }
 function showStars(path) {
@@ -325,7 +327,26 @@ function showStars(path) {
   if (!it) return;
   it.st.textContent = r ? `${r.pick === true ? "✓ " : r.pick === false ? "✕ " : ""}${stars(r.rating)}` : "";
   it.st.setAttribute("aria-label", r ? `${r.rating} stars` : "");
+  it.li.classList.toggle("fav", !!r && (r.pick === true || r.rating >= 4)); // Favorites tab
 }
+// Filmstrip tabs (Captures, Recent, Favorites), thumbnails or list, thumbnail size; saved with the UI prefs.
+const film = { show: "all", list: false, size: 150 };
+function filmView(p) {
+  Object.assign(film, p);
+  if (!["cap", "all", "fav"].includes(film.show)) film.show = "all";
+  film.size = Math.min(220, Math.max(90, film.size));
+  strip.dataset.show = film.show;
+  for (const b of $$(".ft")) b.setAttribute("aria-pressed", b.dataset.show === film.show);
+  strip.classList.toggle("as-list", film.list);
+  $("#film-v-grid").setAttribute("aria-pressed", !film.list);
+  $("#film-v-list").setAttribute("aria-pressed", film.list);
+  $("#film-size").value = film.size;
+  strip.style.setProperty("--film-w", `${film.size}px`);
+}
+for (const b of $$(".ft")) b.onclick = () => filmView({ show: b.dataset.show });
+$("#film-v-grid").onclick = () => filmView({ list: false });
+$("#film-v-list").onclick = () => filmView({ list: true });
+$("#film-size").oninput = (e) => filmView({ size: +e.target.value });
 on("rated", (e) => showStars(e.path));
 
 // ---- Studio: exposure & vector HUD overlay (pushed live from /ws/events + 1 s fallback) ----
@@ -703,10 +724,11 @@ const PREF_TOOLS = ["half", "jpeg", "peak", "zebra", "false", "wave", "vec", "pa
 const PREF_DEFAULTS = { tab: "studio", layer: "hud", tools: { half: false, jpeg: true, peak: false, zebra: false, false: false, wave: false, vec: false, parade: false, fmap: false, grid: false, spot: false, look: false, level: true, flip: false }, showHs: false, review: false, sound: false, guides: GUIDE_DEFAULTS, look: "Mono", gfilter: "all", qc: { thr: 80, pins: [], ref: "" }, glook: LOOK_DEFAULTS };
 const cards = [...$$("details[data-card]")]; // inspector cards: open or folded, defaults from index.html
 PREF_DEFAULTS.cards = Object.fromEntries(cards.map((d) => [d.dataset.card, d.open]));
+PREF_DEFAULTS.film = { ...film };
 const loadPrefs = () => { try { return mergePrefs(PREF_DEFAULTS, JSON.parse(localStorage.getItem(PREF_KEY))); } catch { return mergePrefs(PREF_DEFAULTS, null); } };
 function savePrefs() {
   try {
-    localStorage.setItem(PREF_KEY, JSON.stringify({ tab: S.tab, layer: view.layer, showHs: $("#show-hs").checked, review: $("#g-review").checked, sound: $("#g-sound").checked, guides: aids.getGuides(), look: aids.getLook(), gfilter: $("#g-filter").value, qc: qcPrefs(), glook: lookPrefs(), cards: Object.fromEntries(cards.map((d) => [d.dataset.card, d.open])), tools: Object.fromEntries(PREF_TOOLS.map((n) => [n, $(`#t-${n}`).getAttribute("aria-pressed") === "true"])) }));
+    localStorage.setItem(PREF_KEY, JSON.stringify({ tab: S.tab, layer: view.layer, showHs: $("#show-hs").checked, review: $("#g-review").checked, sound: $("#g-sound").checked, guides: aids.getGuides(), look: aids.getLook(), gfilter: $("#g-filter").value, qc: qcPrefs(), glook: lookPrefs(), cards: Object.fromEntries(cards.map((d) => [d.dataset.card, d.open])), film: { ...film }, tools: Object.fromEntries(PREF_TOOLS.map((n) => [n, $(`#t-${n}`).getAttribute("aria-pressed") === "true"])) }));
   } catch { /* private mode or blocked storage: preferences just do not persist */ }
 }
 function restorePrefs() {
@@ -716,6 +738,7 @@ function restorePrefs() {
   setQcPrefs(p.qc);
   setLookPrefs(p.glook);
   for (const d of cards) d.open = p.cards[d.dataset.card];
+  filmView(p.film);
   for (const n of PREF_TOOLS) if (($(`#t-${n}`).getAttribute("aria-pressed") === "true") !== p.tools[n]) $(`#t-${n}`).click(); // runs the toggle's own handler
   const layerBtn = [...$$("[data-layer]")].find((b) => b.dataset.layer === p.layer); // allowlist from the DOM: corrupt prefs cannot break a selector
   if (layerBtn && p.layer !== view.layer) layerBtn.click();

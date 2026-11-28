@@ -270,10 +270,23 @@
       </div>
       <div class="lv-status"><span class="lv-live"><i class="lv-dot" aria-hidden="true"></i>Live view</span><div id="telemetry" class="telemetry">Waiting for frames…</div></div>
 
-      <div class="film">
-        <div class="film-head"><span class="card-title">Tether filmstrip</span><span class="dim">click a frame to use it as onion-skin / A|B reference</span></div>
-        <ol id="filmstrip" class="film-list" aria-label="Recent files"></ol>
-      </div>
+      <section class="film" aria-label="Tether filmstrip">
+        <div class="film-head">
+          <div class="film-tabs" role="group" aria-label="Filmstrip shows">
+            <button class="ft" data-show="cap" aria-pressed="false" title="Shots taken or downloaded since the Studio opened">Captures <span id="film-n" class="ft-n">0</span></button>
+            <button class="ft" data-show="all" aria-pressed="true" title="The newest files in the folder and every new shot">Recent</button>
+            <button class="ft" data-show="fav" aria-pressed="false" title="Picks and shots with 4 stars or more">Favorites</button>
+          </div>
+          <span class="film-hint">Click a frame: onion-skin / A|B reference</span>
+          <span class="spacer"></span>
+          <div class="film-view" role="group" aria-label="Filmstrip layout">
+            <button id="film-v-grid" class="vc" aria-pressed="true" aria-label="Thumbnails" title="Thumbnails"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/></svg></button>
+            <button id="film-v-list" class="vc" aria-pressed="false" aria-label="List" title="List"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.5M2.5 8h.5M2.5 12h.5"/></svg></button>
+          </div>
+          <input type="range" id="film-size" min="90" max="220" step="10" value="150" aria-label="Thumbnail size" title="Thumbnail size">
+        </div>
+        <ol id="filmstrip" class="film-list" data-show="all" aria-label="Recent files"></ol>
+      </section>
 
       <aside class="inspector" aria-label="Camera and live-view panels">
         <details class="card" aria-labelledby="h-exp" data-card="exp" open>
