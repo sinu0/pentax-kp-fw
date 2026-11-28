@@ -350,6 +350,9 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
         ..Default::default()
     };
     let mut cache: OsdCache = [None, None];
+    // Outside live view the LV body is raw NV12 (~506 KB; the agent JPEG-encodes in GUI 3 and 12 only): fetch it once
+    // a second and reuse it in between, so a status screen or menu no longer moves ~10 MB/s over USB.
+    let mut last_lv: Option<(Instant, [u32; 12], Vec<u8>)> = None;
     let (mut flags_seen, mut log_seq, mut frames, mut wire_bytes, mut frame_err) = (u32::MAX, 0u32, 0u32, 0u64, String::new());
     let (mut tick, mut next_tick, mut next_exp) = (Instant::now(), Instant::now(), Instant::now());
     let mut last_exp = Exposure::default();
@@ -453,18 +456,27 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
         if hub.frames.receiver_count() > 0 && !hub.paused.load(Relaxed) && !shooting {
             let flags = hub.flags.load(Relaxed);
             if flags != flags_seen {
-                (cache, flags_seen) = ([None, None], flags);
+                (cache, flags_seen, last_lv) = ([None, None], flags, None);
             }
+            let in_lv = matches!(st.gui_mode, Some(3 | 12));
+            let reuse = !in_lv && flags & 1 != 0 && last_lv.as_ref().is_some_and(|l| l.0.elapsed() < Duration::from_secs(1));
             let t0 = Instant::now();
             hub.enter();
-            let r = cam.frame(flags, &mut cache);
+            let r = cam.frame(if reuse { flags & !1 } else { flags }, &mut cache);
             hub.leave();
             match r {
-                Ok(f) => {
+                Ok(mut f) => {
                     frames += 1;
                     wire_bytes += f.wire_bytes as u64;
                     st.frame_ms = Some(t0.elapsed().as_millis() as u32);
-                    st.lv_usb_kb = (f.wire_lv_bytes > 0).then(|| ((f.wire_lv_bytes + 512) / 1024) as u32);
+                    let has_lv = f.hdr[1] & 1 != 0; // what the camera sent, before a reused LV is put in
+                    if !reuse {
+                        st.lv_usb_kb = (f.wire_lv_bytes > 0).then(|| ((f.wire_lv_bytes + 512) / 1024) as u32);
+                        last_lv = (has_lv && !in_lv).then(|| (Instant::now(), f.hdr, f.lv.clone()));
+                    } else if let Some((_, h, lv)) = &last_lv {
+                        (f.hdr[4], f.hdr[5], f.lv) = (h[4], h[5], lv.clone());
+                        f.hdr[1] |= h[1] & 0x181; // has_lv, half, jpeg as the camera sent them
+                    }
                     if let Some(e) = &f.exposure {
                         last_frame_exp = Instant::now();
                         st.battery = e.battery.clone();
@@ -485,7 +497,6 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
                         (st.gui_mode, st.gui_mode_name, st.lv) = (Some(f.hdr[3]), Some(mode_name(f.hdr[3])), lv);
                         hub.state.send_replace(st.clone());
                     }
-                    let has_lv = f.hdr[1] & 1 != 0;
                     hub.frames.send_replace(Some(Arc::new(f)));
                     frame_err.clear();
                     if has_lv {
