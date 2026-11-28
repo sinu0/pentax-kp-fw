@@ -74,7 +74,9 @@ static bool play_start(ARMCPU *cpu, void *opaque)
             audio_be_set_active_out(be, voice, true);
         } else {
             no_audio = true;
-            error_report_err(err);
+            if (err) {   /* the backend opened but the voice did not: no Error set */
+                error_report_err(err);
+            }
         }
     }
     if (voice && bytes <= 0x100000) {
