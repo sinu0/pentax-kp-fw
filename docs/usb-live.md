@@ -144,6 +144,24 @@ QEMU has no USB device controller, so the PTP tools reach the agent in QEMU thro
 - If it does not reboot, poll `KPHB_FRAME` during a capture on purpose, once, to test (a).
 - Whether AF locks with `hold sws` in live view (`sleep 400` may be too short for contrast AF; a longer half press, or MF, for the first test).
 
+## Shutter keys on a PowerHold transition (QEMU, 2026-11-28: hang not reproduced)
+
+**The KP case** (`ext/studio-session/2026-11-27/camera.log`, lines ~2112-2136): shots at 721.7 s and 737.2 s fine (PH OFF 10-12 s before each), then 88 s with no keys and no frames (`[F] gap 197126`: Studio polled frames again just before), `[830251] PH OFF->ON.`, no mode 259, `[839355] PH ON->OFF.`, then the next boot. No `TriggerShutDown(1)` in any KP log with USB (auto power-off does not fire while connected). The first Studio hang (old agent) was also a shot after a long idle (2554 s).
+
+**PowerHold** is the CC main loop `FUN_40023e50` (1 ms): `FUN_400cdf64` OFF->ON (AF sensor pull-up check `FUN_4005e118`, lens/AF power, ~6 ms of waits) and `FUN_400cdff4` ON->OFF (~62 ms of waits, inline: a key in that window is only seen later). Off ~10.3 s after a half press ends (icount; 8.9-10.3 s under MTTCG), ~2 s after a shot is back on mode 1.
+
+**Tried** (Studio `SHOT` through the agent, emulator link, launcher card, `lens=kaf`, status screen; `d` = shot's `hold sws` minus the wake half press's `PH ON->OFF`, from agent `ping` ticks and the CC log stamps):
+| Run | Offsets | Result |
+|---|---|---|
+| icount, one sync script (wake, sleep, SHOT) | d -700, -665 (shot keeps PH on), +109, +450 | 4/4 shots 259 -> 4 -> 1 |
+| MTTCG, async SHOT sent when `PH ON->OFF` shows, `sleep X` first | X 0, 100, 450, 450, 900, 2000, 4000 (d +69 .. +4058) | 7/7 shots |
+| MTTCG, one sync script | 6 x d < -500 (PH still on); then d +449, +835, +927 (run 1), +693, +552 (run 2) | 6/6 shots, then 5/5 **no shot**, `PH ON->OFF` ~9 s after |
+| same, QEMU with the PPU pool fix of 13:14 (run 3) | 5 x, all before the off (PH on ~10 s that run) | 5/5 shots, no M100 line |
+| icount, auto power-off 30 min, 90 s idle, 20 `KPHB_FRAME`, SHOT | twice | 2/2 shots |
+After every trial: agent `ping` mode=1, QEMU MENU (74) and a QEMU-key shot worked. No hang, no fault in any run.
+
+**The lost shots are an emulator gap**: every one has `AFSENSOR_SP_PULL_UP_CHECK_ERROR M100 No Connect` at its `PH OFF->ON` (the check reads the AF sensor's SP line with the pull-up on). `kp-stub-afsensor.c` keeps SP at the last SIO register 0xFD value and only clears it at machine reset, while the real sensor loses power at PH OFF; under MTTCG an ON->OFF lands with SP high, and from then on AF cannot run and the full press is dropped (focus priority, inference). Same log shape as the KP (OFF->ON, no 259, ON->OFF ~9 s later), but the KP log has no M100 line and the QEMU camera stays up. So QEMU shows no key timing at a PH transition that hangs or loses a shot; the agent and server keys are unchanged. Not modelled: USB/mwusb (the hostlink bypasses it), the real AF sensor and lens power, the KP's state after a long idle with USB connected.
+
 ## The `[DRAM] 0: A(B)` line: Pool 0 free and largest free block, no leak (2026-11-28, static + KP logs)
 
 - Printer: `DRAM::fn_4073b1bc` (0x4073b1bc), format `[DRAM] 0: %d(%d)`, called once at the end of a capture's post-processing by `FUN_4063c9b8` (0x4063c9b8, CaptureProcessService, after `OnStoreDustAlertCalibrationData`).
