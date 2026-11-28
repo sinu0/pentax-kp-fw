@@ -48,6 +48,7 @@ typedef struct KpUsioChannel {
     KpUsioState *s;
     int ch;
     bool ready;      /* transmitter idle */
+    bool unread;     /* a byte written and no status read since */
     int rdr;         /* received byte waiting (RDRF), or -1 */
     uint32_t fifo_rx;
     QEMUTimer *timer;
@@ -91,9 +92,14 @@ static uint64_t usio_status(void *opaque, hwaddr off)
 {
     KpUsioState *s = opaque;
     KpUsioChannel *c = &s->c[off >> 4];
+    /* The first status read after a write shows busy even when the timer has
+     * already run: the firmware's UART output waits for TDRE to drop after
+     * each byte (0x40300ec8) and spins forever if it never sees it, which a
+     * slow host (MTTCG, virtual time = host time) made happen mid-printf. */
     uint32_t value = (s->regs.v[off] & ~0x07) | (c->rdr >= 0 ? RDRF : 0) |
-                     (c->ready ? READY : 0);
+                     (c->ready && !c->unread ? READY : 0);
 
+    c->unread = false;
     if (!c->ready) {  /* busy for one status read at most, so polled output does not spin */
         sent(c);
     }
@@ -132,6 +138,7 @@ static void usio_transmit(void *opaque, hwaddr off, uint64_t value)
     uint8_t byte = value;
 
     c->ready = false;
+    c->unread = true;
     update(s, c->ch);
     timer_mod(c->timer, kp_now_ns() + BYTE_NS);
     /* ch3 runs clocked too; its SMR mode reads otherwise. No slave behind it. */
