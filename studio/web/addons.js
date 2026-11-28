@@ -1,7 +1,7 @@
 // Pro add-ons (host side, nothing is sent to the camera except Studio's own shoot): backdrop evenness grid,
 // QR / barcode SKU naming, capture self-timer. Pure parts live in addons-logic.js.
 import { cue } from "./review.js";
-import { $, el, renderers, api, toast, showError } from "./core.js";
+import { $, el, S, renderers, api, toast, showError } from "./core.js";
 import { containRect } from "./logic.js";
 import { gridMeans, evGrid, evClass, EV_COLORS, fmtEv, scanKey, SCAN_IDLE, skuFrom, timerStep } from "./addons-logic.js";
 
@@ -12,14 +12,14 @@ gwrap.append(gOv);
 let evOn = false, lastLive = 0;
 const gridOpt = () => $("#even-grid").value.split("x").map(Number); // [cols, rows]
 
-function paint(cv, y, w, h, f) {
+function paint(cv, y, w, h, flip) {
   const [cols, rows] = gridOpt(), means = gridMeans(y, w, h, cols, rows);
   const evs = evGrid(means, $("#even-ref").value === "center" ? (rows >> 1) * cols + (cols >> 1) : null);
   const ctx = cv.getContext("2d"), cw = cv.width, ch = cv.height;
   ctx.clearRect(0, 0, cw, ch);
   ctx.font = `${Math.round(ch / 22)}px ui-monospace, monospace`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
   evs.forEach((ev, i) => {
-    const x = (i % cols) * (cw / cols), yy = Math.floor(i / cols) * (ch / rows);
+    const x = (flip ? cols - 1 - (i % cols) : i % cols) * (cw / cols), yy = Math.floor(i / cols) * (ch / rows);
     ctx.fillStyle = EV_COLORS[evClass(ev)]; ctx.fillRect(x + 1, yy + 1, cw / cols - 2, ch / rows - 2);
     ctx.fillStyle = "#fff"; ctx.fillText(fmtEv(ev), x + cw / cols / 2, yy + ch / rows / 2);
   });
@@ -49,9 +49,9 @@ function evFrame(f) {
   const now = performance.now();
   if (!evOn || !f.lv || now - lastLive < 150 || document.hidden) return;
   lastLive = now;
-  evOv.style.transform = $("#t-flip").getAttribute("aria-pressed") === "true" ? "scaleX(-1)" : ""; // shares the live view's mirror
-  if ($("#loupe-x").textContent !== "") return evOv.getContext("2d").clearRect(0, 0, evOv.width, evOv.height); // zoomed: the grid would not match
-  $("#even-spread").textContent = paint(evOv, f.lv.y, f.lv.w, f.lv.h);
+  const flip = $("#t-flip").getAttribute("aria-pressed") === "true"; // mirror the cells like the live view, never the numbers
+  if ((S.view?.zoom ?? 1) > 1) return evOv.getContext("2d").clearRect(0, 0, evOv.width, evOv.height); // zoomed: the grid would not match
+  $("#even-spread").textContent = paint(evOv, f.lv.y, f.lv.w, f.lv.h, flip);
 }
 renderers.push({ r: { frame: evFrame, draw() {} }, tab: null, view: () => null });
 
@@ -85,7 +85,7 @@ function skuFrame(f) {
   if (!scanning || !detector || busy || !f.lv || now - lastScan < 400 || document.hidden) return;
   lastScan = now; busy = true;
   const { w, h, y } = f.lv, img = new ImageData(w, h);
-  for (let i = 0; i < w * h; i++) img.data.set([y[i], y[i], y[i], 255], i * 4);
+  for (let i = 0, d = img.data; i < w * h; i++) { const o = i * 4; d[o] = d[o + 1] = d[o + 2] = y[i]; d[o + 3] = 255; }
   detector.detect(img).then((r) => { if (scanning && r[0]?.rawValue) setSku(r[0].rawValue); }, () => {}).finally(() => { busy = false; });
 }
 renderers.push({ r: { frame: skuFrame, draw() {} }, tab: null, view: () => null });

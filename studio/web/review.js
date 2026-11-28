@@ -8,6 +8,7 @@ export function cue(kind) {
   if (!kind || !$("#g-sound").checked) return;
   try {
     ac ||= new AudioContext();
+    if (ac.state === "suspended") ac.resume(); // created without a gesture (e.g. a physical shutter): may start suspended
     t = Math.max(ac.currentTime, t);
     for (const [f, d] of CUES[kind]) {
       const o = ac.createOscillator(), g = ac.createGain();
@@ -21,6 +22,7 @@ export function cue(kind) {
     }
   } catch { /* no audio device or autoplay blocked: silent */ }
 }
+for (const ev of ["pointerdown", "keydown"]) addEventListener(ev, () => { if (ac?.state === "suspended") ac.resume(); }, true);
 const seen = new Set();
 on("shot", (e) => {
   if (!isNewShot(seen, e.path)) return;

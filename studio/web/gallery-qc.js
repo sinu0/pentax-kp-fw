@@ -99,8 +99,10 @@ async function paint() {
 }
 
 const fmt = (a, d = 0) => a.map((v) => v.toFixed(d)).join(" ");
+let pinTok = 0;
 async function pins() {
-  const rp = work && st.pins.length ? await refPixels() : null;
+  const t = ++pinTok, rp = work && st.pins.length ? await refPixels() : null;
+  if (t !== pinTok) return; // a newer refresh owns the table
   box.querySelectorAll(".qc-pin").forEach((n) => n.remove());
   pinBody.replaceChildren();
   refName.textContent = st.ref ? `Reference: ${st.ref.split(/[\\/]/).pop()}` : "No reference yet";
@@ -147,8 +149,9 @@ function applyCenter() {
 }
 function zoom1(n) {
   center = n;
+  const before = img.getAttribute("src");
   $("#g-loupe").click();
-  setTimeout(applyCenter, 80); // the loupe reloads the picture; also done on its load event
+  if (img.getAttribute("src") === before) requestAnimationFrame(applyCenter); // same picture: no reload, centre now; else the load listener does it
 }
 img.addEventListener("load", () => setTimeout(applyCenter));
 wrap.addEventListener("dblclick", (e) => { if (!st.pinMode && !e.target.closest("#g-divider")) zoom1(norm(e)); });

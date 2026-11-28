@@ -24,7 +24,7 @@ function place(h) {
   h.box.hidden = !s.on;
 }
 const hosts = [];
-function render() { for (const h of hosts) place(h); $("#t-ad").setAttribute("aria-pressed", s.on); }
+function render() { for (const h of hosts) place(h); $("#t-ad").setAttribute("aria-pressed", s.on); kick(); }
 function mk(parent, cls) {
   const h = { box: el("div", { className: `ad-host ${cls}`, hidden: true }), img: el("img", { className: "ad-img", alt: "", draggable: false }) };
   h.box.append(h.img);
@@ -37,11 +37,14 @@ function mk(parent, cls) {
 const screen = $("#screen"), lv = mk(screen, "ad-lv"), aspect = () => $("#grid-aspect")?.value;
 lv.area = () => { const r = (s.mask && aspectRect(aspect())) || [0, 0, 1, 1], w = screen.clientWidth, h = screen.clientHeight; return [r[0] * w, r[1] * h, r[2] * w, r[3] * h]; };
 let lastKey = "";
-(function loop() { // cheap: re-places only when view, mask or size changed
+let looping = false; // runs only while the guide is on and the page is visible; render() and visibilitychange restart it
+function loop() { // cheap: re-places only when view, mask or size changed
   const v = S.view ?? { flip: false, zoom: 1, center: [0.5, 0.5] }, k = [v.flip, v.zoom, v.center, aspect(), screen.clientWidth, s.mask, s.on].join();
   if (k !== lastKey) { lastKey = k; lv.box.style.transform = viewTransform(v.flip, v.zoom, v.center); place(lv); }
-  requestAnimationFrame(loop);
-})();
+  if (s.on && !document.hidden) requestAnimationFrame(loop); else looping = false;
+}
+const kick = () => { if (!looping) { looping = true; requestAnimationFrame(loop); } };
+document.addEventListener("visibilitychange", kick);
 
 // Gallery single view: the guide lies on the photo (object-fit: contain inside #g-wrap), also in 1:1 loupe.
 const gw = $("#g-wrap"), gl = mk(gw, "ad-g"), gimg = $("#g-b");

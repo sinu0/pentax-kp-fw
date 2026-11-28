@@ -221,7 +221,9 @@ select, input[type="number"], input[type="text"], textarea { padding: 5px 8px; b
 .spacer { flex: 1; }
 .g-view { position: relative; min-height: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: #000; }
 .g-wrap { position: absolute; inset: 0; --split: 50%; }
-.g-wrap img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.g-wrap img, .g-wrap #g-look-cv { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+#g-look-cv { pointer-events: none; }
+.g-view.one2one .g-wrap #g-look-cv { position: absolute; left: 0; top: 0; width: auto; height: auto; max-width: none; object-fit: none; }
 .g-wrap .g-a { clip-path: inset(0 calc(100% - var(--split)) 0 0); }
 .g-view.one2one { overflow: auto; }
 .g-view.one2one .g-wrap { position: relative; inset: auto; display: inline-block; }

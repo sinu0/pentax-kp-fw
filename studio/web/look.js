@@ -1,12 +1,14 @@
 // Next-capture look and grey-card WB eyedropper for the Gallery single view (so Tether Review and the RAW view too).
-// The picture shown in #g-b is re-drawn through a CPU pass (WB, EV, contrast, optional .cube LUT) and swapped for a blob URL;
-// the original (preview URL or host-developed RAW) is kept, files are never changed. In the RAW view the WB is not applied in the
+// The picture shown in #g-b stays untouched (QC and evenness measure the camera's pixels); a CPU pass (WB, EV, contrast,
+// optional .cube LUT) is drawn on a canvas laid over it. Files are never changed. In the RAW view the WB is not applied in the
 // browser but sent to the host (/api/raw.jpg?wb=r,g,b -> dcraw_emu -r), so it works on the raw data.
 import { $, el, S, on, emit, toast, showError, loadImage } from "./core.js";
 import { parseCube, lookTable, lookClean, lookIdentity, lutApply, wbFromPatch } from "./logic.js";
 
-let st = lookClean({}), lut = null, lutName = "", srcOrig = "", ours = "", tok = 0, armed = false;
+let st = lookClean({}), lut = null, lutName = "", tok = 0, armed = false;
 const img = $("#g-b"), wrap = $("#g-wrap");
+const cv = el("canvas", { id: "g-look-cv", hidden: true });
+img.after(cv); // styled like the img (style.css), clicks pass through to it
 const rawView = () => $("#g-raw").getAttribute("aria-pressed") === "true";
 const curPath = () => $("#g-name").title; // set by gallery.js to the selected file's path
 
@@ -58,7 +60,8 @@ file.onchange = async () => {
 };
 
 // ---- the pass ----
-img.addEventListener("load", () => { if (img.src !== ours) { srcOrig = img.src; apply(); } });
+img.addEventListener("load", apply);
+new MutationObserver(() => { tok++; cv.hidden = true; }).observe(img, { attributes: true, attributeFilter: ["src"] }); // no stale look over a new picture
 const eff = () => (rawView() ? { ...st, wb: [1, 1, 1] } : st);
 async function apply() {
   const t = ++tok, l = eff(), active = st.on && !lookIdentity(l, lut);
@@ -66,26 +69,18 @@ async function apply() {
   const parts = [lutName && `LUT ${lutName}`, st.ev && `EV ${sg(st.ev.toFixed(1))}`, st.contrast && `contrast ${sg(st.contrast.toFixed(2))}`, !l.wb.every((x) => x === 1) && "WB", rawView() && st.rawWb && "WB host RAW"].filter(Boolean);
   badge.hidden = !st.on || !parts.length;
   badge.textContent = `Look preview: ${parts.join(" · ")}`;
-  if (!active) {
-    if (ours && img.src === ours) { const o = ours; ours = ""; img.src = srcOrig; URL.revokeObjectURL(o); }
-    return;
-  }
-  const im = srcOrig && await loadImage(srcOrig);
-  if (!im || t !== tok) return;
-  const { naturalWidth: w, naturalHeight: h } = im, c = Object.assign(document.createElement("canvas"), { width: w, height: h }), g = c.getContext("2d", { willReadFrequently: true });
-  g.drawImage(im, 0, 0);
+  if (!active || !img.naturalWidth || !img.complete) { cv.hidden = true; return; }
+  const { naturalWidth: w, naturalHeight: h } = img;
+  cv.width = w; cv.height = h;
+  const g = cv.getContext("2d", { willReadFrequently: true });
+  g.drawImage(img, 0, 0);
   const d = g.getImageData(0, 0, w, h), px = d.data, tr = l.wb.map((m) => lookTable(l.ev, l.contrast, m)), o = [0, 0, 0];
   for (let i = 0; i < px.length; i += 4) {
     const r = tr[0][px[i]], gg = tr[1][px[i + 1]], b = tr[2][px[i + 2]];
     if (lut) { lutApply(lut, r, gg, b, o, 0); px[i] = o[0]; px[i + 1] = o[1]; px[i + 2] = o[2]; } else { px[i] = r; px[i + 1] = gg; px[i + 2] = b; }
   }
   g.putImageData(d, 0, 0);
-  const blob = await new Promise((res) => c.toBlob(res, "image/jpeg", 0.92));
-  if (!blob || t !== tok) return;
-  const old = ours;
-  ours = URL.createObjectURL(blob);
-  img.src = ours;
-  if (old) URL.revokeObjectURL(old);
+  cv.hidden = t !== tok;
 }
 on("rawwb", sync);
 on("tab", sync);
@@ -104,8 +99,10 @@ wrap.addEventListener("click", async (e) => {
   let im = null;
   if (rawView()) { // sample the unbalanced develop (-r 1 1 1 1), so the multipliers are absolute raw-channel ones
     const rr = await fetch(`/api/raw.jpg?path=${encodeURIComponent(curPath())}&wb=1,1,1`).catch(() => null);
-    im = rr?.ok ? await loadImage(URL.createObjectURL(await rr.blob())) : null;
-  } else im = await loadImage(srcOrig); // the picture before the look, so the click replaces the old WB
+    const u = rr?.ok ? URL.createObjectURL(await rr.blob()) : "";
+    im = u ? await loadImage(u) : null;
+    if (u) URL.revokeObjectURL(u);
+  } else im = img; // the look is a separate canvas, so this is still the picture before it
   if (!im) return showError("WB eyedropper: could not read the picture");
   const n = Math.max(3, Math.round(im.naturalWidth * 0.01));
   const sx = Math.min(im.naturalWidth - 2 * n, Math.max(0, Math.round(fx * im.naturalWidth) - n)), sy = Math.min(im.naturalHeight - 2 * n, Math.max(0, Math.round(fy * im.naturalHeight) - n));

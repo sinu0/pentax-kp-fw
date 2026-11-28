@@ -22,12 +22,13 @@ async function call(path, body) {
 
 async function load() {
   const j = await call("/client/api/shots");
-  if (!j) return;
+  if (!j) return false;
   const newest = j.shots[0]?.local;
   const fresh = newest && !shots.some((s) => s.local === newest);
   shots = j.shots;
   if (!cur || !shots.some((s) => s.local === cur) || (fresh && $("#follow").getAttribute("aria-pressed") === "true")) cur = shown()[0]?.local ?? null;
   render();
+  return true;
 }
 
 // ---- view ----
@@ -159,4 +160,4 @@ function connect() {
     if (!$("#login").open) setTimeout(connect, retryMs(fails++));
   };
 }
-load().then(connect);
+load().then((j) => j && connect()); // not before the PIN login: /client/ws would answer 401
