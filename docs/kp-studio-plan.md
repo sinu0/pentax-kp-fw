@@ -172,6 +172,8 @@ Currently `./kp usb screen` issues 4 separate PTP transactions totaling ~3.3 MB/
    - Wire Precision Focus: `AF` (`hold sws`), manual stepper (`shell camctl_drivefocus <steps>`), tracked relative position, `Set A`, `Set B`, and smooth `Pull A->B`.
 2. Polish GPU tools in `Studio`: Focus Peaking (4 colors + threshold), animated Zebras (IRE threshold), False Color (with IRE legend), Loupe 2×/4× + click-pan, composition grids/aspect masks, Flip, real-time RGB/Luma Histogram + Luma Waveform (`W`) + Center Sharpness Curve.
 
+3. Host aids added 2026-11-28 (host side only, demo-checked, not yet on the KP): vectorscope `V`, RGB parade `R`, focus map `M` + focus peak-hold sparkline, spot meter `U` (IRE / EV vs 18% grey / RGB, two spots = contrast), framing guides and aspect masks (`G` menu), look preview with `.cube` LUT `K`, motion / lightning trap `T` (disarmed at load, cooldown, shot limit), live-average ND preview `N`, astro focus HFR/FWHM `I` (`?demo&stars`), ETTR readout in the histogram card. Modules: `scopes.js`, `framing.js`, `trigger.js`, `astro.js`; maths in `logic.js`.
+
 ### Stage 4 — `Gallery & Tether` (Studio-styled)
 1. Implement tethered capture detection in Rust:
    - Snapshot `C:\DCIM\` (or newest folder) before/after shutter release, detect newly created `JPG`/`DNG`/`PEF`, download in background via `KPHB_FS_READ` (`0x9F07`) into configurable local session folder without stalling Live View.
