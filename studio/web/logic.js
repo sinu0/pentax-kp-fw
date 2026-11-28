@@ -58,6 +58,13 @@ export function histNv12(y, uv, w, h, step = 4) {
   return acc;
 }
 
+// Luma waveform: counts[y * cols + c] = samples of luma y in image column band c (every `step`th row).
+export function waveNv12(y, w, h, cols = 256, step = 4) {
+  const counts = new Uint32Array(cols * 256);
+  for (let r = 0; r < h; r += step) for (let x = 0; x < w; x++) counts[y[r * w + x] * cols + (x * cols / w | 0)]++;
+  return counts;
+}
+
 export function histRgba(rgba, step = 1) {
   const acc = histAcc();
   for (let p = 0; p < rgba.length; p += 4 * step) acc.add(rgba[p], rgba[p + 1], rgba[p + 2]);

@@ -1,7 +1,7 @@
 // node --test studio/web/
 import test from "node:test";
 import assert from "node:assert/strict";
-import { sharpness, rgbaToGray, histNv12, histRgba, validateJob, jobSeconds, jobBytes, fmtDuration, fmtBytes, EASE, parentPath, joinPath, FALSE_COLOR, SHOT_S, BYTES_PER_SHOT } from "./logic.js";
+import { sharpness, rgbaToGray, histNv12, waveNv12, histRgba, validateJob, jobSeconds, jobBytes, fmtDuration, fmtBytes, EASE, parentPath, joinPath, FALSE_COLOR, SHOT_S, BYTES_PER_SHOT } from "./logic.js";
 
 const W = 32, H = 32;
 const checker = (cell) => Uint8Array.from({ length: W * H }, (_, i) => (((i % W) / cell | 0) + ((i / W | 0) / cell | 0)) % 2 ? 230 : 20);
@@ -118,4 +118,14 @@ test("framing: offset -> arrow presses, rounded, capped, x first", () => {
   assert.equal(fmtFraming(0, 0), "0");
   assert.equal(fmtFraming(-16, -1), "↑1 ←16");
   assert.equal(fmtFraming(2, 3), "↓3 →2");
+});
+
+test("waveNv12: counts luma per column band, every step-th row", () => {
+  const w = 8, h = 8, y = new Uint8Array(w * h).fill(10);
+  for (let r = 0; r < h; r++) y[r * w + 7] = 200;
+  const c = waveNv12(y, w, h, 4, 4); // rows 0 and 4, 2 px per band
+  assert.equal(c[10 * 4 + 0], 4);
+  assert.equal(c[10 * 4 + 3], 2);
+  assert.equal(c[200 * 4 + 3], 2);
+  assert.equal(c.reduce((a, b) => a + b), 2 * w);
 });

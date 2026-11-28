@@ -78,7 +78,7 @@ Visual reference mockups are saved in the repo:
   - Clean core crate (`kp-core`) so Stage 6's `v4l2loopback` virtual webcam (or any future native UI) reuses 100% of the driver.
 - **Browser WebGL2 (`studio/web/`)**:
   - Uploads `Y` (`R8`, 720×480) + `UV` (`RG8`, 360×240) + cached `OSD0`/`OSD1` (`RGBA8`) directly to GPU textures. The `LV ½` toggle (key 4) asks for the LV at half size (`Y` 360×240, `UV` 180×120), scaled to the OSD by the GPU.
-  - Fragment shader computes BT.601 `NV12 -> RGB`, layer compositing (`LV+OSD` / `Clean LV` / `OSD only`), **Sobel Focus Peaking**, **animated Zebras**, **Atomos-style False Color IRE**, **Onion-Skin**, **Split A|B**, **Loupe 2×/4× + Pan**, and **Flip** in <0.5 ms on GPU.
+  - Fragment shader computes BT.601 `NV12 -> RGB`, layer compositing (`LV+OSD` / `Clean LV` / `OSD only`), **Sobel Focus Peaking**, **animated Zebras**, **Atomos-style False Color IRE**, a CPU **luma Waveform** card (`W`, NV12 Y, only without LV JPG like the histogram), **Onion-Skin**, **Split A|B**, **Loupe 2×/4× + Pan**, and **Flip** in <0.5 ms on GPU.
   - Reuses existing interactive KP rear body (`emu/soc/kp_rear.jpg` + 17 hotspot coordinates from `emu/soc/viewer.py`) in the `KP Body` tab.
 
 ### Fast Frame Opcode Specification: `0x9F0A KPHB_FRAME` (Camera-side in `agent.c`)
@@ -168,7 +168,7 @@ Currently `./kp usb screen` issues 4 separate PTP transactions totaling ~3.3 MB/
    - Decode live exposure fields (shutter, aperture, ISO, EV, mode, battery) from `GetAllCondition` (`0x900F`) and/or `SettingDataService` (`setting get`).
    - Wire Front/Rear/3rd E-Dials (`dial fd/rd/sd`), Mode/SFD dials, and hardware quick keys (`LV`, `MENU`, `INFO`, `GREEN`, `PLAY`, `OK`).
    - Wire Precision Focus: `AF` (`hold sws`), manual stepper (`shell camctl_drivefocus <steps>`), tracked relative position, `Set A`, `Set B`, and smooth `Pull A->B`.
-2. Polish GPU tools in `Studio`: Focus Peaking (4 colors + threshold), animated Zebras (IRE threshold), False Color (with IRE legend), Loupe 2×/4× + click-pan, composition grids/aspect masks, Flip, real-time RGB/Luma Histogram + Center Sharpness Curve.
+2. Polish GPU tools in `Studio`: Focus Peaking (4 colors + threshold), animated Zebras (IRE threshold), False Color (with IRE legend), Loupe 2×/4× + click-pan, composition grids/aspect masks, Flip, real-time RGB/Luma Histogram + Luma Waveform (`W`) + Center Sharpness Curve.
 
 ### Stage 4 — `Gallery & Tether` (Studio-styled)
 1. Implement tethered capture detection in Rust:

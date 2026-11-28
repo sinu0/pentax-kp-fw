@@ -4,7 +4,7 @@ import { parseKfrm, KFRM_HDR } from "./kfrm.js";
 import { createRenderer } from "./gl.js";
 import { createDemo } from "./demo.js";
 import { $, $$, el, S, on, emit, log, showError, api, sendKey, thumbUrl, files, addFiles, ratings, stars, loadImage, beacon, renderers, drawHist } from "./core.js";
-import { sharpness, histNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP } from "./logic.js";
+import { sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP } from "./logic.js";
 import "./gallery.js";
 import "./auto.js";
 import "./body.js";
@@ -15,7 +15,7 @@ const LV_HALF = 0x20; // KPHB_FRAME P1: LV at half size (lv_wh says the size; ag
 const LV_JPEG = 0x40; // KPHB_FRAME P1: LV hardware JPEG compressed on camera (server decodes to 720x480 NV12)
 const FEED_TABS = ["studio", "body"]; // tabs that show the live view; the feed pauses elsewhere
 // Studio live view: default to Studio HUD + HW JPEG (60 FPS clean LV in Mode 3, native OSD auto-enabled in Menu/Playback).
-const view = { layer: "hud", half: false, jpeg: true, level: true, peak: false, peakThr: 0.45, peakColor: [0.133, 0.773, 0.369], onion: 0.5, zebra: false, falseColor: false, flip: false, refMode: 0, split: 0.5, zoom: 1, center: [0.5, 0.5] };
+const view = { layer: "hud", half: false, jpeg: true, level: true, peak: false, peakThr: 0.45, peakColor: [0.133, 0.773, 0.369], onion: 0.5, zebra: false, falseColor: false, wave: false, flip: false, refMode: 0, split: 0.5, zoom: 1, center: [0.5, 0.5] };
 let feed = null, renderer = null, lastHudInLv = null, lvNow = false;
 // HUD is live view only: outside LV (status screen, menu, playback) Studio shows the camera OSD and goes back to HUD in LV.
 const shown = () => (view.layer === "hud" && !lvNow ? { ...view, layer: "osd" } : view);
@@ -112,6 +112,7 @@ function onFrame(buf) {
     $("#h-lo").textContent = pct(hist.lo);
     $("#h-mid").textContent = pct(hist.mid);
     $("#h-hi").textContent = pct(hist.hi);
+    if (view.wave) drawWave($("#wave"), waveNv12(y, w, h));
   }
   const inLv = f.guiMode === 3 || f.guiMode === 12;
   if (inLv !== lvNow) { lvNow = inLv; markLayer(); }
@@ -172,6 +173,20 @@ $("#peak-thr").oninput = (e) => { view.peakThr = 1.05 - Number(e.target.value); 
 $("#onion-alpha").oninput = (e) => { view.onion = Number(e.target.value); draw(); };
 toggle("#t-zebra", (on) => { view.zebra = on; draw(); });
 toggle("#t-false", (on) => { view.falseColor = on; $("#ire-legend").hidden = !on; draw(); });
+toggle("#t-wave", (on) => { view.wave = on; $("#wave-card").hidden = !on; });
+// counts are 256 cols x 256 luma rows (row 0 = black); the canvas is 128 high, so two luma levels share a pixel row
+function drawWave(canvas, counts) {
+  const c = canvas.getContext("2d"), { width: W, height: H } = canvas, img = c.createImageData(W, H);
+  let max = 1;
+  for (const v of counts) if (v > max) max = v;
+  for (let l = 0; l < 256; l++) for (let x = 0; x < W; x++) {
+    const v = Math.sqrt(counts[l * W + x] / max), o = ((H - 1 - (l >> 1)) * W + x) * 4; // sqrt: sparse traces stay visible
+    img.data[o + 1] = Math.min(255, img.data[o + 1] + v * 400);
+    img.data[o] = img.data[o + 2] = img.data[o + 1] * 0.6;
+    img.data[o + 3] = 255;
+  }
+  c.putImageData(img, 0, 0);
+}
 toggle("#t-grid", (on) => $("#screen").classList.toggle("grid", on));
 toggle("#t-level", (on) => { view.level = on; updateHud(); });
 toggle("#t-flip", (on) => { view.flip = on; draw(); });
@@ -505,7 +520,7 @@ shootBtn.onclick = async () => {
 // ---- Studio: keyboard shortcuts (shown as <kbd> on the controls) ----
 const KEYS = {
   1: '[data-layer="hud"]', 2: '[data-layer="lvosd"]', 3: '[data-layer="clean"]', 4: '[data-layer="osd"]', 5: "#t-half", 6: "#t-jpeg",
-  p: "#t-peak", z: "#t-zebra", f: "#t-false", g: "#t-grid", e: "#t-level", l: "#t-loupe", o: "#t-onion", b: "#t-split", h: "#t-flip",
+  p: "#t-peak", z: "#t-zebra", f: "#t-false", w: "#t-wave", g: "#t-grid", e: "#t-level", l: "#t-loupe", o: "#t-onion", b: "#t-split", h: "#t-flip",
   a: "#af-main", s: "#shoot", ",": '[data-focus="-25"]', ".": '[data-focus="25"]', "[": '[data-focus="-100"]', "]": '[data-focus="100"]',
 };
 addEventListener("keydown", (e) => {

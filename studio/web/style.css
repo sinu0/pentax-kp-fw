@@ -131,7 +131,7 @@ kbd { margin-left: auto; padding: 0 4px; border: 1px solid var(--line-hi); borde
 .thumb .ext { position: absolute; right: 4px; bottom: 3px; z-index: 1; padding: 0 4px; border-radius: 3px; background: rgba(12, 14, 18, 0.8); color: var(--text); font-size: 11px; }
 
 .inspector { grid-area: 1 / 3 / 3 / 4; display: flex; flex-direction: column; gap: 8px; padding: 8px; border-left: 1px solid var(--line); overflow: auto; }
-#hist { display: block; width: 100%; height: 96px; border: 1px solid var(--line); border-radius: 4px; background: #0f1116; }
+#hist, #wave { display: block; width: 100%; height: 96px; border: 1px solid var(--line); border-radius: 4px; background: #0f1116; }
 .hist-foot { display: flex; justify-content: space-around; margin-top: 6px; text-align: center; color: var(--dim); font-size: 13px; }
 .hist-foot b { display: block; color: var(--text); font-weight: 400; font-family: var(--mono); }
 .row-between { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }

@@ -46,7 +46,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [ ] Reserve the KPHB slots in Pool 0 at boot (hardening: nothing keeps the firmware from handing them out under heavy pool use)
 - [ ] Measure the lowest IMAGE-pool address during movie recording in QEMU (the free-RAM proof covers live view and stills only; KPHB app slots are 0x48000000..0x49C00000); REC start measured 2026-11-27: lowest 0x5B6E9800 (`docs/stage4-stage6.md`); remeasure once the encoder runs (S1 step 3)
 - [ ] Owner: find what resets the camera / loses the shot after changing a setting in P-mode live view (bisect: histogram off, Mods off one by one, startup.ttl off = debug mode only)
-- [ ] Add waveform, false colour, focus peaking to the overlay
+- [x] Add waveform (luma, CPU, `W` key, card under the histogram), false colour and focus peaking to the overlay
 - [ ] Check on the KP: Doom with 43 ms buffers and the DMA kick (0x4055f584) has no gaps (SOUND.LOG kicks/stalls)
 - [ ] Doom music (MUS -> OPL) if wanted
 - [ ] QEMU audio: hook 0x4055ee40 (source r1, bytes r2), play through a QEMU voice, raise the DMA-done IRQ (GIC 145?) so the queue drains (record side done at function level in `kp-stub-audio.c`: GIC 147 = HDMAC0 ch 4; playback id 0x91 is GIC 145 by the same rule)
