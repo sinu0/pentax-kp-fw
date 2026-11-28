@@ -451,7 +451,8 @@ checked before the write and read back after, as `./kp e2e mods` does from the h
 - [ ] KP hang 2026-11-27 ~20:00 during `./kp e2e` mono A/B (Studio shots, DNG only, mono words on): two shots fine, the third: firmware log `PH OFF->ON` (keys woke it), no `New Mode Id 259`, `PH ON->OFF` 9 s later, then nothing; USB link lost; battery pull needed; CRASH.TXT unchanged (no caught fault). Same shape as the first Studio LV hang (`docs/usb-live.md`: idle `PH ON->OFF`, then a shot). Find in QEMU what a shutter key sequence does when it lands on a PowerHold transition
 - [ ] Find what the second number of the firmware's `[DRAM] 0: 649863168(N)` line is: it fell with each Studio shot in a session (531 -> 414 MB, 211 -> 168 MB); a leak would explain hangs after a few shots
 - [x] Studio's camera.log kept up to the hang (last line 19:59, the hang was at 19:59-20:00 by the kernel log): nothing lost
-- [ ] Give the AI a cheaper way to drive the camera menus: a Studio endpoint that returns the composed screen as PNG (today a browser screenshot per key press), and a map of the menu pages
+- [x] Give the AI a cheaper way to see the camera screen: `GET /api/screen.png` (LV + OSD composed on the server)
+- [ ] Map the camera menu pages (tabs, lines, key paths) so an agent can drive menus through `/api/key` + `/api/screen.png`
 - [ ] Generate the per-mod word table from one source (today the values live in `patcher.c`; `tools/mods_patches.json` is read back from QEMU boots)
 - [ ] Write the daemon task with its mailbox (on, off, state, all off) in QEMU; the patcher becomes its boot client
 - [ ] Make the menu's Mods tab and Studio (through the agent) clients: a change takes at once, MODS.INI only remembers it for the next boot

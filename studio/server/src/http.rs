@@ -58,6 +58,7 @@ pub fn router(ctl: Arc<Ctl>) -> Router {
         .route("/api/file", get(file))
         .route("/api/setting", get(setting_get).post(setting_set))
         .route("/api/exposure", get(exposure))
+        .route("/api/screen.png", get(screen))
         .route("/api/gallery", get(gallery))
         .route("/api/thumb", get(thumb))
         .route("/api/download", post(download))
@@ -196,6 +197,26 @@ async fn exposure(State(app): S) -> Result<Json<Value>> {
     let mut v = serde_json::to_value(&*app.hub.exposure.lock().unwrap()).unwrap();
     v["ok"] = true.into();
     Ok(Json(v))
+}
+
+/// The composed LCD (LV + active OSD) as PNG, from a frame polled for this request (up to 3 s);
+/// joins as a feed client so it works with no Studio tab open.
+async fn screen(State(app): S) -> Result<Response> {
+    let hub = &app.hub;
+    let mut rx = hub.frames.subscribe();
+    let id = hub.feed_join();
+    hub.feed_set(id, Some((hub.flags.load(Relaxed) | 7, false)));
+    // the first new frame may still be one polled with the old flags: take the second when it comes
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    for _ in 0..2 {
+        if tokio::time::timeout_at(deadline, rx.changed()).await.map_or(true, |r| r.is_err()) {
+            break;
+        }
+    }
+    hub.feed_set(id, None);
+    let f = rx.borrow().clone().ok_or_else(|| Error::NoCamera("no frame from the camera".into()))?;
+    let png = crate::frame::screen_png(&f).map_err(Error::Ptp)?;
+    Ok(([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "no-store")], png).into_response())
 }
 
 async fn gallery(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<Json<Value>> {

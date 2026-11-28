@@ -129,7 +129,6 @@ pub fn rle_encode(raw: &[u8]) -> Option<Vec<u8>> {
     (out.len() < w.len()).then(|| out.iter().flat_map(|x| x.to_le_bytes()).collect())
 }
 
-#[cfg(test)]
 pub fn rle_decode(data: &[u8], npix: usize) -> Result<Vec<u8>, String> {
     let w: Vec<u32> = data.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
     let (mut out, mut i) = (Vec::with_capacity(npix * 4), 0);
@@ -234,6 +233,67 @@ impl Frame {
         }
         pack(&hdr, &self.lv, body[0], body[1])
     }
+}
+
+/// The LCD as the camera shows it, as RGB: LV (nearest-scaled to the OSD size) under the active
+/// OSD0 and OSD1, the same full-range BT.601 and alpha blend as the web shader (`gl.js`).
+pub fn compose(f: &Frame) -> Result<(usize, usize, Vec<u8>), String> {
+    let dims = |v: u32| ((v & 0xFFFF) as usize, (v >> 16) as usize);
+    let mut layers = vec![];
+    for i in 0..2 {
+        let Some(o) = &f.osd[i] else { continue };
+        if f.hdr[1] & (0x20 << i) == 0 || o.hash != f.hdr[7 + 3 * i] {
+            continue;
+        }
+        let (w, h) = dims(f.hdr[6 + 3 * i]);
+        let px = if o.rle { rle_decode(&o.data, w * h)? } else { o.data.clone() };
+        if px.len() != w * h * 4 {
+            return Err(format!("OSD{i} {w}x{h} does not match {} B", px.len()));
+        }
+        layers.push((w, h, px));
+    }
+    let lv = (f.hdr[1] & 1 != 0).then(|| dims(f.hdr[4])).filter(|&(w, h)| w > 0 && f.lv.len() == w * h * 3 / 2);
+    let (w, h) = layers.first().map(|l| (l.0, l.1)).or(lv).ok_or("the frame has no LV and no OSD")?;
+    let mut rgb = vec![0u8; w * h * 3];
+    if let Some((lw, lh)) = lv {
+        for y in 0..h {
+            let sy = y * lh / h;
+            for x in 0..w {
+                let sx = x * lw / w;
+                let l = f.lv[sy * lw + sx] as f32;
+                let c = lw * lh + (sy / 2) * lw + (sx & !1);
+                let (cb, cr) = (f.lv[c] as f32 - 128.0, f.lv[c + 1] as f32 - 128.0);
+                let px = [l + 1.402 * cr, l - 0.344 * cb - 0.714 * cr, l + 1.772 * cb];
+                for k in 0..3 {
+                    rgb[(y * w + x) * 3 + k] = px[k].clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+    for (lw, lh, px) in &layers {
+        for y in 0..h {
+            for x in 0..w {
+                let s = &px[((y * lh / h) * lw + x * lw / w) * 4..][..4];
+                let a = s[3] as u32;
+                for k in 0..3 {
+                    let d = &mut rgb[(y * w + x) * 3 + k];
+                    *d = ((*d as u32 * (255 - a) + s[k] as u32 * a) / 255) as u8;
+                }
+            }
+        }
+    }
+    Ok((w, h, rgb))
+}
+
+/// `compose` as a PNG file.
+pub fn screen_png(f: &Frame) -> Result<Vec<u8>, String> {
+    let (w, h, rgb) = compose(f)?;
+    let mut out = vec![];
+    let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_compression(png::Compression::Fast);
+    enc.write_header().and_then(|mut wr| wr.write_image_data(&rgb)).map_err(|e| e.to_string())?;
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -371,5 +431,20 @@ mod tests {
             let bad = pack(&hdr, &[0xFF, 0xD8, 0x00, 0x00], &[], &[]);
             assert!(Frame::from_kfrm(&bad, &mut cache).is_err());
         }
+    }
+
+    #[test]
+    fn compose_blends_osd_over_lv() {
+        let mut cache: OsdCache = [None, None];
+        // 4x2 grey LV (Y 100, neutral chroma) under a 2x1 OSD0: opaque red, then transparent
+        let lv = [vec![100u8; 8], vec![128u8; 4]].concat();
+        let osd = [255, 0, 0, 255, 0, 0, 0, 0].to_vec();
+        let mut hdr = [0u32; 12];
+        (hdr[0], hdr[1], hdr[4], hdr[6]) = (MAGIC, 0x21, (2 << 16) | 4, (1 << 16) | 2);
+        let f = Frame::build(hdr, lv, [Some(osd), None], false, &mut cache);
+        let (w, h, rgb) = compose(&f).unwrap();
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(&rgb, &[255, 0, 0, 100, 100, 100]);
+        assert!(screen_png(&f).unwrap().starts_with(b"\x89PNG"));
     }
 }

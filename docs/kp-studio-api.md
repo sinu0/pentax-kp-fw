@@ -63,6 +63,7 @@ All v1 rules hold (errors, 503 without a camera, `--demo` answers everything). N
 |---|---|---|
 | `POST /api/key` | `{"key": "menu", "action": "down"}` / `"up"` | `{"ok": true}`: hold/release for the KP Body tab (`ms` press stays as in v1); the server releases every key it holds when the last client disconnects |
 | `GET /api/exposure` | | `{"ok": true, "mode": "Av", "shutter": "1/30", "aperture": "F2.8", "iso": "1600", "ev": "0.0", "battery": null}`, strings as the camera shows them (`"Bulb"`, `"AUTO 400"` with ISO AUTO, `"U1"`..`"U5"` for the user modes, battery as in `State`), `null` when unknown; refreshed with the 1 s status tick |
+| `GET /api/screen.png` | | the LCD as PNG (LV under the active OSD0/OSD1, at the OSD size), from a frame polled for this request (up to 3 s, works with no tab open); 503 without a frame. Cheap way for scripts and agents to see the menus |
 
 ## Shooting
 `POST /api/shoot` pauses frame polling from just before the shutter until the camera is back on a known GUI mode (or 5 s), then resumes; the answer comes after the shot: `{"ok": true, "file": "C:\\DCIM\\101_2611\\IMGP4425.DNG"}` or `"file": null` when no new file appeared (AF did not lock, card full, ...).
