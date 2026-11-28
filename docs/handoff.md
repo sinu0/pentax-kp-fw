@@ -38,6 +38,12 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [x] QEMU serves KAF lens ROM bytes 0x13..0x2d (46-byte `kaf:HEX`, `docs/soc.md` "KAF lens ROM", `tests/test_qemu_lens_rom.py`)
 - [x] Docs: `Wobbling` states and thresholds (`docs/af.md`), contrast-AF noise floor and the AF unit's FIR (`af-loop-model.md` 4.2), LV AE gain cap and statistics unit (4.3, 4.4); FIR-based H model held back (decision 36)
 - [x] Studio `--emu` end to end on MTTCG: feed ~370 fps, AF 6/6, shot OK; full suite 85/86 (mods_each flake under load, below)
+- [x] QEMU UART (kp-usio) showed TDRE to a write's first status read too late under MTTCG: the DC spun forever mid-printf (the `--emu` drivefocus hang); `tests/test_qemu_usio.py`
+- [x] QEMU live-view AE statistics: the AE settles at ~2x instead of the 256x cap, contrast-AF noise floor ~0.35 % of Y, AF faster and closer (`af-loop-model.md` 4.3, 4.4)
+- [x] Python emulator: the DC Log task waits while the CC holds the log-ring lock (the known 0x4074867c data abort, as kp.c)
+- [x] `SAVE_NANDFS` runs in the Python emulator: no NAND write before power-off, power-off writes equal a normal one (`docs/developers-mode.md`; owner decides on a KP try)
+- [x] No movie-standby pool leak in QEMU: Pool 0 free total constant over LV/movie cycles; the walk into the KPHB slots is the firmware's first-fit pool (`tests/test_qemu_pool_cycles.py`)
+- [x] QEMU audio playback at function level (GIC 145 done IRQ, `KP_AUDIODEV` for a real backend); `test_qemu_mods_each` and `test_qemu_status` stable (icount; no turbo)
 
 ## Tasks
 - [ ] Try the backport mods and apps on the real KP one at a time (start with Custom Image looks and crop; AF, SR and astro last)
