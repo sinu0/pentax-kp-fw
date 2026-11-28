@@ -146,9 +146,11 @@ The lens is identified by two numbers from `LensInformationService` (ids 1 and 0
 
 Source: Ghidra pseudo-C and capstone disassembly of 0x4091cc68..0x40923a84, 2026-11-28. Nothing here was run: **read** = taken from the code, **inferred** = meaning guessed from the data flow. Every threshold is a hard-coded literal or immediate.
 
-**Two engines (read).** `0x405cbfb0` picks one per lens: 0x406c9d08 returns bit 2 of the lens byte from lens command 0x820b (0x406c9c20; 0 when bit 0 of the lens flags 0x406c87f8 is clear). Which lenses set the bit is not known.
+**Two engines (read).** `0x405cbfb0` picks one per lens: 0x406c9d08 returns bit 2 of the lens byte from lens command 0x820b (0x406c9c20; 0 when bit 0 of the lens flags 0x406c87f8 is clear). The byte is the lens's own reply, not a ROM byte; see [KAF lens ROM](soc.md#kaf-lens-rom-cc-lens-object-static-analysis) for the chain:
+  - screw-drive lenses (no 0x82 command set: 0x8205 reply bit 0 clear) always take the classic wobble (read);
+  - in-lens-motor lenses take whichever engine their 0x820b bit 2 asks for; no lens list in the firmware decides it (read). For a bit-2 lens the DC also caps the search speed at 1200 (+0x3f18 in 0x405cc304) and, if 0x8223 bit 3, reads lens command 0x8255 and sends 0x8944 (100, or 160 above 30 fps) and 0x8946 (110): speed settings the lens's own driver takes, so a stepping-motor (PLM) or newer DC lens is the likely user (inferred). Which real lenses set it is still open.
 - Bit clear: the **classic wobble** (state +0xc4, 0x405cbe54 → 0x4091e154), step from 1275.0 at 0x4091e7b0.
-- Bit set: the **scan engine** (phase +0x1ac, sub-state +0x1ad, 0x405cbb90 → 0x40921a7c). Its step is **+0xd0 = 0.012 × F × K pulses, recomputed every frame** from 0x40921cc4, capped at +0xde = 12 pulses (0x40922408 `mov r5, #0xc`). It never reads 1275.0, so `movie_af_wobble` does not change it.
+- Bit set: the **scan engine** (phase +0x1ac, sub-state +0x1ad, 0x405cbb90 → 0x40921a7c). Its step is **+0xd0 = 0.012 × F × K pulses, recomputed every frame** from 0x40921cc4 (F = +0xf0, K = +0xfc from `ContrastAfLensInfo` 0x406c91a0, per lens; about 34 pulses at f/2.8, K = 1000), and nothing caps it. +0xde = 12 (0x40922400) is not a step cap but a speed factor: the fast drive (0x40921a7c: +0xed4 = 2, or 1 with the metric above 0.02 at 0x40922714) runs at max(2/3 × +0xce, 12 × 40.0 = 480) through 0x4091c10c's speed argument (read). It never reads 1275.0, so `movie_af_wobble` does not change it.
 
 **Classic wobble, +0xc4 (transitions read, names inferred).** N = +0x184 frames per dwell. +0xc9 = lens moving; the move-done callback 0x4091e4e4 (from 0x405c50d4) clears it. Status +0x174 goes to the service through 0x4091e548.
 
@@ -250,7 +252,7 @@ Notes:
 - [ ] Map the DC menu settings to CoreCom ids 0x180 / 0x181 and find the AF.C priority settings.
 - [ ] Read the AF-C block-selection functions 0x400879f8..0x4008b4f8.
 - [x] Move the AF-C check script into `emu/targets/afc.py` (`kpemu.py afc [--patch]`).
-- `Wobbling`: states and thresholds named from the code (see the section above); still open: which lenses take the scan engine, and a run in QEMU.
+- `Wobbling`: states and thresholds named from the code (see the section above); still open: which real lenses set bit 2 of 0x820b (screw-drive lenses never do), and a run in QEMU.
 - Where the temperature status 0..4 is computed, and its thresholds.
 - The exact meaning of the mode flags +0xbf93, +0xbfc7, +0xc011, +0xc013 in the speed function.
 

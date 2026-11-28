@@ -68,11 +68,12 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [x] Read the run-time custom-menu line table (`0x41023914`, 25 x 0x20) to map the Custom 1..4 lines to 186/187/189 arguments
 - [ ] Write AF-C mods (motion threshold W+10, AF hold High 2000 ms) once a full AF-C loop can be checked
 - [x] Name the `Wobbling` states and thresholds (from code only, `docs/af.md` "`Wobbling` states and thresholds")
-- [ ] Find which lenses take the `Wobbling` scan engine (bit 2 of the lens command 0x820b byte, 0x406c9c20) and which the classic wobble
+- [x] Trace where the `Wobbling` engine bit (0x820b bit 2) comes from: the lens's own reply, screw-drive lenses always classic (`docs/soc.md` "KAF lens ROM")
+- [ ] Find which in-lens-motor lenses set 0x820b bit 2 (PLM / newer DC likely): needs the 0x8205/0x8223/0x820b replies of real lenses
 - [x] Note in `docs/mods.md` that `movie_af_wobble` (1275.0) only affects classic-wobble lenses; the scan-engine step is 0.012 at 0x40921cc4
 - [ ] QEMU: run movie AF-C with a scan-engine lens and log +0x1ad, +0xed4 and +0xd0/+0xda per frame to check the state table (needs `kp-afcaf` contrast values)
 - [ ] QEMU: break on 0x40922d70 and 0x40922874 during movie AF to confirm they are dead code
-- [ ] Explain why the scan-engine step cap +0xde is 12 pulses when 0.012 × F × K is about 34 at f/2.8 with K = 1000 (K of scan-engine lenses?)
+- [x] Explain the scan-engine +0xde = 12: a speed factor (12 × 40.0 = 480 minimum fast-drive speed), not a step cap; the 0.012 × F × K step is uncapped
 - [ ] Owner: decide whether to flash a first, minimal mod (e.g. ×1.5 bitrate) after reviewing `docs/mods.md` (after a recovery path, decision #24)
 - [ ] Trace the card files (`SYSPARAM.TXT`, `NANDFS.IMG`, ...): the agent was stopped by Opus safeguards on 2026-11-25; owner decides how to continue
 - [ ] Search other Milbeaut projects (FujiMod etc.) for the `FUJITSU!` NAND boot header
