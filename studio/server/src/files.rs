@@ -130,7 +130,9 @@ fn tiff_previews(head: &[u8]) -> Vec<(u64, u64, Option<u64>)> {
         let tag = |t: u16| (0..n).find(|&i| u16_at(m + 12 + 12 * i) == Some(t)).and_then(|i| u32_at(m + 20 + 12 * i));
         if let (Some(sz), Some(len), Some(start)) = (tag(2), tag(3), tag(4)) {
             let px = (sz & 0xFFFF).max(sz >> 16) as u64;
-            out.push(((m as u64) + start as u64, len as u64, Some(px).filter(|&p| p > 0)));
+            if len > 0 {
+                out.push(((m as u64) + start as u64, len as u64, Some(px).filter(|&p| p > 0)));
+            }
         }
     }
     out
@@ -315,14 +317,15 @@ pub async fn raw_jpg(hub: &Hub, root: &Path, path: &str) -> Result<Vec<u8>> {
     }
     let io = |e: std::io::Error| Error::Refused(format!("raw: {e}"));
     std::fs::create_dir_all(out.parent().unwrap()).map_err(io)?;
-    let ppm = out.with_extension("ppm");
+    let ppm = unique_tmp(&out, "ppm");
+    let tmp = unique_tmp(&out, "jpg");
     let run = |bin: &'static str, args: Vec<std::ffi::OsString>| {
         std::process::Command::new(bin).args(args).output().map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => Error::Unsupported(format!("{bin} is not installed (LibRaw dcraw_emu and ImageMagick are needed for the RAW view)")),
             _ => Error::Refused(format!("{bin}: {e}")),
         })
     };
-    let (s, o, p) = (src.clone(), out.clone(), ppm.clone());
+    let (s, o, p) = (src.clone(), tmp.clone(), ppm.clone());
     let res = tokio::task::spawn_blocking(move || {
         let r = run("dcraw_emu", dcraw_args(&s, &p))?;
         if !r.status.success() {
@@ -335,9 +338,23 @@ pub async fn raw_jpg(hub: &Hub, root: &Path, path: &str) -> Result<Vec<u8>> {
     .await
     .map_err(|e| Error::Refused(format!("raw: {e}")))?;
     let _ = std::fs::remove_file(&ppm);
-    res?;
+    if let Err(e) = res.and_then(|()| std::fs::rename(&tmp, &out).map_err(io)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    trim(out.parent().unwrap(), RAW_CACHE_MAX);
     tokio::fs::read(&out).await.map_err(io)
 }
+
+/// A per-request sibling of `out` (`<name>.<pid>-<n>.<ext>`), so concurrent requests never share a file.
+fn unique_tmp(out: &Path, ext: &str) -> PathBuf {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    out.with_extension(format!("{}-{n}.{ext}", std::process::id()))
+}
+
+/// The developed-RAW cache: a half-size JPEG is ~1-2 MB.
+const RAW_CACHE_MAX: u64 = 256 << 20;
 
 /// dcraw_emu arguments: half size (-h), camera white balance (-w), sRGB (-o 1), PPM into `ppm` (-Z).
 fn dcraw_args(src: &Path, ppm: &Path) -> Vec<std::ffi::OsString> {
@@ -629,6 +646,37 @@ mod tests {
         assert_eq!(left, ["3.img", "4.img"]);
         trim(&d.join("missing"), 0);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn unique_tmp_names_differ_and_stay_beside_out() {
+        let out = Path::new("/c/raw/ab12.jpg");
+        let (a, b) = (unique_tmp(out, "ppm"), unique_tmp(out, "ppm"));
+        assert_ne!(a, b);
+        assert_eq!(a.parent(), out.parent());
+        assert_ne!(a, out);
+        assert!(a.to_str().unwrap().ends_with(".ppm"));
+    }
+
+    #[test]
+    fn empty_pentax_preview_is_skipped() {
+        // little-endian TIFF, IFD0 with one MakerNote tag (0x927C) -> "PENTAX \0" note with tags 2, 3, 4
+        let mut b = vec![0u8; 160];
+        b[..8].copy_from_slice(b"II*\0\x08\0\0\0");
+        b[8..10].copy_from_slice(&1u16.to_le_bytes());
+        b[10..12].copy_from_slice(&0x927Cu16.to_le_bytes());
+        b[12..14].copy_from_slice(&7u16.to_le_bytes());
+        b[14..18].copy_from_slice(&3u32.to_le_bytes());
+        b[18..22].copy_from_slice(&64u32.to_le_bytes());
+        b[64..72].copy_from_slice(b"PENTAX \0");
+        b[74..76].copy_from_slice(&3u16.to_le_bytes());
+        for (i, (t, v)) in [(2u16, 720u32 | 480 << 16), (3, 0), (4, 100)].into_iter().enumerate() {
+            b[76 + 12 * i..78 + 12 * i].copy_from_slice(&t.to_le_bytes());
+            b[84 + 12 * i..88 + 12 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        assert!(tiff_previews(&b).is_empty());
+        b[96..100].copy_from_slice(&5u32.to_le_bytes()); // length 5
+        assert_eq!(tiff_previews(&b), vec![(164, 5, Some(720))]);
     }
 
     /// The real KP samples when they are there (ext/samples, outside git).
