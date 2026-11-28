@@ -80,7 +80,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(KpDispState, KP_DISP)
 #define SHM_HDR 32
 #define SHM_MAX_W 1280
 #define SHM_MAX_H 800
-#define SHM_MIN_MS 33   /* compose for the viewer at most ~30 times a host second: at 60 Hz it starved the CC's lens-drive timers */
+#define SHM_MIN_MS 33   /* compose for the viewer at most ~30 times a host second (less main-loop work; alone it did not fix LV AF under MTTCG with shm: docs/af-loop-model.md 4.1) */
 
 typedef struct KpDispState KpDispState;
 
