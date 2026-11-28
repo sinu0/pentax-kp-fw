@@ -1,7 +1,7 @@
 // Host-side capture aids that extend the camera without changing it: the motion / lightning trap (fires the existing
 // /api/shoot through the shutter button) and the live average, an ND-filter preview. Frames arrive as a renderer entry (core.js renderers) that never draws.
 import { $, S, log, toast, renderers } from "./core.js";
-import { roiToSource, viewTransform, roiGrid, motionScore, bgAdapt, trapScore, trapThreshold, trapFire, avgPush, nv12ToRgba } from "./logic.js";
+import { roiToSource, viewTransform, roiGrid, motionScore, bgAdapt, trapScore, trapThreshold, trapFire, avgPush, lightenPush, nv12ToRgba } from "./logic.js";
 
 const shootBtn = $("#shoot"), ov = $("#trap-ov"), ctx = ov.getContext("2d");
 // Never armed at load: nothing here is saved, so a reload always starts disarmed.
@@ -117,15 +117,16 @@ function avgFrame(f) {
   if (avg.on) avgOv.style.transform = viewTransform(S.view.flip, S.view.zoom, S.view.center); // follows loupe and mirror, also while frozen
   if (!avg.on || avg.frozen || !f.lv) return;
   const { w, h, y } = f.lv, n = Math.round(num("#avg-n", 2, 64, 16));
-  const mean = avgPush(avg.acc, new Uint8Array(y.buffer, y.byteOffset, (w * h * 3) / 2), n, $("#avg-ema").checked); // y and uv are one NV12 block
+  const nv = new Uint8Array(y.buffer, y.byteOffset, (w * h * 3) / 2), lt = $("#avg-lighten").checked; // y and uv are one NV12 block
+  const mean = lt ? lightenPush(avg.acc, nv, w, h) : avgPush(avg.acc, nv, n, $("#avg-ema").checked);
   if (avgOv.width !== w || avgOv.height !== h || !avg.img) { Object.assign(avgOv, { width: w, height: h }); avg.img = avgCtx.createImageData(w, h); }
   nv12ToRgba(mean, w, h, avg.img.data);
   avgCtx.putImageData(avg.img, 0, 0);
-  $("#avg-badge").textContent = `LIVE AVERAGE · ${$("#avg-ema").checked ? `exp. ${n}` : `${avg.acc.count}/${n}`} frames · preview`;
+  $("#avg-badge").textContent = lt ? `LIVE COMPOSITE (lighten) · ${avg.acc.count} frames · preview` : `LIVE AVERAGE · ${$("#avg-ema").checked ? `exp. ${n}` : `${avg.acc.count}/${n}`} frames · preview`;
 }
 $("#t-avg").onclick = () => setAvg(!avg.on);
 $("#avg-n").oninput = (e) => { $("#avg-n-v").textContent = e.target.value; };
-$("#avg-ema").onchange = () => { avg.acc = {}; };
+$("#avg-ema").onchange = $("#avg-lighten").onchange = $("#avg-reset").onclick = () => { avg.acc = {}; };
 $("#avg-freeze").onclick = (e) => { avg.frozen = !avg.frozen; e.currentTarget.setAttribute("aria-pressed", avg.frozen); };
 $("#avg-save").onclick = () => avgOv.toBlob((b) => {
   if (!b) return toast("Live average: nothing to save yet", "err");

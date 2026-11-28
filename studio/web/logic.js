@@ -361,6 +361,20 @@ export function avgPush(a, px, n, ema = false) {
   a.count = ring.length;
   return out;
 }
+// Lighten (live composite): per-pixel max of the luma over all frames since the reset; a 2x2 block takes the chroma of the
+// frame that last brightened any of its pixels. Starts over on a size change. px is NV12 (w*h luma, then interleaved UV).
+export function lightenPush(a, px, w, h) {
+  if (!a.out || a.out.length !== px.length || a.w !== w) Object.assign(a, { out: px.slice(), w, count: 0 });
+  const { out } = a;
+  if (a.count++) {
+    for (let r = 0; r < h; r += 2) for (let x = 0; x < w; x += 2) {
+      let up = false;
+      for (const i of [r * w + x, r * w + x + 1, (r + 1) * w + x, (r + 1) * w + x + 1]) if (px[i] > out[i]) { out[i] = px[i]; up = true; }
+      if (up) { const c = w * h + (r >> 1) * w + x; out[c] = px[c]; out[c + 1] = px[c + 1]; }
+    }
+  }
+  return out;
+}
 // NV12 (full-range BT.601, as gl.js) -> RGBA bytes.
 export function nv12ToRgba(nv, w, h, out = new Uint8ClampedArray(w * h * 4)) {
   for (let r = 0; r < h; r++) {

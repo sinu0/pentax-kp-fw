@@ -205,7 +205,7 @@ test("parseCube: size, order, domain, errors", () => {
   assert.throws(() => parseCube("LUT_1D_SIZE 4\n"), /1D/);
   for (const n of [17, 33, 65]) assert.equal(parseCube(`LUT_3D_SIZE ${n}\n` + "0 0 0\n".repeat(n ** 3)).data.length, n ** 3 * 3);
 });
-import { roiGrid, motionScore, bgAdapt, trapScore, trapThreshold, trapFire, avgPush, nv12ToRgba } from "./logic.js";
+import { roiGrid, motionScore, bgAdapt, trapScore, trapThreshold, trapFire, avgPush, lightenPush, nv12ToRgba } from "./logic.js";
 test("trap detector: still scene scores 0, a moving block and a flash score, noise below the threshold does not", () => {
   const w = 96, h = 64, roi = [0.25, 0.25, 0.75, 0.75], plane = (fn) => Uint8Array.from({ length: w * h }, (_, i) => fn(i % w, (i / w) | 0));
   const bg = roiGrid(plane(() => 60), w, h, roi, 16);
@@ -298,4 +298,13 @@ test("roiToSource and viewTransform follow flip and loupe like screenToSource", 
   close(roiToSource([0, 0, 1, 1], false, 2, [0.25, 0.25]), [0, 0, 0.5, 0.5]);
   assert.equal(viewTransform(false, 1, [0.5, 0.5]), "translate(0%,0%) scale(1)");
   assert.equal(viewTransform(true, 2, [0.25, 0.25]), "translate(100%,0) scale(-1,1) translate(0%,0%) scale(2)");
+});
+
+test("lightenPush: per-pixel luma max, chroma follows the brighter block, restart on reset", () => {
+  const a = {}, f = (y, u, v) => new Uint8Array([y, y, y, y, u, v]); // 2x2 NV12
+  assert.deepEqual([...lightenPush(a, f(10, 1, 2), 2, 2)], [10, 10, 10, 10, 1, 2]);
+  assert.deepEqual([...lightenPush(a, f(5, 7, 8), 2, 2)], [10, 10, 10, 10, 1, 2]);
+  assert.deepEqual([...lightenPush(a, new Uint8Array([20, 3, 3, 3, 9, 9]), 2, 2)], [20, 10, 10, 10, 9, 9]);
+  for (const k of Object.keys(a)) delete a[k];
+  assert.deepEqual([...lightenPush(a, f(1, 4, 4), 2, 2)], [1, 1, 1, 1, 4, 4]);
 });

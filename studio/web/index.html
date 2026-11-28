@@ -235,8 +235,10 @@
         <section class="card" id="avg-card" aria-labelledby="h-avg" hidden>
           <h2 id="h-avg" class="card-title">Live average <span class="dim">ND preview</span></h2>
           <label class="trap-l">Frames <output id="avg-n-v" class="mono">16</output><input type="range" id="avg-n" min="2" max="64" value="16"></label>
+          <label class="switch"><input type="checkbox" id="avg-lighten"> Lighten composite (max of all frames since reset: light painting, star trails)</label>
           <label class="switch"><input type="checkbox" id="avg-ema"> Exponential (weight of an N-frame window)</label>
           <div class="trap-row">
+            <button id="avg-reset" class="chip">Reset</button>
             <button id="avg-freeze" class="chip" aria-pressed="false">Freeze</button>
             <button id="avg-save" class="chip">Save PNG</button>
           </div>
