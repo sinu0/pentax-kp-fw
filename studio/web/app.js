@@ -364,13 +364,30 @@ function filmView(p) {
   $("#film-v-grid").setAttribute("aria-pressed", !film.list);
   $("#film-v-list").setAttribute("aria-pressed", film.list);
   $("#film-size").value = film.size;
-  strip.style.setProperty("--film-w", `${film.size}px`);
+  $("#film-body").style.setProperty("--film-w", `${film.size}px`);
 }
 for (const b of $$(".ft")) b.onclick = () => filmView({ show: b.dataset.show });
 $("#film-v-grid").onclick = () => filmView({ list: false });
 $("#film-v-list").onclick = () => filmView({ list: true });
 $("#film-size").oninput = (e) => filmView({ size: +e.target.value });
 $("#film-fold").onclick = () => filmView({ open: !film.open });
+// The live view as large as fits in 3:2 right under the bar, the filmstrip directly below it: the picture gets all
+// the height but one filmstrip row; when the picture is width-bound the filmstrip grows into more rows.
+{
+  const studio = $("#view-studio"), stage = $(".stage"), bar = $(".cap-bar"), filmEl = $(".film"), body = $("#film-body");
+  let last = 0;
+  const fit = () => {
+    if (!studio.offsetHeight) return; // hidden tab
+    const cs = getComputedStyle(studio);
+    const row = [...strip.children].find((l) => l.offsetHeight)?.offsetHeight ?? Math.round(((film.size - 6) * 2) / 3) + 8;
+    const filmMin = film.open ? filmEl.offsetHeight - body.offsetHeight + row : filmEl.offsetHeight;
+    const h = studio.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - bar.offsetHeight - 2 * parseFloat(cs.rowGap) - filmMin;
+    const lvH = Math.max(100, Math.min(Math.floor(h), Math.ceil(stage.clientWidth / 1.5)));
+    if (lvH !== last) studio.style.setProperty("--lv-h", `${(last = lvH)}px`);
+  };
+  const ro = new ResizeObserver(fit);
+  for (const x of [studio, stage, filmEl]) ro.observe(x);
+}
 $("#film-shoot").onclick = () => $("#shoot").click();
 new MutationObserver(() => {
   $("#film-shoot").disabled = $("#shoot").disabled;
@@ -746,6 +763,15 @@ addEventListener("pagehide", () => { // no half-pressed shutter or held lever af
 });
 $("#fullscreen").onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
 
+{ // Library Info: rows without a value hide; the histogram shows once the shot is measured
+  const kv = $("#g-kv"), sync = () => {
+    for (const row of kv.children) row.hidden = ["", "—", "…"].includes(row.lastElementChild.textContent.trim());
+    $("#g-kv-empty").hidden = [...kv.children].some((r) => !r.hidden);
+    $("#g-hist").hidden = $("#g-sharp").textContent.trim() === "—";
+  };
+  new MutationObserver(sync).observe(kv, { subtree: true, childList: true, characterData: true });
+  sync();
+}
 { // Library "more" menu: under its button, right-aligned
   const b = $("#g-more-btn"), pop = $("#g-more");
   anchorPop(pop, "right");
@@ -899,6 +925,7 @@ api("/api/gallery", undefined, { quiet: true }).then((g) => { // the newest fold
   const recent = g.files.slice(0, 30).reverse();
   addFiles(recent);
   for (const f of recent) filmAdd(f.path);
+  strip.scrollTop = strip.scrollHeight; // the newest row in view
 });
 
 // Emulator card: one /api/emu/knob call per slider release; the label follows while dragging.

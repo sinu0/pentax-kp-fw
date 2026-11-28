@@ -254,7 +254,7 @@
         </div>
         <div id="film-body" class="film-body">
           <ol id="filmstrip" class="film-list" data-show="all" aria-label="Recent files" title="Click a frame: onion-skin / A|B reference"></ol>
-          <button id="film-shoot" class="film-add" aria-label="Take a shot (S)" title="Take a shot (S)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>
+          <button id="film-shoot" class="film-add" aria-label="Shutter (S)" title="Shutter (S)"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="3.4"/></svg></button>
         </div>
       </section>
 
@@ -280,7 +280,7 @@
         </details>
         <details class="card" id="cam-card" aria-labelledby="h-cam" aria-busy="false" data-card="cam" open>
           <summary><h2 id="h-cam" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5.5h3l1.2-1.8h3.6L11 5.5h3v7H2z"/><circle cx="8" cy="9" r="2.2"/></svg>Camera</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
-          <div class="card-tools"><button id="cam-refresh" class="btn-icon" aria-label="Read the camera's settings again" title="Read again">↻</button></div>
+          <div class="card-tools"><button class="btn-icon info-i" popovertarget="info-cam" aria-label="About the Camera card" title="About the Camera card"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4M8 4.8v.1"/></svg></button><div id="info-cam" popover class="info-pop">Read back from the camera; "—" = not one of the panel's values. Setter writes are journaled in ext/settings-journal.tsv; EV moves by the dial.</div><button id="cam-refresh" class="btn-icon" aria-label="Read the camera's settings again" title="Read again">↻</button></div>
           <div class="fields">
             <label>ISO <select id="cam-iso" disabled></select></label>
             <label>White balance <select id="cam-wb" disabled></select></label>
@@ -299,7 +299,6 @@
             <button id="cam-save" class="btn-sec">Save</button>
             <button id="cam-undo" class="btn-sec" disabled title="Back to the values before the last change or preset">Undo</button>
           </div>
-          <p class="hint">Read back from the camera; "—" = not one of the panel's values. Setter writes are journaled in ext/settings-journal.tsv; EV moves by the dial.</p>
         </details>
         <details class="card" aria-labelledby="h-hist" data-card="hist" open>
           <summary><h2 id="h-hist" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 14h12M4 12V8M7 12V4M10 12V7M13 12V10"/></svg>Histogram</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
@@ -354,9 +353,9 @@
         </details>
         <details class="card" id="even-card" aria-labelledby="h-even" hidden data-card="even" open>
           <summary><h2 id="h-even" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="1"/><circle cx="5" cy="8" r=".9"/><circle cx="8" cy="8" r=".9"/><circle cx="11" cy="8" r=".9"/></svg>Backdrop evenness <span id="even-spread" class="dim mono">—</span></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <div class="card-tools"><button class="btn-icon info-i" popovertarget="info-even" aria-label="About backdrop evenness" title="About backdrop evenness"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4M8 4.8v.1"/></svg></button><div id="info-even" popover class="info-pop">Green ±⅓ EV, yellow ±⅔, orange ±1, red beyond. Works on the live view and on the photo open in Library.</div></div>
           <label class="inline">Grid <select id="even-grid" aria-label="Evenness grid size"><option value="4x3">4 × 3</option><option value="6x4" selected>6 × 4</option><option value="8x6">8 × 6</option></select></label>
           <label class="inline">Reference <select id="even-ref" aria-label="Evenness reference"><option value="median">median cell</option><option value="center">centre cell</option></select></label>
-          <p class="hint">Green ±⅓ EV, yellow ±⅔, orange ±1, red beyond. Works on the live view and on the photo open in Library.</p>
         </details>
         <details class="card" aria-labelledby="h-overlay" data-card="overlay">
           <summary><h2 id="h-overlay" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8 14.5 5 8 8.2 1.5 5z"/><path d="m1.5 8 6.5 3.2L14.5 8M1.5 11l6.5 3.2 6.5-3.2"/></svg>Overlay</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
@@ -380,6 +379,7 @@
         </details>
         <details class="card" id="avg-card" aria-labelledby="h-avg" hidden data-card="avg" open>
           <summary><h2 id="h-avg" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="5.5" width="9.5" height="8" rx="1"/><path d="M4 3.5h8.5a1 1 0 0 1 1 1V11"/></svg>Live average <span class="dim">ND preview</span></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <div class="card-tools"><button class="btn-icon info-i" popovertarget="info-avg" aria-label="About live average" title="About live average"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4M8 4.8v.1"/></svg></button><div id="info-avg" popover class="info-pop">Host-side only: the mean of the live-view frames (720×480 at ~30 fps, so 64 frames ≈ 2 s), a preview of a long exposure, not one. Save PNG keeps this preview, not a camera file.</div></div>
           <label class="trap-l">Frames <output id="avg-n-v" class="mono">16</output><input type="range" id="avg-n" min="2" max="64" value="16"></label>
           <label class="switch"><input type="checkbox" id="avg-lighten"> Lighten composite (max of all frames since reset: light painting, star trails)</label>
           <label class="switch"><input type="checkbox" id="avg-ema"> Exponential (weight of an N-frame window)</label>
@@ -388,10 +388,10 @@
             <button id="avg-freeze" class="chip" aria-pressed="false">Freeze</button>
             <button id="avg-save" class="chip">Save PNG</button>
           </div>
-          <p class="hint">Host-side only: the mean of the live-view frames (720×480 at ~30 fps, so 64 frames ≈ 2 s), a preview of a long exposure, not one. Save PNG keeps this preview, not a camera file.</p>
         </details>
         <details class="card" id="trap-card" aria-labelledby="h-trap" hidden data-card="trap" open>
           <summary><h2 id="h-trap" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9" stroke-dasharray="2 1.5"/><path d="M8 6v4M6 8h4"/></svg>Trap <span id="trap-shots" class="mono" title="Shots this arming / limit">0 / 10</span></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <div class="card-tools"><button class="btn-icon info-i" popovertarget="info-trap" aria-label="About the trap" title="About the trap"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4M8 4.8v.1"/></svg></button><div id="info-trap" popover class="info-pop">Drag on the picture to set the region (it follows the unzoomed, unmirrored frame). Delay to the picture = this host time + live-view transport (~1–3 frames) + the KP's release lag (the server holds sws, then swr: use MF to skip AF). Lightning fires on a brightness jump: expect the later strokes of a flash, not the first.</div></div>
           <div class="trap-row" role="radiogroup" aria-label="Trigger on">
             <label><input type="radio" name="trap-mode" value="motion" checked> Motion</label>
             <label><input type="radio" name="trap-mode" value="lightning"> Lightning</label>
@@ -404,10 +404,10 @@
           </div>
           <button id="trap-arm" class="trap-arm" aria-pressed="false">ARM</button>
           <p id="trap-lat" class="hint mono">No trigger yet</p>
-          <p class="hint">Drag on the picture to set the region (it follows the unzoomed, unmirrored frame). Delay to the picture = this host time + live-view transport (~1–3 frames) + the KP's release lag (the server holds sws, then swr: use MF to skip AF). Lightning fires on a brightness jump: expect the later strokes of a flash, not the first.</p>
         </details>
         <details class="card" aria-labelledby="h-focus" data-card="focus">
           <summary><h2 id="h-focus" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5V2h3M11 2h3v3M14 11v3h-3M5 14H2v-3"/><circle cx="8" cy="8" r="1.5"/></svg>Focus <span id="focus-pos" class="dim mono" title="Focus position in drive steps, 0 when the server started">0</span></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <div class="card-tools"><button class="btn-icon info-i" popovertarget="info-focus" aria-label="About focus keys" title="About focus keys"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4M8 4.8v.1"/></svg></button><div id="info-focus" popover class="info-pop">Keys <kbd>,</kbd> <kbd>.</kbd> ±25 · <kbd>[</kbd> <kbd>]</kbd> ±100 · <kbd>A</kbd> AF · <kbd>S</kbd> shutter</div></div>
           <div class="focus-rail" aria-hidden="true">
             <div id="focus-span" class="focus-span" hidden></div>
             <div id="mark-a" class="focus-mark mark-a" hidden>A</div><div id="mark-b" class="focus-mark mark-b" hidden>B</div>
@@ -422,7 +422,6 @@
             <button id="pull" class="span3" disabled title="Focus pull job from A to B (duration and easing from Automation)">Pull A→B</button>
             <button id="set-a" class="span3" title="Mark the current position as A">Set A</button><button id="set-b" class="span3" title="Mark the current position as B">Set B</button>
           </div>
-          <p class="hint">Keys <kbd>,</kbd> <kbd>.</kbd> ±25 · <kbd>[</kbd> <kbd>]</kbd> ±100 · <kbd>A</kbd> AF · <kbd>S</kbd> shutter</p>
         </details>
         <details class="card" aria-labelledby="h-shoot" data-card="shoot">
           <summary><h2 id="h-shoot" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3.5" width="13" height="9" rx="1.5"/><path d="M4 6.5h1.5M7.3 6.5h1.5M10.5 6.5H12M4 9.5h8"/></svg>Camera keys</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
@@ -467,10 +466,10 @@
         <h1 class="page-title" title="Browse, rate and compare the session’s shots; tethered downloads land here">Library</h1>
         <div class="toolbar" role="group" aria-label="Library view">
           <div class="seg" role="group" aria-label="Compare"><button class="chip" id="g-compare" aria-pressed="false" title="A = Shift+click or the previous selection, B = click">A | B</button><button class="chip" id="g-side" aria-pressed="false" aria-keyshortcuts="S" title="A and B side by side, wheel zoom and drag pan move both (large previews). A = Shift+click, ← → move B, Shift+← → move A">Side by side<kbd>S</kbd></button></div>
-          <div class="seg" role="group" aria-label="Checks"><button class="chip" id="g-loupe" aria-pressed="false">1:1 Loupe</button></div>
+          <div class="seg seg-qc" role="group" aria-label="Checks"><button class="chip" id="g-loupe" aria-pressed="false">1:1 Loupe</button></div>
           <button class="chip" id="g-raw" aria-pressed="false" hidden title="Develop the RAW itself on this computer (downloads the original)">RAW</button>
           <button id="g-more-btn" class="vc" popovertarget="g-more" aria-label="More actions for this shot" title="More actions for this shot"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r=".7"/><circle cx="8" cy="8" r=".7"/><circle cx="12.5" cy="8" r=".7"/></svg></button>
-          <div id="g-more" popover class="menu-pop" aria-label="More actions"><button class="menu-i" title="Show this shot over the live view (Capture: Onion, A|B)" id="g-onion" disabled>Use as onion-skin in Capture</button></div>
+          <div id="g-more" popover class="menu-pop" aria-label="More actions"><button class="menu-i menu-narrow" data-proxy="#g-focus" aria-pressed="false">Focus mask</button><button class="menu-i menu-narrow" data-proxy="#g-clip" aria-pressed="false">Clipping</button><button class="menu-i menu-narrow" data-proxy="#g-pins" aria-pressed="false">Colour pins</button><button class="menu-i menu-narrow" data-proxy="#g-loupe" aria-pressed="false">1:1 Loupe</button><button class="menu-i" title="Show this shot over the live view (Capture: Onion, A|B)" id="g-onion" disabled>Use as onion-skin in Capture</button></div>
         </div>
       </div>
       <div id="g-view" class="g-view">
@@ -491,13 +490,19 @@
       <aside class="side" aria-label="Shot details">
         <details class="card" aria-labelledby="h-qc" data-card="lib-info" open>
           <summary><h2 id="h-qc" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4M8 4.8v.1"/></svg>Info</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
-          <div class="qc-row"><b id="g-name" class="qc-box">—</b><span id="g-size" class="qc-box">—</span></div>
-          <div class="qc-row"><span class="qc-box">Sharpness <b id="g-sharp">—</b></span><span id="g-where" class="qc-box dim">—</span></div>
-          <div class="qc-row"><span id="g-exif" class="qc-box" title="Shutter · aperture · ISO · focal length from the file's Exif">—</span></div>
+          <dl id="g-kv" class="kv">
+            <div><dt>File</dt><dd id="g-name">—</dd></div>
+            <div><dt>Size</dt><dd id="g-size">—</dd></div>
+            <div><dt>Location</dt><dd id="g-where">—</dd></div>
+            <div><dt>Sharpness</dt><dd id="g-sharp">—</dd></div>
+            <div><dt>Exif</dt><dd id="g-exif" title="Shutter · aperture · ISO · focal length · focus · temperature, from the file's Exif">—</dd></div>
+          </dl>
+          <p id="g-kv-empty" class="dim small">Pick a shot below.</p>
           <canvas id="g-hist" width="256" height="90" aria-label="RGB histogram of the preview"></canvas>
         </details>
         <details class="card" aria-labelledby="h-rate" data-card="lib-rate" open>
           <summary><h2 id="h-rate" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h5l6 6-5 5-6-6z"/><circle cx="5.3" cy="5.3" r=".9"/></svg>Rating &amp; notes</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <div class="card-tools"><button class="btn-icon info-i" popovertarget="info-rate" aria-label="About ratings and notes" title="About ratings and notes"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4M8 4.8v.1"/></svg></button><div id="info-rate" popover class="info-pop">Rating, colour and note go to <code>.json</code> and <code>.xmp</code> sidecars next to the downloaded file (Lightroom, Capture One and darktable read the .xmp), so rating downloads first.</div></div>
           <div class="rate-row">
             <button id="g-pick" class="btn-pick" aria-pressed="false" aria-keyshortcuts="P" disabled>Pick<kbd>P</kbd></button>
             <button id="g-reject" class="btn-reject" aria-pressed="false" aria-label="Reject" aria-keyshortcuts="X" disabled>✕<kbd>X</kbd></button>
@@ -505,7 +510,6 @@
           </div>
           <div id="g-colors" class="rate-row" role="group" aria-label="Colour label"></div>
           <textarea id="g-note" rows="2" maxlength="2000" placeholder="Note for this shot (saved as the XMP description)" aria-label="Note" disabled></textarea>
-          <p class="dim small">Rating, colour and note go to <code>.json</code> and <code>.xmp</code> sidecars next to the downloaded file (Lightroom, Capture One and darktable read the .xmp), so rating downloads first.</p>
         </details>
         <details class="card" aria-labelledby="h-glook" data-card="lib-look">
           <summary><h2 id="h-glook" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><circle cx="6" cy="6.3" r="3.8"/><circle cx="10" cy="6.3" r="3.8"/><circle cx="8" cy="9.8" r="3.8"/></svg>Look</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
@@ -643,8 +647,7 @@
       </div>
       <aside class="card body-side" aria-labelledby="h-body">
         <h2 id="h-body" class="card-title">KP body</h2>
-        <p class="dim small">Press and hold a button on the body (mouse, touch, or Space/Enter on a focused button). It is released when you let go, drag off, leave the window or close the tab.</p>
-        <p class="dim small">Dials: mouse wheel, drag sideways, click the left/right half, or the arrow keys.</p>
+        <div class="card-tools"><button class="btn-icon info-i" popovertarget="info-body" aria-label="About the KP Body controls" title="About the KP Body controls"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4M8 4.8v.1"/></svg></button><div id="info-body" popover class="info-pop"><p>Press and hold a button on the body (mouse, touch, or Space/Enter on a focused button). It is released when you let go, drag off, leave the window or close the tab.</p><p>Dials: mouse wheel, drag sideways, click the left/right half, or the arrow keys.</p></div></div>
         <dl class="body-state">
           <dt>Held</dt><dd id="held">none</dd>
           <dt>Mode dial</dt><dd id="md-val">—</dd>
