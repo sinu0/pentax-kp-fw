@@ -48,10 +48,10 @@ def build_loader() -> Path:
     return out
 
 
-def build_ram_loader(load_addr: int = 0x48F00000) -> Path:
+def build_ram_loader(load_addr: int = 0x48F00000, defs=(), out: Path | None = None) -> Path:
     """Build zero-flash RAM loader linked at 0x48F00000 (launched via C:\\script\\startup.ttl)."""
     obj = DIR / "loader_ram.o"
-    out = DIR / "loader_ram.bin"
+    out = out or DIR / "loader_ram.bin"   # defs/out: test variants (tests/test_qemu_kphb_slots.py)
     # -fno-zero-initialized-in-bss: statics are file bytes, nothing clears memory after SYS_rcftb. The relocation
     # table follows the image at __kphb_end: the loader copies itself into a pool block with it (loader.c).
     script = """ENTRY(kphb_ram_entry)
@@ -65,7 +65,7 @@ SECTIONS {
     /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment*) *(.note*) }
 }
 """
-    run(["clang", *CFLAGS_COMMON, "-marm", "-DKPHB_RAM_LOADER", "-fno-zero-initialized-in-bss", "-c", str(DIR / "loader.c"), "-o", str(obj)])
+    run(["clang", *CFLAGS_COMMON, "-marm", "-DKPHB_RAM_LOADER", *defs, "-fno-zero-initialized-in-bss", "-c", str(DIR / "loader.c"), "-o", str(obj)])
     try:
         img, syms, relocs = link_image("loader_ram", [obj], script, load_addr)
     finally:

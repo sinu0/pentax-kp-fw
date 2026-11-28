@@ -583,7 +583,9 @@ static void mod_note(const char *path, uint32_t base, uint32_t size) {
 
 /* Cortex-A9 L1 I-cache is not invalidated between apps (user mode cannot ICIALLU): each load address may only
  * ever hold the same code in one power cycle. */
+#ifndef MAX_SLOTS   /* tests/test_qemu_kphb_slots.py builds a variant with a few slots */
 #define MAX_SLOTS KPHB_SH_MAX_MODS
+#endif
 static uint32_t g_slot_addr[MAX_SLOTS];
 static uint32_t g_slot_sum[MAX_SLOTS];
 
