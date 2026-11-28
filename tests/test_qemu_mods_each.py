@@ -84,9 +84,16 @@ def main(keys, save=False):
             res = list(pool.map(lambda m: boot(m[0], m[2], Path(td) / m[0]), mods))
     for key, ok, *_ in res:
         print(f"  {key}: {ok} patches, read back; mode 1, live view, shot, MENU")
-    if save:   # the live patch table of ./kp e2e mods (tools/mods_ini.live)
-        mods_ini.PATCHES.write_text(json.dumps({k: {"line": line, "patches": p} for k, _, line, p in res}, indent=1) + "\n")
-        print(f"saved {mods_ini.PATCHES.relative_to(ROOT)}")
+    # the live patch table of ./kp e2e mods (tools/mods_ini.live): patcher.c is the source, the table is checked against it
+    table = json.loads(mods_ini.PATCHES.read_text()) if mods_ini.PATCHES.exists() else {}
+    got = json.loads(json.dumps({k: {"line": line, "patches": p} for k, _, line, p in res}))
+    stale = [k for k in got if table.get(k) != got[k]]
+    if save:
+        table.update(got)   # a run on some keys keeps the others
+        mods_ini.PATCHES.write_text(json.dumps(table, indent=1) + "\n")
+        print(f"saved {mods_ini.PATCHES.relative_to(ROOT)} ({len(stale)} changed: {stale})")
+    else:
+        assert not stale, f"{mods_ini.PATCHES.relative_to(ROOT)} is stale for {stale}: rerun with --save"
     print(f"qemu mods each ok: {len(res)} mods, each alone")
 
 
