@@ -33,3 +33,6 @@ export function scanKey(st, key, t, { gap = 60, min = 3 } = {}) {
 }
 // The Look/SKU for a scanned code: trimmed, and only if the session API's safeName rules accept it.
 export const skuFrom = (code) => { const s = String(code ?? "").trim(); return safeName(s) ? s : null; };
+
+// ---- self-timer: one second per step; fire when the count reaches 0 ----
+export const timerStep = (left) => ({ left: left - 1, fire: left <= 1, cue: left > 1 ? "tick" : null });

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { gridMeans, evGrid, evClass, fmtEv, scanKey, SCAN_IDLE, skuFrom } from "./addons-logic.js";
+import { gridMeans, evGrid, evClass, fmtEv, scanKey, SCAN_IDLE, skuFrom, timerStep } from "./addons-logic.js";
 
 test("scanKey needs fast keys and Enter; a slow typist never yields a code", () => {
   const run = (keys, dt) => { let st = SCAN_IDLE, t = 1000, out = []; for (const k of keys) { const r = scanKey(st, k, (t += dt)); st = r.st; if (r.code) out.push(r.code); } return out; };
@@ -27,4 +27,9 @@ test("evGrid is 0 for a flat field and -1 EV for half the linear light", () => {
 test("evClass bands and fmtEv", () => {
   assert.deepEqual([0, 0.33, -0.5, 0.9, -1.2].map(evClass), [0, 0, 1, 2, 3]);
   assert.deepEqual([0, 0.34, -1.26].map(fmtEv), ["0", "+0.3", "−1.3"]);
+});
+
+test("timerStep counts down and fires at 0", () => {
+  assert.deepEqual(timerStep(3), { left: 2, fire: false, cue: "tick" });
+  assert.deepEqual(timerStep(1), { left: 0, fire: true, cue: null });
 });

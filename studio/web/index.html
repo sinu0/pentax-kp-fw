@@ -117,6 +117,7 @@
           <canvas id="astro-ov" class="astro-ov" width="720" height="480" aria-label="Stars measured by the astro focus aid" hidden></canvas>
           <canvas id="even-ov" class="even-ov" width="720" height="480" aria-label="Backdrop evenness grid in EV" hidden></canvas>
           <div id="sku-badge" class="sku-badge" role="status" hidden>Scan SKU: show a QR / barcode to the camera or use the scanner · Esc stops</div>
+          <div id="timer-big" class="timer-big" role="timer" aria-live="polite" hidden></div>
           <canvas id="trap-ov" class="trap-ov" width="720" height="480" aria-label="Trap region: drag to draw it" hidden></canvas>
           <div id="status-screen" class="status-screen mono" aria-label="Camera status" hidden>
             <div class="ss-main">
@@ -327,6 +328,7 @@
         <section class="card" aria-label="Capture and keys">
           <div class="shoot-row">
             <button id="shoot" class="shutter" aria-keyshortcuts="S"><span id="shoot-label">SHUTTER</span></button>
+            <select id="timer-s" class="timer-s" aria-label="Self-timer" title="Self-timer: Studio waits this long (beeping each second) before the shot; click the shutter again or press Esc to cancel"><option value="0">Timer off</option><option value="2">2 s</option><option value="5">5 s</option><option value="10">10 s</option></select>
             <button class="btn-af" data-af aria-pressed="false" title="Half-press (hold sws)">AF</button>
           </div>
           <div class="lever" role="group" aria-label="Lever: still, live view, movie">

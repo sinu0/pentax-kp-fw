@@ -1,8 +1,9 @@
 // Pro add-ons (host side, nothing is sent to the camera except Studio's own shoot): backdrop evenness grid,
 // QR / barcode SKU naming, capture self-timer. Pure parts live in addons-logic.js.
+import { cue } from "./review.js";
 import { $, el, renderers, api, toast, showError } from "./core.js";
 import { containRect } from "./logic.js";
-import { gridMeans, evGrid, evClass, EV_COLORS, fmtEv, scanKey, SCAN_IDLE, skuFrom } from "./addons-logic.js";
+import { gridMeans, evGrid, evClass, EV_COLORS, fmtEv, scanKey, SCAN_IDLE, skuFrom, timerStep } from "./addons-logic.js";
 
 // ---- backdrop evenness: mean luma per grid cell in EV against the median (or centre) cell ----
 const evBtn = $("#t-even"), evOv = $("#even-ov"), evCard = $("#even-card"), gwrap = $("#g-wrap"), gimg = $("#g-b");
@@ -88,3 +89,24 @@ function skuFrame(f) {
   detector.detect(img).then((r) => { if (scanning && r[0]?.rawValue) setSku(r[0].rawValue); }, () => {}).finally(() => { busy = false; });
 }
 renderers.push({ r: { frame: skuFrame, draw() {} }, tab: null, view: () => null });
+
+// ---- self-timer: the shutter button counts down first; a second click or Esc cancels ----
+const shootBtn = $("#shoot"), big = $("#timer-big"), label = $("#shoot-label");
+let left = 0, tick = null, release = false;
+function stopTimer() { clearInterval(tick); tick = null; big.hidden = true; label.textContent = "SHUTTER"; shootBtn.classList.remove("timing"); }
+const show = () => { big.textContent = left; big.hidden = false; label.textContent = `CANCEL ${left}`; };
+shootBtn.addEventListener("click", (e) => {
+  if (release) return; // our own click after the countdown goes through to app.js
+  if (tick) { e.stopImmediatePropagation(); return stopTimer(); }
+  left = +$("#timer-s").value;
+  if (!left) return;
+  e.stopImmediatePropagation();
+  shootBtn.classList.add("timing"); show(); cue("tick");
+  tick = setInterval(() => {
+    const s = timerStep(left);
+    left = s.left; cue(s.cue);
+    if (!s.fire) return show();
+    stopTimer(); release = true; shootBtn.click(); release = false;
+  }, 1000);
+}, true);
+addEventListener("keydown", (e) => { if (e.key === "Escape" && tick) stopTimer(); });
