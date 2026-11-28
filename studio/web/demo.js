@@ -30,6 +30,18 @@ function drawPattern() {
   return c.canvas;
 }
 
+function drawStars() { // &stars: a dark sky with ~70 point stars (seeded), for the astro focus aid
+  const c = canvas2d();
+  c.fillStyle = "#07080c"; c.fillRect(0, 0, W, H);
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+  for (let i = 0; i < 70; i++) {
+    const v = 120 + 135 * rnd() ** 2 | 0;
+    c.fillStyle = `rgb(${v},${v},${v})`; c.beginPath(); c.arc(20 + rnd() * (W - 40), 20 + rnd() * (H - 40), 1.4 + rnd() * 0.5, 0, 7); c.fill();
+  }
+  return c.canvas;
+}
+
 function toNv12(rgba) { // full-range BT.601, the inverse of the shader
   const y = new Uint8Array(W * H * 1.5);
   for (let i = 0, p = 0; i < W * H; i++, p += 4) y[i] = 0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2];
@@ -64,6 +76,7 @@ const APERTURES = ["F2.8", "F3.5", "F4.0", "F4.5", "F5.6", "F6.3", "F8.0", "F11"
 const MODES = Object.fromEntries(MD_MODES.map(([m, i]) => [i, m])); // SW_md index -> mode, as /api/dial md takes it
 const GUI = { 0: "Mode_0", 1: "StatusScreen", 2: "ShootingGuide", 3: "LiveView", 12: "FramingAdjust" };
 const params = new URLSearchParams(location.search);
+const STARS = params.has("stars"); // &stars: star field whose blur follows the demo focus, for the astro focus aid (HFR has a minimum at focus 0)
 const FLASH = params.has("flash"); // &flash: a lightning-like flash every 5 s, for the trap's lightning mode
 const COMPOSE = params.has("compose"), APO_S = Number(params.get("apo")) || 60;
 const DENY = /^(MED_(NF|MW|MRW|MINIT|DEL|FW|FP|RM|COPY|UTEST|DMTEST)|SYS_(WRITE|VENDOR|CC|CRASH))|^\S*(FORMAT|FWUP|NAND|EEPROM|FLASH)/i;
@@ -71,7 +84,7 @@ const LOGS = ["GuiApp: mode 3 LiveView", "AF: contrast scan done", "SettingDataS
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function createDemo({ onFrame, onEvent }) {
-  const pattern = drawPattern();
+  const pattern = STARS ? drawStars() : drawPattern();
   const lvCtx = canvas2d();
   let focus = 0, nv12 = null, flags = 15, paused = false, shooting = false, seq = 0, shots = 4424;
   const sent = [0, 0], t0 = performance.now();
@@ -83,7 +96,7 @@ export function createDemo({ onFrame, onEvent }) {
   const held = new Set();
 
   const renderLv = () => { // defocus = blur, so AF and the focus buttons visibly move the peaking
-    lvCtx.filter = `blur(${Math.min(12, Math.abs(focus) / 60)}px)`;
+    lvCtx.filter = `blur(${(STARS ? 0.8 : 0) + Math.min(12, Math.abs(focus) / 60)}px)`;
     lvCtx.clearRect(0, 0, W, H);
     lvCtx.drawImage(pattern, fr[0] * 4, fr[1] * 4); // the framing offset moves the picture
     nv12 = toNv12(lvCtx.getImageData(0, 0, W, H).data);
@@ -104,7 +117,7 @@ export function createDemo({ onFrame, onEvent }) {
     let lv = null;
     if (flags & 1 && mode !== 0) { // asleep: no live view // moving square so frames visibly flow
       const y = nv12.slice(), x0 = Math.floor((t / 5) % (W - 24));
-      for (let r = 150; r < 174; r++) y.fill(235, r * W + x0, r * W + x0 + 24);
+      if (!STARS) for (let r = 150; r < 174; r++) y.fill(235, r * W + x0, r * W + x0 + 24);
       if (FLASH && (t - t0) % 5000 > 4900) for (let i = 0; i < W * H; i++) y[i] = Math.min(255, y[i] + 90);
       lv = { w: W, h: H, nv12: y };
     }

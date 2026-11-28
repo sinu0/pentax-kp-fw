@@ -100,6 +100,7 @@
           <div id="g-host" class="group-label">Host aids</div>
           <button class="tool" id="t-trap" aria-pressed="false" aria-keyshortcuts="T" title="Motion / lightning trap: drag a region on the picture; armed, it fires the shutter"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9" stroke-dasharray="2 1.5"/><path d="M8 6v4M6 8h4"/></svg>Trap<kbd>T</kbd></button>
           <button class="tool" id="t-avg" aria-pressed="false" aria-keyshortcuts="N" title="Live average (ND simulator): the mean of the last frames, so water and clouds smear like a long exposure. A preview only, nothing is shot"><span class="ico-txt" aria-hidden="true">ND</span>Live avg<kbd>N</kbd></button>
+          <button class="tool" id="t-astro" aria-pressed="false" aria-keyshortcuts="I" title="Astro focus aid: finds stars in the live view, shows their median HFR / FWHM; focus for the smallest value"><span class="ico-txt" aria-hidden="true">&#9733;</span>Astro<kbd>I</kbd></button>
         </div>
       </aside>
 
@@ -108,6 +109,7 @@
           <canvas id="lv" width="720" height="480" aria-label="Camera live view"></canvas>
           <canvas id="avg-ov" class="avg-ov" width="720" height="480" aria-label="Live average of the last frames" hidden></canvas>
           <div id="avg-badge" class="avg-badge" hidden>LIVE AVERAGE · preview</div>
+          <canvas id="astro-ov" class="astro-ov" width="720" height="480" aria-label="Stars measured by the astro focus aid" hidden></canvas>
           <canvas id="trap-ov" class="trap-ov" width="720" height="480" aria-label="Trap region: drag to draw it" hidden></canvas>
           <div id="status-screen" class="status-screen mono" aria-label="Camera status" hidden>
             <div class="ss-main">
@@ -271,6 +273,13 @@
             <div class="dial" role="group" aria-label="Rear dial"><button data-dial="rd" data-val="-1" aria-label="Rear dial minus">−</button><span>Rear</span><button data-dial="rd" data-val="1" aria-label="Rear dial plus">+</button></div>
             <div class="dial" role="group" aria-label="3rd e-dial" title="The 3rd e-dial's key ID is not decoded yet"><button disabled aria-label="3rd dial minus">−</button><span>3rd</span><button disabled aria-label="3rd dial plus">+</button></div>
           </div>
+        </section>
+
+        <section class="card" id="astro-card" aria-labelledby="h-astro" hidden>
+          <h2 id="h-astro" class="card-title">Astro focus <span id="astro-n" class="dim mono">0 stars</span></h2>
+          <p class="mono astro-read"><b id="astro-hfr">HFR —</b><span id="astro-fwhm">FWHM —</span></p>
+          <canvas id="astro-spark" width="256" height="44" role="img" aria-label="Median HFR over the last 30 seconds, best marked" title="Median HFR over the last 30 s (lower is sharper); the dot marks the best"></canvas>
+          <div class="spark-foot dim"><span id="astro-best">best —</span><span id="astro-hint">In live-view pixels. Focus for the lowest HFR.</span></div>
         </section>
 
         <section class="card" aria-labelledby="h-focus">

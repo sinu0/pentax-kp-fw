@@ -434,3 +434,10 @@ canvas.scope { display: block; width: 100%; height: auto; border: 1px solid var(
 /* ETTR advisor (histogram card) */
 .ettr { display: flex; justify-content: space-between; margin: 6px 0 0; font-size: 12px; }
 .ettr b.warn { color: #f59e0b; }
+
+/* astro focus aid */
+.astro-ov { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; }
+.astro-ov[hidden], #astro-card[hidden] { display: none; }
+.astro-read { display: flex; justify-content: space-between; margin: 0 0 6px; font-size: 13px; }
+#astro-spark { display: block; width: 100%; height: 44px; border: 1px solid var(--line); border-radius: 4px; background: #0f1116; }
+#astro-hint { text-align: right; max-width: 60%; }
