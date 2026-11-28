@@ -4,7 +4,7 @@ import { parseKfrm, KFRM_HDR } from "./kfrm.js";
 import { createRenderer } from "./gl.js";
 import { createDemo } from "./demo.js";
 import { $, $$, el, S, on, emit, log, showError, api, sendKey, thumbUrl, files, addFiles, ratings, stars, loadImage, beacon, renderers, drawHist } from "./core.js";
-import { sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP } from "./logic.js";
+import { sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP, statusScreen } from "./logic.js";
 import "./gallery.js";
 import "./auto.js";
 import "./body.js";
@@ -23,6 +23,7 @@ function markLayer() {
   const eff = shown().layer;
   for (const x of $$("[data-layer]")) x.setAttribute("aria-pressed", x.dataset.layer === eff);
   $('[data-layer="hud"]').classList.toggle("armed", eff !== view.layer);
+  updateStatusScreen();
 }
 
 // ---- top bar ----
@@ -43,6 +44,7 @@ function setState(s) {
   $("#sd").textContent = s.sd_free == null ? "—" : `${(s.sd_free / 1e9).toFixed(1)} GB`;
   setBattery();
   updateHud();
+  updateStatusScreen();
   const inLv = s.gui_mode === 3 || s.gui_mode === 12;
   if (view.layer === "hud" && inLv !== lastHudInLv) {
     lastHudInLv = inLv;
@@ -313,6 +315,16 @@ function updateHud(lvActive) {
   srEl.hidden = e.sr == null;
   if (e.sr != null) { srEl.textContent = e.sr ? "SR ON" : "SR OFF"; srEl.classList.toggle("on", !!e.sr); }
 }
+// Studio's own status screen replaces the camera OSD on the status screen (GUI mode 1); menus and playback keep the OSD.
+function updateStatusScreen() {
+  const el = $("#status-screen");
+  el.hidden = !(view.layer === "hud" && S.state?.gui_mode === 1 && S.tab === "studio");
+  if (el.hidden) return;
+  const r = statusScreen(S.exposure, S.state);
+  for (const k of ["mode", "shutter", "aperture", "batt", "card", "gui"]) $(`#ss-${k}`).textContent = r[k];
+  $("#ss-iso").textContent = `ISO ${r.iso}`;
+  $("#ss-ev").textContent = `EV ${r.ev}`;
+}
 function setExposure(e, fromEvent = false) {
   if (!e) return;
   S.exposure = e;
@@ -323,6 +335,7 @@ function setExposure(e, fromEvent = false) {
   $("#exp-ev").textContent = dash(e?.ev);
   setBattery();
   updateHud();
+  updateStatusScreen();
   if (!fromEvent) emit({ type: "exposure", ...e, _local: true });
 }
 on("exposure", (e) => { if (!e._local) setExposure(e, true); });

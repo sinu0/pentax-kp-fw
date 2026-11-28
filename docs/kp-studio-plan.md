@@ -65,6 +65,8 @@ Visual reference mockups are saved in the repo:
     - Right: Battery %, SD free space, `OBS / v4l2` toggle, Fullscreen.
 
 ---
+**Own status screen (done)**: with layer HUD and GUI mode 1 (StatusScreen) the camera OSD is replaced by a DOM overlay `#status-screen` (large mode, shutter, aperture, ISO, EV, battery, card free, GUI mode name; "—" when unknown; formatting in `statusScreen()` in `logic.js`). Menus and playback keep the camera OSD. Needs exposure data outside LV: the real server only polls it in LV, so values show "—" until that is extended. Screenshot: `ext/screenshots/studio-status-screen.png`.
+
 
 ## 4. Target Architecture: Fast Feed (25–45 FPS) + Rust + WebGL2
 

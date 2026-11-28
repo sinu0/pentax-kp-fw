@@ -151,3 +151,16 @@ export function framingKeys(dx, dy) {
 // Net offset in steps (x right, y down) as the camera's OSD writes it: "↑1 ←16", "0" when centred.
 export const fmtFraming = (x, y) => [y && `${y < 0 ? "↑" : "↓"}${Math.abs(y)}`, x && `${x < 0 ? "←" : "→"}${Math.abs(x)}`].filter(Boolean).join(" ") || "0";
 export const FRAMING_STEP = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] };
+
+// Studio's own status screen (outside LV): display strings from /api/exposure and State, "—" when unknown.
+export function statusScreen(e = {}, s = {}) {
+  const d = (x) => (x == null || x === "" ? "—" : String(x));
+  const b = s.battery ?? e.battery;
+  return {
+    mode: d(e.mode), shutter: d(e.shutter), aperture: d(e.aperture), iso: d(e.iso),
+    ev: e.ev == null ? "—" : `${e.ev > 0 && !String(e.ev).startsWith("+") ? "+" : ""}${e.ev}`,
+    batt: b == null ? "—" : typeof b === "number" ? `${b}%` : b,
+    card: s.sd_free == null ? "—" : fmtBytes(s.sd_free),
+    gui: s.gui_mode == null ? "—" : `${s.gui_mode_name ?? "Mode"} (${s.gui_mode})`,
+  };
+}

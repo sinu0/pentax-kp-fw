@@ -129,3 +129,10 @@ test("waveNv12: counts luma per column band, every step-th row", () => {
   assert.equal(c[200 * 4 + 3], 2);
   assert.equal(c.reduce((a, b) => a + b), 2 * w);
 });
+
+import { statusScreen } from "./logic.js";
+test("statusScreen formats and dashes unknowns", () => {
+  assert.deepEqual(statusScreen(), { mode: "—", shutter: "—", aperture: "—", iso: "—", ev: "—", batt: "—", card: "—", gui: "—" });
+  const r = statusScreen({ mode: "Av", shutter: "1/30", aperture: "F2.8", iso: "1600", ev: "0.7" }, { battery: 80, sd_free: 12.3e9, gui_mode: 1, gui_mode_name: "StatusScreen" });
+  assert.deepEqual([r.ev, r.batt, r.card, r.gui], ["+0.7", "80%", "12.3 GB", "StatusScreen (1)"]);
+});

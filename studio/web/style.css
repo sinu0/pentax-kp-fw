@@ -321,3 +321,13 @@ select, input[type="number"], input[type="text"], textarea { padding: 5px 8px; b
 }
 .auto-grid h2 .dim { font-size: 13px; font-weight: 400; }
 .jobs .progress span { display: none; }
+
+/* Studio's own status screen (outside LV) */
+#screen { container-type: inline-size; }
+.status-screen { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4cqw; background: var(--bg); color: var(--text); }
+.status-screen[hidden] { display: none; }
+.ss-mode { font-size: 5cqw; font-weight: 700; color: var(--amber); }
+.ss-main { display: flex; gap: 6cqw; font-size: 6cqw; font-weight: 600; }
+.ss-main .amber { color: var(--amber); }
+.ss-sub { display: flex; gap: 5cqw; font-size: 2.6cqw; }
+.ss-foot { position: absolute; left: 3cqw; right: 3cqw; bottom: 7cqw; display: flex; justify-content: space-between; font-size: 1.6cqw; color: var(--dim); }

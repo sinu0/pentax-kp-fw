@@ -82,6 +82,12 @@
       <div class="stage">
         <div id="screen" class="screen">
           <canvas id="lv" width="720" height="480" aria-label="Camera live view"></canvas>
+          <div id="status-screen" class="status-screen mono" aria-label="Camera status" hidden>
+            <div class="ss-mode" id="ss-mode">—</div>
+            <div class="ss-main"><span id="ss-shutter">—</span><span id="ss-aperture" class="amber">—</span></div>
+            <div class="ss-sub"><span id="ss-iso">—</span><span id="ss-ev">—</span></div>
+            <div class="ss-foot"><span id="ss-batt">—</span><span id="ss-card">—</span><span id="ss-gui">—</span></div>
+          </div>
           <div id="studio-hud" class="studio-hud" aria-hidden="true" hidden>
             <div class="hud-top mono">
               <span class="hud-pill hud-mode" id="hud-mode">—</span>
