@@ -64,7 +64,10 @@ def main():
             def mode():
                 """GuiModeManager::GetActiveModeId (0x406ed14c, as the agent reads it): u16 at manager+0x3918."""
                 gui = word(0x4101FDE4)   # GuiApp
-                return word(word(gui + 0xAC) + 0x3918, "h") if gui else None
+                try:
+                    return word(word(gui + 0xAC) + 0x3918, "h") if gui else None
+                except ValueError:   # early in the boot the manager pointer is not set up yet
+                    return None
 
             def click_until(name, want, tries=3):
                 """The GUI drops a key while it still builds the mode it just entered (MENU right after mode 74 is
@@ -99,12 +102,7 @@ def main():
                 time.sleep(0.4)
                 post("/key", {"name": name, "down": False})
 
-            for _ in range(100):  # the first status frame
-                if "New Mode Id 1" in log():
-                    break
-                time.sleep(0.1)
-            else:
-                raise AssertionError(log()[-800:])
+            wait_mode(1, 20)  # the first status frame (from RAM: /state's log holds only the last line, a race)
             first = settle(2)
             assert get("/frame.png")[:8] == b"\x89PNG\r\n\x1a\n" and json.loads(get("/state"))["frames"] > 1
             changes(lambda: post("/dial", {"turn": "fd", "steps": 3}), "e-dial turn")

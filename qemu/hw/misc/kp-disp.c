@@ -80,6 +80,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(KpDispState, KP_DISP)
 #define SHM_HDR 32
 #define SHM_MAX_W 1280
 #define SHM_MAX_H 800
+#define SHM_MIN_MS 33   /* compose for the viewer at most ~30 times a host second: at 60 Hz it starved the CC's lens-drive timers */
 
 typedef struct KpDispState KpDispState;
 
@@ -100,6 +101,7 @@ struct KpDispState {
     QemuConsole *con;
     char *shm_path;         /* property shm: frame file for the viewer, NULL = none */
     uint8_t *shm;
+    int64_t shm_ms;         /* host time of the last compose for shm */
 };
 
 static uint32_t reg(KpDispState *s, hwaddr off)
@@ -401,7 +403,12 @@ static void shm_publish(KpDispState *s)
     DisplaySurface *surf;
     uint8_t *data = s->shm + SHM_HDR;
     uint64_t seq = ldq_le_p(s->shm + 16);
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
 
+    if (now - s->shm_ms < SHM_MIN_MS) {
+        return;
+    }
+    s->shm_ms = now;
     compose(s, LCD);
     surf = qemu_console_surface(s->con);
     w = surface_width(surf);

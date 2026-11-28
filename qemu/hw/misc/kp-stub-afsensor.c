@@ -20,6 +20,7 @@
 #define INTEGRATE 0x400A2AB4     /* FUN_400a2ab4(this, mode): starts an integration */
 #define ON_INTERRUPT 0x400A20AC  /* AfSensorReadout::OnInterrupt(this, 216) */
 #define WAIT_AD_END 0x400A250C   /* AfSensorReadout::WaitAdEnd(this, ch) */
+#define PH_OFF 0x400CE010        /* FUN_400cdff4 past its check, just before `PH ON->OFF`: the CC cuts the sensor supply */
 /* GPIO PDR offset and bit */
 #define SP 0x44, 0x04
 #define TINT 0x14, 0x10
@@ -126,6 +127,14 @@ static void reset(void *opaque)   /* a power cycle: the sensor starts over with 
     kp_gpio_set_level(SP, false);
 }
 
+/* PH ON->OFF powers the sensor down as a reset does; else SP stayed high from the last session and the next
+ * PH OFF->ON pull-up check logged `AFSENSOR_SP_PULL_UP_CHECK_ERROR M100 No Connect` (docs/kp-shots.md). */
+static bool ph_off(ARMCPU *cpu, void *opaque)
+{
+    reset(NULL);
+    return false;
+}
+
 void kp_stub_afsensor_init(void)
 {
     rise = timer_new_ns(QEMU_CLOCK_VIRTUAL, rise_cb, NULL);
@@ -158,4 +167,5 @@ void kp_stub_afsensor_init(void)
     kp_hook(INTEGRATE, KP_CC, integrate, NULL);
     kp_hook(ON_INTERRUPT, KP_CC, on_interrupt, NULL);
     kp_hook(WAIT_AD_END, KP_CC, wait_ad_end, NULL);
+    kp_hook(PH_OFF, KP_CC, ph_off, NULL);
 }
