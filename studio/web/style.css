@@ -366,3 +366,6 @@ select, input[type="number"], input[type="text"], textarea { padding: 5px 8px; b
 .help > button { margin-top: 14px; }
 .conn-banner { position: fixed; top: 52px; left: 0; right: 0; z-index: 20; padding: 6px 16px; background: #3a1d12; border-bottom: 1px solid var(--amber); color: var(--amber); font-size: 13px; text-align: center; }
 .conn-banner[hidden] { display: none; }
+
+/* RAW view (Gallery) */
+.g-rawbadge { position: absolute; top: 8px; right: 8px; }

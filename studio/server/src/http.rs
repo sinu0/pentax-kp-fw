@@ -34,6 +34,7 @@ impl IntoResponse for Error {
             Error::Refused(_) => StatusCode::BAD_REQUEST,
             Error::NoCamera(_) => StatusCode::SERVICE_UNAVAILABLE,
             Error::Conflict(_) => StatusCode::CONFLICT,
+            Error::Unsupported(_) => StatusCode::NOT_IMPLEMENTED,
             Error::Ptp(_) | Error::Usb(_) => StatusCode::BAD_GATEWAY,
         };
         (code, Json(json!({"ok": false, "error": self.to_string()}))).into_response()
@@ -63,6 +64,7 @@ pub fn router(ctl: Arc<Ctl>) -> Router {
         .route("/api/gallery", get(gallery))
         .route("/api/thumb", get(thumb))
         .route("/api/exif", get(exif))
+        .route("/api/raw.jpg", get(raw_jpg))
         .route("/api/download", post(download))
         .route("/api/rate", post(rate))
         .route("/api/tether", post(tether))
@@ -244,6 +246,11 @@ async fn thumb(State(app): S, Query(q): Query<HashMap<String, String>>) -> Resul
     let img = files::thumb(&app.hub, &app.root, &param(&q, "path")?, size).await?;
     let mime = if img.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" };
     Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "max-age=3600")], img).into_response())
+}
+
+async fn raw_jpg(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<Response> {
+    let img = files::raw_jpg(&app.hub, &app.root, &param(&q, "path")?).await?;
+    Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "max-age=3600")], img).into_response())
 }
 
 async fn exif(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<Json<Value>> {

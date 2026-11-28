@@ -23,12 +23,14 @@ pub enum Error {
     Ptp(String),
     /// The link is gone or out of step; the worker reconnects (HTTP 502).
     Usb(String),
+    /// A host tool is missing (HTTP 501).
+    Unsupported(String),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Error::Refused(m) | Error::NoCamera(m) | Error::Conflict(m) | Error::Ptp(m) | Error::Usb(m) => f.write_str(m),
+            Error::Refused(m) | Error::NoCamera(m) | Error::Conflict(m) | Error::Ptp(m) | Error::Usb(m) | Error::Unsupported(m) => f.write_str(m),
         }
     }
 }

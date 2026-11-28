@@ -86,7 +86,7 @@ fn tiff_previews(head: &[u8]) -> Vec<(u64, u64, Option<u64>)> {
     });
     let Some(first) = u32_at(4) else { return vec![] };
     let mut todo = vec![first as usize];
-    let (mut seen, mut out) = (Vec::new(), Vec::new());
+    let (mut seen, mut out, mut makers) = (Vec::new(), Vec::new(), Vec::new());
     while let Some(off) = todo.pop() {
         if off == 0 || seen.contains(&off) || seen.len() > 32 {
             continue;
@@ -102,6 +102,8 @@ fn tiff_previews(head: &[u8]) -> Vec<(u64, u64, Option<u64>)> {
             match t {
                 0x201 => jpeg.0 = Some(v),
                 0x202 => jpeg.1 = Some(v),
+                0x8769 => todo.push(v as usize),
+                0x927C | 0xC634 => makers.push(v as usize),
                 0x14A if cnt == 1 => todo.push(v as usize),
                 0x14A => (0..cnt.min(16) as usize).filter_map(|k| u32_at(v as usize + 4 * k)).for_each(|s| todo.push(s as usize)),
                 _ => {}
@@ -120,6 +122,15 @@ fn tiff_previews(head: &[u8]) -> Vec<(u64, u64, Option<u64>)> {
         }
         if let Some(next) = u32_at(off + 2 + 12 * n as usize) {
             todo.push(next as usize);
+        }
+    }
+    // Pentax MakerNote preview (720x480): tag 2 = size (2 shorts), 3 = length, 4 = start from the MakerNote's start
+    for m in makers.into_iter().filter(|&m| head.get(m..m + 8) == Some(b"PENTAX \0")) {
+        let n = u16_at(m + 10).unwrap_or(0).min(512) as usize;
+        let tag = |t: u16| (0..n).find(|&i| u16_at(m + 12 + 12 * i) == Some(t)).and_then(|i| u32_at(m + 20 + 12 * i));
+        if let (Some(sz), Some(len), Some(start)) = (tag(2), tag(3), tag(4)) {
+            let px = (sz & 0xFFFF).max(sz >> 16) as u64;
+            out.push(((m as u64) + start as u64, len as u64, Some(px).filter(|&p| p > 0)));
         }
     }
     out
@@ -143,8 +154,8 @@ fn jpeg_long_side(b: &[u8]) -> Option<u64> {
     }
 }
 
-/// The smallest Exif thumbnail of a JPEG whose start is in `head`: (offset in the file, length, long side).
-fn jpeg_thumb(head: &[u8]) -> Option<(u64, u64, Option<u64>)> {
+/// The smallest embedded preview (Exif thumbnail, Pentax MakerNote preview) of at least `size` px of a JPEG whose start is in `head`: (offset in the file, length, long side).
+fn jpeg_thumb(head: &[u8], size: u64) -> Option<(u64, u64, Option<u64>)> {
     let mut o = 2;
     loop {
         let seg = head.get(o..o + 4)?;
@@ -153,7 +164,7 @@ fn jpeg_thumb(head: &[u8]) -> Option<(u64, u64, Option<u64>)> {
         }
         if seg[1] == 0xE1 && head.get(o + 4..o + 10)? == b"Exif\0\0" {
             let t = o + 10; // TIFF offsets count from here
-            return tiff_previews(head.get(t..)?).into_iter().min_by_key(|p| p.2).map(|p| (p.0 + t as u64, p.1, p.2));
+            return tiff_previews(head.get(t..)?).into_iter().filter(|p| p.2.is_some_and(|px| px >= size)).min_by_key(|p| p.2).map(|p| (p.0 + t as u64, p.1, p.2));
         }
         o += 2 + u16::from_be_bytes([seg[2], seg[3]]) as usize;
     }
@@ -253,7 +264,7 @@ pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>) -> Res
     let small = match size {
         Some(sz) if jpg => {
             let (head, _) = read(hub, path, 0, JPEG_HEAD).await?;
-            jpeg_thumb(&head).filter(|t| t.2.is_some_and(|px| px >= sz)).map(|t| (t.0, t.1))
+            jpeg_thumb(&head, sz).map(|t| (t.0, t.1))
         }
         _ => None,
     };
@@ -282,6 +293,58 @@ pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>) -> Res
     }
     let _ = std::fs::write(&cache, &jpeg);
     Ok(jpeg)
+}
+
+/// `GET /api/raw.jpg`: a PEF/DNG developed on the host with LibRaw's `dcraw_emu` (half size, camera
+/// white balance, sRGB) and encoded by ImageMagick; the original stays in the session folder (a later
+/// download is free), the JPEG in `ext/studio-session/raw/`.
+pub async fn raw_jpg(hub: &Hub, root: &Path, path: &str) -> Result<Vec<u8>> {
+    let name = base_name(path)?;
+    let up = name.to_uppercase();
+    if !(up.ends_with(".PEF") || up.ends_with(".DNG")) {
+        return Err(Error::Refused(format!("{name}: not a PEF or DNG")));
+    }
+    let out = raw_cache_path(root, path);
+    if let Ok(b) = tokio::fs::read(&out).await {
+        return Ok(b);
+    }
+    let src = local_path(root, &format!("session/{name}"))?;
+    if !src.exists() {
+        download(hub, root, path).await?;
+    }
+    let io = |e: std::io::Error| Error::Refused(format!("raw: {e}"));
+    std::fs::create_dir_all(out.parent().unwrap()).map_err(io)?;
+    let ppm = out.with_extension("ppm");
+    let run = |bin: &'static str, args: Vec<std::ffi::OsString>| {
+        std::process::Command::new(bin).args(args).output().map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => Error::Unsupported(format!("{bin} is not installed (LibRaw dcraw_emu and ImageMagick are needed for the RAW view)")),
+            _ => Error::Refused(format!("{bin}: {e}")),
+        })
+    };
+    let (s, o, p) = (src.clone(), out.clone(), ppm.clone());
+    let res = tokio::task::spawn_blocking(move || {
+        let r = run("dcraw_emu", dcraw_args(&s, &p))?;
+        if !r.status.success() {
+            return Err(Error::Refused(format!("dcraw_emu failed: {}", String::from_utf8_lossy(&r.stderr).trim())));
+        }
+        let r = run("magick", vec![p.clone().into(), "-quality".into(), "90".into(), o.into()])?;
+        let _ = std::fs::remove_file(&p);
+        if r.status.success() { Ok(()) } else { Err(Error::Refused(format!("magick failed: {}", String::from_utf8_lossy(&r.stderr).trim()))) }
+    })
+    .await
+    .map_err(|e| Error::Refused(format!("raw: {e}")))?;
+    let _ = std::fs::remove_file(&ppm);
+    res?;
+    tokio::fs::read(&out).await.map_err(io)
+}
+
+/// dcraw_emu arguments: half size (-h), camera white balance (-w), sRGB (-o 1), PPM into `ppm` (-Z).
+fn dcraw_args(src: &Path, ppm: &Path) -> Vec<std::ffi::OsString> {
+    ["-h", "-w", "-o", "1", "-Z"].iter().map(Into::into).chain([ppm.into(), src.into()]).collect()
+}
+
+fn raw_cache_path(root: &Path, path: &str) -> PathBuf {
+    root.join("ext/studio-session/raw").join(format!("{:08x}.jpg", crate::frame::hash(norm_cam_path(path).as_bytes())))
 }
 
 /// The thumb cache on disk: a KP PEF preview is ~3 MB, so ~170 of them.
@@ -497,9 +560,35 @@ mod tests {
         j.extend((t.len() as u16 + 8).to_be_bytes());
         j.extend(b"Exif\0\0");
         j.extend(&t);
-        assert_eq!(jpeg_thumb(&j), Some((9000 + 12, 100, Some(160))));
+        assert_eq!(jpeg_thumb(&j, 100), Some((9000 + 12, 100, Some(160))));
+        assert_eq!(jpeg_thumb(&j, 320).map(|t| t.0), Some(7000 + 12)); // the 1620 px one
         assert_eq!(&j[9012..9014], &[0xFF, 0xD8]);
-        assert_eq!(jpeg_thumb(&[0xFF, 0xD8, 0xFF, 0xDA, 0, 2, 0, 0]), None); // no Exif
+        assert_eq!(jpeg_thumb(&[0xFF, 0xD8, 0xFF, 0xDA, 0, 2, 0, 0], 1), None); // no Exif
+    }
+
+    #[test]
+    fn raw_args_and_cache_path() {
+        let a = dcraw_args(Path::new("/s/a.PEF"), Path::new("/c/x.ppm"));
+        assert_eq!(a.iter().map(|x| x.to_str().unwrap()).collect::<Vec<_>>(), ["-h", "-w", "-o", "1", "-Z", "/c/x.ppm", "/s/a.PEF"]);
+        let r = Path::new("/r");
+        assert_eq!(raw_cache_path(r, "C:\\DCIM\\100_0101\\A.PEF"), raw_cache_path(r, "c:/DCIM/100_0101/A.PEF"));
+        assert_ne!(raw_cache_path(r, "C:\\DCIM\\A.PEF"), raw_cache_path(r, "C:\\DCIM\\B.PEF"));
+        assert!(raw_cache_path(r, "x").starts_with("/r/ext/studio-session/raw"));
+    }
+
+    #[test]
+    fn pentax_maker_preview() {
+        let mut b = tiff(&[(0xC634, 1, 40, 26)], 0);
+        b.extend(b"PENTAX \0II");
+        b.extend(3u16.to_le_bytes());
+        for (tag, ty, cnt, v) in [(2u16, 3u16, 2u32, 0x01E0_02D0u32), (3, 4, 1, 500), (4, 4, 1, 100)] {
+            b.extend(tag.to_le_bytes());
+            b.extend(ty.to_le_bytes());
+            b.extend(cnt.to_le_bytes());
+            b.extend(v.to_le_bytes());
+        }
+        assert_eq!(tiff_preview_min(&b, 320), Some((126, 500)));
+        assert_eq!(tiff_previews(&b), vec![(126, 500, Some(720))]);
     }
 
     #[test]
@@ -551,7 +640,9 @@ mod tests {
             assert_eq!(got, want, "{f}");
             assert_eq!(&b[got.0 as usize..][..2], &[0xFF, 0xD8]);
             let small = tiff_preview_min(&b[..HEAD], 320).unwrap();
-            assert!(small.1 < want.1 / 4 && b[small.0 as usize..][..2] == [0xFF, 0xD8], "{f}: {small:?}");
+            assert_eq!(small.1 / 1000, 55, "{f}: {small:?}"); // the 720x480 MakerNote preview
+            assert_eq!(&b[small.0 as usize..][..2], &[0xFF, 0xD8]);
+            assert_eq!(jpeg_long_side(&b[small.0 as usize..]), Some(720));
             eprintln!("{f}: 320 px preview {} B, largest {} B", small.1, want.1);
             let e = exif_summary(&b[..HEAD]).unwrap();
             assert!(e["shutter"].is_string() && e["aperture"].is_string() && e["iso"].is_u64(), "{f}: {e}");

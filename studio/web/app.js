@@ -271,7 +271,7 @@ const strip = $("#filmstrip"), filmItems = new Map(); // path -> {li, b, st}
 function filmAdd(path, scroll) {
   if (filmItems.has(path)) return;
   const f = files.get(path) || { name: path.split("\\").pop() };
-  const img = el("img", { loading: "lazy", alt: "", src: thumbUrl(path) });
+  const img = el("img", { loading: "lazy", alt: "", src: thumbUrl(path, 320) });
   img.onerror = () => { img.hidden = true; };
   const st = el("span", { className: "stars" });
   const b = el("button", { type: "button", className: "film-item", title: `${path}\nClick: use as onion-skin / A|B reference` },

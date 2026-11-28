@@ -1,6 +1,6 @@
 // Gallery & Tether tab: folders and files from /api/gallery, lazy thumbnails, split compare A|B with a browser-side
 // sharpness score, 1:1 loupe, pick/reject/stars, download, tether, "Send as onion-skin" to Studio.
-import { $, $$, el, S, on, emit, api, files, addFiles, ratings, rate, download, stars, thumbUrl, localUrl, loadImage, imagePixels, drawHist, registerKeys } from "./core.js";
+import { $, $$, el, S, on, emit, api, showError, files, addFiles, ratings, rate, download, stars, thumbUrl, localUrl, loadImage, imagePixels, drawHist, registerKeys } from "./core.js";
 import { sharpness, rgbaToGray, histRgba, fmtBytes } from "./logic.js";
 
 let folder = null, list = [], filter = "all", selA = null, selB = null, compare = false, loaded = false;
@@ -89,6 +89,7 @@ async function show() {
   renderStrip();
   if (!f) return;
   $("#g-b").src = srcFor(selB);
+  rawReset(f);
   $("#g-b").alt = f.name;
   $("#g-a").hidden = $("#g-divider").hidden = $("#g-label-a").hidden = !cmp;
   if (cmp) { $("#g-a").src = srcFor(selA); $("#g-a").alt = files.get(selA).name; }
@@ -136,6 +137,33 @@ $("#g-loupe").onclick = () => {
   $("#g-view").classList.toggle("one2one", on1);
   $("#g-loupe").setAttribute("aria-pressed", on1);
   show();
+};
+// RAW view: /api/raw.jpg develops the original on the host (fetched as a blob so a 501 can toast).
+let rawUrl = null;
+function rawReset(f) {
+  $("#g-raw").hidden = S.demo || !/\.(pef|dng)$/i.test(f.name);
+  $("#g-raw").setAttribute("aria-pressed", false);
+  $("#g-raw").textContent = "RAW";
+  $("#g-rawbadge").hidden = true;
+  if (rawUrl) URL.revokeObjectURL(rawUrl);
+  rawUrl = null;
+}
+$("#g-raw").onclick = async () => {
+  const b = $("#g-raw"), p = selB;
+  if (b.getAttribute("aria-pressed") === "true") return show(); // back to the embedded preview
+  b.disabled = true;
+  b.textContent = "Developing…";
+  const r = await fetch(`/api/raw.jpg?path=${encodeURIComponent(p)}`).catch((e) => ({ ok: false, status: 0, statusText: e.message, json: async () => ({}) }));
+  const blob = r.ok ? await r.blob() : null;
+  const err = blob ? "" : (await r.json().catch(() => ({}))).error || `HTTP ${r.status} ${r.statusText}`;
+  b.disabled = false;
+  b.textContent = "RAW";
+  if (p !== selB) return;
+  if (!blob) return showError(`RAW view: ${err}`);
+  rawUrl = URL.createObjectURL(blob);
+  $("#g-b").src = rawUrl;
+  b.setAttribute("aria-pressed", true);
+  $("#g-rawbadge").hidden = false;
 };
 $("#g-onion").onclick = () => { emit({ type: "onion", path: selB }); emit({ type: "showtab", tab: "studio" }); };
 
