@@ -28,7 +28,7 @@ void kp_hook(uint32_t addr, unsigned cpus, KpHookFn *fn, void *opaque);
 void kp_hooks_init(DeviceState *gic, DeviceState *exiu);
 /* The stub files, kp-stub-<name>.c: each adds its hooks. */
 void kp_stub_nand_init(void);
-void kp_stub_flash_init(void);
+void kp_stub_flash_init(const char *file);  /* file: the sector store kept between runs, or NULL */
 void kp_stub_files_init(const char *firmware_dir, const char *sdcard);  /* the unpacked firmware: res/A, B, E; sdcard: host directory for C: or NULL */
 void kp_stub_rx113_init(void);
 void kp_stub_sric_init(void);

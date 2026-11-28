@@ -188,6 +188,7 @@ static void kp_set_boot_nand(Object *obj, bool value, Error **errp)
     kp_boot_nand = value;
 }
 
+static char *kp_flash;     /* -machine kp,flash=FILE: the NAND sector store kept between runs (default: a new temporary one) */
 static char *kp_sdcard;    /* -machine kp,sdcard=DIR: host directory served as drive C: (as `--set sdcard=DIR`) */
 static char *kp_photo;     /* -machine kp,photo=PICTURE: what a shot develops (default: the live-view frame, else logo:) */
 
@@ -223,6 +224,17 @@ static void kp_set_turbo(Object *obj, Visitor *v, const char *name, void *opaque
     if (kp_ready) {
         kp_apply_turbo();
     }
+}
+
+static char *kp_get_flash(Object *obj, Error **errp)
+{
+    return g_strdup(kp_flash);
+}
+
+static void kp_set_flash(Object *obj, const char *value, Error **errp)
+{
+    g_free(kp_flash);
+    kp_flash = g_strdup(value);
 }
 
 static char *kp_get_sdcard(Object *obj, Error **errp)
@@ -353,7 +365,7 @@ static void kp_init(MachineState *machine)
     kp_hook(KP_CC_RING_BYTE, KP_CC, kp_cc_log_stall_wait, NULL);
     kp_hook(KP_DC_LOG_POLL, KP_DC, kp_dc_log_wait, NULL);
     kp_stub_nand_init();
-    kp_stub_flash_init();
+    kp_stub_flash_init(kp_flash);
     if (machine->kernel_filename) {
         g_autofree char *dir = g_path_get_dirname(machine->kernel_filename);
 
@@ -402,6 +414,7 @@ static void kp_machine_class_init(ObjectClass *oc, const void *data)
     mc->default_ram_size = 1 * GiB;
     mc->default_ram_id = "kp.ram";
     object_class_property_add_bool(oc, "boot-nand", kp_get_boot_nand, kp_set_boot_nand);
+    object_class_property_add_str(oc, "flash", kp_get_flash, kp_set_flash);
     object_class_property_add_str(oc, "sdcard", kp_get_sdcard, kp_set_sdcard);
     object_class_property_add_str(oc, "photo", kp_get_photo, kp_set_photo);
     object_class_property_add(oc, "turbo", "uint32", kp_get_turbo, kp_set_turbo, NULL, NULL);

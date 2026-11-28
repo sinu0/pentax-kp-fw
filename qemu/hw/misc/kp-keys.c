@@ -76,6 +76,7 @@ struct KpKeysState {
     MemoryRegion iomem;
     uint64_t down;            /* pressed keys, bit = index in keys[] */
     uint8_t dial, sfd, lens;
+    bool door_open;           /* card door: the RX113 switch byte bit 7 is active-low (open = 0) */
     unsigned sd_idx;
     int64_t edial[2];         /* clicks the CC has not fetched */
     uint32_t selected;        /* port 7 as the CC last wrote it */
@@ -134,7 +135,7 @@ static uint8_t wake_value(KpKeysState *s)
 
 uint8_t kp_keys_rx113_switch(void)
 {
-    return RX_DOOR_CLOSED | (the_keys ? level(the_keys, RX, 0) & 0x64 : 0x64);
+    return (the_keys && the_keys->door_open ? 0 : RX_DOOR_CLOSED) | (the_keys ? level(the_keys, RX, 0) & 0x64 : 0x64);
 }
 
 void kp_keys_rx113_notify(void (*notify)(void *), void *opaque)
@@ -228,7 +229,7 @@ bool kp_keys_lens_kaf(void)
 
 /* ---- QOM properties ---- */
 
-enum { P_KEYS, P_NAMES, P_DIAL, P_SFD, P_TFD, P_TRD, P_TSD, P_LENS, P_MATRIX, P_PORTS, P_WAKE, P_NOW };
+enum { P_KEYS, P_NAMES, P_DIAL, P_SFD, P_TFD, P_TRD, P_TSD, P_LENS, P_MATRIX, P_PORTS, P_WAKE, P_NOW, P_DOOR };
 
 static void prop_get(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
 {
@@ -246,6 +247,7 @@ static void prop_get(Object *obj, Visitor *v, const char *name, void *opaque, Er
     case P_MATRIX: n = row_value(s, 0) | row_value(s, 1) << 8 | row_value(s, 2) << 16 | (int64_t)row_value(s, 3) << 24; break;
     case P_PORTS: n = level(s, PORT, SWITCH_PORT) | lens_port[s->lens] << 8; break;
     case P_WAKE: n = wake_value(s); break;
+    case P_DOOR: n = s->door_open; break;
     case P_NOW: n = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL); break;
     case P_LENS:
         str = g_strdup(lens_names[s->lens]);
@@ -331,6 +333,12 @@ static void prop_set(Object *obj, Visitor *v, const char *name, void *opaque, Er
             return;
         }
         s->sfd = n;
+        break;
+    case P_DOOR:
+        s->door_open = n;
+        if (s->rx_notify) {   /* the RX113 model keeps the byte */
+            s->rx_notify(s->rx_opaque);
+        }
         break;
     case P_TFD:
     case P_TRD:
@@ -492,6 +500,7 @@ static void kp_keys_realize(DeviceState *dev, Error **errp)
     add_prop(obj, "turn-fd", "int", P_TFD, true);
     add_prop(obj, "turn-rd", "int", P_TRD, true);
     add_prop(obj, "turn-sd", "int", P_TSD, true);
+    add_prop(obj, "door-open", "int", P_DOOR, true);
     add_prop(obj, "lens", "str", P_LENS, true);
     add_prop(obj, "matrix", "int", P_MATRIX, false);
     add_prop(obj, "ports", "int", P_PORTS, false);

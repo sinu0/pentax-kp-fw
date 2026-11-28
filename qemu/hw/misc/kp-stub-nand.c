@@ -20,6 +20,12 @@ static bool ret0(ARMCPU *cpu, void *opaque)
     return kp_return(cpu, 0);
 }
 
+static bool lib_write(ARMCPU *cpu, void *opaque)  /* raw page write, library erase: counted by tests, then as ret0 */
+{
+    kp_log("nand lib: %s\n", (const char *)opaque);
+    return kp_return(cpu, 0);
+}
+
 static bool get_info(ARMCPU *cpu, void *opaque)
 {
     /* blocks, pages per block, sectors per page, bytes per page; a flag byte. r0 is kept, as in nand.py. */
@@ -52,6 +58,8 @@ void kp_stub_nand_init(void)
     for (int i = 0; i < ARRAY_SIZE(succeed); i++) {
         kp_hook(succeed[i], KP_DC, ret0, NULL);
     }
+    kp_hook(0x4062D710, KP_DC, lib_write, (void *)"raw page write");
+    kp_hook(0x4062D128, KP_DC, lib_write, (void *)"erase");
     kp_hook(GET_INFO, KP_DC, get_info, NULL);
     kp_hook(GET_MODE, KP_DC, get_mode, NULL);
     kp_hook(READ_RAW, KP_DC, read_raw, NULL);
