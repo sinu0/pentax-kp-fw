@@ -73,6 +73,10 @@ pub fn router(ctl: Arc<Ctl>, gate: Arc<crate::client::Gate>) -> Router {
         .route("/api/tether", post(tether))
         .route("/api/jobs", get(jobs_list).post(jobs_start))
         .route("/api/jobs/{id}", delete(jobs_cancel))
+        .route("/api/export", get(export_status).delete(export_cancel))
+        .route("/api/export/collect", post(export_collect))
+        .route("/api/export/proofs", post(export_proofs))
+        .route("/api/export/sheet", post(export_sheet))
         .route("/api/sync", post(sync))
         .route("/api/sessions", get(sessions_list).post(sessions_create))
         .route("/api/session/select", post(session_select))
@@ -366,6 +370,27 @@ async fn jobs_start(State(app): S, b: Bytes) -> Result<Json<Value>> {
 async fn jobs_cancel(State(app): S, UrlPath(id): UrlPath<u32>) -> Result<Json<Value>> {
     app.ctl.cancel(id)?;
     Ok(ok())
+}
+
+async fn export_status() -> Json<Value> {
+    Json(json!({"ok": true, "task": crate::export::status()}))
+}
+
+async fn export_cancel() -> Json<Value> {
+    crate::export::cancel();
+    ok()
+}
+
+async fn export_collect(State(app): S, b: Bytes) -> Result<Json<Value>> {
+    Ok(Json(json!({"ok": true, "id": crate::export::start(&app.ctl, "collect", &b)?})))
+}
+
+async fn export_proofs(State(app): S, b: Bytes) -> Result<Json<Value>> {
+    Ok(Json(json!({"ok": true, "id": crate::export::start(&app.ctl, "proofs", &b)?})))
+}
+
+async fn export_sheet(State(app): S, b: Bytes) -> Result<Json<Value>> {
+    Ok(Json(json!({"ok": true, "id": crate::export::start(&app.ctl, "sheet", &b)?})))
 }
 
 async fn sync(State(app): S) -> Result<Json<Value>> {

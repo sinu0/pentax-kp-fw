@@ -17,6 +17,7 @@ import "./dev.js";
 import "./trigger.js";
 import "./astro.js";
 import "./addons.js";
+import "./export.js";
 import "./overlay.js";
 import "./share.js";
 

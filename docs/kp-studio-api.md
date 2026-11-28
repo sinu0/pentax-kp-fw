@@ -132,6 +132,16 @@ HDR: exposure compensation is setting 0x2d (Xv code, 64 = 0 EV, 8 per EV, lower 
 - `POST /api/sync` `{}`: copies the built KPHB files to the card like `./kp usb sync` (read back each), answers the list of updated files.
 - `/api/ls` and `/api/file` browse `C:\`, `A:\`, `E:\`.
 
+## Export: Selects, Proofs, Contact Sheet (`studio/server/src/export.rs`)
+Loopback only. Work on the current session's `Captures/` (images `.jpg/.jpeg/.pef/.dng`, safe names, no symlinks, up to 3 folder levels); outputs stay inside the session, a taken name gets `-2`, `-3` (never overwritten), `Captures/` is never changed, every new file goes to SmartSave. One task at a time (409 while running), run in a background thread.
+
+- Selection (body of all three, JSON, every field optional): `pick` (true), `min_star` (0..5, 0 = off) and `color` (red/yellow/green/blue/purple). A shot is taken when Pick **or** stars >= `min_star`, narrowed to the colour; a colour alone selects; a reject (`pick:false`) never. Collect and proofs need a criterion; the sheet without one takes every shot.
+- `POST /api/export/collect`: hard link (same filesystem) or copy into `Selects/<same sub-folders>/`, with the sidecars (`X.DNG.json`, `X.DNG.xmp`, `X.xmp`; a sidecar that exists is skipped). Running it again skips what is already there. Note: a later rating rewrites the sidecar in `Captures/` (a new file), so the copy in `Selects/` keeps the old one.
+- `POST /api/export/proofs`: `long_edge` (64..12000, default 2048, never enlarges), `quality` (1..100, default 85), `caption` (`"name"` or `"exif"`: shutter, aperture, ISO, focal length; bottom left), `watermark` (text, bottom right). JPEGs go to `Output/<stem>.jpg`; PEF/DNG are developed with `dcraw_emu` (half size, camera WB, as `/api/raw.jpg`) then resized by `magick`; a RAW and its JPEG twin make one proof. External tools get argument lists only; overlay text is stripped of control characters and `\`, `%` is escaped, a leading `@` defused.
+- `POST /api/export/sheet`: `png` (also `Output/ContactSheet.png`, `magick montage`, 5 columns). `Output/ContactSheet.html` is one self-contained printable page (embedded 240 px thumbnails, name, stars, colour dot, PICK/REJECT, client notes; 4 columns in print).
+- Each POST answers `{"ok": true, "id": N}`. `GET /api/export` -> `{"ok": true, "task": null | {"id", "kind": "collect|proofs|sheet", "state": "running|done|cancelled|failed", "done", "total", "msg", "outputs": [session-relative paths], "errors": [...]}}`; poll it (the UI does every 500 ms). `DELETE /api/export` cancels after the current shot (files already written stay).
+- UI: the "Export" card of the Automation tab (`export.js`, pure logic in `export-logic.js`).
+
 ## Client viewer and LAN access (security)
 The server listens on `127.0.0.1` only unless started with `--listen ADDR:PORT`. A non-loopback listen address needs `--client-pin <PIN>` (6+ characters) or the server refuses to start; use `--listen 0.0.0.0:8732` (or `[::]:8732`) so the main UI keeps working on `127.0.0.1`. The LAN URL (`http://<lan ip>:<port>/client`, never with the PIN) is printed at startup and shown as a QR code in the top bar's **Client** popover (`/api/client`, `studio/web/qr.js`, no CDN), which also opens `/client` as a pop-out window for a second monitor.
 

@@ -356,7 +356,7 @@ fn unique_tmp(out: &Path, ext: &str) -> PathBuf {
 const RAW_CACHE_MAX: u64 = 256 << 20;
 
 /// dcraw_emu arguments: half size (-h), camera white balance (-w) or custom multipliers (-r r g b g), sRGB (-o 1), PPM into `ppm` (-Z).
-fn dcraw_args(src: &Path, ppm: &Path, wb: Option<[f32; 3]>) -> Vec<std::ffi::OsString> {
+pub(crate) fn dcraw_args(src: &Path, ppm: &Path, wb: Option<[f32; 3]>) -> Vec<std::ffi::OsString> {
     let mut a: Vec<std::ffi::OsString> = vec!["-h".into()];
     match wb {
         Some([r, g, b]) => a.extend(["-r".into(), r.to_string().into(), g.to_string().into(), b.to_string().into(), g.to_string().into()]),

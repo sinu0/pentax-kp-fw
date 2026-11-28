@@ -497,6 +497,30 @@
           <p id="jobs-empty" class="dim small">No jobs yet.</p>
         </section>
 
+        <section id="export-card" class="card wide" aria-labelledby="h-export">
+          <h2 id="h-export">Export <span class="dim">current session · Captures/ is never changed · a taken name gets a -2 suffix</span></h2>
+          <div class="row-form">
+            <label><input type="checkbox" id="ex-pick"> Pick</label>
+            <label>or stars ≥ <select id="ex-star" aria-label="Minimum stars"><option value="0">off</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+            <label>colour <select id="ex-color" aria-label="Colour label"><option value="">any</option></select></label>
+            <button class="chip" data-kind="collect" title="Hard link (same disk) or copy into Selects/, sub-folders and sidecars kept">Collect Selects</button>
+          </div>
+          <div class="row-form">
+            <label>Long edge <input type="number" id="ex-edge" value="2048" min="64" max="12000" step="64"> px</label>
+            <label>Quality <input type="number" id="ex-q" value="85" min="1" max="100"></label>
+            <label>Caption <select id="ex-cap"><option value="">none</option><option value="name">file name</option><option value="exif">name + EXIF</option></select></label>
+            <label>Watermark <input type="text" id="ex-wm" maxlength="100" placeholder="text, bottom right" autocomplete="off"></label>
+            <button class="chip" data-kind="proofs" title="Proof JPEGs into Output/ (RAW is developed half size)">Export proofs</button>
+          </div>
+          <div class="row-form">
+            <label><input type="checkbox" id="ex-png"> also PNG</label>
+            <button class="chip" data-kind="sheet" title="Printable HTML with ratings, colours and client notes into Output/ (no selection = every shot)">Contact sheet</button>
+            <progress id="ex-bar" max="1" value="0"></progress><span id="ex-line" class="mono dim"></span>
+            <button id="ex-cancel" class="chip" hidden>Cancel</button>
+          </div>
+          <ul id="ex-outs" class="small"></ul>
+        </section>
+
         <section class="card wide off" aria-labelledby="h-presets">
           <h2 id="h-presets">Camera Setting Presets (RAM Profiles)</h2>
           <p class="reason">Not available yet: the API has no preset calls (snapshot and restore of checked setting IDs).</p>
