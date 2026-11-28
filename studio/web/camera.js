@@ -8,7 +8,7 @@ let options = null, values = null, busy = false, loaded = false;
 function render(undo) {
   for (const [field] of CAM_FIELDS) {
     const sel = $(`#cam-${field}`), m = selectModel(values, options, field);
-    sel.replaceChildren(...(m.value ? [] : [el("option", { value: "", textContent: "—" })]), ...m.opts.map((o) => el("option", { value: o.value, textContent: o.label })));
+    sel.replaceChildren(...(m.value ? [] : [el("option", { value: "", textContent: m.placeholder, disabled: true })]), ...m.opts.map((o) => el("option", { value: o.value, textContent: o.label })));
     sel.value = m.value;
     sel.disabled = busy || m.disabled;
     sel.closest("label").hidden = !m.show;

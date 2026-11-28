@@ -15,7 +15,10 @@ export function selectModel(values, options, field) {
   const cur = values?.[field];
   const opts = list.map((v) => ({ value: String(v), label: field === "ev" ? evLabel(v) : field === "kelvin" ? `${v} K` : String(v) }));
   const known = cur !== undefined && cur !== null && list.some((v) => String(v) === String(cur));
-  return { opts, value: known ? String(cur) : "", show, disabled: !known || !list.length };
+  // A value set on the body that is not in the list (Interval drive, a mired Kelvin step, ISO off the 0x174 step)
+  // shows as itself and the select stays usable, so Studio can switch back to a known value.
+  const placeholder = known || cur === undefined || cur === null || cur === "" ? "—" : `${cur} (camera)`;
+  return { opts, value: known ? String(cur) : "", placeholder, show, disabled: !list.length };
 }
 
 // The request body for one changed select: numbers stay numbers.
