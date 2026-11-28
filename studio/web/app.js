@@ -692,19 +692,29 @@ const KEYS = [ // [key, selector of the control it clicks, description]
 ];
 // Popovers next to the control that opened them (pop.anchorEl), measured once shown: below, or above when there is
 // no room, inside the window, never over the anchor; a tall one scrolls. They close when their column scrolls.
-function anchorPop(pop, align = "left") {
-  pop.addEventListener("beforetoggle", (e) => { if (e.newState === "open") pop.style.visibility = "hidden"; });
-  pop.addEventListener("toggle", (e) => {
-    if (e.newState !== "open") return;
-    Object.assign(pop.style, { maxHeight: "", maxWidth: "" });
-    const a = (pop.anchorEl ?? document.body).getBoundingClientRect();
-    const p = popPlace(a, pop.offsetWidth, pop.offsetHeight, innerWidth, innerHeight, pop.anchorAlign ?? align);
-    Object.assign(pop.style, { left: `${p.x}px`, top: `${p.y}px`, maxHeight: p.maxH ? `${p.maxH}px` : "", maxWidth: `${p.maxW}px`, visibility: "" });
-  });
+function placePop(pop) {
+  Object.assign(pop.style, { maxHeight: "", maxWidth: "" });
+  const a = (pop.anchorEl ?? document.body).getBoundingClientRect();
+  const p = popPlace(a, pop.offsetWidth, pop.offsetHeight, innerWidth, innerHeight, pop.anchorAlign ?? pop.align);
+  Object.assign(pop.style, { left: `${p.x}px`, top: `${p.y}px`, maxHeight: p.maxH ? `${p.maxH}px` : "", maxWidth: `${p.maxW}px`, visibility: "" });
 }
-const closePops = () => { for (const p of $$("[popover]:popover-open")) if (p.anchorEl) p.hidePopover(); };
-for (const col of $$(".inspector, .side")) for (const ev of ["wheel", "touchmove"]) col.addEventListener(ev, closePops, { passive: true }); // user scrolls only
-addEventListener("resize", closePops);
+function anchorPop(pop, align = "left") {
+  pop.align = align;
+  pop.addEventListener("beforetoggle", (e) => { if (e.newState === "open") pop.style.visibility = "hidden"; });
+  pop.addEventListener("toggle", (e) => { if (e.newState === "open") placePop(pop); });
+}
+// Open popovers follow their anchor on any scroll (wheel, scrollbar, keys, focus) and resize; a scroll inside the
+// popover itself leaves it alone. An anchor scrolled out of its column closes its popover.
+const followPops = (e) => {
+  for (const p of $$("[popover]:popover-open")) {
+    if (!p.anchorEl || (e && p.contains(e.target))) continue;
+    const a = p.anchorEl.getBoundingClientRect(), col = (p.anchorEl.closest(".inspector, .side, .view") ?? document.body).getBoundingClientRect();
+    if (!a.width || a.bottom < col.top || a.top > col.bottom) p.hidePopover();
+    else placePop(p);
+  }
+};
+document.addEventListener("scroll", followPops, { capture: true, passive: true });
+addEventListener("resize", () => followPops());
 // Tool options: the small chevron opens them, so does a right click on the tool.
 for (const o of $$(".opt")) {
   const pop = $("#" + o.getAttribute("popovertarget")), row = o.parentElement;
@@ -728,7 +738,7 @@ addEventListener("keydown", (e) => {
   e.preventDefault();
   b.click();
   const d = b.closest("details");
-  if (d && b.getAttribute("aria-pressed") === "true") d.open = true; // a tool or layer turned on: its card opens
+  if (d && !(b.classList.contains("tool") && b.getAttribute("aria-pressed") === "false")) d.open = true; // the key acted on this card's control (not a tool it turned off)
 });
 
 // ---- "?" key help, generated from keyHelp ----
