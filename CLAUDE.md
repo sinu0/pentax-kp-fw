@@ -20,4 +20,4 @@ RAM-only mods, the QEMU emulator and KP Studio. Start at `docs/handoff.md` (stat
 - Context is precious: grep and line ranges, not whole files. Keep docs split by topic and short; move closed items out of the way.
 - Up to 2-3 agents at once. Pick the model and thinking level per task (Haiku for mechanical work, Sonnet for normal coding, Opus for hard reverse engineering and debugging). Agents that change code work in a worktree; review and merge their work yourself.
 - Pace the work to the session and 5-hour limits so it never stops; switch to cheap work (docs, review) near a limit.
-- The machine is short of RAM, swap and disk: `/tmp` is a RAM tmpfs. Check `free -m` and `df -h /tmp ~` before heavy QEMU runs; stop the QEMU, servers and temp dirs you started; put big test temp files in `ext/tmp` (`TMPDIR`).
+- The machine is short of RAM, swap and disk: `/tmp` is a RAM tmpfs. Check `free -m` and `df -h /tmp ~` before heavy QEMU runs; stop the QEMU, servers and temp dirs you started; put big test temp files in `ext/tmp` (`TMPDIR`; from a deep worktree path use a shorter dir, QEMU unix sockets allow ~107 chars).
