@@ -164,11 +164,13 @@ impl Gate {
 }
 
 fn host_ok(h: &str) -> bool {
-    let name = match h.strip_prefix('[') {
-        Some(r) => r.split(']').next().unwrap_or(""),
-        None => h.rsplit_once(':').map_or(h, |x| x.0),
+    let port_ok = |p: &str| p.parse::<u16>().is_ok();
+    let (name, ok) = match h.strip_prefix('[') {
+        // `[v6]` or `[v6]:port`, nothing else after the bracket
+        Some(r) => r.split_once(']').map_or(("", false), |(n, rest)| (n, rest.is_empty() || rest.strip_prefix(':').is_some_and(port_ok))),
+        None => h.rsplit_once(':').map_or((h, true), |(n, p)| (n, port_ok(p))),
     };
-    name.eq_ignore_ascii_case("localhost") || name.parse::<IpAddr>().is_ok()
+    ok && (name.eq_ignore_ascii_case("localhost") || name.parse::<IpAddr>().is_ok())
 }
 
 fn refuse((code, msg): Refusal) -> Response {
@@ -284,7 +286,11 @@ async fn img(State(c): C, Query(q): Query<HashMap<String, String>>) -> Result<Re
 }
 
 fn preview(path: &Path, size: Option<u64>) -> Result<Vec<u8>> {
-    let io = |e: std::io::Error| Error::Refused(format!("{}: {e}", path.display()));
+    // the server path stays in the server log: LAN clients get no file system layout
+    let io = |e: std::io::Error| {
+        eprintln!("kp-studio: client preview {}: {e}", path.display());
+        Error::Refused("cannot read the picture".into())
+    };
     let head = |n: u64| -> Result<Vec<u8>> {
         let mut b = Vec::new();
         std::fs::File::open(path).and_then(|f| f.take(n).read_to_end(&mut b)).map_err(io)?;
@@ -555,7 +561,7 @@ mod tests {
     #[test]
     fn helpers() {
         assert!(ct_eq(b"123456", b"123456") && !ct_eq(b"123456", b"123457") && !ct_eq(b"12345", b"123456") && !ct_eq(b"", b"1"));
-        for (h, ok) in [("127.0.0.1:8732", true), ("localhost:8732", true), ("[::1]:8732", true), ("192.168.1.2", true), ("evil.example", false), ("evil.example:8732", false), ("127.0.0.1.nip.io:8732", false)] {
+        for (h, ok) in [("127.0.0.1:8732", true), ("localhost:8732", true), ("[::1]:8732", true), ("192.168.1.2", true), ("evil.example", false), ("evil.example:8732", false), ("127.0.0.1.nip.io:8732", false), ("[::1]", true), ("[::1]evil", false), ("[::1]:x", false), ("[::1", false), ("127.0.0.1:80x", false)] {
             assert_eq!(host_ok(h), ok, "{h}");
         }
         assert!(is_loopback("::ffff:127.0.0.1".parse().unwrap()) && !is_loopback("::ffff:10.0.0.1".parse().unwrap()));
