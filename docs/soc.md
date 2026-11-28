@@ -320,9 +320,40 @@ The status screen now draws at about 0.7 s (see the table at the top of this fil
 - Speed (measured before the real-wait change; now about 2.0 s, see the top): about 3.5 s of host time per guest second, because the CC rarely idles (about 70 idles per second). It busy-waits on reload timers 1 and 4 (0x40100638, called from 0x400CE1E4) and in `CMainApplication::WaitFlashCom` (0x40021B54, 4.6 ms each).
 - Not from the CC: 2.3 s of the boot is the DC's wait for the card mount (454.6 to 2747.4 ms), and the frame is blocked by the JPEG decoder.
 - The CC's 947 ms answer to command 0x7100 cannot be re-measured: today's boots send no 0x7100. The slow 0x7C00/0x7E00 answers (about 100 ms each) were an emulator park artifact, fixed ("Boot IPCU timeline" below).
-- The CC's second log function 0x4002A3F0 (same arguments as `cc_Log`) is not tapped. It prints `Accelerometer Init Error.` about 15 times per second: the level sensor behind `cc_i2c` reads 0.
-- The CC polls 0xD0004008 (unmodelled, reads 0) from its SwitchService at 0x4003FB38, and logs `PPU ... Comm Rx Count Error` and the assertion `AfSensor.cpp:360`: PPU and AF sensor answers are missing.
-- Key injection through the CC was not tested: there is no keys stub yet.
+- The CC's second log function 0x4002A3F0 (same arguments as `cc_Log`) prints `Accelerometer Init Error.` about every 127 ms: the level sensor behind `cc_i2c` reads 0 (see "CC inputs left" below).
+- Keys reach the CC through `cc_keys.py` / `kp-keys.c` (matrix, ports, 0xD0004008, pins, e-dials).
+
+### CC inputs left (static analysis, 2026-11-28)
+
+Ranked by value. Both emulators answer the same way today, nothing is done in one and missing in the other.
+
+| Input | CC reads | Python / QEMU today | Visible effect of today's answer |
+|---|---|---|---|
+| 1. Accelerometer (electronic level) | I2C slave 0x1C on the F_I2C master 0x2C013000, every main-loop tick | `CcI2c` / `kp-i2c.c`: a transfer completes, every byte reads 0 | `Accelerometer Init Error.` every tick (filtered in `emu/targets/qemu.py`); CC shared data block 10 is never written, so the DC gets no orientation, roll or pitch |
+| 2. PPU comm (AF side) | `AfPPUDriver::ExecuteComm` 0x40075C78 over SPI1 | `ppu.py` / `kp-stub-ppu.c`: returns 1, rx all zero | no `Comm Rx Count Error` any more; the AF rows read from PPU 0x110000 / 0x128000 are zero, which is the AF.S pixel-data task (`docs/af-loop-model.md` 3.2) |
+| 3. 0xD0004008 switch levels | `FUN_4003fac4(this, ch)` (its read is at 0x4003FB38): ch 0..4 = bits 4..0, active low | `cc_keys.py` "wake" / `kp-keys.c` `switch_reg`: 0x0E (main on, sws released, bits 2..4 high) | none known: CC callers use only ch 4 (main, bit 0) and ch 3 (sws, bit 1); bits 2..4 are read only through variable `ch`, meaning not found |
+
+Not one of the three: `Temperature AD-Code 0` (CC, `FUN_400422f0`, an A/D read) and the DC's `sr gyro data request timeout` (`FUN_404e0704`: `SricInformationService::RequestInformation`, 200 ms wait). The gyro is behind the SR IC (`sric.py` answers every packet with command 0x00), not the CC accelerometer.
+
+#### Accelerometer: what the CC does
+
+The chip is a Freescale/NXP MMA8452Q (WHO_AM_I register 0x0D = 0x2A, address 0x1C; 12-bit, left-justified, ±2 g by default = 1024 counts per g).
+- `ElectronicLevelService` object = `*(MainApplication+0x154)`. `FUN_400b7560(this)` is called from the CC main loop (`FUN_400226dc`, `FUN_40023cd0`, `FUN_40023e50`, `FUN_40025fb4`, `FUN_40026414`).
+- `FUN_400b73cc`: if `this+0x18 == 0` (not set up) it calls vfunc 3 = `ElectronicLevelService::Initialize` 0x400b66a4 and `FUN_400b72dc`, else (rate-limited by `ACC waiting....`) it reads 7 bytes from register 0x00 (`FUN_400b7150`) and 1 byte from 0x22 (PULSE_SRC). A sample counts only when STATUS & 0x0F != 0, the three LSB low nibbles are 0, and PULSE_SRC bit 7 is clear. X, Y, Z (`>> 4`) go to `this+0x68/0x6a/0x6c`.
+- `Initialize`: reads 0x0D; anything but 0x2A logs `Accelerometer Init Error.` and leaves `+0x18 = 0`, so it retries every tick. With 0x2A it writes 0x0F = 0x10, 0x21 = 0x15, 0x23/0x24 = 0x20, 0x25 = 0x16, 0x26 = 0x80, 0x27 = 0xF0, 0x2D = 0x08, 0x2E = 0x00, 0x2B = 0x02, 0x2A = 0x2D (12.5 Hz, low noise, active); any failed write also gives the error.
+- After a good sample: `FUN_400b7024` (offsets `this+0x62..0x66`, a rotation with 1/1024 factors at `+0x48..0x5c`), `FUN_400b6f88` (filter), `FUN_400b6d14` (angles), `FUN_400b6b94` (orientation `+0x2a`, 1..6), `FUN_400b6afc` (roll `+0x2b`, pitch `+0x2c`, clamped to ±127), then `FUN_400b6a2c` copies 0x12 bytes (orientation, roll, pitch, `+0x2d`, `+0x30`, `+0x34`, raw X/Y/Z big-endian) to CC shared data block 10 (`FUN_400e280c`, table `DAT_400e2b28`) and notifies the DC (`FUN_400af758(corecomm, 10, 0)`). `FUN_400b7d64` and `FUN_400b8018` hand the same angles to other callers.
+- Not traced: the DC consumer of block 10 (candidates: `ElectronicLevelDisplayMode`, `ElectronicLevelHorizonIndicatorParts`, SR horizon correction, image orientation) and where the offsets / rotation at `+0x48..0x66` come from (adjust data, likely).
+
+Bus (from `FUN_40035478` / `FUN_40035824`, for a later bus-level model): BCR +0x00, BSR +0x04, +0x08, +0x0C (0x3FFF), +0x10 (0x7F), +0x14, DAR +0x18, +0x1C (bit 5 enable). A read: DAR = 0x38, BCR |= 0x91 (start), DAR = register, clear INT, DAR = 0x39, BCR |= 0xA1 (repeated start), then one clear-INT per byte and DAR read; stop clears BCR bit 4, then the CC spins until BSR bit 7 is 0. The second channel at 0x2C013400 (driver ids 0x33/0x32) was not followed.
+
+#### Accelerometer: implementation plan
+
+Fake above the bus, as `emu/soc/stubs/i2c.py` does for the DC's chips (no I2C state machine).
+1. Python: in `emu/soc/stubs/i2c.py` (or a new `emu/soc/stubs/level.py` installed for `--cores 2`), patch on CPU1 `FUN_400b654c(this, reg, u8 *out)`, `FUN_400b7150(this, reg, u8 *buf, n)` and `FUN_400b6350(this, reg, value)` to `mov r0, #1; bx lr` plus a tap, over one register file: 0x0D = 0x2A, 0x00 = 0x0F, 0x01..0x06 = X, Y, Z as `(counts << 4)` big-endian 16-bit, 0x22 = 0, written registers read back. Reads auto-increment from `reg`.
+2. QEMU: the same three hooks in a new `qemu/hw/misc/kp-stub-level.c` (`kp_hook(..., KP_CC, ...)`, like `CC_EXECUTE_COMM` in `kp-stub-ppu.c`); `tools/qemu/build.sh` picks up `kp-stub-*.c` by name.
+3. Gravity knob: `--set level=X,Y,Z` (milli-g) and QOM `/machine level` (as `scene-ev`). Default: +1 g on the axis that gives orientation landscape and roll 0. Which axis that is was not read from `FUN_400b6d14` / `FUN_400b6b94`: try X, Y, Z once each and read block 10.
+4. Test: `tests/test_soc_level.py` (Python, `--cores 2` until mode 1): no `Accelerometer Init Error`, `ElectronicLevelService+0x18 == 1`, block 10 orientation in 1..6 and roll 0 for the default, roll changes sign for a tilted vector. QEMU: assert the same no-error line in `tests/test_qemu_boot.py`, drop `Accelerometer` from the filter in `emu/targets/qemu.py`, and fix `docs/qemu-plan.md` (it says the first UART lines are this error).
+5. Then: find the DC consumer of block 10 and check the level gauge in live view (`ElectronicLevelDisplayMode`) on a QEMU screendump.
 
 ## KAF lens ROM (CC lens object, static analysis)
 
