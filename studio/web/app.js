@@ -48,12 +48,15 @@ function setState(s) {
   if (!s) {
     pill.dataset.state = "down";
     $("#conn-text").textContent = "Server offline";
+    $("#link-text").textContent = "—";
     return;
   }
   pill.dataset.state = s.connected ? "live" : "off";
-  $("#conn-text").textContent = s.connected
-    ? `${s.demo ? "DEMO" : s.usb === "emu" ? "QEMU" : "USB PTP"}${s.usb && s.usb !== "emu" ? ` ${s.usb}` : ""} · ${fmt(s.fps, 1, " FPS")} · ${fmt(s.frame_ms, 0, " ms")}`
-    : "No camera";
+  $("#conn-text").textContent = s.connected ? "PENTAX KP" : "No camera";
+  $("#link-text").textContent = !s.connected ? "—" : s.demo ? "DEMO" : s.usb === "emu" ? "QEMU" : "USB";
+  $("#link").title = s.connected
+    ? `${s.demo ? "Demo feed" : s.usb === "emu" ? "QEMU emulator" : "USB PTP"}${s.usb && s.usb !== "emu" ? ` ${s.usb}` : ""} · ${fmt(s.fps, 1, " FPS")} · ${fmt(s.frame_ms, 0, " ms")}`
+    : "Camera link: none";
   pill.title = [s.error, `GUI mode ${s.gui_mode ?? "—"} ${s.gui_mode_name ?? ""} · board ${s.board ?? "—"} · uptime ${fmt(s.uptime_ms && s.uptime_ms / 1000, 0, " s")}`].filter(Boolean).join("\n");
   $("#emu-card").hidden = s.usb !== "emu"; // QEMU knobs exist only behind --emu (docs/kp-studio-api.md)
   $("#sd").textContent = s.sd_free == null ? "—" : `${(s.sd_free / 1e9).toFixed(1)} GB`;
@@ -74,9 +77,10 @@ function setBattery() {
 // Top-bar chip coloured by level, popover with all 7 (docs/kp-studio-api.md "temps")
 function setTemps() {
   const t = tempChip(S.state?.temps);
-  $("#temp-v").textContent = t.text;
+  const hot = Math.max(...(t.values.match(/-?\d+/g) ?? []).map(Number));
+  $("#temp-v").textContent = Number.isFinite(hot) ? `${hot}°` : t.text;
   $("#temp").dataset.level = t.level ?? "";
-  $("#temp").title = t.name ? `Camera temperatures: ${t.name} ${t.text} (${t.level})` : "Camera temperatures";
+  $("#temp").title = `Camera temperatures (sensor, body, SD): ${t.text}${t.name ? `; ${t.name} ${t.level}` : ""}`;
   $("#temp-rows").replaceChildren(...t.rows.map((r) => el("tr", { className: r.level }, ...[r.name, r.c, r.ad, r.level || "—"].map((x) => el("td", { textContent: x })))));
 }
 
@@ -176,6 +180,7 @@ function onFrame(buf) {
   if (f.lv) aids.frame();
   tel.frames++;
   tel.bytes += f.bytes;
+  tel.last = performance.now();
   if (!f.osd[0] && !f.osd[1] && (f.osdActive[0] || f.osdActive[1])) tel.hits++;
   const now = performance.now(), dt = (now - tel.t0) / 1000;
   if (dt >= 1) {
@@ -184,16 +189,19 @@ function onFrame(buf) {
     const lvKb = S.state?.lv_usb_kb;
     $("#telemetry").dataset.lv = f.lv ? "on" : "off";
     $("#telemetry").replaceChildren(...[
-      f.lv ? `${f.lv.w}x${f.lv.h} ${f.lv.jpeg ? `HW-JPEG${lvKb ? ` ${lvKb} KB` : ""}` : `NV12${f.lv.half ? " (half)" : ""}`}` : "no LV",
-      osdBytes ? `OSD ${(osdBytes / 1024).toFixed(0)} KB` : (view.layer === "clean" || (view.layer === "hud" && f.lv && inLv)) ? (view.layer === "hud" ? "Studio HUD" : "OSD not polled") : `OSD cache HIT ${Math.round((100 * tel.hits) / tel.frames)}%`,
-      tel.sharp == null ? null : `Sharpness ${tel.sharp.toFixed(1)}`,
-      `${(tel.frames / dt).toFixed(1)} fps`,
-      usbMbps != null ? `USB ${usbMbps.toFixed(1)} MB/s` : `${(tel.bytes / dt / 1e6).toFixed(1)} MB/s`,
-    ].filter(Boolean).map((t) => el("span", { textContent: t })));
+      ["t-lv", f.lv ? `${f.lv.w}x${f.lv.h} ${f.lv.jpeg ? `HW-JPEG${lvKb ? ` ${lvKb} KB` : ""}` : `NV12${f.lv.half ? " (half)" : ""}`}` : "no LV"],
+      ["t-osd", osdBytes ? `OSD ${(osdBytes / 1024).toFixed(0)} KB` : (view.layer === "clean" || (view.layer === "hud" && f.lv && inLv)) ? (view.layer === "hud" ? "Studio HUD" : "OSD not polled") : `OSD cache HIT ${Math.round((100 * tel.hits) / tel.frames)}%`],
+      ["t-sharp", tel.sharp == null ? null : `Sharpness ${tel.sharp.toFixed(1)}`],
+      ["t-fps", `${(tel.frames / dt).toFixed(1)} fps`],
+      ["t-usb", usbMbps != null ? `USB ${usbMbps.toFixed(1)} MB/s` : `${(tel.bytes / dt / 1e6).toFixed(1)} MB/s`],
+    ].filter(([, t]) => t).map(([c, t]) => el("span", { className: c, textContent: t })));
     Object.assign(tel, { frames: 0, bytes: 0, hits: 0, t0: now });
   }
 }
 const draw = () => { if (S.tab === "studio") renderer?.draw(shown()); };
+setInterval(() => { // the Live view dot goes out when frames stop (paused feed, lost camera)
+  if (performance.now() - (tel.last ?? 0) > 1500 && $("#telemetry").dataset.lv === "on") $("#telemetry").dataset.lv = "off";
+}, 500);
 
 // ---- Studio: layer and GPU tools ----
 for (const b of $$("[data-layer]")) b.onclick = () => {
@@ -302,8 +310,12 @@ on("onion", (e) => setRef(e.path, 1));
 
 // ---- Studio: filmstrip ----
 const strip = $("#filmstrip"), filmItems = new Map(); // path -> {li, b, st}
+const filmCount = () => ($("#film-n").textContent = strip.querySelectorAll("li.cap").length);
 function filmAdd(path, scroll) {
-  if (filmItems.has(path)) return;
+  if (filmItems.has(path)) {
+    if (scroll) { filmItems.get(path).li.classList.add("cap"); filmCount(); }
+    return;
+  }
   const f = files.get(path) || { name: path.split("\\").pop() };
   const img = el("img", { loading: "lazy", alt: "", src: thumbUrl(path, 320) });
   img.onerror = () => { img.hidden = true; };
@@ -319,7 +331,7 @@ function filmAdd(path, scroll) {
   filmItems.set(path, { li, b, st });
   showStars(path);
   while (filmItems.size > 200) { const [p, it] = filmItems.entries().next().value; it.li.remove(); filmItems.delete(p); }
-  $("#film-n").textContent = strip.querySelectorAll("li.cap").length;
+  filmCount();
   if (scroll) li.scrollIntoView({ inline: "end", block: "nearest" });
 }
 function showStars(path) {
@@ -330,11 +342,14 @@ function showStars(path) {
   it.li.classList.toggle("fav", !!r && (r.pick === true || r.rating >= 4)); // Favorites tab
 }
 // Filmstrip tabs (Captures, Recent, Favorites), thumbnails or list, thumbnail size; saved with the UI prefs.
-const film = { show: "all", list: false, size: 150 };
+const film = { show: "all", list: false, size: 100, open: true };
 function filmView(p) {
   Object.assign(film, p);
   if (!["cap", "all", "fav"].includes(film.show)) film.show = "all";
-  film.size = Math.min(220, Math.max(90, film.size));
+  film.size = Math.min(180, Math.max(80, film.size));
+  $("#film-body").hidden = !film.open;
+  $("#film-fold").setAttribute("aria-expanded", film.open);
+  $("#film-fold").title = $("#film-fold").ariaLabel = film.open ? "Fold the filmstrip" : "Show the filmstrip";
   strip.dataset.show = film.show;
   for (const b of $$(".ft")) b.setAttribute("aria-pressed", b.dataset.show === film.show);
   strip.classList.toggle("as-list", film.list);
@@ -347,6 +362,8 @@ for (const b of $$(".ft")) b.onclick = () => filmView({ show: b.dataset.show });
 $("#film-v-grid").onclick = () => filmView({ list: false });
 $("#film-v-list").onclick = () => filmView({ list: true });
 $("#film-size").oninput = (e) => filmView({ size: +e.target.value });
+$("#film-fold").onclick = () => filmView({ open: !film.open });
+$("#film-shoot").onclick = () => $("#shoot").click();
 on("rated", (e) => showStars(e.path));
 
 // ---- Studio: exposure & vector HUD overlay (pushed live from /ws/events + 1 s fallback) ----
@@ -621,7 +638,7 @@ const KEYS = [ // [key, selector of the control it clicks, description]
 // Tool options sit in popovers beside the rail: the small chevron opens them, so does a right click on the tool.
 for (const o of $$(".opt")) {
   const pop = $("#" + o.getAttribute("popovertarget")), row = o.parentElement;
-  pop.addEventListener("beforetoggle", (e) => { if (e.newState === "open") { const r = row.getBoundingClientRect(); pop.style.left = `${r.right + 6}px`; pop.style.top = `${Math.min(r.top, innerHeight - 200)}px`; } });
+  pop.addEventListener("beforetoggle", (e) => { if (e.newState === "open") { const r = row.getBoundingClientRect(); pop.style.left = `${Math.max(8, Math.min(r.left, innerWidth - 200))}px`; pop.style.top = `${Math.min(r.bottom + 4, innerHeight - 220)}px`; } }); // 190 px wide (.tool-opts)
   row.addEventListener("contextmenu", (e) => { e.preventDefault(); pop.togglePopover(); });
 }
 const keyBtn = new Map(KEYS.map(([k, sel]) => [k, sel]));
@@ -657,7 +674,7 @@ addEventListener("keydown", (e) => {
 
 // ---- tabs ----
 // Top bar: Capture (studio), Library (gallery), Automations (auto), Tools; Tools opens KP Body or Developer, whose tabs sit in the sidebar.
-const tabs = [...$$("[role=tab][aria-controls]")], toolsTab = $("#tab-tools");
+const toolsTab = $("#tab-tools"), tabs = [...$$("[role=tab]")].filter((t) => t !== toolsTab);
 let lastTool = $("#tab-body");
 function showTab(t) {
   for (const x of tabs) {
@@ -719,6 +736,43 @@ for (const b of $$("[data-proxy]")) {
   on("tab", sync); // after the saved guides are restored
 }
 
+// ---- Capture shell: sidebar sections, sidebar and panel toggles, cards that open with their tool ----
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+function openCard(key) {
+  const d = $(`details[data-card="${key}"]`);
+  if (!d) return;
+  if (S.tab !== "studio") showTab($("#tab-studio"));
+  if (shell.insp === false) shellView({ insp: true });
+  d.open = true;
+  d.scrollIntoView({ block: "nearest", behavior: reduceMotion.matches ? "auto" : "smooth" });
+  d.querySelector("summary").focus({ preventScroll: true });
+}
+for (const b of $$(".nav-i[data-go]")) b.onclick = () => {
+  const go = b.dataset.go;
+  if (go.startsWith("tab:")) return showTab($(`#tab-${go.slice(4)}`));
+  for (const x of $$(".nav-i[data-go]")) x.toggleAttribute("aria-current", x === b);
+  openCard(go);
+};
+const shell = { side: "auto", insp: true }; // side: auto = folded to icons below 1440 px (style.css), or "open" / "closed"
+function shellView(p) {
+  Object.assign(shell, p);
+  if (!["auto", "open", "closed"].includes(shell.side)) shell.side = "auto";
+  document.body.dataset.side = shell.side;
+  const folded = getComputedStyle($("#sidenav")).getPropertyValue("--folded").trim() === "1";
+  Object.assign($("#side-toggle"), { title: folded ? "Expand the sidebar" : "Collapse the sidebar" });
+  $("#side-toggle").setAttribute("aria-expanded", !folded);
+  $("#side-toggle span").textContent = folded ? "Expand" : "Collapse";
+  document.body.classList.toggle("insp-off", !shell.insp);
+  $("#insp-toggle").setAttribute("aria-expanded", shell.insp);
+  $("#insp-toggle").ariaLabel = shell.insp ? "Hide the panels" : "Show the panels";
+}
+$("#side-toggle").onclick = () => shellView({ side: $("#side-toggle").getAttribute("aria-expanded") === "true" ? "closed" : "open" });
+$("#insp-toggle").onclick = () => shellView({ insp: !shell.insp });
+matchMedia("(max-width: 1440px)").addEventListener("change", () => shellView({}));
+for (const d of $$("details[data-card][hidden]")) { // a tool card shows (W, V, R, N, T, I, J...): open it
+  new MutationObserver(() => { if (!d.hidden) d.open = true; }).observe(d, { attributes: true, attributeFilter: ["hidden"] });
+}
+
 // ---- saved UI preferences (localStorage; the Dev tab resets them) ----
 const PREF_KEY = "kpstudio.ui";
 const PREF_TOOLS = ["half", "jpeg", "peak", "zebra", "false", "wave", "vec", "parade", "fmap", "grid", "spot", "look", "level", "flip"]; // #t-<name> buttons
@@ -726,10 +780,11 @@ const PREF_DEFAULTS = { tab: "studio", layer: "hud", tools: { half: false, jpeg:
 const cards = [...$$("details[data-card]")]; // inspector cards: open or folded, defaults from index.html
 PREF_DEFAULTS.cards = Object.fromEntries(cards.map((d) => [d.dataset.card, d.open]));
 PREF_DEFAULTS.film = { ...film };
+PREF_DEFAULTS.shell = { ...shell };
 const loadPrefs = () => { try { return mergePrefs(PREF_DEFAULTS, JSON.parse(localStorage.getItem(PREF_KEY))); } catch { return mergePrefs(PREF_DEFAULTS, null); } };
 function savePrefs() {
   try {
-    localStorage.setItem(PREF_KEY, JSON.stringify({ tab: S.tab, layer: view.layer, showHs: $("#show-hs").checked, review: $("#g-review").checked, sound: $("#g-sound").checked, guides: aids.getGuides(), look: aids.getLook(), gfilter: $("#g-filter").value, qc: qcPrefs(), glook: lookPrefs(), cards: Object.fromEntries(cards.map((d) => [d.dataset.card, d.open])), film: { ...film }, tools: Object.fromEntries(PREF_TOOLS.map((n) => [n, $(`#t-${n}`).getAttribute("aria-pressed") === "true"])) }));
+    localStorage.setItem(PREF_KEY, JSON.stringify({ tab: S.tab, layer: view.layer, showHs: $("#show-hs").checked, review: $("#g-review").checked, sound: $("#g-sound").checked, guides: aids.getGuides(), look: aids.getLook(), gfilter: $("#g-filter").value, qc: qcPrefs(), glook: lookPrefs(), cards: Object.fromEntries(cards.map((d) => [d.dataset.card, d.open])), film: { ...film }, shell: { ...shell }, tools: Object.fromEntries(PREF_TOOLS.map((n) => [n, $(`#t-${n}`).getAttribute("aria-pressed") === "true"])) }));
   } catch { /* private mode or blocked storage: preferences just do not persist */ }
 }
 function restorePrefs() {
@@ -740,6 +795,7 @@ function restorePrefs() {
   setLookPrefs(p.glook);
   for (const d of cards) d.open = p.cards[d.dataset.card];
   filmView(p.film);
+  shellView(p.shell);
   for (const n of PREF_TOOLS) if (($(`#t-${n}`).getAttribute("aria-pressed") === "true") !== p.tools[n]) $(`#t-${n}`).click(); // runs the toggle's own handler
   const layerBtn = [...$$("[data-layer]")].find((b) => b.dataset.layer === p.layer); // allowlist from the DOM: corrupt prefs cannot break a selector
   if (layerBtn && p.layer !== view.layer) layerBtn.click();

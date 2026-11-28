@@ -17,15 +17,11 @@
       <button role="tab" id="tab-studio" aria-controls="view-studio" aria-selected="true">Capture</button>
       <button role="tab" id="tab-gallery" aria-controls="view-gallery" aria-selected="false" title="Gallery and tether">Library</button>
       <button role="tab" id="tab-auto" aria-controls="view-auto" aria-selected="false">Automations</button>
-      <button role="tab" id="tab-tools" aria-selected="false" title="KP Body and Developer">Tools</button>
+      <button role="tab" id="tab-tools" aria-controls="view-body view-dev" aria-selected="false" title="KP Body and Developer">Tools</button>
     </nav>
     <div class="tb-right">
       <span id="conn" class="pill" data-state="down" role="status"><span id="conn-text">Connecting…</span></span>
-      <span id="session-pill" class="pill mono" title="Current session (switch it in Library)" hidden></span>
-      <span class="pill pill-safe" role="img" aria-label="Zero-flash, RAM-only" title="RAM-only agent; no NAND, flash or EEPROM writes; FWDC* refused">
-        <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M8 1 2 3.5V8c0 3.7 2.6 6.4 6 7.5 3.4-1.1 6-3.8 6-7.5V3.5L8 1zm-.8 9.8L4.7 8.3l1-1 1.5 1.5 3.2-3.2 1 1-4.2 4.2z"/></svg>
-        <span class="safe-txt">RAM-only</span>
-      </span>
+      <span id="link" class="stat" title="Camera link"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M8 14.5V3M5.5 5.5 8 3l2.5 2.5M4 8.5v2h4M12 7v2.5H8"/><circle cx="4" cy="8" r="1"/><rect x="11" y="5.5" width="2" height="2"/></svg><span id="link-text">—</span></span>
       <span class="tb-sep" aria-hidden="true"></span>
       <span class="stat" title="Battery charge or DC power">
         <svg viewBox="0 0 24 12" width="22" height="11" aria-hidden="true"><rect x=".5" y=".5" width="20" height="11" rx="2" fill="none" stroke="currentColor"/><rect x="21" y="3.5" width="2.5" height="5" rx="1" fill="currentColor"/><rect x="2.5" y="2.5" width="12" height="7" fill="currentColor"/></svg>
@@ -43,12 +39,11 @@
         <table class="mono"><thead><tr><th>Thermistor</th><th>°C</th><th>AD</th><th>Level</th></tr></thead><tbody id="temp-rows"></tbody></table>
         <p class="dim">Names are from the firmware's debug CSV. Limits: sensor (Cis) and body (M100) warn 60, stop 65 °C; SD (Sd1) 68 / 72 °C; Wi-Fi stop 67 °C. n/a: AD code 0 (QEMU).</p>
       </div>
-      <button id="share" class="btn-outline" popovertarget="share-pop" title="Client viewer: a second-monitor window, or an iPad/laptop on the LAN (QR code)">Client</button>
+      <button id="share" class="btn-icon" popovertarget="share-pop" aria-label="Client viewer" title="Client viewer: a second-monitor window, or an iPad/laptop on the LAN (QR code)"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.5" y="2.5" width="9" height="7" rx="1"/><rect x="10" y="6" width="4.5" height="7.5" rx="1"/><path d="M4 12.5h4"/></svg></button>
       <div id="share-pop" popover class="temp-pop share-pop" aria-label="Client viewer">
         <div class="row-form"><button id="share-open" class="chip" title="The /client viewer in its own window (no PIN on this machine)">Open second-monitor window</button></div>
         <div id="share-lan"></div>
       </div>
-      <button class="btn-outline" disabled title="Virtual webcam: Stage 6">OBS / v4l2</button>
       <button id="help-btn" class="btn-icon" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M6.2 6.2a1.9 1.9 0 1 1 2.6 1.8c-.5.2-.8.6-.8 1.1v.4M8 11.6v.1"/></svg></button>
       <button id="settings-btn" class="btn-icon" aria-label="Settings (Tools, Developer)" title="Settings: interface reset, log, shell (Tools › Developer)"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.2v2M8 12.8v2M1.2 8h2M12.8 8h2M3.2 3.2l1.4 1.4M11.4 11.4l1.4 1.4M3.2 12.8l1.4-1.4M11.4 4.6l1.4-1.4"/></svg></button>
       <button id="fullscreen" class="btn-icon" aria-label="Fullscreen" title="Fullscreen">
@@ -58,63 +53,23 @@
   </header>
 
   <div id="conn-banner" class="conn-banner" role="alert" hidden></div>
-  <aside class="sidenav" aria-label="Sidebar">
+  <aside class="sidenav" id="sidenav" aria-label="Sidebar">
     <div class="side-scroll">
       <div class="side-pane" data-for="studio">
-        <div class="rail">
-          <div class="group" role="group" aria-labelledby="g-layer">
-            <div id="g-layer" class="group-label">Live view</div>
-            <button class="tool" data-layer="hud" aria-pressed="true" aria-keyshortcuts="1" title="Studio HUD: clean 60 FPS LV from camera + vector HUD &amp; level, in live view only (outside it Studio shows the camera OSD)"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M3.5 5.5h3m3 0h3M5 10h6"/></svg>HUD<kbd>1</kbd></button>
-            <button class="tool" data-layer="lvosd" aria-pressed="false" aria-keyshortcuts="2" title="Camera LV + native camera OSD1 bitmap"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 1 5.5 8 9l7-3.5zM1 8.5 8 12l7-3.5M1 11.5 8 15l7-3.5"/></svg>LV OSD<kbd>2</kbd></button>
-            <button class="tool" data-layer="clean" aria-pressed="false" aria-keyshortcuts="3" title="Clean live view only (no OSD, no HUD)"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="m3 12 4-4 3 3 2-2 2 2"/></svg>Clean<kbd>3</kbd></button>
-            <button class="tool" data-layer="osd" aria-pressed="false" aria-keyshortcuts="4" title="Camera OSD only"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3.5" width="13" height="9" rx="1"/><path d="M4 8h2m2 0h4"/></svg>OSD<kbd>4</kbd></button>
-            <button class="tool" id="t-half" aria-pressed="false" aria-keyshortcuts="5" title="Live view at half size: a quarter of the USB bytes, half the camera's reads (the OSD stays full size)"><span class="ico-txt" aria-hidden="true">½</span>LV ½<kbd>5</kbd></button>
-            <button class="tool" id="t-jpeg" aria-pressed="true" aria-keyshortcuts="6" title="Hardware JPEG live view: full 720x480 compressed on camera (~30 KB over USB instead of 518 KB)"><span class="ico-txt" aria-hidden="true">JPG</span>LV JPG<kbd>6</kbd></button>
-          </div>
-          <div class="group" role="group" aria-labelledby="g-assist">
-            <div id="g-assist" class="group-label">Assist</div>
-            <div class="trow"><button class="tool" id="t-peak" aria-pressed="false" aria-keyshortcuts="P"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 14 6 5l3 5 2-3 4 7z"/></svg>Peak<kbd>P</kbd></button><button class="opt" popovertarget="peak-opts" aria-label="Peaking options" title="Peaking options (or right-click the button)">▾</button></div>
-            <div class="tool-opts" id="peak-opts" popover>
-              <label>Colour <select id="peak-color"><option value="green">Green</option><option value="red">Red</option><option value="yellow">Yellow</option><option value="blue">Blue</option><option value="white">White</option></select></label>
-              <label>Sensitivity <input type="range" id="peak-thr" min="0.15" max="0.9" step="0.05" value="0.6"></label>
-            </div>
-            <button class="tool" id="t-zebra" aria-pressed="false" aria-keyshortcuts="Z"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 7 7 1M1 12 12 1M4 15 15 4M9 15l6-6"/></svg>Zebra<kbd>Z</kbd></button>
-            <button class="tool" id="t-false" aria-pressed="false" aria-keyshortcuts="F" title="False colour (IRE)"><span class="ico-txt" aria-hidden="true">IRE</span>IRE<kbd>F</kbd></button>
-            <button class="tool" id="t-wave" aria-pressed="false" aria-keyshortcuts="W" title="Luma waveform"><span class="ico-txt" aria-hidden="true">≈</span>Wave<kbd>W</kbd></button>
-            <button class="tool" id="t-vec" aria-pressed="false" aria-keyshortcuts="V" title="Vectorscope (chroma, 75% targets, skin line)"><span class="ico-txt" aria-hidden="true">◎</span>Vector<kbd>V</kbd></button>
-            <button class="tool" id="t-parade" aria-pressed="false" aria-keyshortcuts="R" title="RGB parade"><span class="ico-txt" aria-hidden="true">▥</span>Parade<kbd>R</kbd></button>
-            <button class="tool" id="t-fmap" aria-pressed="false" aria-keyshortcuts="M" title="Focus map: sharpness per cell of a 6x4 grid, the sharpest cell outlined (tilt, field curvature)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 1.5h13v13h-13zM5.8 1.5v13M10.2 1.5v13M1.5 8h13"/><circle cx="8" cy="11" r="1.6"/></svg>Map<kbd>M</kbd></button>
-            <div class="trow"><button class="tool" id="t-grid" aria-pressed="false" aria-keyshortcuts="G" title="Framing guides and aspect masks"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13"/><path d="M6 1.5v13M10 1.5v13M1.5 6h13M1.5 10h13"/></svg>Grid<kbd>G</kbd></button><button class="opt" popovertarget="grid-opts" aria-label="Framing options" title="Framing options (or right-click the button)">▾</button></div>
-            <div class="tool-opts" id="grid-opts" popover></div>
-            <button class="tool" id="t-spot" aria-pressed="false" aria-keyshortcuts="U" title="Spot meter: click the picture, drag to move; two spots show the EV difference"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1v3M8 12v3M1 8h3M12 8h3"/></svg>Spot<kbd>U</kbd></button>
-            <div class="trow"><button class="tool" id="t-look" aria-pressed="false" aria-keyshortcuts="K" title="Look preview on the live view (mono, warm, filmic, .cube LUT); the camera's file is unchanged"><span class="ico-txt" aria-hidden="true">LUT</span>Look<kbd>K</kbd></button><button class="opt" popovertarget="look-opts" aria-label="Look options" title="Look options (or right-click the button)">▾</button></div>
-            <div class="tool-opts" id="look-opts" popover>
-              <select id="look-sel" aria-label="Look"></select>
-              <label class="file">Load .cube LUT <input type="file" id="look-file" accept=".cube"></label>
-            </div>
-            <button class="tool" id="t-level" aria-pressed="true" aria-keyshortcuts="E" title="2-axis electronic level (roll &amp; pitch from KP accelerometer)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8h4m5 0h4M8 3v2.5M8 10.5V13"/><circle cx="8" cy="8" r="1.5"/></svg>Level<kbd>E</kbd></button>
-          </div>
-          <div class="group" role="group" aria-labelledby="g-viewtools">
-            <div id="g-viewtools" class="group-label">View &amp; compare</div>
-            <button class="tool" id="t-loupe" aria-pressed="false" aria-keyshortcuts="L" title="Loupe 1×, 2×, 4×; click the picture to move it"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4.5"/><path d="m10 10 5 5"/></svg>Loupe <span id="loupe-x"></span><kbd>L</kbd></button>
-            <div class="trow"><button class="tool" id="t-onion" aria-pressed="false" aria-keyshortcuts="O" title="Onion skin over the reference image (filmstrip or Gallery)"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6" cy="8" r="4.5"/><circle cx="10" cy="8" r="4.5"/></svg>Onion<kbd>O</kbd></button><button class="opt" popovertarget="onion-opts" aria-label="Onion skin options" title="Onion skin options (or right-click the button)">▾</button></div>
-            <div class="tool-opts" id="onion-opts" popover>
-              <label>Opacity <input type="range" id="onion-alpha" min="0.1" max="0.9" step="0.05" value="0.5"></label>
-            </div>
-            <button class="tool" id="t-split" aria-pressed="false" aria-keyshortcuts="B" title="Split: live left, reference right; click the picture to move the divider"><span class="ico-txt" aria-hidden="true">A|B</span>A|B<kbd>B</kbd></button>
-            <button class="tool" id="t-flip" aria-pressed="false" aria-keyshortcuts="H" title="Mirror horizontally"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1v14M6 3 1 13h5zM10 3l5 10h-5z"/></svg>Flip<kbd>H</kbd></button>
-          </div>
-          <div class="group" role="group" aria-labelledby="g-host">
-            <div id="g-host" class="group-label">Host aids</div>
-            <button class="tool" id="t-trap" aria-pressed="false" aria-keyshortcuts="T" title="Motion / lightning trap: drag a region on the picture; armed, it fires the shutter"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9" stroke-dasharray="2 1.5"/><path d="M8 6v4M6 8h4"/></svg>Trap<kbd>T</kbd></button>
-            <button class="tool" id="t-avg" aria-pressed="false" aria-keyshortcuts="N" title="Live average (ND simulator): the mean of the last frames, so water and clouds smear like a long exposure. A preview only, nothing is shot"><span class="ico-txt" aria-hidden="true">ND</span>Live avg<kbd>N</kbd></button>
-            <button class="tool" id="t-astro" aria-pressed="false" aria-keyshortcuts="I" title="Astro focus aid: finds stars in the live view, shows their median HFR / FWHM; focus for the smallest value"><span class="ico-txt" aria-hidden="true">&#9733;</span>Astro<kbd>I</kbd></button>
-            <button class="tool" id="t-even" aria-pressed="false" aria-keyshortcuts="J" title="Backdrop evenness: a grid of mean luminance in EV against the median cell (green within 1/3 EV, yellow 2/3, orange 1, red beyond); on the live view and on the photo in Gallery. Nothing is sent to the camera"><span class="ico-txt" aria-hidden="true">&#9638;</span>Even<kbd>J</kbd></button>
-            <button class="tool" id="t-sku" aria-pressed="false" aria-keyshortcuts="Q" title="Scan SKU: reads a QR / barcode from the live view (Chromium BarcodeDetector) or from a USB barcode scanner (types fast, ends with Enter) and sets the session's Look/SKU; Esc stops"><span class="ico-txt" aria-hidden="true">&#9638;&#9638;</span>SKU<kbd>Q</kbd></button>
-            <div class="trow"><button class="tool" id="t-ad" aria-pressed="false" aria-keyshortcuts="D" title="Art-Director overlay: a layout guide (PNG/SVG/JPG) over the live view and the photos in Gallery"><span class="ico-txt" aria-hidden="true">AD</span>Layout<kbd>D</kbd></button><button class="opt" popovertarget="ad-opts" aria-label="Layout overlay options" title="Layout overlay options (or right-click the button)">▾</button></div>
-            <div class="tool-opts" id="ad-opts" popover></div>
-          </div>
-        </div>
+        <nav class="side-nav" aria-label="Capture sections">
+          <div class="side-label">Studio</div>
+          <button class="nav-i" data-go="exp" title="Capture" aria-current="true"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.6"/></svg><span>Capture</span></button>
+          <button class="nav-i" data-go="tab:gallery" title="Review"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="m3.5 11.5 3-3.5 2.5 2.5 1.5-1.5 2 2.5"/><circle cx="10.5" cy="6" r="1.1"/></svg><span>Review</span></button>
+          <button class="nav-i" data-go="lv" title="Live View"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg><span>Live View</span></button>
+          <button class="nav-i" data-go="assist" title="Assist"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 9.3 6.7 14.5 8 9.3 9.3 8 14.5 6.7 9.3 1.5 8 6.7 6.7z"/></svg><span>Assist</span></button>
+          <button class="nav-i" data-go="overlay" title="Overlays"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8 14.5 5 8 8.2 1.5 5z"/><path d="m1.5 8 6.5 3.2L14.5 8M1.5 11l6.5 3.2 6.5-3.2"/></svg><span>Overlays</span></button>
+          <button class="nav-i" data-go="host" title="Host aids"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/><path d="M6 1.5v2M10 1.5v2M6 12.5v2M10 12.5v2M1.5 6h2M1.5 10h2M12.5 6h2M12.5 10h2"/></svg><span>Host aids</span></button>
+          <div class="side-sep" aria-hidden="true"></div>
+          <button class="nav-i" data-go="cam" title="Camera"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5.5h3l1.2-1.8h3.6L11 5.5h3v7H2z"/><circle cx="8" cy="9" r="2.2"/></svg><span>Camera</span></button>
+          <button class="nav-i" data-go="tab:auto" title="Automation"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 12.5 6 8.5l2.5 2.5L14 5.5"/><path d="M10.5 5.5H14V9"/></svg><span>Automation</span></button>
+          <button class="nav-i" data-go="tab:dev" title="Settings"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.2v2M8 12.8v2M1.2 8h2M12.8 8h2M3.2 3.2l1.4 1.4M11.4 11.4l1.4 1.4M3.2 12.8l1.4-1.4M11.4 4.6l1.4-1.4"/></svg><span>Settings</span></button>
+        </nav>
+        <button id="side-toggle" class="nav-i side-toggle" aria-expanded="true" aria-controls="sidenav" title="Collapse the sidebar"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M6 2.5v11M10.5 6 8.5 8l2 2"/></svg><span>Collapse</span></button>
       </div>
       <div class="side-pane side-form" data-for="gallery" role="group" aria-label="Library filters and session">
         <div id="g-side-h" class="side-label">Filter</div>
@@ -157,20 +112,27 @@
         </div>
       </div>
     </div>
-    <div class="side-foot" aria-hidden="true"><span class="side-dot"></span><span class="side-state"></span><b>PENTAX KP</b></div>
+    <div class="side-foot"><span class="side-dot" aria-hidden="true"></span><span class="side-state" aria-hidden="true"></span><b aria-hidden="true">PENTAX KP</b>
+      <span class="pill pill-safe" role="img" aria-label="Zero-flash, RAM-only" title="RAM-only agent; no NAND, flash or EEPROM writes; FWDC* refused">
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M8 1 2 3.5V8c0 3.7 2.6 6.4 6 7.5 3.4-1.1 6-3.8 6-7.5V3.5L8 1zm-.8 9.8L4.7 8.3l1-1 1.5 1.5 3.2-3.2 1 1-4.2 4.2z"/></svg>
+        <span class="safe-txt">RAM-only</span>
+      </span>
+    </div>
   </aside>
   <main>
     <!-- STUDIO -->
     <section id="view-studio" class="view studio" role="tabpanel" aria-labelledby="tab-studio">
-      <div class="page-head">
-        <div><h1 class="page-title">Capture</h1><p class="page-sub">Live view, camera control and tethered shooting.</p></div>
+      <div class="cap-bar">
+        <h1 class="page-title">Capture</h1>
+        <div class="lv-status"><span class="lv-live"><i class="lv-dot" aria-hidden="true"></i><b>Live view</b></span><div id="telemetry" class="telemetry">Waiting for frames…</div></div>
         <div class="view-ctl" role="group" aria-label="View">
           <button id="ph-zoom" class="vc vc-txt" data-proxy="#t-loupe" title="Loupe: fit, 2×, 4× (L)"><span>Fit</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></button>
           <button id="ph-aspect" class="vc vc-txt" popovertarget="grid-opts" title="Framing guides and aspect masks"><span>Guides</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></button>
           <button class="vc" data-proxy="#t-grid" aria-label="Guides on the live view (G)" title="Guides on the live view (G)"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="1.5"/><path d="M6 2v12M10 2v12M2 6h12M2 10h12"/></svg></button>
           <button class="vc" data-proxy="#t-flip" aria-label="Mirror (H)" title="Mirror (H)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v13M6 4 2 12h4zM10 4l4 8h-4z"/></svg></button>
           <button class="vc" data-proxy="#fullscreen" aria-label="Fullscreen" title="Fullscreen"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg></button>
-          <button class="vc" data-proxy="#help-btn" aria-label="More: keyboard shortcuts" title="Keyboard shortcuts (?)"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r=".6"/><circle cx="8" cy="8" r=".6"/><circle cx="12.5" cy="8" r=".6"/></svg></button>
+          <button class="vc" data-proxy="#help-btn" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4 6.5h.5M6.5 6.5H7M9 6.5h.5M11.5 6.5h.5M5 9.5h6"/></svg></button>
+          <button id="insp-toggle" class="vc" aria-expanded="true" aria-controls="inspector" aria-label="Show the panels" title="Panels on the right"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M10 2.5v11"/></svg></button>
         </div>
       </div>
       <div class="stage">
@@ -274,7 +236,6 @@
           </div>
         </div>
       </div>
-      <div class="lv-status"><span class="lv-live"><i class="lv-dot" aria-hidden="true"></i>Live view</span><div id="telemetry" class="telemetry">Waiting for frames…</div></div>
 
       <section class="film" aria-label="Tether filmstrip">
         <div class="film-head">
@@ -283,18 +244,22 @@
             <button class="ft" data-show="all" aria-pressed="true" title="The newest files in the folder and every new shot">Recent</button>
             <button class="ft" data-show="fav" aria-pressed="false" title="Picks and shots with 4 stars or more">Favorites</button>
           </div>
-          <span class="film-hint">Click a frame: onion-skin / A|B reference</span>
           <span class="spacer"></span>
+        <span id="session-pill" class="pill mono film-session" title="Current session (switch it in Library)" hidden></span>
           <div class="film-view" role="group" aria-label="Filmstrip layout">
             <button id="film-v-grid" class="vc" aria-pressed="true" aria-label="Thumbnails" title="Thumbnails"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/></svg></button>
             <button id="film-v-list" class="vc" aria-pressed="false" aria-label="List" title="List"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.5M2.5 8h.5M2.5 12h.5"/></svg></button>
           </div>
-          <input type="range" id="film-size" min="90" max="220" step="10" value="150" aria-label="Thumbnail size" title="Thumbnail size">
+          <input type="range" id="film-size" min="80" max="180" step="10" value="100" aria-label="Thumbnail size" title="Thumbnail size">
+          <button id="film-fold" class="vc" aria-expanded="true" aria-controls="film-body" aria-label="Fold the filmstrip" title="Fold the filmstrip"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></button>
         </div>
-        <ol id="filmstrip" class="film-list" data-show="all" aria-label="Recent files"></ol>
+        <div id="film-body" class="film-body">
+          <ol id="filmstrip" class="film-list" data-show="all" aria-label="Recent files" title="Click a frame: onion-skin / A|B reference"></ol>
+          <button id="film-shoot" class="film-add" aria-label="Take a shot (S)" title="Take a shot (S)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>
+        </div>
       </section>
 
-      <aside class="inspector" aria-label="Camera and live-view panels">
+      <aside class="inspector" id="inspector" aria-label="Camera and live-view panels">
         <details class="card" aria-labelledby="h-exp" data-card="exp" open>
           <summary><h2 id="h-exp" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 2 5.5 7.5M14 8 8.5 5.5M8 14l2.5-5.5M2 8l5.5 2.5"/></svg>Exposure <b id="exp-mode" class="mode" title="Exposure mode">—</b></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
           <div class="exp-grid">
@@ -308,113 +273,13 @@
             <div class="dial" role="group" aria-label="Rear dial"><button data-dial="rd" data-val="-1" aria-label="Rear dial minus">−</button><span>Rear</span><button data-dial="rd" data-val="1" aria-label="Rear dial plus">+</button></div>
             <div class="dial" role="group" aria-label="3rd e-dial" title="The 3rd e-dial's key ID is not decoded yet"><button disabled aria-label="3rd dial minus">−</button><span>3rd</span><button disabled aria-label="3rd dial plus">+</button></div>
           </div>
-        </details>
-
-        <details class="card" aria-labelledby="h-shoot" data-card="shoot" open>
-          <summary><h2 id="h-shoot" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="3"/></svg>Shutter &amp; keys</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
-          <div class="shoot-row">
+          <div class="shoot-row exp-shoot">
             <button id="shoot" class="shutter" aria-keyshortcuts="S"><span id="shoot-label">SHUTTER</span></button>
             <select id="timer-s" class="timer-s" aria-label="Self-timer" title="Self-timer: Studio waits this long (beeping each second) before the shot; click the shutter again or press Esc to cancel"><option value="0">Timer off</option><option value="2">2 s</option><option value="5">5 s</option><option value="10">10 s</option></select>
             <button class="btn-af" data-af aria-pressed="false" title="Half-press (hold sws)">AF</button>
           </div>
-          <div class="lever" role="group" aria-label="Lever: still, live view, movie">
-            <button id="t-lv" aria-pressed="false" title="Hold the lever at live view until you switch it off">LV</button>
-            <button id="t-movie" aria-pressed="false" title="Hold the lever at movie until you switch it off">Movie</button>
-          </div>
-          <p id="lever-note" class="hint lever-note" role="status" hidden></p>
-          <div class="keys" role="group" aria-label="Camera keys">
-            <button data-key="menu">MENU</button><button data-key="info">INFO</button>
-            <button data-key="green" aria-label="Green button"><span class="green-dot" aria-hidden="true"></span></button><button data-key="disp" title="Playback">PLAY</button><button data-key="ok">OK</button>
-          </div>
-          <label class="switch"><input type="checkbox" class="tether-auto"> Tether: auto-download new files</label>
         </details>
-
-        <details class="card" aria-labelledby="h-hist" data-card="hist" open>
-          <summary><h2 id="h-hist" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 14h12M4 12V8M7 12V4M10 12V7M13 12V10"/></svg>Histogram</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
-          <canvas id="hist" width="256" height="96" aria-label="RGB histogram of the live view"></canvas>
-          <div class="hist-foot"><div>Shadows<b id="h-lo">—</b></div><div>Midtones<b id="h-mid">—</b></div><div>Highlights<b id="h-hi">—</b></div></div>
-          <p id="ettr" class="ettr mono" title="Guide only: the live view is a JPEG-like rendering, not RAW. EV from the 99.5th percentile of luma to 250/255 in linear light; clipped = share of luma samples at 250 or more. RAW usually keeps more headroom."><b id="ettr-ev">—</b><span id="ettr-clip">—</span></p>
-        </details>
-
-        <details class="card" id="wave-card" aria-labelledby="h-wave" hidden data-card="wave" open>
-          <summary><h2 id="h-wave" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 9c1.5 0 2-5 3.5-5s2 8 3.5 8 2-6 3.5-6 1.5 3 2.5 3"/></svg>Waveform (luma)</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
-          <canvas id="wave" width="256" height="128" aria-label="Luma waveform of the live view"></canvas>
-        </details>
-
-        <details class="card" id="vec-card" aria-labelledby="h-vec" hidden data-card="vec" open>
-          <summary><h2 id="h-vec" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 9c1.5 0 2-5 3.5-5s2 8 3.5 8 2-6 3.5-6 1.5 3 2.5 3"/></svg>Vectorscope</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
-          <canvas id="vec" class="scope" width="192" height="192" aria-label="Vectorscope of the live view"></canvas>
-        </details>
-
-        <details class="card" id="parade-card" aria-labelledby="h-parade" hidden data-card="parade" open>
-          <summary><h2 id="h-parade" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 9c1.5 0 2-5 3.5-5s2 8 3.5 8 2-6 3.5-6 1.5 3 2.5 3"/></svg>RGB parade</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
-          <canvas id="parade" class="scope" width="288" height="128" aria-label="RGB parade of the live view"></canvas>
-        </details>
-
-        <details class="card" id="avg-card" aria-labelledby="h-avg" hidden data-card="avg" open>
-          <summary><h2 id="h-avg" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3"/><circle cx="8" cy="8" r="3"/></svg>Live average <span class="dim">ND preview</span></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
-          <label class="trap-l">Frames <output id="avg-n-v" class="mono">16</output><input type="range" id="avg-n" min="2" max="64" value="16"></label>
-          <label class="switch"><input type="checkbox" id="avg-lighten"> Lighten composite (max of all frames since reset: light painting, star trails)</label>
-          <label class="switch"><input type="checkbox" id="avg-ema"> Exponential (weight of an N-frame window)</label>
-          <div class="trap-row">
-            <button id="avg-reset" class="chip">Reset</button>
-            <button id="avg-freeze" class="chip" aria-pressed="false">Freeze</button>
-            <button id="avg-save" class="chip">Save PNG</button>
-          </div>
-          <p class="hint">Host-side only: the mean of the live-view frames (720×480 at ~30 fps, so 64 frames ≈ 2 s), a preview of a long exposure, not one. Save PNG keeps this preview, not a camera file.</p>
-        </details>
-
-        <details class="card" id="trap-card" aria-labelledby="h-trap" hidden data-card="trap" open>
-          <summary><h2 id="h-trap" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3"/><circle cx="8" cy="8" r="3"/></svg>Trap <span id="trap-shots" class="mono" title="Shots this arming / limit">0 / 10</span></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
-          <div class="trap-row" role="radiogroup" aria-label="Trigger on">
-            <label><input type="radio" name="trap-mode" value="motion" checked> Motion</label>
-            <label><input type="radio" name="trap-mode" value="lightning"> Lightning</label>
-          </div>
-          <label class="trap-l">Sensitivity <output id="trap-thr" class="mono"></output><input type="range" id="trap-sens" min="0" max="100" value="80"></label>
-          <div class="trap-meter" title="Score (bar) against the threshold (line), square-root scale"><div id="trap-bar"></div><i id="trap-mark"></i></div>
-          <div class="trap-row">
-            <label>Cooldown <input type="number" id="trap-cool" min="0.5" max="600" step="0.5" value="3"> s</label>
-            <label>Max <input type="number" id="trap-max" min="1" max="100" value="10"> shots</label>
-          </div>
-          <button id="trap-arm" class="trap-arm" aria-pressed="false">ARM</button>
-          <p id="trap-lat" class="hint mono">No trigger yet</p>
-          <p class="hint">Drag on the picture to set the region (it follows the unzoomed, unmirrored frame). Delay to the picture = this host time + live-view transport (~1–3 frames) + the KP's release lag (the server holds sws, then swr: use MF to skip AF). Lightning fires on a brightness jump: expect the later strokes of a flash, not the first.</p>
-        </details>
-
-        <details class="card" id="astro-card" aria-labelledby="h-astro" hidden data-card="astro" open>
-          <summary><h2 id="h-astro" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3"/><circle cx="8" cy="8" r="3"/></svg>Astro focus <span id="astro-n" class="dim mono">0 stars</span></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
-          <p class="mono astro-read"><b id="astro-hfr">HFR —</b><span id="astro-fwhm">FWHM —</span></p>
-          <canvas id="astro-spark" width="256" height="44" role="img" aria-label="Median HFR over the last 30 seconds, best marked" title="Median HFR over the last 30 s (lower is sharper); the dot marks the best"></canvas>
-          <div class="spark-foot dim"><span id="astro-best">best —</span><span id="astro-hint">In live-view pixels. Focus for the lowest HFR.</span></div>
-        </details>
-
-        <details class="card" id="even-card" aria-labelledby="h-even" hidden data-card="even" open>
-          <summary><h2 id="h-even" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3"/><circle cx="8" cy="8" r="3"/></svg>Backdrop evenness <span id="even-spread" class="dim mono">—</span></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
-          <label class="inline">Grid <select id="even-grid" aria-label="Evenness grid size"><option value="4x3">4 × 3</option><option value="6x4" selected>6 × 4</option><option value="8x6">8 × 6</option></select></label>
-          <label class="inline">Reference <select id="even-ref" aria-label="Evenness reference"><option value="median">median cell</option><option value="center">centre cell</option></select></label>
-          <p class="hint">Green ±⅓ EV, yellow ±⅔, orange ±1, red beyond. Works on the live view and on the photo open in Library.</p>
-        </details>
-
-        <details class="card" aria-labelledby="h-focus" data-card="focus" open>
-          <summary><h2 id="h-focus" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5V2h3M11 2h3v3M14 11v3h-3M5 14H2v-3"/><circle cx="8" cy="8" r="1.5"/></svg>Focus <span id="focus-pos" class="dim mono" title="Focus position in drive steps, 0 when the server started">0</span></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
-          <div class="focus-rail" aria-hidden="true">
-            <div id="focus-span" class="focus-span" hidden></div>
-            <div id="mark-a" class="focus-mark mark-a" hidden>A</div><div id="mark-b" class="focus-mark mark-b" hidden>B</div>
-            <div id="focus-cursor" class="focus-cursor"></div>
-          </div>
-          <canvas id="focus-spark" width="256" height="44" role="img" aria-label="Sharpness over the last 8 seconds, peak marked" title="Sharpness (all cells) over the last 8 s; the dot marks the peak"></canvas>
-          <div class="spark-foot dim"><span id="spark-peak">peak —</span><span id="spark-now">now —</span></div>
-          <div class="focus-grid">
-            <button data-focus="-400">-400</button><button data-focus="-100" aria-keyshortcuts="[">-100</button><button data-focus="-25" aria-keyshortcuts=",">-25</button><button data-focus="-5">-5</button>
-            <button class="af" id="af-main" data-af aria-pressed="false" aria-keyshortcuts="A" title="Half-press (hold sws)">AF</button><button data-focus="5">+5</button>
-            <button data-focus="25" aria-keyshortcuts=".">+25</button><button data-focus="100" aria-keyshortcuts="]">+100</button><button data-focus="400">+400</button>
-            <button id="pull" class="span3" disabled title="Focus pull job from A to B (duration and easing from Automation)">Pull A→B</button>
-            <button id="set-a" class="span3" title="Mark the current position as A">Set A</button><button id="set-b" class="span3" title="Mark the current position as B">Set B</button>
-          </div>
-          <p class="hint">Keys <kbd>,</kbd> <kbd>.</kbd> ±25 · <kbd>[</kbd> <kbd>]</kbd> ±100 · <kbd>A</kbd> AF · <kbd>S</kbd> shutter</p>
-        </details>
-
-        <details class="card" id="cam-card" aria-labelledby="h-cam" aria-busy="false" data-card="cam">
+        <details class="card" id="cam-card" aria-labelledby="h-cam" aria-busy="false" data-card="cam" open>
           <summary><h2 id="h-cam" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5.5h3l1.2-1.8h3.6L11 5.5h3v7H2z"/><circle cx="8" cy="9" r="2.2"/></svg>Camera</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
           <div class="card-tools"><button id="cam-refresh" class="btn-icon" aria-label="Read the camera's settings again" title="Read again">↻</button></div>
           <div class="fields">
@@ -437,7 +302,142 @@
           </div>
           <p class="hint">Read back from the camera; "—" = not one of the panel's values. Setter writes are journaled in ext/settings-journal.tsv; EV moves by the dial.</p>
         </details>
-
+        <details class="card" aria-labelledby="h-hist" data-card="hist" open>
+          <summary><h2 id="h-hist" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 14h12M4 12V8M7 12V4M10 12V7M13 12V10"/></svg>Histogram</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <canvas id="hist" width="256" height="96" aria-label="RGB histogram of the live view"></canvas>
+          <div class="hist-foot"><div>Shadows<b id="h-lo">—</b></div><div>Midtones<b id="h-mid">—</b></div><div>Highlights<b id="h-hi">—</b></div></div>
+          <p id="ettr" class="ettr mono" title="Guide only: the live view is a JPEG-like rendering, not RAW. EV from the 99.5th percentile of luma to 250/255 in linear light; clipped = share of luma samples at 250 or more. RAW usually keeps more headroom."><b id="ettr-ev">—</b><span id="ettr-clip">—</span></p>
+        </details>
+        <details class="card" aria-labelledby="h-lvc" data-card="lv">
+          <summary><h2 id="h-lvc" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3" width="13" height="9" rx="1"/><path d="M5.5 14.5h5M8 12v2.5"/></svg>Live view</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <div class="tool-grid" role="group" aria-labelledby="h-lvc">
+            <button class="tool" data-layer="hud" aria-pressed="true" aria-keyshortcuts="1" title="Studio HUD: clean 60 FPS LV from camera + vector HUD &amp; level, in live view only (outside it Studio shows the camera OSD)"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M3.5 5.5h3m3 0h3M5 10h6"/></svg>HUD<kbd>1</kbd></button>
+            <button class="tool" data-layer="lvosd" aria-pressed="false" aria-keyshortcuts="2" title="Camera LV + native camera OSD1 bitmap"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 1 5.5 8 9l7-3.5zM1 8.5 8 12l7-3.5M1 11.5 8 15l7-3.5"/></svg>LV OSD<kbd>2</kbd></button>
+            <button class="tool" data-layer="clean" aria-pressed="false" aria-keyshortcuts="3" title="Clean live view only (no OSD, no HUD)"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="m3 12 4-4 3 3 2-2 2 2"/></svg>Clean<kbd>3</kbd></button>
+            <button class="tool" data-layer="osd" aria-pressed="false" aria-keyshortcuts="4" title="Camera OSD only"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3.5" width="13" height="9" rx="1"/><path d="M4 8h2m2 0h4"/></svg>OSD<kbd>4</kbd></button>
+            <button class="tool" id="t-half" aria-pressed="false" aria-keyshortcuts="5" title="Live view at half size: a quarter of the USB bytes, half the camera's reads (the OSD stays full size)"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="1"/><rect x="1.5" y="8" width="6.5" height="5" rx=".5"/></svg>LV ½<kbd>5</kbd></button>
+            <button class="tool" id="t-jpeg" aria-pressed="true" aria-keyshortcuts="6" title="Hardware JPEG live view: full 720x480 compressed on camera (~30 KB over USB instead of 518 KB)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 1.5h6l3 3v10h-9zM9.5 1.5v3h3"/><path d="m5.2 12 1.9-2.6 1.5 1.6 1-1.1 1.4 2.1"/></svg>LV JPG<kbd>6</kbd></button>
+          </div>
+        </details>
+        <details class="card" aria-labelledby="h-assist" data-card="assist">
+          <summary><h2 id="h-assist" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 9.3 6.7 14.5 8 9.3 9.3 8 14.5 6.7 9.3 1.5 8 6.7 6.7z"/></svg>Live view assist</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <div class="tool-grid" role="group" aria-labelledby="h-assist">
+            <div class="trow"><button class="tool" id="t-peak" aria-pressed="false" aria-keyshortcuts="P"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 14 6 5l3 5 2-3 4 7z"/></svg>Peak<kbd>P</kbd></button><button class="opt" popovertarget="peak-opts" aria-label="Peaking options" title="Peaking options (or right-click the button)">▾</button></div>
+            <button class="tool" id="t-zebra" aria-pressed="false" aria-keyshortcuts="Z"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 7 7 1M1 12 12 1M4 15 15 4M9 15l6-6"/></svg>Zebra<kbd>Z</kbd></button>
+            <button class="tool" id="t-false" aria-pressed="false" aria-keyshortcuts="F" title="False colour (IRE)"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 1.8v12.4M8 5h5M8 8h6.2M8 11h5"/></svg>IRE<kbd>F</kbd></button>
+            <button class="tool" id="t-wave" aria-pressed="false" aria-keyshortcuts="W" title="Luma waveform"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 13.5h13"/><path d="M2 10.5c1.5-6.5 3-6.5 4 0s2.6-5 4-2 2.6 1.5 4-3.5"/></svg>Wave<kbd>W</kbd></button>
+            <button class="tool" id="t-vec" aria-pressed="false" aria-keyshortcuts="V" title="Vectorscope (chroma, 75% targets, skin line)"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 3v10M3 8h10"/><path d="m8 8 2.8-3.6"/></svg>Vector<kbd>V</kbd></button>
+            <button class="tool" id="t-parade" aria-pressed="false" aria-keyshortcuts="R" title="RGB parade"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3" width="3.6" height="10" rx=".7"/><rect x="6.2" y="3" width="3.6" height="10" rx=".7"/><rect x="10.9" y="3" width="3.6" height="10" rx=".7"/></svg>Parade<kbd>R</kbd></button>
+            <button class="tool" id="t-fmap" aria-pressed="false" aria-keyshortcuts="M" title="Focus map: sharpness per cell of a 6x4 grid, the sharpest cell outlined (tilt, field curvature)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 1.5h13v13h-13zM5.8 1.5v13M10.2 1.5v13M1.5 8h13"/><circle cx="8" cy="11" r="1.6"/></svg>Map<kbd>M</kbd></button>
+            <button class="tool" id="t-spot" aria-pressed="false" aria-keyshortcuts="U" title="Spot meter: click the picture, drag to move; two spots show the EV difference"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1v3M8 12v3M1 8h3M12 8h3"/></svg>Spot<kbd>U</kbd></button>
+            <button class="tool" id="t-level" aria-pressed="true" aria-keyshortcuts="E" title="2-axis electronic level (roll &amp; pitch from KP accelerometer)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8h4m5 0h4M8 3v2.5M8 10.5V13"/><circle cx="8" cy="8" r="1.5"/></svg>Level<kbd>E</kbd></button>
+            <button class="tool" id="t-astro" aria-pressed="false" aria-keyshortcuts="I" title="Astro focus aid: finds stars in the live view, shows their median HFR / FWHM; focus for the smallest value"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m8 1.8 1.8 4 4.4.4-3.3 2.9 1 4.3L8 11.2l-3.9 2.2 1-4.3-3.3-2.9 4.4-.4z"/></svg>Astro<kbd>I</kbd></button>
+            <button class="tool" id="t-even" aria-pressed="false" aria-keyshortcuts="J" title="Backdrop evenness: a grid of mean luminance in EV against the median cell (green within 1/3 EV, yellow 2/3, orange 1, red beyond); on the live view and on the photo in Gallery. Nothing is sent to the camera"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="1"/><circle cx="5" cy="8" r=".9"/><circle cx="8" cy="8" r=".9"/><circle cx="11" cy="8" r=".9"/></svg>Even<kbd>J</kbd></button>
+          </div>
+        </details>
+        <details class="card" id="wave-card" aria-labelledby="h-wave" hidden data-card="wave" open>
+          <summary><h2 id="h-wave" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 13.5h13"/><path d="M2 10.5c1.5-6.5 3-6.5 4 0s2.6-5 4-2 2.6 1.5 4-3.5"/></svg>Waveform (luma)</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <canvas id="wave" width="256" height="128" aria-label="Luma waveform of the live view"></canvas>
+        </details>
+        <details class="card" id="vec-card" aria-labelledby="h-vec" hidden data-card="vec" open>
+          <summary><h2 id="h-vec" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 3v10M3 8h10"/><path d="m8 8 2.8-3.6"/></svg>Vectorscope</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <canvas id="vec" class="scope" width="192" height="192" aria-label="Vectorscope of the live view"></canvas>
+        </details>
+        <details class="card" id="parade-card" aria-labelledby="h-parade" hidden data-card="parade" open>
+          <summary><h2 id="h-parade" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3" width="3.6" height="10" rx=".7"/><rect x="6.2" y="3" width="3.6" height="10" rx=".7"/><rect x="10.9" y="3" width="3.6" height="10" rx=".7"/></svg>RGB parade</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <canvas id="parade" class="scope" width="288" height="128" aria-label="RGB parade of the live view"></canvas>
+        </details>
+        <details class="card" id="astro-card" aria-labelledby="h-astro" hidden data-card="astro" open>
+          <summary><h2 id="h-astro" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="m8 1.8 1.8 4 4.4.4-3.3 2.9 1 4.3L8 11.2l-3.9 2.2 1-4.3-3.3-2.9 4.4-.4z"/></svg>Astro focus <span id="astro-n" class="dim mono">0 stars</span></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <p class="mono astro-read"><b id="astro-hfr">HFR —</b><span id="astro-fwhm">FWHM —</span></p>
+          <canvas id="astro-spark" width="256" height="44" role="img" aria-label="Median HFR over the last 30 seconds, best marked" title="Median HFR over the last 30 s (lower is sharper); the dot marks the best"></canvas>
+          <div class="spark-foot dim"><span id="astro-best">best —</span><span id="astro-hint">In live-view pixels. Focus for the lowest HFR.</span></div>
+        </details>
+        <details class="card" id="even-card" aria-labelledby="h-even" hidden data-card="even" open>
+          <summary><h2 id="h-even" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="1"/><circle cx="5" cy="8" r=".9"/><circle cx="8" cy="8" r=".9"/><circle cx="11" cy="8" r=".9"/></svg>Backdrop evenness <span id="even-spread" class="dim mono">—</span></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <label class="inline">Grid <select id="even-grid" aria-label="Evenness grid size"><option value="4x3">4 × 3</option><option value="6x4" selected>6 × 4</option><option value="8x6">8 × 6</option></select></label>
+          <label class="inline">Reference <select id="even-ref" aria-label="Evenness reference"><option value="median">median cell</option><option value="center">centre cell</option></select></label>
+          <p class="hint">Green ±⅓ EV, yellow ±⅔, orange ±1, red beyond. Works on the live view and on the photo open in Library.</p>
+        </details>
+        <details class="card" aria-labelledby="h-overlay" data-card="overlay">
+          <summary><h2 id="h-overlay" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8 14.5 5 8 8.2 1.5 5z"/><path d="m1.5 8 6.5 3.2L14.5 8M1.5 11l6.5 3.2 6.5-3.2"/></svg>Overlay</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <div class="tool-grid" role="group" aria-labelledby="h-overlay">
+            <div class="trow"><button class="tool" id="t-grid" aria-pressed="false" aria-keyshortcuts="G" title="Framing guides and aspect masks"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13"/><path d="M6 1.5v13M10 1.5v13M1.5 6h13M1.5 10h13"/></svg>Grid<kbd>G</kbd></button><button class="opt" popovertarget="grid-opts" aria-label="Framing options" title="Framing options (or right-click the button)">▾</button></div>
+            <div class="trow"><button class="tool" id="t-look" aria-pressed="false" aria-keyshortcuts="K" title="Look preview on the live view (mono, warm, filmic, .cube LUT); the camera's file is unchanged"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6" cy="6.3" r="3.8"/><circle cx="10" cy="6.3" r="3.8"/><circle cx="8" cy="9.8" r="3.8"/></svg>Look<kbd>K</kbd></button><button class="opt" popovertarget="look-opts" aria-label="Look options" title="Look options (or right-click the button)">▾</button></div>
+            <div class="trow"><button class="tool" id="t-ad" aria-pressed="false" aria-keyshortcuts="D" title="Art-Director overlay: a layout guide (PNG/SVG/JPG) over the live view and the photos in Gallery"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M1.5 6h13M6 6v7.5"/></svg>Layout<kbd>D</kbd></button><button class="opt" popovertarget="ad-opts" aria-label="Layout overlay options" title="Layout overlay options (or right-click the button)">▾</button></div>
+            <div class="trow"><button class="tool" id="t-onion" aria-pressed="false" aria-keyshortcuts="O" title="Onion skin over the reference image (filmstrip or Gallery)"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6" cy="8" r="4.5"/><circle cx="10" cy="8" r="4.5"/></svg>Onion<kbd>O</kbd></button><button class="opt" popovertarget="onion-opts" aria-label="Onion skin options" title="Onion skin options (or right-click the button)">▾</button></div>
+            <button class="tool" id="t-split" aria-pressed="false" aria-keyshortcuts="B" title="Split: live left, reference right; click the picture to move the divider"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="1"/><path d="M8 1.5v13M3.8 8h2M10.2 8h2"/></svg>A|B<kbd>B</kbd></button>
+            <button class="tool" id="t-flip" aria-pressed="false" aria-keyshortcuts="H" title="Mirror horizontally"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1v14M6 3 1 13h5zM10 3l5 10h-5z"/></svg>Flip<kbd>H</kbd></button>
+            <button class="tool" id="t-loupe" aria-pressed="false" aria-keyshortcuts="L" title="Loupe 1×, 2×, 4×; click the picture to move it"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4.5"/><path d="m10 10 5 5"/></svg>Loupe <span id="loupe-x"></span><kbd>L</kbd></button>
+          </div>
+        </details>
+        <details class="card" aria-labelledby="h-host" data-card="host">
+          <summary><h2 id="h-host" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/><path d="M6 1.5v2M10 1.5v2M6 12.5v2M10 12.5v2M1.5 6h2M1.5 10h2M12.5 6h2M12.5 10h2"/></svg>Host aids</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <div class="tool-grid" role="group" aria-labelledby="h-host">
+            <button class="tool" id="t-trap" aria-pressed="false" aria-keyshortcuts="T" title="Motion / lightning trap: drag a region on the picture; armed, it fires the shutter"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9" stroke-dasharray="2 1.5"/><path d="M8 6v4M6 8h4"/></svg>Trap<kbd>T</kbd></button>
+            <button class="tool" id="t-avg" aria-pressed="false" aria-keyshortcuts="N" title="Live average (ND simulator): the mean of the last frames, so water and clouds smear like a long exposure. A preview only, nothing is shot"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="5.5" width="9.5" height="8" rx="1"/><path d="M4 3.5h8.5a1 1 0 0 1 1 1V11"/></svg>Live avg<kbd>N</kbd></button>
+            <button class="tool" id="t-sku" aria-pressed="false" aria-keyshortcuts="Q" title="Scan SKU: reads a QR / barcode from the live view (Chromium BarcodeDetector) or from a USB barcode scanner (types fast, ends with Enter) and sets the session's Look/SKU; Esc stops"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5v9M4.4 3.5v9M5.8 3.5v9M8.2 3.5v9M10.6 3.5v9M12 3.5v9M14 3.5v9"/></svg>SKU<kbd>Q</kbd></button>
+          </div>
+        </details>
+        <details class="card" id="avg-card" aria-labelledby="h-avg" hidden data-card="avg" open>
+          <summary><h2 id="h-avg" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="5.5" width="9.5" height="8" rx="1"/><path d="M4 3.5h8.5a1 1 0 0 1 1 1V11"/></svg>Live average <span class="dim">ND preview</span></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <label class="trap-l">Frames <output id="avg-n-v" class="mono">16</output><input type="range" id="avg-n" min="2" max="64" value="16"></label>
+          <label class="switch"><input type="checkbox" id="avg-lighten"> Lighten composite (max of all frames since reset: light painting, star trails)</label>
+          <label class="switch"><input type="checkbox" id="avg-ema"> Exponential (weight of an N-frame window)</label>
+          <div class="trap-row">
+            <button id="avg-reset" class="chip">Reset</button>
+            <button id="avg-freeze" class="chip" aria-pressed="false">Freeze</button>
+            <button id="avg-save" class="chip">Save PNG</button>
+          </div>
+          <p class="hint">Host-side only: the mean of the live-view frames (720×480 at ~30 fps, so 64 frames ≈ 2 s), a preview of a long exposure, not one. Save PNG keeps this preview, not a camera file.</p>
+        </details>
+        <details class="card" id="trap-card" aria-labelledby="h-trap" hidden data-card="trap" open>
+          <summary><h2 id="h-trap" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9" stroke-dasharray="2 1.5"/><path d="M8 6v4M6 8h4"/></svg>Trap <span id="trap-shots" class="mono" title="Shots this arming / limit">0 / 10</span></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <div class="trap-row" role="radiogroup" aria-label="Trigger on">
+            <label><input type="radio" name="trap-mode" value="motion" checked> Motion</label>
+            <label><input type="radio" name="trap-mode" value="lightning"> Lightning</label>
+          </div>
+          <label class="trap-l">Sensitivity <output id="trap-thr" class="mono"></output><input type="range" id="trap-sens" min="0" max="100" value="80"></label>
+          <div class="trap-meter" title="Score (bar) against the threshold (line), square-root scale"><div id="trap-bar"></div><i id="trap-mark"></i></div>
+          <div class="trap-row">
+            <label>Cooldown <input type="number" id="trap-cool" min="0.5" max="600" step="0.5" value="3"> s</label>
+            <label>Max <input type="number" id="trap-max" min="1" max="100" value="10"> shots</label>
+          </div>
+          <button id="trap-arm" class="trap-arm" aria-pressed="false">ARM</button>
+          <p id="trap-lat" class="hint mono">No trigger yet</p>
+          <p class="hint">Drag on the picture to set the region (it follows the unzoomed, unmirrored frame). Delay to the picture = this host time + live-view transport (~1–3 frames) + the KP's release lag (the server holds sws, then swr: use MF to skip AF). Lightning fires on a brightness jump: expect the later strokes of a flash, not the first.</p>
+        </details>
+        <details class="card" aria-labelledby="h-focus" data-card="focus">
+          <summary><h2 id="h-focus" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5V2h3M11 2h3v3M14 11v3h-3M5 14H2v-3"/><circle cx="8" cy="8" r="1.5"/></svg>Focus <span id="focus-pos" class="dim mono" title="Focus position in drive steps, 0 when the server started">0</span></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <div class="focus-rail" aria-hidden="true">
+            <div id="focus-span" class="focus-span" hidden></div>
+            <div id="mark-a" class="focus-mark mark-a" hidden>A</div><div id="mark-b" class="focus-mark mark-b" hidden>B</div>
+            <div id="focus-cursor" class="focus-cursor"></div>
+          </div>
+          <canvas id="focus-spark" width="256" height="44" role="img" aria-label="Sharpness over the last 8 seconds, peak marked" title="Sharpness (all cells) over the last 8 s; the dot marks the peak"></canvas>
+          <div class="spark-foot dim"><span id="spark-peak">peak —</span><span id="spark-now">now —</span></div>
+          <div class="focus-grid">
+            <button data-focus="-400">-400</button><button data-focus="-100" aria-keyshortcuts="[">-100</button><button data-focus="-25" aria-keyshortcuts=",">-25</button><button data-focus="-5">-5</button>
+            <button class="af" id="af-main" data-af aria-pressed="false" aria-keyshortcuts="A" title="Half-press (hold sws)">AF</button><button data-focus="5">+5</button>
+            <button data-focus="25" aria-keyshortcuts=".">+25</button><button data-focus="100" aria-keyshortcuts="]">+100</button><button data-focus="400">+400</button>
+            <button id="pull" class="span3" disabled title="Focus pull job from A to B (duration and easing from Automation)">Pull A→B</button>
+            <button id="set-a" class="span3" title="Mark the current position as A">Set A</button><button id="set-b" class="span3" title="Mark the current position as B">Set B</button>
+          </div>
+          <p class="hint">Keys <kbd>,</kbd> <kbd>.</kbd> ±25 · <kbd>[</kbd> <kbd>]</kbd> ±100 · <kbd>A</kbd> AF · <kbd>S</kbd> shutter</p>
+        </details>
+        <details class="card" aria-labelledby="h-shoot" data-card="shoot">
+          <summary><h2 id="h-shoot" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3.5" width="13" height="9" rx="1.5"/><path d="M4 6.5h1.5M7.3 6.5h1.5M10.5 6.5H12M4 9.5h8"/></svg>Camera keys</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <div class="lever" role="group" aria-label="Lever: still, live view, movie">
+            <button id="t-lv" aria-pressed="false" title="Hold the lever at live view until you switch it off">LV</button>
+            <button id="t-movie" aria-pressed="false" title="Hold the lever at movie until you switch it off">Movie</button>
+          </div>
+          <p id="lever-note" class="hint lever-note" role="status" hidden></p>
+          <div class="keys" role="group" aria-label="Camera keys">
+            <button data-key="menu">MENU</button><button data-key="info">INFO</button>
+            <button data-key="green" aria-label="Green button"><span class="green-dot" aria-hidden="true"></span></button><button data-key="disp" title="Playback">PLAY</button><button data-key="ok">OK</button>
+          </div>
+          <label class="switch"><input type="checkbox" class="tether-auto"> Tether: auto-download new files</label>
+        </details>
         <details class="card" id="emu-card" aria-labelledby="h-emu" hidden data-card="emu" open>
           <summary><h2 id="h-emu" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="9" rx="1.5"/><path d="M5.5 14h5"/></svg>Emulator scene</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
           <label><span>Scene EV <output id="emu-ev-v" class="mono">10</output></span><input type="range" id="emu-ev" data-knob="scene-ev" min="0" max="20" step="1" value="10"></label>
@@ -445,6 +445,21 @@
           <label><span>Subject offset <output id="emu-subject-v" class="mono">0</output> steps</span><input type="range" id="emu-subject" data-knob="subject" min="-2000" max="2000" step="50" value="0"></label>
         </details>
       </aside>
+      <div class="tool-pops">
+        <div class="tool-opts" id="peak-opts" popover>
+        <label>Colour <select id="peak-color"><option value="green">Green</option><option value="red">Red</option><option value="yellow">Yellow</option><option value="blue">Blue</option><option value="white">White</option></select></label>
+        <label>Sensitivity <input type="range" id="peak-thr" min="0.15" max="0.9" step="0.05" value="0.6"></label>
+        </div>
+        <div class="tool-opts" id="grid-opts" popover></div>
+        <div class="tool-opts" id="look-opts" popover>
+        <select id="look-sel" aria-label="Look"></select>
+        <label class="file">Load .cube LUT <input type="file" id="look-file" accept=".cube"></label>
+        </div>
+        <div class="tool-opts" id="onion-opts" popover>
+        <label>Opacity <input type="range" id="onion-alpha" min="0.1" max="0.9" step="0.05" value="0.5"></label>
+        </div>
+        <div class="tool-opts" id="ad-opts" popover></div>
+      </div>
     </section>
 
     <!-- GALLERY & TETHER -->
@@ -658,7 +673,7 @@
         </section>
         <section class="card" aria-labelledby="h-ui">
           <h2 id="h-ui" class="card-title">Interface</h2>
-          <div class="row-form"><button id="ui-reset" class="chip" title="Forget the saved tab, layer and tool toggles and reload">Reset UI</button></div>
+          <div class="row-form"><button class="chip" disabled title="Virtual webcam: Stage 6">OBS / v4l2</button> <button id="ui-reset" class="chip" title="Forget the saved tab, layer and tool toggles and reload">Reset UI</button></div>
         </section>
         <section class="card" aria-labelledby="h-kphb">
           <h2 id="h-kphb" class="card-title">KPHB</h2>
