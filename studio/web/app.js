@@ -701,10 +701,12 @@ for (const b of $$("[data-proxy]")) {
 const PREF_KEY = "kpstudio.ui";
 const PREF_TOOLS = ["half", "jpeg", "peak", "zebra", "false", "wave", "vec", "parade", "fmap", "grid", "spot", "look", "level", "flip"]; // #t-<name> buttons
 const PREF_DEFAULTS = { tab: "studio", layer: "hud", tools: { half: false, jpeg: true, peak: false, zebra: false, false: false, wave: false, vec: false, parade: false, fmap: false, grid: false, spot: false, look: false, level: true, flip: false }, showHs: false, review: false, sound: false, guides: GUIDE_DEFAULTS, look: "Mono", gfilter: "all", qc: { thr: 80, pins: [], ref: "" }, glook: LOOK_DEFAULTS };
+const cards = [...$$("details[data-card]")]; // inspector cards: open or folded, defaults from index.html
+PREF_DEFAULTS.cards = Object.fromEntries(cards.map((d) => [d.dataset.card, d.open]));
 const loadPrefs = () => { try { return mergePrefs(PREF_DEFAULTS, JSON.parse(localStorage.getItem(PREF_KEY))); } catch { return mergePrefs(PREF_DEFAULTS, null); } };
 function savePrefs() {
   try {
-    localStorage.setItem(PREF_KEY, JSON.stringify({ tab: S.tab, layer: view.layer, showHs: $("#show-hs").checked, review: $("#g-review").checked, sound: $("#g-sound").checked, guides: aids.getGuides(), look: aids.getLook(), gfilter: $("#g-filter").value, qc: qcPrefs(), glook: lookPrefs(), tools: Object.fromEntries(PREF_TOOLS.map((n) => [n, $(`#t-${n}`).getAttribute("aria-pressed") === "true"])) }));
+    localStorage.setItem(PREF_KEY, JSON.stringify({ tab: S.tab, layer: view.layer, showHs: $("#show-hs").checked, review: $("#g-review").checked, sound: $("#g-sound").checked, guides: aids.getGuides(), look: aids.getLook(), gfilter: $("#g-filter").value, qc: qcPrefs(), glook: lookPrefs(), cards: Object.fromEntries(cards.map((d) => [d.dataset.card, d.open])), tools: Object.fromEntries(PREF_TOOLS.map((n) => [n, $(`#t-${n}`).getAttribute("aria-pressed") === "true"])) }));
   } catch { /* private mode or blocked storage: preferences just do not persist */ }
 }
 function restorePrefs() {
@@ -713,6 +715,7 @@ function restorePrefs() {
   aids.setLookName(p.look);
   setQcPrefs(p.qc);
   setLookPrefs(p.glook);
+  for (const d of cards) d.open = p.cards[d.dataset.card];
   for (const n of PREF_TOOLS) if (($(`#t-${n}`).getAttribute("aria-pressed") === "true") !== p.tools[n]) $(`#t-${n}`).click(); // runs the toggle's own handler
   const layerBtn = [...$$("[data-layer]")].find((b) => b.dataset.layer === p.layer); // allowlist from the DOM: corrupt prefs cannot break a selector
   if (layerBtn && p.layer !== view.layer) layerBtn.click();

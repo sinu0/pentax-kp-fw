@@ -275,31 +275,65 @@
         <ol id="filmstrip" class="film-list" aria-label="Recent files"></ol>
       </div>
 
-      <aside class="inspector">
-        <section class="card" aria-labelledby="h-hist">
-          <h2 id="h-hist" class="card-title">RGB histogram</h2>
+      <aside class="inspector" aria-label="Camera and live-view panels">
+        <details class="card" aria-labelledby="h-exp" data-card="exp" open>
+          <summary><h2 id="h-exp" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 2 5.5 7.5M14 8 8.5 5.5M8 14l2.5-5.5M2 8l5.5 2.5"/></svg>Exposure <b id="exp-mode" class="mode" title="Exposure mode">—</b></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <div class="exp-grid">
+            <div class="exp-big" title="Shutter speed" id="exp-shutter">—</div>
+            <div class="exp-big exp-amber" title="Aperture" id="exp-aperture">—</div>
+            <div class="exp-big exp-iso" title="ISO">ISO <b id="exp-iso">—</b></div>
+          </div>
+          <div class="exp-ev"><span class="dim">EV</span><b id="exp-ev">—</b><button id="ev-minus" class="ev-btn" aria-label="EV compensation one step down" title="EV compensation −⅓ (as the Camera card's EV comp)">−</button><button id="ev-plus" class="ev-btn" aria-label="EV compensation one step up" title="EV compensation +⅓ (as the Camera card's EV comp)">+</button></div>
+          <div class="dials">
+            <div class="dial" role="group" aria-label="Front dial"><button data-dial="fd" data-val="-1" aria-label="Front dial minus">−</button><span>Front</span><button data-dial="fd" data-val="1" aria-label="Front dial plus">+</button></div>
+            <div class="dial" role="group" aria-label="Rear dial"><button data-dial="rd" data-val="-1" aria-label="Rear dial minus">−</button><span>Rear</span><button data-dial="rd" data-val="1" aria-label="Rear dial plus">+</button></div>
+            <div class="dial" role="group" aria-label="3rd e-dial" title="The 3rd e-dial's key ID is not decoded yet"><button disabled aria-label="3rd dial minus">−</button><span>3rd</span><button disabled aria-label="3rd dial plus">+</button></div>
+          </div>
+        </details>
+
+        <details class="card" aria-labelledby="h-shoot" data-card="shoot" open>
+          <summary><h2 id="h-shoot" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="3"/></svg>Shutter &amp; keys</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <div class="shoot-row">
+            <button id="shoot" class="shutter" aria-keyshortcuts="S"><span id="shoot-label">SHUTTER</span></button>
+            <select id="timer-s" class="timer-s" aria-label="Self-timer" title="Self-timer: Studio waits this long (beeping each second) before the shot; click the shutter again or press Esc to cancel"><option value="0">Timer off</option><option value="2">2 s</option><option value="5">5 s</option><option value="10">10 s</option></select>
+            <button class="btn-af" data-af aria-pressed="false" title="Half-press (hold sws)">AF</button>
+          </div>
+          <div class="lever" role="group" aria-label="Lever: still, live view, movie">
+            <button id="t-lv" aria-pressed="false" title="Hold the lever at live view until you switch it off">LV</button>
+            <button id="t-movie" aria-pressed="false" title="Hold the lever at movie until you switch it off">Movie</button>
+          </div>
+          <p id="lever-note" class="hint lever-note" role="status" hidden></p>
+          <div class="keys" role="group" aria-label="Camera keys">
+            <button data-key="menu">MENU</button><button data-key="info">INFO</button>
+            <button data-key="green" aria-label="Green button"><span class="green-dot" aria-hidden="true"></span></button><button data-key="disp" title="Playback">PLAY</button><button data-key="ok">OK</button>
+          </div>
+          <label class="switch"><input type="checkbox" class="tether-auto"> Tether: auto-download new files</label>
+        </details>
+
+        <details class="card" aria-labelledby="h-hist" data-card="hist" open>
+          <summary><h2 id="h-hist" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 14h12M4 12V8M7 12V4M10 12V7M13 12V10"/></svg>Histogram</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
           <canvas id="hist" width="256" height="96" aria-label="RGB histogram of the live view"></canvas>
           <div class="hist-foot"><div>Shadows<b id="h-lo">—</b></div><div>Midtones<b id="h-mid">—</b></div><div>Highlights<b id="h-hi">—</b></div></div>
           <p id="ettr" class="ettr mono" title="Guide only: the live view is a JPEG-like rendering, not RAW. EV from the 99.5th percentile of luma to 250/255 in linear light; clipped = share of luma samples at 250 or more. RAW usually keeps more headroom."><b id="ettr-ev">—</b><span id="ettr-clip">—</span></p>
-        </section>
+        </details>
 
-        <section class="card" id="wave-card" aria-labelledby="h-wave" hidden>
-          <h2 id="h-wave" class="card-title">Waveform (luma)</h2>
+        <details class="card" id="wave-card" aria-labelledby="h-wave" hidden data-card="wave" open>
+          <summary><h2 id="h-wave" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 9c1.5 0 2-5 3.5-5s2 8 3.5 8 2-6 3.5-6 1.5 3 2.5 3"/></svg>Waveform (luma)</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
           <canvas id="wave" width="256" height="128" aria-label="Luma waveform of the live view"></canvas>
-        </section>
+        </details>
 
-        <section class="card" id="vec-card" aria-labelledby="h-vec" hidden>
-          <h2 id="h-vec" class="card-title">Vectorscope</h2>
+        <details class="card" id="vec-card" aria-labelledby="h-vec" hidden data-card="vec" open>
+          <summary><h2 id="h-vec" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 9c1.5 0 2-5 3.5-5s2 8 3.5 8 2-6 3.5-6 1.5 3 2.5 3"/></svg>Vectorscope</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
           <canvas id="vec" class="scope" width="192" height="192" aria-label="Vectorscope of the live view"></canvas>
-        </section>
+        </details>
 
-        <section class="card" id="parade-card" aria-labelledby="h-parade" hidden>
-          <h2 id="h-parade" class="card-title">RGB parade</h2>
+        <details class="card" id="parade-card" aria-labelledby="h-parade" hidden data-card="parade" open>
+          <summary><h2 id="h-parade" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 9c1.5 0 2-5 3.5-5s2 8 3.5 8 2-6 3.5-6 1.5 3 2.5 3"/></svg>RGB parade</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
           <canvas id="parade" class="scope" width="288" height="128" aria-label="RGB parade of the live view"></canvas>
-        </section>
+        </details>
 
-        <section class="card" id="avg-card" aria-labelledby="h-avg" hidden>
-          <h2 id="h-avg" class="card-title">Live average <span class="dim">ND preview</span></h2>
+        <details class="card" id="avg-card" aria-labelledby="h-avg" hidden data-card="avg" open>
+          <summary><h2 id="h-avg" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3"/><circle cx="8" cy="8" r="3"/></svg>Live average <span class="dim">ND preview</span></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
           <label class="trap-l">Frames <output id="avg-n-v" class="mono">16</output><input type="range" id="avg-n" min="2" max="64" value="16"></label>
           <label class="switch"><input type="checkbox" id="avg-lighten"> Lighten composite (max of all frames since reset: light painting, star trails)</label>
           <label class="switch"><input type="checkbox" id="avg-ema"> Exponential (weight of an N-frame window)</label>
@@ -309,10 +343,10 @@
             <button id="avg-save" class="chip">Save PNG</button>
           </div>
           <p class="hint">Host-side only: the mean of the live-view frames (720×480 at ~30 fps, so 64 frames ≈ 2 s), a preview of a long exposure, not one. Save PNG keeps this preview, not a camera file.</p>
-        </section>
+        </details>
 
-        <section class="card" id="trap-card" aria-labelledby="h-trap" hidden>
-          <h2 id="h-trap" class="card-title">Trap <span id="trap-shots" class="mono" title="Shots this arming / limit">0 / 10</span></h2>
+        <details class="card" id="trap-card" aria-labelledby="h-trap" hidden data-card="trap" open>
+          <summary><h2 id="h-trap" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3"/><circle cx="8" cy="8" r="3"/></svg>Trap <span id="trap-shots" class="mono" title="Shots this arming / limit">0 / 10</span></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
           <div class="trap-row" role="radiogroup" aria-label="Trigger on">
             <label><input type="radio" name="trap-mode" value="motion" checked> Motion</label>
             <label><input type="radio" name="trap-mode" value="lightning"> Lightning</label>
@@ -326,25 +360,44 @@
           <button id="trap-arm" class="trap-arm" aria-pressed="false">ARM</button>
           <p id="trap-lat" class="hint mono">No trigger yet</p>
           <p class="hint">Drag on the picture to set the region (it follows the unzoomed, unmirrored frame). Delay to the picture = this host time + live-view transport (~1–3 frames) + the KP's release lag (the server holds sws, then swr: use MF to skip AF). Lightning fires on a brightness jump: expect the later strokes of a flash, not the first.</p>
-        </section>
+        </details>
 
-        <section class="card" aria-labelledby="h-exp">
-          <h2 id="h-exp" class="card-title">Exposure &amp; dials</h2>
-          <div class="row-between dim">Exposure Mode <b id="exp-mode" class="mode">—</b></div>
-          <div class="exp-grid">
-            <div class="exp-big" title="Shutter speed" id="exp-shutter">—</div>
-            <div class="exp-big exp-amber" title="Aperture" id="exp-aperture">—</div>
-            <div class="exp-small"><span>ISO <b id="exp-iso">—</b></span><span>EV <b id="exp-ev">—</b></span></div>
-          </div>
-          <div class="dials">
-            <div class="dial" role="group" aria-label="Front dial"><button data-dial="fd" data-val="-1" aria-label="Front dial minus">−</button><span>Front</span><button data-dial="fd" data-val="1" aria-label="Front dial plus">+</button></div>
-            <div class="dial" role="group" aria-label="Rear dial"><button data-dial="rd" data-val="-1" aria-label="Rear dial minus">−</button><span>Rear</span><button data-dial="rd" data-val="1" aria-label="Rear dial plus">+</button></div>
-            <div class="dial" role="group" aria-label="3rd e-dial" title="The 3rd e-dial's key ID is not decoded yet"><button disabled aria-label="3rd dial minus">−</button><span>3rd</span><button disabled aria-label="3rd dial plus">+</button></div>
-          </div>
-        </section>
+        <details class="card" id="astro-card" aria-labelledby="h-astro" hidden data-card="astro" open>
+          <summary><h2 id="h-astro" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3"/><circle cx="8" cy="8" r="3"/></svg>Astro focus <span id="astro-n" class="dim mono">0 stars</span></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <p class="mono astro-read"><b id="astro-hfr">HFR —</b><span id="astro-fwhm">FWHM —</span></p>
+          <canvas id="astro-spark" width="256" height="44" role="img" aria-label="Median HFR over the last 30 seconds, best marked" title="Median HFR over the last 30 s (lower is sharper); the dot marks the best"></canvas>
+          <div class="spark-foot dim"><span id="astro-best">best —</span><span id="astro-hint">In live-view pixels. Focus for the lowest HFR.</span></div>
+        </details>
 
-        <section class="card" id="cam-card" aria-labelledby="h-cam" aria-busy="false">
-          <h2 id="h-cam" class="card-title row-between">Camera control <button id="cam-refresh" class="btn-icon" aria-label="Read the camera's settings again" title="Read again">↻</button></h2>
+        <details class="card" id="even-card" aria-labelledby="h-even" hidden data-card="even" open>
+          <summary><h2 id="h-even" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3"/><circle cx="8" cy="8" r="3"/></svg>Backdrop evenness <span id="even-spread" class="dim mono">—</span></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <label class="inline">Grid <select id="even-grid" aria-label="Evenness grid size"><option value="4x3">4 × 3</option><option value="6x4" selected>6 × 4</option><option value="8x6">8 × 6</option></select></label>
+          <label class="inline">Reference <select id="even-ref" aria-label="Evenness reference"><option value="median">median cell</option><option value="center">centre cell</option></select></label>
+          <p class="hint">Green ±⅓ EV, yellow ±⅔, orange ±1, red beyond. Works on the live view and on the photo open in Gallery.</p>
+        </details>
+
+        <details class="card" aria-labelledby="h-focus" data-card="focus" open>
+          <summary><h2 id="h-focus" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5V2h3M11 2h3v3M14 11v3h-3M5 14H2v-3"/><circle cx="8" cy="8" r="1.5"/></svg>Focus <span id="focus-pos" class="dim mono" title="Focus position in drive steps, 0 when the server started">0</span></h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <div class="focus-rail" aria-hidden="true">
+            <div id="focus-span" class="focus-span" hidden></div>
+            <div id="mark-a" class="focus-mark mark-a" hidden>A</div><div id="mark-b" class="focus-mark mark-b" hidden>B</div>
+            <div id="focus-cursor" class="focus-cursor"></div>
+          </div>
+          <canvas id="focus-spark" width="256" height="44" role="img" aria-label="Sharpness over the last 8 seconds, peak marked" title="Sharpness (all cells) over the last 8 s; the dot marks the peak"></canvas>
+          <div class="spark-foot dim"><span id="spark-peak">peak —</span><span id="spark-now">now —</span></div>
+          <div class="focus-grid">
+            <button data-focus="-400">-400</button><button data-focus="-100" aria-keyshortcuts="[">-100</button><button data-focus="-25" aria-keyshortcuts=",">-25</button><button data-focus="-5">-5</button>
+            <button class="af" id="af-main" data-af aria-pressed="false" aria-keyshortcuts="A" title="Half-press (hold sws)">AF</button><button data-focus="5">+5</button>
+            <button data-focus="25" aria-keyshortcuts=".">+25</button><button data-focus="100" aria-keyshortcuts="]">+100</button><button data-focus="400">+400</button>
+            <button id="pull" class="span3" disabled title="Focus pull job from A to B (duration and easing from Automation)">Pull A→B</button>
+            <button id="set-a" class="span3" title="Mark the current position as A">Set A</button><button id="set-b" class="span3" title="Mark the current position as B">Set B</button>
+          </div>
+          <p class="hint">Keys <kbd>,</kbd> <kbd>.</kbd> ±25 · <kbd>[</kbd> <kbd>]</kbd> ±100 · <kbd>A</kbd> AF · <kbd>S</kbd> shutter</p>
+        </details>
+
+        <details class="card" id="cam-card" aria-labelledby="h-cam" aria-busy="false" data-card="cam">
+          <summary><h2 id="h-cam" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5.5h3l1.2-1.8h3.6L11 5.5h3v7H2z"/><circle cx="8" cy="9" r="2.2"/></svg>Camera</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
+          <div class="card-tools"><button id="cam-refresh" class="btn-icon" aria-label="Read the camera's settings again" title="Read again">↻</button></div>
           <div class="fields">
             <label>ISO <select id="cam-iso" disabled></select></label>
             <label>White balance <select id="cam-wb" disabled></select></label>
@@ -364,65 +417,14 @@
             <button id="cam-undo" class="btn-sec" disabled title="Back to the values before the last change or preset">Undo</button>
           </div>
           <p class="hint">Read back from the camera; "—" = not one of the panel's values. Setter writes are journaled in ext/settings-journal.tsv; EV moves by the dial.</p>
-        </section>
+        </details>
 
-        <section class="card" id="astro-card" aria-labelledby="h-astro" hidden>
-          <h2 id="h-astro" class="card-title">Astro focus <span id="astro-n" class="dim mono">0 stars</span></h2>
-          <p class="mono astro-read"><b id="astro-hfr">HFR —</b><span id="astro-fwhm">FWHM —</span></p>
-          <canvas id="astro-spark" width="256" height="44" role="img" aria-label="Median HFR over the last 30 seconds, best marked" title="Median HFR over the last 30 s (lower is sharper); the dot marks the best"></canvas>
-          <div class="spark-foot dim"><span id="astro-best">best —</span><span id="astro-hint">In live-view pixels. Focus for the lowest HFR.</span></div>
-        </section>
-
-        <section class="card" id="even-card" aria-labelledby="h-even" hidden>
-          <h2 id="h-even" class="card-title">Backdrop evenness <span id="even-spread" class="dim mono">—</span></h2>
-          <label class="inline">Grid <select id="even-grid" aria-label="Evenness grid size"><option value="4x3">4 × 3</option><option value="6x4" selected>6 × 4</option><option value="8x6">8 × 6</option></select></label>
-          <label class="inline">Reference <select id="even-ref" aria-label="Evenness reference"><option value="median">median cell</option><option value="center">centre cell</option></select></label>
-          <p class="hint">Green ±⅓ EV, yellow ±⅔, orange ±1, red beyond. Works on the live view and on the photo open in Gallery.</p>
-        </section>
-
-        <section class="card" aria-labelledby="h-focus">
-          <h2 id="h-focus" class="card-title">Precision focus engine <span id="focus-pos" class="dim mono" title="Focus position in drive steps, 0 when the server started">0</span></h2>
-          <div class="focus-rail" aria-hidden="true">
-            <div id="focus-span" class="focus-span" hidden></div>
-            <div id="mark-a" class="focus-mark mark-a" hidden>A</div><div id="mark-b" class="focus-mark mark-b" hidden>B</div>
-            <div id="focus-cursor" class="focus-cursor"></div>
-          </div>
-          <canvas id="focus-spark" width="256" height="44" role="img" aria-label="Sharpness over the last 8 seconds, peak marked" title="Sharpness (all cells) over the last 8 s; the dot marks the peak"></canvas>
-          <div class="spark-foot dim"><span id="spark-peak">peak —</span><span id="spark-now">now —</span></div>
-          <div class="focus-grid">
-            <button data-focus="-400">-400</button><button data-focus="-100" aria-keyshortcuts="[">-100</button><button data-focus="-25" aria-keyshortcuts=",">-25</button><button data-focus="-5">-5</button>
-            <button class="af" id="af-main" data-af aria-pressed="false" aria-keyshortcuts="A" title="Half-press (hold sws)">AF</button><button data-focus="5">+5</button>
-            <button data-focus="25" aria-keyshortcuts=".">+25</button><button data-focus="100" aria-keyshortcuts="]">+100</button><button data-focus="400">+400</button>
-            <button id="pull" class="span3" disabled title="Focus pull job from A to B (duration and easing from Automation)">Pull A→B</button>
-            <button id="set-a" class="span3" title="Mark the current position as A">Set A</button><button id="set-b" class="span3" title="Mark the current position as B">Set B</button>
-          </div>
-          <p class="hint">Keys <kbd>,</kbd> <kbd>.</kbd> ±25 · <kbd>[</kbd> <kbd>]</kbd> ±100 · <kbd>A</kbd> AF · <kbd>S</kbd> shutter</p>
-        </section>
-
-        <section class="card" id="emu-card" aria-labelledby="h-emu" hidden>
-          <h2 id="h-emu" class="card-title">Emulator scene</h2>
+        <details class="card" id="emu-card" aria-labelledby="h-emu" hidden data-card="emu" open>
+          <summary><h2 id="h-emu" class="card-title"><svg class="ci" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="9" rx="1.5"/><path d="M5.5 14h5"/></svg>Emulator scene</h2><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></summary>
           <label><span>Scene EV <output id="emu-ev-v" class="mono">10</output></span><input type="range" id="emu-ev" data-knob="scene-ev" min="0" max="20" step="1" value="10"></label>
           <label><span>Roll <output id="emu-roll-v" class="mono">0</output>°</span><input type="range" id="emu-roll" data-knob="roll" min="-30" max="30" step="1" value="0"></label>
           <label><span>Subject offset <output id="emu-subject-v" class="mono">0</output> steps</span><input type="range" id="emu-subject" data-knob="subject" min="-2000" max="2000" step="50" value="0"></label>
-        </section>
-
-        <section class="card" aria-label="Capture and keys">
-          <div class="shoot-row">
-            <button id="shoot" class="shutter" aria-keyshortcuts="S"><span id="shoot-label">SHUTTER</span></button>
-            <select id="timer-s" class="timer-s" aria-label="Self-timer" title="Self-timer: Studio waits this long (beeping each second) before the shot; click the shutter again or press Esc to cancel"><option value="0">Timer off</option><option value="2">2 s</option><option value="5">5 s</option><option value="10">10 s</option></select>
-            <button class="btn-af" data-af aria-pressed="false" title="Half-press (hold sws)">AF</button>
-          </div>
-          <div class="lever" role="group" aria-label="Lever: still, live view, movie">
-            <button id="t-lv" aria-pressed="false" title="Hold the lever at live view until you switch it off">LV</button>
-            <button id="t-movie" aria-pressed="false" title="Hold the lever at movie until you switch it off">Movie</button>
-          </div>
-          <p id="lever-note" class="hint lever-note" role="status" hidden></p>
-          <div class="keys" role="group" aria-label="Camera keys">
-            <button data-key="menu">MENU</button><button data-key="info">INFO</button>
-            <button data-key="green" aria-label="Green button"><span class="green-dot" aria-hidden="true"></span></button><button data-key="disp" title="Playback">PLAY</button><button data-key="ok">OK</button>
-          </div>
-          <label class="switch"><input type="checkbox" class="tether-auto"> Tether: auto-download new files</label>
-        </section>
+        </details>
       </aside>
     </section>
 

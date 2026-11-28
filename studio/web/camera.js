@@ -13,6 +13,7 @@ function render(undo) {
     sel.disabled = busy || m.disabled;
     sel.closest("label").hidden = !m.show;
   }
+  $("#ev-minus").disabled = $("#ev-plus").disabled = $("#cam-ev").disabled || !$("#cam-ev").value;
   if (undo !== undefined) $("#cam-undo").disabled = !undo;
   card.setAttribute("aria-busy", String(busy));
 }
@@ -40,6 +41,13 @@ async function change(path, body) {
 
 for (const [field] of CAM_FIELDS) $(`#cam-${field}`).addEventListener("change", (e) => e.target.value && change("/api/camera", changeBody(field, e.target.value)));
 $("#cam-refresh").addEventListener("click", refresh);
+// Exposure card EV -/+: the next EV comp value of this card's selector, the same camera call as choosing it there.
+for (const [id, d] of [["#ev-minus", -1], ["#ev-plus", 1]]) $(id).addEventListener("click", () => {
+  const sel = $("#cam-ev"), o = sel.options[sel.selectedIndex + d];
+  if (sel.disabled || !sel.value || !o || o.disabled) return;
+  sel.value = o.value;
+  sel.dispatchEvent(new Event("change"));
+});
 $("#cam-undo").addEventListener("click", () => change("/api/camera/undo", {}));
 $("#cam-load").addEventListener("click", async () => {
   const n = $("#cam-presets").value;
