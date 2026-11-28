@@ -357,6 +357,10 @@
           <option value="all">All</option><option value="hide">Hide rejects</option><option value="picked">Picks ✓</option><option value="rejected">Rejected</option>
           <option value="s1">★ 1+</option><option value="s2">★ 2+</option><option value="s3">★ 3+</option><option value="s4">★ 4+</option><option value="s5">★ 5</option>
         </select></label>
+        <label class="inline">Colour <select id="g-color" aria-label="Colour filter">
+          <option value="">Any</option><option value="red">Red</option><option value="yellow">Yellow</option><option value="green">Green</option><option value="blue">Blue</option><option value="purple">Purple</option><option value="none">No label</option>
+        </select></label>
+        <input type="search" id="g-text" placeholder="Search name, note, comments" aria-label="Search name, note and comments">
         <label class="inline">Folder <select id="g-folder"></select></label>
         <label class="inline" title="Any new shot (Studio shutter or the camera's own, with tether on) opens here at once"><input type="checkbox" id="g-review"> Auto-show newest shot</label>
         <label class="inline" title="Beeps for a shot, an error, a temperature warning or stop and a finished job"><input type="checkbox" id="g-sound"> Sound cues</label>
@@ -403,7 +407,9 @@
           <button id="g-reject" class="btn-reject" aria-pressed="false" aria-label="Reject" aria-keyshortcuts="X" disabled>✕<kbd>X</kbd></button>
           <div id="g-stars" class="stars-row" role="group" aria-label="Rating"></div>
         </div>
-        <p class="dim small">Ratings go to a sidecar next to the downloaded file, so rating downloads first.</p>
+        <div id="g-colors" class="rate-row" role="group" aria-label="Colour label"></div>
+        <textarea id="g-note" rows="2" maxlength="2000" placeholder="Note for this shot (saved as the XMP description)" aria-label="Note" disabled></textarea>
+        <p class="dim small">Rating, colour and note go to <code>.json</code> and <code>.xmp</code> sidecars next to the downloaded file (Lightroom, Capture One and darktable read the .xmp), so rating downloads first.</p>
         <span class="spacer"></span>
         <div class="tether-box" role="group" aria-label="Tether">
           <label class="switch"><input type="checkbox" id="g-tether"> Tether: find new files after each shot</label>

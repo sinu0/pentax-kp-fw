@@ -119,7 +119,7 @@ export function addFiles(list) {
     const name = f.name || f.path.split("\\").pop();
     files.set(f.path, { ...old, ...f, name, local: f.local ?? old?.local ?? null, folder: parentPath(f.path) });
     if (!old) added.push(f.path);
-    if (f.rating != null) ratings.set(f.path, { rating: f.rating, pick: f.pick ?? null, color: f.color ?? null, comments: f.comments ?? [] }); // a sidecar exists
+    if (f.rating != null) ratings.set(f.path, { rating: f.rating, pick: f.pick ?? null, color: f.color ?? null, note: f.note ?? "", comments: f.comments ?? [] }); // a sidecar exists
   }
   emit({ type: "files", added, paths: list.map((f) => f.path) });
 }
@@ -144,7 +144,9 @@ export async function rate(path, patch) {
   const local = await download(path);
   if (!local) return false;
   const r = { rating: 0, pick: null, ...ratings.get(path), ...patch };
-  if (!(await api("/api/rate", { local, rating: r.rating, pick: r.pick }))) return false;
+  const body = { local, rating: r.rating, pick: r.pick };
+  for (const k of ["color", "note"]) if (k in patch) body[k] = patch[k]; // only what changed: the server keeps the rest
+  if (!(await api("/api/rate", body))) return false;
   ratings.set(path, r);
   emit({ type: "rated", path });
   return true;

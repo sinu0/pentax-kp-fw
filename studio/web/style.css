@@ -247,6 +247,9 @@ select, input[type="number"], input[type="text"], textarea { padding: 5px 8px; b
 .btn-pick[aria-pressed="true"] kbd { border-color: rgba(6, 18, 10, 0.5); color: #06120a; } /* the dim badge vanished on green */
 .btn-reject[aria-pressed="true"] { border-color: var(--amber); color: var(--amber); }
 .stars-row { display: flex; margin-left: auto; }
+#g-colors button { width: 22px; height: 22px; border-radius: 50%; border: 2px solid transparent; padding: 0; }
+#g-colors button[aria-pressed="true"] { border-color: var(--fg, #fff); }
+#g-note { width: 100%; resize: vertical; }
 .stars-row button { width: 26px; height: 32px; padding: 0; border: 0; background: none; color: var(--dim); font-size: 19px; }
 .stars-row button[aria-pressed="true"] { color: var(--amber); }
 .small { margin: 0; font-size: 12px; }

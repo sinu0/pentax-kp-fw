@@ -325,14 +325,11 @@ async fn session_set(State(app): S, b: Bytes) -> Result<Json<Value>> {
 }
 
 async fn rate(State(app): S, b: Bytes) -> Result<Json<Value>> {
-    #[derive(Deserialize)]
-    struct B {
-        local: String,
-        rating: u8,
-        pick: Option<bool>,
-    }
-    let B { local, rating, pick } = body(&b)?;
-    crate::client::annotate(&app.hub, &app.ctl.sessions, &local, &json!({"rating": rating, "pick": pick}), "studio")?;
+    let v: Value = body(&b)?;
+    let local = v["local"].as_str().ok_or_else(|| Error::Refused("rate: local is required".into()))?;
+    // only the keys present: a missing colour or note stays as it was, null clears
+    let patch: serde_json::Map<String, Value> = ["rating", "pick", "color", "note"].iter().filter_map(|k| v.get(*k).map(|x| (k.to_string(), x.clone()))).collect();
+    crate::client::annotate(&app.hub, &app.ctl.sessions, local, &patch.into(), "studio")?;
     Ok(ok())
 }
 

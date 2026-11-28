@@ -2,8 +2,8 @@
 // sharpness score, 1:1 loupe, pick/reject/stars, download, tether, "Send as onion-skin" to Studio.
 import { $, $$, el, S, on, emit, api, showError, files, addFiles, ratings, rate, download, stars, thumbUrl, localUrl, loadImage, imagePixels, drawHist, registerKeys } from "./core.js";
 import { previewSize, rawWbQuery, lookPrefs } from "./look.js";
-import { backupChip, sharpness, rgbaToGray, histRgba, fmtBytes, ratingFilter, zoomPan, panClamp, renderName, safeName } from "./logic.js";
-import { COLOR_HEX } from "./client-logic.js";
+import { backupChip, sharpness, rgbaToGray, histRgba, fmtBytes, galleryFilter, zoomPan, panClamp, renderName, safeName } from "./logic.js";
+import { COLORS, COLOR_HEX } from "./client-logic.js";
 
 export const selected = () => selB;
 let folder = null, list = [], side = false, selA = null, selB = null, compare = false, loaded = false;
@@ -85,7 +85,7 @@ $("#g-backup").onchange = (e) => sessionCall("/api/session", { backup: e.target.
 $("#g-template").onchange = (e) => sessionCall("/api/session", { template: e.target.value.trim() || "{session}_{sub}_{seq:04}" });
 
 // ---- strip ----
-const shown = (p) => ratingFilter($("#g-filter").value, ratings.get(p));
+const shown = (p) => galleryFilter({ mode: $("#g-filter").value, color: $("#g-color").value, text: $("#g-text").value }, ratings.get(p), files.get(p)?.name);
 function renderStrip() {
   $("#g-strip").replaceChildren(...list.filter(shown).map((p) => {
     const f = files.get(p), r = ratings.get(p);
@@ -104,7 +104,7 @@ function renderStrip() {
     return el("li", {}, b);
   }));
 }
-$("#g-filter").onchange = renderStrip; // app.js saves it with the other UI prefs
+$("#g-filter").onchange = $("#g-color").onchange = $("#g-text").oninput = renderStrip; // app.js saves it with the other UI prefs
 
 // ---- side by side: two panes, one zoom/pan (wheel = zoom at the pointer, drag = pan) ----
 let sv = { z: 1, x: 0, y: 0 };
@@ -159,6 +159,7 @@ async function show() {
   $("#g-wrap").hidden = !f;
   $("#g-empty").hidden = !!f;
   for (const id of ["#g-onion", "#g-download", "#g-pick", "#g-reject"]) $(id).disabled = !f;
+  $$("#g-colors button").forEach((b) => (b.disabled = !f));
   for (const b of $$("#g-stars button")) b.disabled = !f;
   renderStrip();
   if (!f) return;
@@ -204,6 +205,10 @@ function showRating() {
   $("#g-pick").setAttribute("aria-pressed", r.pick === true);
   $("#g-reject").setAttribute("aria-pressed", r.pick === false);
   $$("#g-stars button").forEach((b, i) => b.setAttribute("aria-pressed", i < r.rating));
+  $$("#g-colors button").forEach((b) => b.setAttribute("aria-pressed", r.color === b.dataset.color));
+  const n = $("#g-note");
+  n.disabled = !selB;
+  if (document.activeElement !== n) n.value = r.note ?? "";
 }
 
 function setCompare(v) {
@@ -281,8 +286,18 @@ $("#g-stars").append(...[1, 2, 3, 4, 5].map((n) => {
   b.onclick = () => doRate({ rating: ratings.get(selB)?.rating === n ? 0 : n });
   return b;
 }));
+// colour labels (keys 6-9 red..blue, - purple; the same again clears) and the note (saved when you leave the box)
+$("#g-colors").append(...COLORS.map((c, i) => {
+  const b = el("button", { type: "button", disabled: true, title: `${c} (key ${i < 4 ? i + 6 : "-"})` });
+  b.dataset.color = c;
+  b.setAttribute("aria-label", c);
+  b.style.background = COLOR_HEX[c];
+  b.onclick = () => doRate({ color: ratings.get(selB)?.color === c ? null : c });
+  return b;
+}));
+$("#g-note").onchange = () => selB && doRate({ note: $("#g-note").value });
 on("rated", (e) => { renderStrip(); if (e.path === selB) showRating(); }); // also a client viewer's change
-registerKeys("Gallery", [["S", "Side by side (A and B, one zoom and pan)"], ["← →", "Previous / next picture (Shift: A)"], ["1-5", "Rate 1-5 stars (same number again clears)"], ["0", "Clear the rating"], ["p", "Pick"], ["x", "Reject"]]);
+registerKeys("Gallery", [["S", "Side by side (A and B, one zoom and pan)"], ["← →", "Previous / next picture (Shift: A)"], ["1-5", "Rate 1-5 stars (same number again clears)"], ["0", "Clear the rating"], ["6-9", "Colour label red, yellow, green, blue (same again clears)"], ["-", "Colour label purple"], ["p", "Pick"], ["x", "Reject"]]);
 // keys as in Studio: 1-5 stars (the same number again clears), 0 clears, P pick, X reject
 addEventListener("keydown", (e) => {
   if (S.tab !== "gallery" || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
@@ -295,6 +310,7 @@ addEventListener("keydown", (e) => {
   }
   if (k === "s" && !e.shiftKey) { e.preventDefault(); $("#g-side").click(); return; }
   if (k === "0" && selB && ratings.get(selB)?.rating) { e.preventDefault(); doRate({ rating: 0 }); return; }
+  if (/^[6-9-]$/.test(k)) { const b = $$("#g-colors button")[k === "-" ? 4 : k - 6]; if (!b.disabled) { e.preventDefault(); b.click(); } return; }
   const b = k === "p" ? $("#g-pick") : k === "x" ? $("#g-reject") : /^[1-5]$/.test(k) ? $$("#g-stars button")[k - 1] : null;
   if (!b || b.disabled) return;
   e.preventDefault();

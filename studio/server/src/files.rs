@@ -460,10 +460,9 @@ pub async fn gallery(hub: &Hub, sess: &Sessions, folder: Option<String>) -> Resu
         .map(|e| {
             let path = format!("C:\\DCIM\\{folder}\\{}", e.name);
             let local = sess.local_of(&path);
-            let side = local.as_deref().and_then(|l| sess.path(&format!("{l}.json")).ok());
-            let side: Value = side.and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            let side: Value = local.as_deref().and_then(|l| crate::annotations::stored(sess, l).ok().flatten()).unwrap_or_default(); // json and xmp
             json!({"path": path, "name": e.name, "size": e.size, "local": local, "rating": side["rating"], "pick": side["pick"],
-                   "color": side["color"], "comments": side["comments"]})
+                   "color": side["color"], "note": side["note"], "comments": side["comments"]})
         })
         .collect();
     Ok(json!({"ok": true, "folder": folder, "folders": folders, "files": files}))

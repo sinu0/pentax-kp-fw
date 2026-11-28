@@ -410,6 +410,13 @@ export function ratingFilter(mode, r) {
   const n = /^s[1-5]$/.test(mode) ? +mode[1] : 0;
   return mode === "picked" ? r?.pick === true : mode === "rejected" ? r?.pick === false : mode === "hide" ? r?.pick !== false : n ? (r?.rating ?? 0) >= n : true;
 }
+// Gallery filters combined (all must hold): rating mode (ratingFilter), colour ("" any, "none", or a colour name) and a
+// case-insensitive text over the file name, note and comments.
+export function galleryFilter({ mode = "all", color = "", text = "" }, r, name = "") {
+  const t = text.trim().toLowerCase();
+  const hay = [name, r?.note, ...(r?.comments ?? []).map((c) => c.text)].join("\n").toLowerCase();
+  return ratingFilter(mode, r) && (!color || (color === "none" ? !r?.color : r?.color === color)) && (!t || hay.includes(t));
+}
 // Synchronised zoom/pan of two panes: v {z, x, y} is a CSS transform (translate(x, y) scale(z), origin top-left). Zoom by k keeping
 // the pane point (px, py) fixed; z stays within 1..16 and the picture never leaves the pane (w, h = pane size).
 export function zoomPan(v, k, px, py, w, h) {

@@ -11,6 +11,7 @@ mod knob;
 mod mode_names;
 mod ptp;
 mod session;
+mod xmp;
 mod smartsave;
 mod temp;
 mod v4l2;

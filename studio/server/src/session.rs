@@ -216,7 +216,8 @@ impl Sessions {
         drop(cur);
         for rel in files.values() {
             self.changed(&name, rel);
-            self.changed(&name, &format!("{rel}.json")); // its annotations sidecar; SmartSave skips a missing one
+            self.changed(&name, &format!("{rel}.json")); // its annotations sidecars; SmartSave skips a missing one
+            self.changed(&name, &crate::xmp::rel_for(rel));
         }
         Ok(self.info())
     }
