@@ -56,12 +56,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Serve the KP Studio web UI without the camera")
+    ap = argparse.ArgumentParser(description="Serve the Prism Studio web UI (kp-studio) without the camera")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8787)
     args = ap.parse_args()
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
-    print(f"KP Studio UI at http://{args.host}:{args.port}/?demo", flush=True)
+    print(f"Prism Studio UI at http://{args.host}:{args.port}/?demo", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

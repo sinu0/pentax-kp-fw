@@ -6,6 +6,7 @@
 import { buildKfrm, encodeRle } from "./kfrm.js";
 import { EASE, joinPath, MD_MODES, FRAMING_STEP, fmtFraming, renderName, safeName } from "./logic.js";
 import { createCameraMock } from "./camlogic.js";
+import { APP_NAME } from "./client-logic.js";
 
 const W = 720, H = 480;
 const canvas2d = (w = W, h = H) => Object.assign(document.createElement("canvas"), { width: w, height: h }).getContext("2d", { willReadFrequently: true });
@@ -26,7 +27,7 @@ function drawPattern() {
   const ramp = c.createLinearGradient(30, 0, 690, 0); // grey ramp: the right end trips the zebra
   ramp.addColorStop(0, "#000"); ramp.addColorStop(1, "#fff");
   c.fillStyle = ramp; c.fillRect(30, 430, 660, 30);
-  c.fillStyle = "#e6e8ee"; c.font = "600 34px sans-serif"; c.fillText("KP STUDIO", 400, 270);
+  c.fillStyle = "#e6e8ee"; c.font = "600 34px sans-serif"; c.fillText(APP_NAME.toUpperCase(), 400, 270);
   c.font = "18px sans-serif"; c.fillText("demo test pattern · NV12 via KFRM", 400, 302);
   return c.canvas;
 }

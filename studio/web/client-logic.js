@@ -1,4 +1,6 @@
 // Pure logic of the /client viewer (client.js); no DOM, tested by client-logic.test.mjs.
+// Product name shown in the UI (top bar, titles, help, /client, demo picture). Internal names (kp-studio, ids, API) stay.
+export const APP_NAME = "Prism Studio";
 export const COLORS = ["red", "yellow", "green", "blue", "purple"];
 export const COLOR_HEX = { red: "#ef4444", yellow: "#eab308", green: "#22c55e", blue: "#3b82f6", purple: "#a855f7" };
 export const EMPTY_ANN = { rating: 0, pick: null, color: null, comments: [] };

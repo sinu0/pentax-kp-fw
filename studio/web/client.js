@@ -1,9 +1,11 @@
 // /client viewer (iPad/laptop on set, or the Studio's second-monitor window): downloaded shots live over
 // /client/ws, A|B compare, 1:1 zoom, stars, pick/reject, colour labels and comments (docs/kp-studio-api.md).
 // Only the /client API: no camera control from here. User text goes in with textContent only.
-import { COLORS, COLOR_HEX, EMPTY_ANN, filterShots, applyAnn, patchForKey, stepIndex, cleanComment, badge, wsUrl, retryMs } from "/client/client-logic.js";
+import { APP_NAME, COLORS, COLOR_HEX, EMPTY_ANN, filterShots, applyAnn, patchForKey, stepIndex, cleanComment, badge, wsUrl, retryMs } from "/client/client-logic.js";
 
 const $ = (s) => document.querySelector(s);
+document.title = `${APP_NAME} Client`;
+for (const e of document.querySelectorAll("[data-app-name]")) e.textContent = APP_NAME;
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const img = (local, size) => `/client/api/img?local=${encodeURIComponent(local)}${size ? `&size=${size}` : ""}`;
 const base = (local) => local.split("/").pop(); // session/<session>/Captures/<Look>/<name>

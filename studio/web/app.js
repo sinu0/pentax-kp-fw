@@ -1,10 +1,11 @@
-// KP Studio web client: docs/kp-studio-api.md (v1 + v2). `?demo` swaps the server for demo.js.
+// Studio web client (shown as APP_NAME): docs/kp-studio-api.md (v1 + v2). `?demo` swaps the server for demo.js.
 // This file: boot, top bar, WebSockets, frames, and the Studio tab. The other tabs live in their own modules.
 import { parseKfrm, KFRM_HDR } from "./kfrm.js";
 import { createRenderer } from "./gl.js";
 import { createDemo } from "./demo.js";
 import { $, $$, el, S, on, emit, log, showError, api, sendKey, thumbUrl, files, addFiles, ratings, stars, loadImage, beacon, renderers, drawHist, keyHelp, registerKeys } from "./core.js";
 import { ettr, sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP, statusScreen, tempChip, tempShown, helpRows, mergePrefs, retryDelayMs, LOOK_DEFAULTS, sideFolded, sideToggled, popPlace, frameStaleMs } from "./logic.js";
+import { APP_NAME } from "./client-logic.js";
 import { scopesFrame } from "./scopes.js";
 import { initFraming, GUIDE_DEFAULTS } from "./framing.js";
 import "./gallery.js";
@@ -710,7 +711,7 @@ registerKeys("Everywhere", [["?", "This help"], ["Esc", "Close it"], [["Left", "
 const helpDlg = $("#help");
 function showHelp() {
   const tabName = { Studio: "Capture", "Studio, framing pad open": "Capture, framing pad open", Gallery: "Library" }; // scopes keep their code names
-  helpDlg.replaceChildren(el("h2", { textContent: "Keyboard shortcuts" }), ...helpRows(keyHelp).flatMap(({ scope, rows }) => [
+  helpDlg.replaceChildren(el("h2", { textContent: `${APP_NAME} · Keyboard shortcuts` }), ...helpRows(keyHelp).flatMap(({ scope, rows }) => [
     el("h3", { textContent: tabName[scope] ?? scope }),
     el("dl", {}, ...rows.flatMap((r) => [el("dt", {}, el("kbd", { textContent: r.keys })), el("dd", { textContent: r.desc })])),
   ]), el("button", { className: "chip", textContent: "Close", onclick: () => helpDlg.close() }));
@@ -899,6 +900,9 @@ document.addEventListener("click", () => setTimeout(savePrefs, 0)); // after the
 document.addEventListener("change", () => setTimeout(savePrefs, 0));
 on("tab", savePrefs);
 $("#ui-reset").onclick = () => { try { localStorage.removeItem(PREF_KEY); } catch { /* nothing stored */ } location.reload(); };
+
+document.title = APP_NAME;
+for (const e of $$("[data-app-name]")) e.textContent = APP_NAME;
 
 // ---- start ----
 try {
