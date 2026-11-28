@@ -497,11 +497,27 @@ static void kphb_relocate(uint8_t *img, uint32_t delta, const uint32_t *rel, uin
     }
 }
 
-/* A 64 KB-aligned pool block of `size` bytes, never freed: code there must not change within a power cycle (the
- * A9 I-cache is not invalidated), so the RAM loader gives an app the block it had before (by name and size). */
-static uint32_t pool_block(uint32_t size) {
-    uint32_t raw = (uint32_t)api_alloc(size + 0xFFFFu);
-    return raw ? (raw + 0xFFFFu) & ~0xFFFFu : 0u;
+#ifdef KPHB_RAM_LOADER
+/* Where SYS_rcftb put the loader (startup.ttl loads 0x4000 B): it ran code there without allocating it, and no
+ * firmware SVC invalidates the I-cache (docs/stage4-stage6.md), so no pool block for code may overlap it. */
+static volatile uint32_t g_first_copy;   /* volatile: else clang keeps a flag and rereads the moved __kphb_start */
+#define FIRST_COPY_SIZE 0x4000u
+#endif
+
+/* A 64 KB-aligned pool block of `size` bytes (*raw is the allocation), never freed once code ran there: code there
+ * must not change within a power cycle (the A9 I-cache is not invalidated), so the RAM loader gives an app the block
+ * it had before (by name and size). shortcut: the 64 KB alignment slack stays allocated with the block (at most
+ * 24 x 64 KB of the 946 MB pool); pget_mpl has no aligned variant. */
+static uint32_t pool_block(uint32_t size, uint32_t *raw) {
+    for (;;) {
+        *raw = (uint32_t)api_alloc(size + 0xFFFFu);
+        if (!*raw) return 0u;
+        uint32_t base = (*raw + 0xFFFFu) & ~0xFFFFu;
+#ifdef KPHB_RAM_LOADER
+        if (base < g_first_copy + FIRST_COPY_SIZE && base + size > g_first_copy) continue;   /* hold it for good */
+#endif
+        return base;
+    }
 }
 
 #ifdef KPHB_RAM_LOADER
@@ -577,11 +593,15 @@ static uint32_t image_sum(uint32_t base, uint32_t total) {
     return sum;
 }
 
+/* Entries fill in order and are never removed. */
+static int slot_full(void) { return g_slot_addr[MAX_SLOTS - 1u] != 0u; }
+
+/* 1 when `base` may run code with this sum: it held the same code, or it is new and slot_record has room for it. */
 static int slot_matches_sum(uint32_t base, uint32_t sum) {
     for (uint32_t i = 0; i < MAX_SLOTS; i++) {
         if (g_slot_addr[i] == base) return g_slot_sum[i] == sum;
     }
-    return 1;
+    return !slot_full();
 }
 
 static void slot_record(uint32_t base, uint32_t sum) {
@@ -602,6 +622,7 @@ static int is_active_base(uint32_t base) { (void)base; return 0; }
 static volatile uint32_t *mod_find(const char *path) { (void)path; return 0; }
 static void mod_note(const char *path, uint32_t base, uint32_t size) { (void)path; (void)base; (void)size; }
 static uint32_t image_sum(uint32_t base, uint32_t total) { (void)base; (void)total; return 0; }
+static int slot_full(void) { return 0; }
 static int slot_matches_sum(uint32_t base, uint32_t sum) { (void)base; (void)sum; return 1; }
 static void slot_record(uint32_t base, uint32_t sum) { (void)base; (void)sum; }
 #endif
@@ -642,6 +663,7 @@ static int load_kphb(const char *path, kphb_image_t *img) {
     int reloc = (hdr.flags & KPHB_FLAG_RELOC) != 0u;
     volatile uint32_t *existing = reloc ? mod_find(path) : 0;
     uint8_t *stage = (uint8_t *)0;
+    uint32_t raw = 0;   /* a new pool block, freed again if the load fails (no code ran there yet) */
     if (reloc) {
         if (hdr.load_addr & 0xFFFFu) {
             api_file_close(h);
@@ -662,8 +684,13 @@ static int load_kphb(const char *path, kphb_image_t *img) {
                 return -2;
             }
             base_va = existing[2];
+        } else if (slot_full()) {
+            /* a new block could not be recorded, and a later changed binary would be copied over its code */
+            g_kphb_api.printf("[KPHB] %s: slots full\n", path);
+            api_file_close(h);
+            return -3;
         } else {
-            base_va = pool_block(total);
+            base_va = pool_block(total, &raw);
             if (!base_va) {
                 api_file_close(h);
                 return -2;
@@ -703,6 +730,7 @@ static int load_kphb(const char *path, kphb_image_t *img) {
     if (!rd_ok) {
         if (rel) api_free(rel);
         if (stage) api_free(stage);
+        if (raw) api_free((void *)raw);
         if (dyn_alloc) api_free((void *)base_va);
         g_kphb_api.printf("[KPHB] %s: read or relocation table failed\n", path);
         return -2;
@@ -716,7 +744,7 @@ static int load_kphb(const char *path, kphb_image_t *img) {
         uint32_t sum = image_sum((uint32_t)stage, total);
         if (!slot_matches_sum(base_va, sum)) {
             /* Binary on SD changed since last load: move into a fresh pool block instead of violating I-cache */
-            uint32_t fresh = pool_block(total);
+            uint32_t fresh = slot_full() ? 0u : pool_block(total, &raw);
             if (!fresh) {
                 if (rel) api_free(rel);
                 api_free(stage);
@@ -945,7 +973,9 @@ static int file_exists(const char *path) {
 /* Zero-flash RAM loader entry (loaded via C:\script\startup.ttl + SYS_rcftb + SYS_rcf at 0x48F00000).
  * Boot chain: dump (C:\DUMP.REQ) -> PATCHER.KPHB when MODS.INI exists -> resident AGENT.KPHB (USB test agent) if
  * present -> resident MENU.KPHB, else AUTOEXEC.BIN. */
-static int kphb_ram_main(uint32_t base) {
+static int kphb_ram_main(int argc, char **argv) {
+    (void)argv;
+    uint32_t base = (uint32_t)argc;   /* kphb_ram_entry's signature, for musttail */
     if (base) {
         mod_note("LOADER", base, (uint32_t)__kphb_end - (uint32_t)__kphb_start);
         resident_note(base);
@@ -968,17 +998,20 @@ static int kphb_ram_main(uint32_t base) {
 __attribute__((section(".text.entry")))
 int kphb_ram_entry(int argc, char **argv) {
     (void)argc; (void)argv;
-    uint32_t start = (uint32_t)__kphb_start, size = (uint32_t)__kphb_end - start;
+    uint32_t start = (uint32_t)__kphb_start, size = (uint32_t)__kphb_end - start, raw;
+    g_first_copy = start;   /* set before the copy, so the moved loader has it too */
     const uint32_t *rel = (const uint32_t *)__kphb_end;
-    uint32_t base = rel[0] < size / 2u ? pool_block(size) : 0u;
+    uint32_t base = rel[0] < size / 2u ? pool_block(size, &raw) : 0u;
     if (!base) {
         g_kphb_api.printf("[KPHB] no pool block: the loader stays at 0x%08x\n", start);
-        return kphb_ram_main(0);
+        return kphb_ram_main(0, argv);
     }
     for (uint32_t i = 0; i < size; i += 4u) *(volatile uint32_t *)(base + i) = *(const uint32_t *)(start + i);
     kphb_relocate((uint8_t *)base, base - start, rel + 1, rel[0]);
     api_dcache_clean((const void *)base, size);
-    return ((int (*)(uint32_t))((uint32_t)kphb_ram_main + (base - start)))(base);
+    /* musttail: the moved loader returns straight to SYS_rcf, never into this copy (the pool may hand it out) */
+    int (*moved)(int, char **) = (int (*)(int, char **))((uint32_t)kphb_ram_main + (base - start));
+    __attribute__((musttail)) return moved((int)base, argv);
 }
 #else
 /* Hooked from 0x404aa268 (replaces `bl 0x404e1770`) */
