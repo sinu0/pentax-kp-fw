@@ -1,7 +1,7 @@
 // node --test studio/web/
 import test from "node:test";
 import assert from "node:assert/strict";
-import { sharpness, rgbaToGray, histNv12, waveNv12, histRgba, validateJob, jobSeconds, jobBytes, fmtDuration, fmtBytes, EASE, parentPath, joinPath, FALSE_COLOR, SHOT_S, BYTES_PER_SHOT } from "./logic.js";
+import { detectStars, ettr, histPercentile, sharpness, rgbaToGray, histNv12, waveNv12, histRgba, validateJob, jobSeconds, jobBytes, fmtDuration, fmtBytes, EASE, parentPath, joinPath, FALSE_COLOR, SHOT_S, BYTES_PER_SHOT } from "./logic.js";
 
 const W = 32, H = 32;
 const checker = (cell) => Uint8Array.from({ length: W * H }, (_, i) => (((i % W) / cell | 0) + ((i / W | 0) / cell | 0)) % 2 ? 230 : 20);
@@ -255,4 +255,37 @@ test("nv12ToRgba: neutral chroma gives grey, Cr pushes red", () => {
   assert.deepEqual([...nv12ToRgba(nv, 2, 2).slice(0, 4)], [100, 100, 100, 255]);
   const red = nv12ToRgba(Uint8Array.of(100, 100, 100, 100, 128, 200), 2, 2);
   assert.ok(red[0] > 190 && red[1] < 60 && red[2] === 100);
+});
+
+// ---- astro focus aid and ETTR ----
+function sky(stars, w = 200, h = 120) { // dark sky level 20, deterministic +-1 noise, Gaussian stars [x, y, sigma, amp]
+  const y = new Uint8Array(w * h);
+  for (let i = 0; i < y.length; i++) y[i] = 20 + ((i * 2654435761 >>> 28) % 3) - 1;
+  for (const [sx, sy, sg, a] of stars) for (let r = 0; r < h; r++) for (let x = 0; x < w; x++) y[r * w + x] += a * Math.exp(-((x - sx) ** 2 + (r - sy) ** 2) / (2 * sg * sg));
+  return y;
+}
+test("detectStars: Gaussian sigma gives FWHM 2.355 sigma and HFR 1.25 sigma", () => {
+  for (const sg of [1.5, 2, 3]) {
+    const st = detectStars(sky([[50.3, 40.6, sg, 150], [120, 70, sg, 100]]), 200, 120);
+    assert.equal(st.length, 2);
+    for (const s of st) {
+      assert.ok(Math.abs(s.fwhm - 2.355 * sg) < 0.2 * 2.355 * sg, `fwhm ${s.fwhm} sigma ${sg}`);
+      assert.ok(Math.abs(s.hfr - 1.2533 * sg) < 0.2 * 1.2533 * sg, `hfr ${s.hfr} sigma ${sg}`);
+    }
+    assert.ok(Math.abs(st[0].x - 50.3) < 0.3 && Math.abs(st[0].y - 40.6) < 0.3);
+  }
+});
+test("detectStars: empty dark frame, hot pixel and the cap", () => {
+  assert.equal(detectStars(sky([])).length, 0);
+  const hot = sky([]); hot[60 * 200 + 100] = 255;
+  assert.equal(detectStars(hot).length, 0);
+  const many = Array.from({ length: 50 }, (_, i) => [15 + (i % 10) * 18, 15 + (i / 10 | 0) * 20, 2, 120]);
+  assert.equal(detectStars(sky(many), 200, 120, { max: 30 }).length, 30);
+});
+test("ettr: headroom and clipped share", () => {
+  const e = ettr(new Uint8Array(1000).fill(128));
+  assert.equal(e.clipped, 0); assert.ok(Math.abs(e.ev - 2.15) < 0.05, `ev ${e.ev}`); // sRGB 128 = 21.6% linear, 250 = 95.6%: 2.15 EV
+  const c = ettr(Uint8Array.from({ length: 1000 }, (_, i) => (i < 20 ? 255 : 100)));
+  assert.equal(c.clipped, 0.02); assert.ok(c.ev <= 0.01);
+  assert.equal(histPercentile([0, 5, 5], 0.5), 1);
 });

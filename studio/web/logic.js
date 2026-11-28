@@ -363,3 +363,59 @@ export function nv12ToRgba(nv, w, h, out = new Uint8ClampedArray(w * h * 4)) {
   }
   return out;
 }
+// ---- astro focus aid and ETTR advisor ----
+// q-th quantile (0..1) of a histogram of counts; returns the bin index.
+export function histPercentile(bins, q) {
+  let n = 0;
+  for (const v of bins) n += v;
+  let acc = 0;
+  for (let i = 0; i < bins.length; i++) if ((acc += bins[i]) >= q * n) return i;
+  return bins.length - 1;
+}
+export const median = (a) => { const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : NaN; };
+// ETTR guide from the luma plane: EV left before the 99.5th percentile reaches the clip level, and the % of clipped samples.
+// Assumption: the live view is a JPEG-like sRGB rendering, so EV = log2 of the linear ratio; RAW headroom differs, so it is a guide only.
+export const CLIP_LUMA = 250;
+export function ettr(y, step = 2, clip = CLIP_LUMA) {
+  const bins = new Uint32Array(256);
+  let n = 0, c = 0;
+  for (let i = 0; i < y.length; i += step) { bins[y[i]]++; n++; if (y[i] >= clip) c++; }
+  const p = histPercentile(bins, 0.995), lin = (v) => srgbToLin(v / 255);
+  return { p995: p, clipped: n ? c / n : 0, ev: Math.log2(lin(clip) / Math.max(lin(p), 1e-4)) };
+}
+// Stars in a luma plane: local maxima above background + k*noise (median, MAD from a sparse sample), then flux-weighted
+// centroid, HFR (flux-weighted mean radius) and FWHM (2.355 sigma from the second moment) in a (2R+1)^2 window.
+// Window moments are biased for stars wider than ~R/3 px and by close neighbours; fine for a focus trend.
+export function detectStars(y, w, h, { k = 6, max = 30, R = 8, minPeak = 12 } = {}) {
+  const smp = [];
+  for (let i = 0; i < y.length; i += 37) smp.push(y[i]);
+  const bg = median(smp), noise = 1.4826 * median(smp.map((v) => Math.abs(v - bg))) || 1;
+  const thr = bg + Math.max(k * noise, minPeak), cand = [];
+  for (let r = 1; r < h - 1; r++) for (let x = 1; x < w - 1; x++) {
+    const i = r * w + x, v = y[i];
+    if (v < thr) continue;
+    if (v < y[i - 1] || v <= y[i + 1] || v < y[i - w - 1] || v < y[i - w] || v < y[i - w + 1] || v <= y[i + w - 1] || v <= y[i + w] || v <= y[i + w + 1]) continue;
+    cand.push([v, x, r]);
+  }
+  cand.sort((a, b) => b[0] - a[0]);
+  const out = [];
+  for (const [peak, x0, r0] of cand) {
+    if (out.length >= max) break;
+    if (x0 < R || r0 < R || x0 >= w - R || r0 >= h - R) continue;
+    let s = 0, sx = 0, sy = 0;
+    for (let r = r0 - R; r <= r0 + R; r++) for (let x = x0 - R; x <= x0 + R; x++) {
+      const f = y[r * w + x] - bg;
+      if (f > noise) { s += f; sx += f * x; sy += f * r; }
+    }
+    if (!(s > 0)) continue;
+    const cx = sx / s, cy = sy / s;
+    let sr = 0, sr2 = 0;
+    for (let r = r0 - R; r <= r0 + R; r++) for (let x = x0 - R; x <= x0 + R; x++) {
+      const f = y[r * w + x] - bg;
+      if (f > noise) { const d2 = (x - cx) ** 2 + (r - cy) ** 2; sr += f * Math.sqrt(d2); sr2 += f * d2; }
+    }
+    if ((peak - bg) / s > 0.85) continue; // one hot pixel, not a star
+    out.push({ x: cx, y: cy, peak, flux: s, hfr: sr / s, fwhm: 2.355 * Math.sqrt(sr2 / s / 2) });
+  }
+  return out;
+}

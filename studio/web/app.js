@@ -4,7 +4,7 @@ import { parseKfrm, KFRM_HDR } from "./kfrm.js";
 import { createRenderer } from "./gl.js";
 import { createDemo } from "./demo.js";
 import { $, $$, el, S, on, emit, log, showError, api, sendKey, thumbUrl, files, addFiles, ratings, stars, loadImage, beacon, renderers, drawHist, keyHelp, registerKeys } from "./core.js";
-import { sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP, statusScreen, tempChip, helpRows, mergePrefs, retryDelayMs } from "./logic.js";
+import { ettr, sharpness, histNv12, waveNv12, validateJob, FALSE_COLOR, framingKeys, fmtFraming, FRAMING_STEP, statusScreen, tempChip, helpRows, mergePrefs, retryDelayMs } from "./logic.js";
 import { scopesFrame } from "./scopes.js";
 import { initFraming, GUIDE_DEFAULTS } from "./framing.js";
 import "./gallery.js";
@@ -146,6 +146,10 @@ function onFrame(buf) {
     $("#h-lo").textContent = pct(hist.lo);
     $("#h-mid").textContent = pct(hist.mid);
     $("#h-hi").textContent = pct(hist.hi);
+    const et = ettr(y);
+    $("#ettr-ev").textContent = et.ev > 0.05 ? `+${et.ev.toFixed(1)} EV to clip` : "at clip level";
+    $("#ettr-ev").className = et.ev > 0.05 ? "" : "warn";
+    $("#ettr-clip").textContent = `${(100 * et.clipped).toFixed(et.clipped && et.clipped < 0.1 ? 1 : 0)}% clipped`;
     if (view.wave) drawWave($("#wave"), waveNv12(y, w, h));
   }
   if (f.lv && S.tab === "studio") scopesFrame(f.lv, view); // own ~10 Hz throttle
