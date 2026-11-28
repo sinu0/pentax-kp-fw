@@ -14,6 +14,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - **Owner's priority:** emulation, understanding the firmware and better tools; no new firmware mods until the owner says so (decision #23).
 
 ## Done 2026-11-28 (unattended run)
+- [x] test_qemu_agent and test_qemu_mods run under icount (failed in the full suite under MTTCG on a busy host; 28 CPU hogs reproduced mods; 3 loaded runs of both pass)
 - [x] Keep feed flags and pause per WebSocket client (the last tab no longer wins)
 - [x] Give the AI a cheaper way to see the camera screen: `GET /api/screen.png` (LV + OSD composed on the server)
 - [x] Docs: `no_25min_limit` is 0x7FFFFFFF (~5.96 h), `loader_ram.bin` is 12288 B, `exposure.rs` user mode comment

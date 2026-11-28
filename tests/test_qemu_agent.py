@@ -30,7 +30,7 @@ def main():
         return
     with tempfile.TemporaryDirectory(prefix="kp-agent-") as td:
         root, sd = kp_app.prepare("launcher", Path(td))
-        with Session(sdcard=sd, root=root, lens="kaf") as q:
+        with Session(sdcard=sd, root=root, lens="kaf", mode="icount") as q:
             assert q.wait(r"\[AGENT\] registered 11 KPHB PTP ops", 15_000), q.text()[-1500:]
             assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
             if q.guest_ms() < 1800:

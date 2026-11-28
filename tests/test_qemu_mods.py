@@ -86,7 +86,7 @@ def agent(q, sd, lines):
 def boot(on, tmp):
     root, sd = card(tmp, on)
     stock = (root / "main.bin").read_bytes()
-    with Session(sdcard=sd, root=root, lens="kaf") as q:
+    with Session(sdcard=sd, root=root, lens="kaf", mode="icount") as q:
         done = q.wait(r"\[PATCHER\] done: ok=\d+ err=\d+", 15_000)
         assert done, q.text()[-1500:]
         assert done.endswith(f"ok={N_PATCHES if on else 0} err=0"), done
