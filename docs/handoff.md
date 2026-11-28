@@ -45,7 +45,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [ ] Decode the AF unit's IIR registers (`AFIIRHBA/B` 0x3921 / 0xe978, `AFIIRVB`) and `AFHSCTL` = 1, and the FIR taps' fixed-point scale, to settle the remaining [G] of the H and V scale
 - [x] Find why QEMU live view runs at AF gain 0x200000 (256x, `ContrastAfService+0x3ed4`), which puts the contrast noise floor at ~4 % of Y (`docs/af-loop-model.md` 4.3: LV AE gain cap; no PrePro AE statistics in QEMU)
 - [ ] Check in QEMU that `AutoExposureService::vfunc_5` runs and its AE grid (`+0xc10`) meters dark, and log `LVAeAfAwb+0x6870` per frame (`docs/af-loop-model.md` 4.3)
-- [ ] Add the `shortcut:` AF gain 1x hook at `FUN_409b311c` (or feed the AE grid with exposure-scaled luma) and rerun the AF tests
+- [ ] Feed the PW6 AE/AWB buffer (`recipe+0x54`, 5 w u32 per row: Y sums, then {N, R, G, B} per cell) with exposure-scaled luma from `kp-stub-liveview.c` `ae_stats()` and rerun the AF tests; fallback the `shortcut:` gain 1x hook at `FUN_409b311c` (`docs/af-loop-model.md` 4.4)
 
 - [ ] Level 2: further performance optimization for interactive `soc view` (after key implementations: CC spin loops, LCD PNG encode/polling overhead, quantum tuning)
 - [ ] Level 2: find why the CC needs 947 ms to answer command 0x7100 (today's boots never send 0x7100; 0x7304 is answered in 390–430 ms)
