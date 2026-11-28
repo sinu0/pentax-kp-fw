@@ -360,6 +360,8 @@ kbd { margin-left: auto; padding: 0 4px; border: 1px solid var(--line); border-r
 .gallery > .page-head { grid-area: 1 / 1; }
 .toolbar { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .lib-head { flex-wrap: nowrap; align-items: center; padding-bottom: 10px; }
+.lib-head .toolbar { flex-wrap: wrap; justify-content: flex-end; }
+@media (max-width: 1366px) { .lib-head { flex-wrap: wrap; } .lib-head .toolbar { justify-content: flex-start; } }
 .lib-head .page-title { font-size: 22px; }
 .lib-head .toolbar .inline { white-space: nowrap; }
 .seg { display: inline-flex; padding: 2px; gap: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); }
@@ -417,7 +419,7 @@ input[type="range"] { accent-color: #c9c5bb; }
 .qc-box:only-child { grid-column: 1 / -1; white-space: normal; }
 #g-hist { width: 100%; height: 90px; border-radius: 6px; background: var(--well); }
 .qc-label { margin-top: 4px; color: var(--dim); font-size: 12px; }
-.rate-row { display: flex; align-items: center; gap: 6px; }
+.rate-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .btn-pick, .btn-reject { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 1px solid var(--line-hi); border-radius: 7px; background: none; }
 .btn-pick[aria-pressed="true"] { border-color: var(--green); background: var(--green); color: var(--on-accent); font-weight: 600; }
 .btn-pick[aria-pressed="true"] kbd { border-color: rgba(6, 18, 10, 0.5); color: var(--on-accent); } /* the dim badge vanished on green */
