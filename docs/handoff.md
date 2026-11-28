@@ -244,7 +244,8 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] Studio naming: `{lens}` is the focal length (`35mm`); map the Pentax MakerNote LensType code (0x003F) to a lens name
 - [ ] Studio XMP sidecars, color tags & notes: write standard `.xmp` sidecars (`xmp:Rating`, `xmp:Label` with 5 colors, Pick/Reject, `dc:description` note) alongside downloaded RAW/JPEG files so Capture One / Lightroom / Darktable read studio culling directly; add color-tag buttons (`6-9`/`0`), per-shot note box and combined filters (stars, color, pick, text) in Gallery
 - [x] Studio dual-destination backup / watch-folder (`SmartSave`, `smartsave.rs`, docs/kp-studio-api.md "Sessions"): optional secondary target directory in session settings where every downloaded capture is atomically copied in the background (e.g. external backup drive or Lightroom/Darktable watch folder)
-- [ ] SmartSave: persist the copy queue across Studio restarts (today it is in memory; re-set the target to re-queue); updated sidecars (.xmp, ratings) must replace their copy in the target atomically instead of getting a `-2` name
+- [ ] SmartSave: persist the copy queue across Studio restarts (today it is in memory; re-set the target to re-queue)
+- [x] SmartSave: updated sidecars (`.json` annotations, later `.xmp`) replace their copy in the target atomically instead of getting a `-2` name (2026-11-28, with the Client viewer merge)
 - [x] Studio Tether Review ("flash-first") mode + Audio Cues: toggle "Auto-show newest shot" so any new capture (including physical shutter release without LV) immediately opens full-stage with QC overlays; Web Audio cues (toggleable) for shot captured, transfer/AF error, temp warn/stop, and job finished
 
 **P2 — Post-capture QC & Art-Director overlay:**
@@ -256,7 +257,9 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 
 **P3 — Direct camera control, Client Viewer (`/client`) and exports:**
 - [ ] Studio direct Camera Control panel: clickable value selectors for ISO, WB (presets + Kelvin), EV comp (`0x2d`), file format (PEF/DNG/JPG), metering, drive, AF mode, and LV exposure-simulation toggle (crucial with studio strobes), plus save/load Camera Presets (JSON, journaled undo)
-- [ ] Studio Client Viewer (`/client`) & Second-Monitor window: optional `--listen 0.0.0.0:8732 --client-pin <PIN>` + QR code in the main UI for an iPad/laptop on set; clean read-only-camera view showing incoming shots, A|B compare, 1:1 zoom, stars, Pick/Reject, color tags and text comments synced live over WS into `.xmp`; also a clean pop-out `/client` window for a second monitor
+- [x] Studio Client Viewer (`/client`) & Second-Monitor window: `--listen 0.0.0.0:8732 --client-pin <PIN>`, LAN peers gated to `/client` by peer address (docs/kp-studio-api.md "Client viewer and LAN access"), QR + pop-out in the top bar's Client popover; shots, A|B, 1:1, stars, Pick/Reject, colour labels, comments live over WS, stored in `<file>.json` via `annotations::get/set` (screenshot `ext/screenshots/studio-client.png`)
+- [ ] Write client annotations into `.xmp` sidecars behind `annotations::get/set` (with the Sessions XMP work)
+- [ ] Try the `/client` viewer on a real iPad over the LAN (PIN form, Safari WebSocket, 1:1 scroll)
 - [ ] Studio Selects collection, Proof Export & Contact Sheet: one-click Collect Selects (copy/hardlink Pick or `>= N★` to `Selects/`), batch Proof JPEG export to `Output/` (long edge, quality, optional filename/EXIF caption or watermark), and printable HTML/PNG Contact Sheet with ratings, color tags and client notes
 - [x] Studio optional pro add-ons (2026-11-28): backdrop-evenness EV grid (key J), Scan SKU (key Q, USB scanner or BarcodeDetector), self-timer 2/5/10 s, `POST /api/trigger`, `--v4l2 /dev/videoN` (docs/kp-studio-api.md)
   - [ ] Check `--v4l2` live: no v4l2loopback device here (video0-3 are a real webcam); owner runs `sudo modprobe v4l2loopback devices=1 video_nr=10 exclusive_caps=1`, then `./kp studio --demo --v4l2 /dev/video10` and opens it in OBS

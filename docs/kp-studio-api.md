@@ -1,6 +1,6 @@
 # KP Studio: server <-> web contract (v1)
 
-The contract between `studio/server` (Rust, axum, `127.0.0.1:8732`) and `studio/web`. Both sides work against it; change it here first.
+The contract between `studio/server` (Rust, axum, `127.0.0.1:8732`; LAN only for `/client`, see "Client viewer and LAN access") and `studio/web`. Both sides work against it; change it here first.
 
 ## HTTP
 
@@ -92,7 +92,7 @@ For a footswitch, MIDI or OSC bridge (any script that can `curl`): `curl -X POST
 | `GET /session/<session>/<folder>/.../<file>` | a downloaded file (every part a safe name, 404 otherwise) |
 | `POST /api/tether` `{"on": true, "auto_download": true}` | after each shot (Studio or the camera's own button) new files are found and downloaded; `{"type": "file", ...}` events as in v1, plus `"local"` |
 
-Pick/reject/star go to `<file>.json` next to the downloaded file: `POST /api/rate {"local": "...", "rating": 0..5, "pick": true|false|null}`.
+Pick/reject/star go to `<file>.json` next to the downloaded file: `POST /api/rate {"local": "...", "rating": 0..5, "pick": true|false|null}` (kept colour and comments; an `annotation` event follows, see "Client viewer and LAN access").
 
 ## Sessions (`studio/server/src/session.rs`)
 A session is a project folder under `--sessions-dir` (default `ext/studio-session/`, outside git): `<name>/Captures/<Look>/`, `Selects/`, `Output/`, `Trash/` and `<name>/session.json` (template, Look, last sequence number, and the download index: camera path -> file). The server starts in the session last selected (`<dir>/current`), else in one named by today's date (`2026-11-28`, created on its first download). The camera log stays in `ext/studio-session/<date>/camera.log`.
@@ -106,7 +106,7 @@ A session is a project folder under `--sessions-dir` (default `ext/studio-sessio
 
 `State.session` (also in every state event) and the `session` of the answers above: `{"name", "template", "sub", "seq", "subs": [Look folders in Captures/], "backup": {"target": "", "queued": 0, "copied": 12, "last_error": null}}`.
 
-SmartSave (`smartsave.rs`): `backup` in `POST /api/session` names a second folder (backup drive, Lightroom/Darktable watch folder), stored in `session.json`. The path must be absolute, without `..`, creatable and writable, not under the sessions dir and not a system dir (`/`, `/etc`, `/usr`, `/var`, ...), else 400. Every file a download writes under the session (the hook is `Sessions::changed(session, rel)`, so later sidecars can use it) is copied by a background thread to `<target>/<path relative to the session folder>` (`Captures/LookA/X.DNG`): temp name in the target dir, fsync, rename. Nothing is deleted or overwritten there; the same content is skipped, other content under the same name gets `-2`, `-3`. When the target is missing (unplugged drive; it is not re-created) or a copy fails, the item stays queued and is retried with a 1 s .. 60 s backoff; `backup.queued` is the backlog, `last_error` the last failure. Setting a target queues the session's existing files too. The Gallery shows a "Backup to" field and a chip: green in sync, amber queued, red last copy failed (hover = error). The queue is in memory: after a Studio restart, set the target again to re-queue.
+SmartSave (`smartsave.rs`): `backup` in `POST /api/session` names a second folder (backup drive, Lightroom/Darktable watch folder), stored in `session.json`. The path must be absolute, without `..`, creatable and writable, not under the sessions dir and not a system dir (`/`, `/etc`, `/usr`, `/var`, ...), else 400. Every file a download writes under the session (the hook is `Sessions::changed(session, rel)`; annotation sidecars use it too) is copied by a background thread to `<target>/<path relative to the session folder>` (`Captures/LookA/X.DNG`): temp name in the target dir, fsync, rename. Nothing is deleted there; the same content is skipped. A sidecar (`.json`, later `.xmp`) is an update of the same path, so its copy is replaced (atomically, by the rename); other content under a capture's name gets `-2`, `-3`. When the target is missing (unplugged drive; it is not re-created) or a copy fails, the item stays queued and is retried with a 1 s .. 60 s backoff; `backup.queued` is the backlog, `last_error` the last failure. Setting a target queues the session's existing files (and their sidecars) too. The Gallery shows a "Backup to" field and a chip: green in sync, amber queued, red last copy failed (hover = error). The queue is in memory: after a Studio restart, set the target again to re-queue.
 
 - Downloads (`/api/download`, the RAW view's original, tether auto-download) are keyed by the camera path, so `IMGP0001.PEF` from `100PENTX` and `101PENTX` are two files; `/api/gallery`'s `local` is the current session's copy, so it is `null` again after a switch.
 - Names: session and Look names are safe names (`A-Z a-z 0-9 . _ -`, at most 64, no leading dot; `thumbs` and `raw` are reserved); `session/...` paths are checked part by part, nothing leaves the sessions dir.
@@ -132,6 +132,28 @@ HDR: exposure compensation is setting 0x2d (Xv code, 64 = 0 EV, 8 per EV, lower 
 - `POST /api/sync` `{}`: copies the built KPHB files to the card like `./kp usb sync` (read back each), answers the list of updated files.
 - `/api/ls` and `/api/file` browse `C:\`, `A:\`, `E:\`.
 
+## Client viewer and LAN access (security)
+The server listens on `127.0.0.1` only unless started with `--listen ADDR:PORT`. A non-loopback listen address needs `--client-pin <PIN>` (6+ characters) or the server refuses to start; use `--listen 0.0.0.0:8732` (or `[::]:8732`) so the main UI keeps working on `127.0.0.1`. The LAN URL (`http://<lan ip>:<port>/client`, never with the PIN) is printed at startup and shown as a QR code in the top bar's **Client** popover (`/api/client`, `studio/web/qr.js`, no CDN), which also opens `/client` as a pop-out window for a second monitor.
+
+`client::guard` sits in front of every route and the static files and decides by the peer address of the TCP connection (axum `ConnectInfo`), not by anything the UI sends:
+- Loopback peers (`127.0.0.0/8`, `::1`, `::ffff:127.x` on a dual-stack socket) reach everything, `/client` without a PIN.
+- Any other peer reaches only these exact method + path pairs (HEAD = GET); everything else, including every control, camera, file, job, settings and static route and routes added later, is **403**:
+
+| LAN route | PIN session | |
+|---|---|---|
+| `GET /client`, `GET /client/client.js`, `GET /client/client-logic.js` | no | the page shell (no data) |
+| `POST /client/api/login` `{"pin": "..."}` | no | sets the session cookie; 403 wrong PIN, 429 after 5 wrong PINs per IP or 20 from everyone in a minute (checked before the PIN) |
+| `GET /client/api/shots` | yes | `{"ok": true, "shots": [{"local": "session/Shoot1/Captures/Shoot1_0001.JPG", "name", "size", "ann": {...}}]}`: the downloaded pictures of the current session (its `session.json` index), newest first |
+| `GET /client/api/img?local=session/<session>/...[&size=N]` | yes | an embedded preview of at least N px (JPEG MakerNote/Exif, DNG/PEF TIFF previews), else the whole JPEG / the largest preview |
+| `POST /client/api/annotate` `{"local", "rating"?, "pick"?, "color"?, "comment"?}` | yes | `{"ok": true, "ann": {...}}` |
+| `GET /client/ws` | yes | WebSocket: `{"type": "shot", "local"}` when a file is downloaded (tether auto-download) and `{"type": "annotation", "local", "ann"}`; no state, logs or jobs |
+
+Without the cookie the data routes answer 401. A LAN client never makes the server read the camera: it sees only files already in the current session's index (`Sessions::current_files`); any other `local` (another session, a file the index does not name, a sidecar, `..`) is 400. Session: 32 random bytes from `/dev/urandom` (hex) in `kp_client` (`HttpOnly; SameSite=Strict; Path=/client; Max-Age=43200`), at most 64 at once, kept in memory (a server restart logs everyone out). The PIN is compared in constant time and never logged or put in a URL; it is visible in the process list (`--client-pin` is an argument). No TLS: anyone on the LAN can read the traffic, so use a trusted network.
+
+For every peer: a `Host` that is not an IP literal or `localhost` is 403 (DNS rebinding), and an `Origin` header whose host:port differs from `Host` is 403 (another site in the owner's browser cannot POST `/api/shoot` or open `/ws/events`).
+
+Annotations (`annotations.rs`, `get`/`set` by `session/<session>/...`, checked by `Sessions::path`): `{"rating": 0..5, "pick": true|false|null, "color": "red"|"yellow"|"green"|"blue"|"purple"|null, "comments": [{"text", "from": "client"|"studio", "at"}]}` in `<file>.json` next to the session file (written atomically, one writer at a time, each write goes to SmartSave; comments 1..500 characters, at most 200). `/api/rate` and the client API both go through it and send the `annotation` event to `/ws/events` and `/client/ws`, so the main UI and every client update live. The XMP sidecar work replaces the storage behind the same interface.
+
 ## v2 clarifications (gaps found by the web client)
 - `State` adds `"held"`: the keys the server holds down (`/api/key` `down`, `/api/af`), sorted, e.g. `["live"]`, sent as a state event at every change; `live`/`movie` are lever positions (held = LV/movie, `up` hands the lever back), only `swr` needs `--allow-shoot`.
 - `State` adds `"focus_pos"` (the server's tracked focus position in `camctl_drivefocus` steps, 0 at server start, moved by `/api/focus`, AF resets nothing), `"tether": {"on": bool, "auto_download": bool}` and `"job"` (the running job object or `null`).
@@ -139,5 +161,5 @@ HDR: exposure compensation is setting 0x2d (Xv code, 64 = 0 EV, 8 per EV, lower 
 - `POST /api/jobs` answers `{"ok": true, "id": 3}`. `job` events also carry the job's type as `"job_type"` (their own `"type"` is `"job"`). Easing: `"linear"`, `"in"`, `"out"`, `"inout"`.
 - `POST /api/sync` answers `{"ok": true, "updated": [...], "same": [...]}`.
 - `/api/key` key names are the agent's `keys[]` table in `mods/assets/kphb/agent.c` (e.g. `live`, `disp`, `menu`, `ok`, `info`, `green`, `sws`, `swr`); unknown names answer 400.
-- `/api/gallery` files add `"rating"` and `"pick"` from the sidecar when the file is downloaded, else `null`.
+- `/api/gallery` files add `"rating"`, `"pick"`, `"color"` and `"comments"` from the sidecar when the file is downloaded, else `null`.
 - `/api/thumb` also serves PNG (as PNG), so the demo samples work.
