@@ -25,6 +25,9 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [x] `[DRAM] 0: A(B)` is Pool 0 free total (A) and largest free block (B): A stays constant across Studio shots, so fragmentation, not a leak (`docs/usb-live.md`)
 - [x] Studio Gallery Exif line (`GET /api/exif`); `kp_usb` stock-PTP fallback takes `C:\KPHB\...` paths
 - [x] Studio `--emu`: live-view AF ends in focus (6/6): emu-link runs QEMU single-thread with `-icount shift=auto,sleep=on`, still real time (`docs/af-loop-model.md` 4.1)
+- [x] QEMU `LiveViewSvc` data abort at 0x403D907C: the PPU SPI stub skipped the listener's done callback, so PDSP write buffers leaked the 128 KB PPU pool until an allocation gave NULL; fixed in `kp-stub-ppu.c`, `tests/test_qemu_ppu_pool.py` (an emulator bug, not a KP path)
+- [x] Camera menu map in QEMU: `docs/menu-map.md`, `tools/menu_walk.py` (17 pages); loader slot-full test `tests/test_qemu_kphb_slots.py`
+- [x] KP hang on a PowerHold transition: not reproduced in QEMU at any offset tried (`docs/usb-live.md`); next is a KP test with the owner (below)
 
 ## Tasks
 - [ ] Try the backport mods and apps on the real KP one at a time (start with Custom Image looks and crop; AF, SR and astro last)
