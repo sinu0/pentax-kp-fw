@@ -218,6 +218,7 @@ select, input[type="number"], input[type="text"], textarea { padding: 5px 8px; b
 .rate-row { display: flex; align-items: center; gap: 6px; }
 .btn-pick, .btn-reject { height: 32px; padding: 0 14px; border: 1px solid var(--line-hi); border-radius: 6px; background: var(--card-2); }
 .btn-pick[aria-pressed="true"] { border-color: var(--green); background: var(--green); color: #06120a; font-weight: 600; }
+.btn-pick[aria-pressed="true"] kbd { border-color: rgba(6, 18, 10, 0.5); color: #06120a; } /* the dim badge vanished on green */
 .btn-reject[aria-pressed="true"] { border-color: var(--amber); color: var(--amber); }
 .stars-row { display: flex; margin-left: auto; }
 .stars-row button { width: 26px; height: 32px; padding: 0; border: 0; background: none; color: var(--dim); font-size: 19px; }
