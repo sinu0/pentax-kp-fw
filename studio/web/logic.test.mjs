@@ -173,4 +173,34 @@ test("focusCells finds the textured cell; pushHist trims", () => {
   const hst = [];
   for (const t of [0, 4000, 9000]) pushHist(hst, t, 1, 8000);
   assert.deepEqual(hst.map((p) => p[0]), [4000, 9000]);
+import { srgbToLin, evFromGrey, screenToSource, spotSample, aspectRect, parseCube } from "./logic.js";
+test("spot meter: middle grey is 0 EV, one stop is +-1, flip and loupe map like the shader", () => {
+  const g = 0.4614; // sRGB code of 18% linear
+  assert.ok(Math.abs(evFromGrey(g)) < 0.01);
+  assert.ok(Math.abs(evFromGrey(0.634) - 1) < 0.01); // 36% linear
+  assert.deepEqual(screenToSource(0.25, 0.5, true, 1, [0.5, 0.5]), [0.75, 0.5]);
+  assert.deepEqual(screenToSource(0.5, 0.5, false, 2, [0.3, 0.6]), [0.3, 0.6]);
+  const w = 4, h = 4, y = new Uint8Array(16).fill(128), uv = new Uint8Array(8).fill(128);
+  const s = spotSample(y, uv, w, h, 0.5, 0.5, 1);
+  assert.deepEqual([s.r, s.g, s.b], [128, 128, 128]);
+  assert.ok(Math.abs(s.luma - 128 / 255) < 1e-9);
+});
+test("aspect masks keep the right area", () => {
+  assert.equal(aspectRect("none"), null);
+  const [x, y, w, h] = aspectRect("1:1");
+  assert.ok(Math.abs(w - 1 / 1.5) < 1e-9 && h === 1 && Math.abs(x - (1 - w) / 2) < 1e-9 && y === 0);
+  const r = aspectRect("2.39:1");
+  assert.ok(Math.abs(r[3] - 1.5 / 2.39) < 1e-9 && r[2] === 1);
+});
+test("parseCube: size, order, domain, errors", () => {
+  const rows = [];
+  for (let b = 0; b < 2; b++) for (let g = 0; g < 2; g++) for (let r = 0; r < 2; r++) rows.push(`${r} ${g} ${b}`);
+  const c = parseCube(`# x\nTITLE "t"\nLUT_3D_SIZE 2\n${rows.join("\n")}\n`);
+  assert.equal(c.size, 2); assert.equal(c.title, "t");
+  assert.deepEqual([...c.data.slice(3, 6)], [1, 0, 0]); // second row: red fastest
+  const d = parseCube(`LUT_3D_SIZE 2\nDOMAIN_MAX 2 2 2\n${rows.map((r) => r.split(" ").map((v) => v * 2).join(" ")).join("\n")}`);
+  assert.equal(d.data[21], 1);
+  assert.throws(() => parseCube("LUT_3D_SIZE 2\n0 0 0"), /rows/);
+  assert.throws(() => parseCube("LUT_1D_SIZE 4\n"), /1D/);
+  for (const n of [17, 33, 65]) assert.equal(parseCube(`LUT_3D_SIZE ${n}\n` + "0 0 0\n".repeat(n ** 3)).data.length, n ** 3 * 3);
 });

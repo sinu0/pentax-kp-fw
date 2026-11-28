@@ -240,4 +240,56 @@ export function pushHist(hist, t, v, spanMs = 8000) {
   hist.push([t, v]);
   while (hist.length && hist[0][0] < t - spanMs) hist.shift();
   return hist;
+// ---- framing helpers: spot meter, aspect masks, .cube LUTs ----
+// Assumption: the camera's live view is sRGB-like (display-referred), so linear = sRGB EOTF of the 0..1 luma and
+// "middle grey" is 18% linear (about 46% / 46 IRE after the sRGB curve). EV offsets are therefore approximate.
+export const srgbToLin = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+export const evFromGrey = (luma) => Math.log2(Math.max(srgbToLin(luma), 1e-4) / 0.18);
+// Screen fraction (0..1, top left) -> source image fraction under flip and loupe, same maths as the shader.
+export function screenToSource(x, y, flip, zoom, center) {
+  const vx = flip ? 1 - x : x;
+  return [center[0] + (vx - 0.5) / zoom, center[1] + (y - 0.5) / zoom];
+}
+// Mean colour of a (2r+1)^2 box around source fraction (u, v) of a full-range BT.601 NV12 frame (uv is half size, interleaved Cb Cr).
+export function spotSample(y, uv, w, h, u, v, r = 2) {
+  const cx = Math.min(w - 1, Math.max(0, Math.round(u * (w - 1)))), cy = Math.min(h - 1, Math.max(0, Math.round(v * (h - 1))));
+  let sy = 0, sb = 0, sr = 0, n = 0;
+  for (let j = Math.max(0, cy - r); j <= Math.min(h - 1, cy + r); j++) for (let i = Math.max(0, cx - r); i <= Math.min(w - 1, cx + r); i++) {
+    const o = ((j >> 1) * (w >> 1) + (i >> 1)) * 2;
+    sy += y[j * w + i]; sb += uv[o]; sr += uv[o + 1]; n++;
+  }
+  const Y = sy / n, cb = sb / n - 128, cr = sr / n - 128, c = (x) => Math.min(255, Math.max(0, Math.round(x)));
+  return { luma: Y / 255, r: c(Y + 1.402 * cr), g: c(Y - 0.344 * cb - 0.714 * cr), b: c(Y + 1.772 * cb) };
+}
+export const ASPECTS = { "1:1": 1, "4:5": 0.8, "16:9": 16 / 9, "2.39:1": 2.39, "65:24": 65 / 24 };
+// Kept area of an aspect mask inside a screen of aspect `screenAr`, as [x, y, w, h] fractions; null for no mask.
+export function aspectRect(name, screenAr = 1.5) {
+  const ar = ASPECTS[name];
+  if (!ar) return null;
+  return ar < screenAr ? [(1 - ar / screenAr) / 2, 0, ar / screenAr, 1] : [0, (1 - screenAr / ar) / 2, 1, screenAr / ar];
+}
+// Adobe/Resolve .cube 3D LUT -> { size, title, data: Float32Array(size^3 * 3) } with red varying fastest, inputs normalised to 0..1.
+export function parseCube(text) {
+  let size = 0, title = "", lo = [0, 0, 0], hi = [1, 1, 1];
+  const rows = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/#.*/, "").trim();
+    if (!line) continue;
+    const p = line.split(/\s+/), k = p[0];
+    if (k === "TITLE") title = line.slice(5).trim().replace(/^"|"$/g, "");
+    else if (k === "LUT_3D_SIZE") size = Number(p[1]);
+    else if (k === "LUT_1D_SIZE") throw new Error("1D LUTs are not supported (need LUT_3D_SIZE)");
+    else if (k === "DOMAIN_MIN") lo = p.slice(1, 4).map(Number);
+    else if (k === "DOMAIN_MAX") hi = p.slice(1, 4).map(Number);
+    else if (/^[-+\d.]/.test(k)) {
+      const t = p.slice(0, 3).map(Number);
+      if (t.length < 3 || t.some((x) => !Number.isFinite(x))) throw new Error(`Bad LUT row: ${line}`);
+      rows.push(t);
+    }
+  }
+  if (!Number.isInteger(size) || size < 2 || size > 129) throw new Error("Missing or invalid LUT_3D_SIZE");
+  if (rows.length !== size ** 3) throw new Error(`LUT has ${rows.length} rows, expected ${size ** 3} for size ${size}`);
+  const data = new Float32Array(rows.length * 3);
+  rows.forEach((t, i) => t.forEach((x, c) => { data[i * 3 + c] = Math.min(1, Math.max(0, (x - lo[c]) / (hi[c] - lo[c] || 1))); }));
+  return { size, title, data };
 }
