@@ -45,8 +45,10 @@ fn not_found() -> Response {
     (StatusCode::NOT_FOUND, Json(json!({"ok": false, "error": "not found"}))).into_response()
 }
 
-pub fn router(ctl: Arc<Ctl>) -> Router {
+/// Every route and the static files sit behind `client::guard` (loopback vs LAN, docs/kp-studio-api.md).
+pub fn router(ctl: Arc<Ctl>, gate: Arc<crate::client::Gate>) -> Router {
     let (hub, root) = (ctl.hub.clone(), ctl.root.clone());
+    let client = crate::client::routes(ctl.clone(), gate.clone());
     Router::new()
         .route("/api/state", get(state))
         .route("/api/cmd", post(cmd))
@@ -81,6 +83,8 @@ pub fn router(ctl: Arc<Ctl>) -> Router {
         .route("/ws/events", get(events))
         .fallback(static_file)
         .with_state(Arc::new(App { hub, root, ctl }))
+        .merge(client)
+        .layer(axum::middleware::from_fn_with_state(gate, crate::client::guard))
 }
 
 fn body<T: DeserializeOwned>(b: &[u8]) -> Result<T> {
@@ -328,7 +332,7 @@ async fn rate(State(app): S, b: Bytes) -> Result<Json<Value>> {
         pick: Option<bool>,
     }
     let B { local, rating, pick } = body(&b)?;
-    files::rate(&app.ctl.sessions, &local, rating, pick)?;
+    crate::client::annotate(&app.hub, &app.ctl.sessions, &local, &json!({"rating": rating, "pick": pick}), "studio")?;
     Ok(ok())
 }
 
@@ -566,7 +570,7 @@ mod tests {
     async fn req(addr: std::net::SocketAddr, method: &str, path: &str, body: &str) -> (u16, String) {
         let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
         let r = format!(
-            "{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         );
         s.write_all(r.as_bytes()).await.unwrap();
@@ -590,7 +594,8 @@ mod tests {
         });
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(l, router(ctl)).await.unwrap() });
+        let app = router(ctl, crate::client::Gate::new(None, None)).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
         tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
 
         let (c, b) = req(addr, "GET", "/api/state", "").await;

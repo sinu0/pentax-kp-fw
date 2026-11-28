@@ -216,6 +216,7 @@ impl Sessions {
         drop(cur);
         for rel in files.values() {
             self.changed(&name, rel);
+            self.changed(&name, &format!("{rel}.json")); // its annotations sidecar; SmartSave skips a missing one
         }
         Ok(self.info())
     }
@@ -252,6 +253,21 @@ impl Sessions {
             return Err(bad());
         }
         Ok(parts.iter().fold(self.dir.clone(), |d, p| d.join(p)))
+    }
+
+    /// The current session's downloaded files (`session/<name>/<rel>`, on disk) from its index: what a
+    /// /client viewer may see, never another session's files or the camera.
+    pub fn current_files(&self) -> Vec<(String, PathBuf)> {
+        let (name, m) = &*self.cur.lock().unwrap();
+        let d = self.dir.join(name);
+        let ok = |r: &&String| r.split('/').all(|p| safe_name(p).is_ok()) && d.join(r).is_file();
+        m.files.values().filter(ok).map(|r| (format!("session/{name}/{r}"), d.join(r))).collect()
+    }
+
+    /// `local` when it is one of `current_files`.
+    pub fn current_file(&self, local: &str) -> Result<PathBuf> {
+        let f = self.current_files().into_iter().find(|f| f.0 == local);
+        f.map(|f| f.1).ok_or_else(|| Error::Refused(format!("not a file of the current session: {local:?}")))
     }
 
     /// The current session's copy of a camera file, when it is downloaded.

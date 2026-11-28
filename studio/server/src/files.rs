@@ -158,7 +158,7 @@ fn jpeg_long_side(b: &[u8]) -> Option<u64> {
 }
 
 /// The smallest embedded preview (Exif thumbnail, Pentax MakerNote preview) of at least `size` px of a JPEG whose start is in `head`: (offset in the file, length, long side).
-fn jpeg_thumb(head: &[u8], size: u64) -> Option<(u64, u64, Option<u64>)> {
+pub fn jpeg_thumb(head: &[u8], size: u64) -> Option<(u64, u64, Option<u64>)> {
     let mut o = 2;
     loop {
         let seg = head.get(o..o + 4)?;
@@ -429,20 +429,6 @@ pub async fn download(hub: &Hub, sess: &Sessions, path: &str) -> Result<String> 
     Ok(local)
 }
 
-/// `POST /api/rate`: `<file>.json` next to the downloaded file.
-pub fn rate(sess: &Sessions, local: &str, rating: u8, pick: Option<bool>) -> Result<()> {
-    if rating > 5 {
-        return Err(Error::Refused("rating: 0..5".into()));
-    }
-    let f = sess.path(local)?;
-    if !f.is_file() {
-        return Err(Error::Refused(format!("{local} is not downloaded")));
-    }
-    let side = f.with_file_name(format!("{}.json", f.file_name().unwrap().to_string_lossy()));
-    std::fs::write(&side, json!({"rating": rating, "pick": pick}).to_string())
-        .map_err(|e| Error::Refused(format!("cannot write {}: {e}", side.display())))
-}
-
 /// DCIM folders, newest (highest number) first; none on a card without DCIM yet.
 pub async fn folders(hub: &Hub) -> Result<Vec<String>> {
     let ls = match hub.run(|c| c.ls("C:\\DCIM")).await {
@@ -476,7 +462,8 @@ pub async fn gallery(hub: &Hub, sess: &Sessions, folder: Option<String>) -> Resu
             let local = sess.local_of(&path);
             let side = local.as_deref().and_then(|l| sess.path(&format!("{l}.json")).ok());
             let side: Value = side.and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            json!({"path": path, "name": e.name, "size": e.size, "local": local, "rating": side["rating"], "pick": side["pick"]})
+            json!({"path": path, "name": e.name, "size": e.size, "local": local, "rating": side["rating"], "pick": side["pick"],
+                   "color": side["color"], "comments": side["comments"]})
         })
         .collect();
     Ok(json!({"ok": true, "folder": folder, "folders": folders, "files": files}))

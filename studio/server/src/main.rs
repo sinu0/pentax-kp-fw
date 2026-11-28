@@ -1,4 +1,6 @@
 //! KP Studio server: http://127.0.0.1:8732/ for the Pentax KP over USB PTP (docs/kp-studio-api.md).
+mod annotations;
+mod client;
 mod demo;
 mod exposure;
 mod files;
@@ -14,19 +16,22 @@ mod temp;
 mod v4l2;
 mod worker;
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 /// The repository root (studio/web, ext/, emu/soc are found from here).
 pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 fn usage() -> ! {
-    eprintln!("usage: kp-studio [--demo | --emu SOCKET] [--port N] [--allow-shoot] [--sessions-dir DIR] [--v4l2 /dev/videoN]   (default port 8732, sessions in ext/studio-session, listens on 127.0.0.1 only)");
+    eprintln!("usage: kp-studio [--demo | --emu SOCKET] [--port N | --listen ADDR:PORT --client-pin PIN] [--allow-shoot] [--sessions-dir DIR] [--v4l2 /dev/videoN]");
+    eprintln!("  default 127.0.0.1:8732 only, sessions in ext/studio-session; --listen 0.0.0.0:8732 opens the /client viewer to the LAN and needs --client-pin");
     std::process::exit(2)
 }
 
 #[tokio::main]
 async fn main() {
     let (mut demo, mut port, mut emu, mut allow_shoot, mut sessions, mut v4l2) = (false, 8732u16, None::<PathBuf>, false, None::<PathBuf>, None::<String>);
+    let (mut listen, mut pin) = (None::<SocketAddr>, None::<String>);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -36,9 +41,18 @@ async fn main() {
             "--sessions-dir" => sessions = Some(args.next().unwrap_or_else(|| usage()).into()),
             "--v4l2" => v4l2 = Some(args.next().unwrap_or_else(|| usage())),
             "--port" => port = args.next().and_then(|p| p.parse().ok()).unwrap_or_else(|| usage()),
+            "--listen" => listen = Some(args.next().and_then(|a| a.parse().ok()).unwrap_or_else(|| usage())),
+            "--client-pin" => pin = Some(args.next().unwrap_or_else(|| usage())),
             _ => usage(),
         }
     }
+    let addr = listen.unwrap_or(SocketAddr::from(([127, 0, 0, 1], port)));
+    let lan = !client::is_loopback(addr.ip());
+    if lan && pin.as_ref().is_none_or(|p| p.chars().count() < client::MIN_PIN) {
+        eprintln!("kp-studio: {addr} is not loopback: --client-pin <PIN> of {}+ characters is required", client::MIN_PIN);
+        std::process::exit(2)
+    }
+    let gate = client::Gate::new(pin, lan.then(|| client::lan_url(addr)));
     let root = PathBuf::from(ROOT).canonicalize().unwrap_or_else(|_| ROOT.into());
     let usb = if demo { "demo" } else if emu.is_some() { "emu" } else { "25fb:017f" };
     if let Some(e) = &emu {
@@ -74,11 +88,18 @@ async fn main() {
             }
         })
     });
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap_or_else(|e| {
-        eprintln!("kp-studio: cannot listen on 127.0.0.1:{port}: {e}");
+    let listener = tokio::net::TcpListener::bind(addr).await.unwrap_or_else(|e| {
+        eprintln!("kp-studio: cannot listen on {addr}: {e}");
         std::process::exit(1)
     });
+    let port = addr.port();
     eprintln!("kp-studio: http://127.0.0.1:{port}/{}", match usb { "demo" => "  (demo, no camera)", "emu" => "  (QEMU emulator link)", _ => "" });
+    if let Some(u) = &gate.lan_url {
+        eprintln!("kp-studio: client viewer on the LAN: {u}  (PIN login; LAN peers reach /client only)");
+        if !addr.ip().is_unspecified() {
+            eprintln!("kp-studio: the main UI answers loopback peers only; listen on 0.0.0.0:{port} to keep it on 127.0.0.1");
+        }
+    }
     let sessions = session::Sessions::open(sessions.unwrap_or_else(|| root.join("ext/studio-session")));
     eprintln!("kp-studio: sessions in {}", sessions.dir.display());
     let ctl = jobs::Ctl::new(hub.clone(), root, sessions);
@@ -95,5 +116,5 @@ async fn main() {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), hub.release_all(&["swr", "sws"])).await;
         std::process::exit(0) // open WebSockets would keep a graceful shutdown waiting
     });
-    axum::serve(listener, http::router(ctl)).await.unwrap();
+    axum::serve(listener, http::router(ctl, gate).into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
 }
