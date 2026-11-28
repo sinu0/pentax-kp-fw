@@ -1,6 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { gridMeans, evGrid, evClass, fmtEv } from "./addons-logic.js";
+import { gridMeans, evGrid, evClass, fmtEv, scanKey, SCAN_IDLE, skuFrom } from "./addons-logic.js";
+
+test("scanKey needs fast keys and Enter; a slow typist never yields a code", () => {
+  const run = (keys, dt) => { let st = SCAN_IDLE, t = 1000, out = []; for (const k of keys) { const r = scanKey(st, k, (t += dt)); st = r.st; if (r.code) out.push(r.code); } return out; };
+  assert.deepEqual(run([..."SKU-123", "Enter"], 10), ["SKU-123"]);
+  assert.deepEqual(run([..."SKU-123", "Enter"], 300), []);
+  assert.deepEqual(run(["a", "b", "Enter"], 10), [], "too short");
+  assert.deepEqual(run([..."AB1", "Shift", ..."CD", "Enter"], 10), ["AB1CD"], "modifier keys are ignored");
+});
+test("skuFrom applies safeName", () => {
+  assert.deepEqual(["  A-1_b.2 ", "a/b", "..", "raw", "", null].map(skuFrom), ["A-1_b.2", null, null, null, null, null]);
+});
 
 test("gridMeans averages each cell", () => {
   const y = new Uint8Array(16).map((_, i) => ((i % 4) < 2 ? 10 : 200)); // 4x4: left half 10, right half 200

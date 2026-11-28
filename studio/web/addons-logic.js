@@ -1,4 +1,5 @@
-// Pure logic of the pro add-ons (addons.js): backdrop evenness grid, barcode-scanner keystrokes, self-timer.
+// Pure logic of the pro add-ons (addons.js): backdrop evenness grid, barcode-scanner keystrokes.
+import { safeName } from "./logic.js";
 
 // Mean luma (0..255) of each cell of a cols x rows grid over a w*h luma plane, row-major.
 export function gridMeans(y, w, h, cols, rows) {
@@ -21,3 +22,14 @@ export function evGrid(means, ref = null) {
 export const evClass = (ev) => { const a = Math.abs(ev); return a <= 1 / 3 ? 0 : a <= 2 / 3 ? 1 : a <= 1 ? 2 : 3; };
 export const EV_COLORS = ["rgba(34,197,94,.45)", "rgba(250,204,21,.5)", "rgba(249,115,22,.55)", "rgba(239,68,68,.6)"];
 export const fmtEv = (ev) => (Math.abs(ev) < 0.05 ? "0" : `${ev > 0 ? "+" : "−"}${Math.abs(ev).toFixed(1)}`);
+
+// ---- SKU scanner: a keyboard-wedge barcode scanner types the code fast and ends with Enter ----
+export const SCAN_IDLE = { buf: "", t: -Infinity };
+// One keystroke at time t (ms): returns the new state and, on Enter after >= min fast keys, the scanned code.
+export function scanKey(st, key, t, { gap = 60, min = 3 } = {}) {
+  if (key === "Enter") return { st: { buf: "", t }, code: st.buf.length >= min ? st.buf : null };
+  if (key.length !== 1) return { st, code: null };
+  return { st: { buf: t - st.t > gap ? key : st.buf + key, t }, code: null };
+}
+// The Look/SKU for a scanned code: trimmed, and only if the session API's safeName rules accept it.
+export const skuFrom = (code) => { const s = String(code ?? "").trim(); return safeName(s) ? s : null; };

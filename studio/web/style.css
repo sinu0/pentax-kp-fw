@@ -485,3 +485,5 @@ canvas.scope { display: block; width: 100%; height: auto; border: 1px solid var(
 .even-ov, .even-g { position: absolute; pointer-events: none; z-index: 4; }
 .even-ov { inset: 0; width: 100%; height: 100%; }
 .even-ov[hidden], .even-g[hidden], #even-card[hidden] { display: none; }
+.sku-badge { position: absolute; left: 50%; top: 44px; transform: translateX(-50%); z-index: 5; padding: 3px 10px; border: 1px dashed var(--amber); border-radius: 7px; background: rgba(12, 14, 18, 0.85); color: var(--amber); font-size: 12px; pointer-events: none; }
+.sku-badge[hidden] { display: none; }

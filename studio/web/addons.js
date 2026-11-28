@@ -1,8 +1,8 @@
 // Pro add-ons (host side, nothing is sent to the camera except Studio's own shoot): backdrop evenness grid,
 // QR / barcode SKU naming, capture self-timer. Pure parts live in addons-logic.js.
-import { $, el, S, on, renderers } from "./core.js";
+import { $, el, renderers, api, toast, showError } from "./core.js";
 import { containRect } from "./logic.js";
-import { gridMeans, evGrid, evClass, EV_COLORS, fmtEv } from "./addons-logic.js";
+import { gridMeans, evGrid, evClass, EV_COLORS, fmtEv, scanKey, SCAN_IDLE, skuFrom } from "./addons-logic.js";
 
 // ---- backdrop evenness: mean luma per grid cell in EV against the median (or centre) cell ----
 const evBtn = $("#t-even"), evOv = $("#even-ov"), evCard = $("#even-card"), gwrap = $("#g-wrap"), gimg = $("#g-b");
@@ -53,3 +53,38 @@ function evFrame(f) {
   $("#even-spread").textContent = paint(evOv, f.lv.y, f.lv.w, f.lv.h);
 }
 renderers.push({ r: { frame: evFrame, draw() {} }, tab: null, view: () => null });
+
+// ---- Scan SKU: USB scanner keystrokes or a QR / barcode in the live view set the session's Look ({sub}) ----
+const skuBtn = $("#t-sku"), skuBadge = $("#sku-badge");
+let scanning = false, st = SCAN_IDLE, detector = null, busy = false, lastScan = 0;
+async function setSku(raw) {
+  const sku = skuFrom(raw);
+  if (!sku) return showError(`Scanned ${JSON.stringify(String(raw).slice(0, 40))} is not a valid Look/SKU (letters, digits, . _ - only)`);
+  arm(false);
+  if (await api("/api/session", { sub: sku })) toast(`Look/SKU set to ${sku}`, "ok", "sku");
+}
+function arm(on_) {
+  scanning = on_; st = SCAN_IDLE;
+  skuBtn.setAttribute("aria-pressed", on_); skuBadge.hidden = !on_;
+  if (on_ && !("BarcodeDetector" in window)) toast("QR from the live view is not supported in this browser; a USB barcode scanner still works", "warn", "sku");
+  if (on_ && "BarcodeDetector" in window) detector ||= new BarcodeDetector();
+}
+skuBtn.onclick = () => arm(!scanning);
+addEventListener("keydown", (e) => {
+  if (!scanning) return;
+  if (e.key === "Escape") return arm(false);
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const r = scanKey(st, e.key, e.timeStamp);
+  st = r.st;
+  e.preventDefault(); e.stopImmediatePropagation(); // scanner keys must not trigger shortcuts or type into fields
+  if (r.code) setSku(r.code);
+}, true);
+function skuFrame(f) {
+  const now = performance.now();
+  if (!scanning || !detector || busy || !f.lv || now - lastScan < 400 || document.hidden) return;
+  lastScan = now; busy = true;
+  const { w, h, y } = f.lv, img = new ImageData(w, h);
+  for (let i = 0; i < w * h; i++) img.data.set([y[i], y[i], y[i], 255], i * 4);
+  detector.detect(img).then((r) => { if (scanning && r[0]?.rawValue) setSku(r[0].rawValue); }, () => {}).finally(() => { busy = false; });
+}
+renderers.push({ r: { frame: skuFrame, draw() {} }, tab: null, view: () => null });

@@ -103,6 +103,7 @@
           <button class="tool" id="t-avg" aria-pressed="false" aria-keyshortcuts="N" title="Live average (ND simulator): the mean of the last frames, so water and clouds smear like a long exposure. A preview only, nothing is shot"><span class="ico-txt" aria-hidden="true">ND</span>Live avg<kbd>N</kbd></button>
           <button class="tool" id="t-astro" aria-pressed="false" aria-keyshortcuts="I" title="Astro focus aid: finds stars in the live view, shows their median HFR / FWHM; focus for the smallest value"><span class="ico-txt" aria-hidden="true">&#9733;</span>Astro<kbd>I</kbd></button>
           <button class="tool" id="t-even" aria-pressed="false" aria-keyshortcuts="J" title="Backdrop evenness: a grid of mean luminance in EV against the median cell (green within 1/3 EV, yellow 2/3, orange 1, red beyond); on the live view and on the photo in Gallery. Nothing is sent to the camera"><span class="ico-txt" aria-hidden="true">&#9638;</span>Even<kbd>J</kbd></button>
+          <button class="tool" id="t-sku" aria-pressed="false" aria-keyshortcuts="Q" title="Scan SKU: reads a QR / barcode from the live view (Chromium BarcodeDetector) or from a USB barcode scanner (types fast, ends with Enter) and sets the session's Look/SKU; Esc stops"><span class="ico-txt" aria-hidden="true">&#9638;&#9638;</span>SKU<kbd>Q</kbd></button>
           <div class="trow"><button class="tool" id="t-ad" aria-pressed="false" aria-keyshortcuts="D" title="Art-Director overlay: a layout guide (PNG/SVG/JPG) over the live view and the photos in Gallery"><span class="ico-txt" aria-hidden="true">AD</span>Layout<kbd>D</kbd></button><button class="opt" popovertarget="ad-opts" aria-label="Layout overlay options" title="Layout overlay options (or right-click the button)">▾</button></div>
           <div class="tool-opts" id="ad-opts" popover></div>
         </div>
@@ -115,6 +116,7 @@
           <div id="avg-badge" class="avg-badge" hidden>LIVE AVERAGE · preview</div>
           <canvas id="astro-ov" class="astro-ov" width="720" height="480" aria-label="Stars measured by the astro focus aid" hidden></canvas>
           <canvas id="even-ov" class="even-ov" width="720" height="480" aria-label="Backdrop evenness grid in EV" hidden></canvas>
+          <div id="sku-badge" class="sku-badge" role="status" hidden>Scan SKU: show a QR / barcode to the camera or use the scanner · Esc stops</div>
           <canvas id="trap-ov" class="trap-ov" width="720" height="480" aria-label="Trap region: drag to draw it" hidden></canvas>
           <div id="status-screen" class="status-screen mono" aria-label="Camera status" hidden>
             <div class="ss-main">
