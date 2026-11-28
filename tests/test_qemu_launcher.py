@@ -96,10 +96,10 @@ def main():
                 q.hold("erase", False)
                 assert q.wait(r"\[MENU\] back from Doom rc=0", 10_000, at), q.text()[-2000:]
                 sound = (sd / "KPHB/SOUND.LOG").read_text()
-                # shortcut: Doom's own SOUND.LOG still shows ~400 ms stalls (the next buffer is set after the done IRQ; unverified whether the KP does the same, see
-                # the handoff task "Check on the KP: Doom with 43 ms buffers"); the queue drains in bursts of 4, so only count them
-                done = int(re.findall(r"exit .* done=(\d+)", sound)[-1])
-                assert done >= 8, sound[-800:]
+                # each done IRQ starts the driver's next buffer and AudioService sets the one after (kp-stub-audio.c
+                # gives the HDMAC stop status "normal end"): the queue drains with no 400 ms watchdog stalls
+                done, stalls = map(int, re.findall(r"exit .* done=(\d+) .*stalls=(\d+)", sound)[-1])
+                assert done >= 8 and stalls == 0, sound[-800:]
             q.run(300)
             q.press("menu", 150)
             assert q.wait(r"\[MENU\] close", 5000), q.text()[-2000:]

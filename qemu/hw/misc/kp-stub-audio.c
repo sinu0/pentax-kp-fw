@@ -6,10 +6,13 @@
  * the movie sequence, so without this interrupt a full press in movie mode never records (docs/movie-qemu-plan.md, S1a).
  * Playback (id 0x91 = GIC 145, the same rule) starts at FUN_4055ee40(driver, src, bytes): the buffer goes to a QEMU
  * voice (the -audiodev given; emu/targets/qemu.py passes `none`, or $KP_AUDIODEV) and the done IRQ comes after its play
- * time, which lets AudioDriver::OnInterrupt kick the next queued buffer (FUN_4055f584) and the queue drain.
- * shortcut: the record buffer is not written (the monitor and a recording get whatever is in RAM) and the HDMAC
- * registers stay unimplemented (the handler reads stop status 0, which the audio driver ignores); model them for real
- * audio data.
+ * time, which lets AudioDriver::OnInterrupt start the driver's next buffer (drv+0x84) and tell AudioService, which
+ * pops the played one and sets the next: the queue drains. OnInterrupt does that for 0x91 only when the channel's stop
+ * status (DMACB bits 16..18, read by the HDMAC handler at 0x4036df40) is 5 = normal end; the HDMAC registers are
+ * unimplemented (read 0), so a tap after those loads gives the play and record channels the normal-end status. With
+ * status 0 the done IRQ was ignored and Doom's queue only moved by its own kick and 400 ms watchdog (bursts of 4).
+ * shortcut: the record buffer is not written (the monitor and a recording get whatever is in RAM) and the other HDMAC
+ * registers stay unimplemented; model them for real audio data.
  * shortcut: play is fixed 48 kHz stereo s16 (the only format the driver accepts); what the voice has no room for is
  * dropped; no volume or speaker routing.
  */
@@ -22,6 +25,8 @@
 #define REC_DMA_START 0x4055ECF0   /* FUN_4055ecf0(driver, dest, bytes): program and start the record DMA */
 #define PLAY_DMA_START 0x4055EE40  /* FUN_4055ee40(driver, src, bytes): program and start the play DMA */
 #define HDMAC_IRQ 0x4036E01C       /* HDMAC channel interrupt handler (r1 = GIC number), shared by all channels */
+#define HDMAC_STATUS 0x4036DF48    /* in it: r0 = r2 = DMACB just loaded, about to be masked with 0x70000 */
+#define STOP_NORMAL 0x50000        /* DMACB stop status 5: transfer ended normally */
 #define REC_IRQ 147
 #define PLAY_IRQ 145
 #define BYTES_PER_S 192000         /* 48 kHz, 2 channels, 16 bit */
@@ -93,6 +98,16 @@ static bool handler(ARMCPU *cpu, void *opaque)
     return false;
 }
 
+static bool status(ARMCPU *cpu, void *opaque)
+{
+    uint32_t id = cpu->env.regs[1];
+
+    if (id == REC_IRQ || id == PLAY_IRQ) {
+        cpu->env.regs[0] = cpu->env.regs[2] = STOP_NORMAL;
+    }
+    return false;
+}
+
 void kp_stub_audio_init(void)
 {
     rec_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, rec_done, NULL);
@@ -100,4 +115,5 @@ void kp_stub_audio_init(void)
     kp_hook(REC_DMA_START, KP_DC, rec_start, NULL);
     kp_hook(PLAY_DMA_START, KP_DC, play_start, NULL);
     kp_hook(HDMAC_IRQ, KP_DC, handler, NULL);
+    kp_hook(HDMAC_STATUS, KP_DC, status, NULL);
 }

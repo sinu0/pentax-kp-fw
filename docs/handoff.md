@@ -97,10 +97,10 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [ ] Reserve the KPHB slots in Pool 0 at boot (hardening: nothing keeps the firmware from handing them out under heavy pool use)
 - [ ] Measure the lowest IMAGE-pool address during movie recording in QEMU (the free-RAM proof covers live view and stills only; KPHB app slots are 0x48000000..0x49C00000); REC start measured 2026-11-27: lowest 0x5B6E9800, re-confirmed 2026-11-28 with the fixed probe (`docs/stage4-stage6.md`); remeasure once the encoder runs (S1 step 3)
 - [ ] Owner: find what resets the camera / loses the shot after changing a setting in P-mode live view (bisect: histogram off, Mods off one by one, startup.ttl off = debug mode only)
-- [ ] Check on the KP: Doom with 43 ms buffers and the DMA kick (0x4055f584) has no gaps (SOUND.LOG kicks/stalls)
+- [ ] Check on the KP: Doom with 43 ms buffers and the DMA kick (0x4055f584) has no gaps (SOUND.LOG kicks/stalls); QEMU now gives starts=1 kicks=0 stalls=0 with done ~= play ms / 43, so any KP kicks or stalls are a real IRQ-vs-next-buffer race (the KP stall had next set and drv+0x5e 1), not the emulator's
 - [ ] Doom music (MUS -> OPL) if wanted
 - [x] QEMU audio play: `kp-stub-audio.c` hooks 0x4055ee40 (src r1, bytes r2), writes a QEMU voice (`-audiodev none,id=kp` by default, `KP_AUDIODEV=pipewire|pa|alsa` to hear it), raises GIC 145 (0x91) after bytes/192000 s; `test_qemu_launcher.py` checks Doom plays and the queue drains (done counter). Open: `- [ ]` below
-- [ ] Find why Doom stalls ~400 ms after every 4 buffers in QEMU (SOUND.LOG: next buffer set after the done IRQ); compare with the KP check above
+- [x] Find why Doom stalls ~400 ms after every 4 buffers in QEMU: the HDMAC stop status read 0 (unimplemented), and `AudioDriver::OnInterrupt` ignores a play IRQ without 0x50000, so only Doom's kick and watchdog moved the queue. `kp-stub-audio.c` taps 0x4036df48 with "normal end"; SOUND.LOG now done=41 starts=1 kicks=0 stalls=0, asserted in `test_qemu_launcher.py` (`docs/movie-qemu-plan.md` Blocker 1)
 - [ ] Owner earlier: "mods stopped working" after a Mods-tab save (the card's files boot fine on QEMU: patcher 22 ok) and no histogram in live view (it must be started from the menu after every power-on); recheck
 - [ ] Test eye AF on the KP: AF area = face detection in live view, `eye_af_side` 1 and 2, which physical eye is which
 - [ ] Eye frame on the LCD and "always the eye" with a guard (code cave or app); eye AF in movie AF-C
