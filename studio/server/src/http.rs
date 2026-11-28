@@ -224,11 +224,8 @@ async fn shoot(State(app): S) -> Result<Json<Value>> {
 /// External trigger (footswitch, MIDI or OSC bridge): `/api/shoot`, but a shot already in flight is refused at once
 /// instead of queueing another one behind it. Same `--allow-shoot` guard; the server listens on 127.0.0.1 only.
 async fn trigger(State(app): S) -> Result<Json<Value>> {
-    app.ctl.shoot_allowed()?;
-    if app.ctl.shot_busy() {
-        return Err(Error::Conflict("a shot is in flight".into()));
-    }
-    shoot(State(app)).await
+    let file = app.ctl.try_shoot().await?;
+    Ok(Json(json!({"ok": true, "file": file})))
 }
 
 /// Shutter, aperture, ISO, EV, mode, battery as cached by the status tick (`null` where unknown).
@@ -656,6 +653,11 @@ mod tests {
         assert_eq!((c, b.contains(r#""ok":true"#), b.contains(r#""file":"#)), (200, true, true), "{b}");
         let (c, b) = req(addr, "POST", "/api/trigger", "{}").await; // idle: same as /api/shoot
         assert_eq!((c, b.contains(r#""ok":true"#)), (200, true), "{b}");
+        // a bounced footswitch: two triggers at once give one shot and one 409
+        let (t1, t2) = tokio::join!(req(addr, "POST", "/api/trigger", "{}"), req(addr, "POST", "/api/trigger", "{}"));
+        let mut codes = [t1.0, t2.0];
+        codes.sort();
+        assert_eq!(codes, [200, 409], "{t1:?} {t2:?}");
         assert_eq!(req(addr, "POST", "/api/key", r#"{"key":"sws","action":"down"}"#).await.0, 200);
         assert!(hub.held.lock().unwrap().contains("sws"));
         assert_eq!(req(addr, "POST", "/api/key", r#"{"key":"sws","action":"up"}"#).await.0, 200);

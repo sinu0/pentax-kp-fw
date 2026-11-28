@@ -190,10 +190,6 @@ impl Ctl {
 
     /// Shots on the real KP need `--allow-shoot` until the agent's key fix is checked there: the old
     /// agent left swr pressed and the GUI stuck on mode 259 (docs/kp-shots.md, "Shutter over PTP").
-    pub fn shot_busy(&self) -> bool {
-        self.shot.try_lock().is_err()
-    }
-
     pub fn shoot_allowed(&self) -> Result<()> {
         if matches!(self.hub.usb, "demo" | "emu") || self.allow_shoot.load(Relaxed) {
             return Ok(());
@@ -259,7 +255,19 @@ impl Ctl {
     /// camera is back on a known GUI mode (or after 5 s). The newest new file, or None.
     pub async fn shoot(self: &Arc<Self>, bulb: Option<(f64, &AtomicBool)>) -> Result<Option<String>> {
         self.shoot_allowed()?;
-        let _one = self.shot.lock().await;
+        let one = self.shot.lock().await;
+        self.shoot_held(bulb, one).await
+    }
+
+    /// `shoot`, but a shot already in flight is refused at once (409) instead of queueing behind it;
+    /// the check and the shot hold the same lock, so two bounced triggers cannot both pass.
+    pub async fn try_shoot(self: &Arc<Self>) -> Result<Option<String>> {
+        self.shoot_allowed()?;
+        let one = self.shot.try_lock().map_err(|_| Error::Conflict("a shot is in flight".into()))?;
+        self.shoot_held(None, one).await
+    }
+
+    async fn shoot_held(self: &Arc<Self>, bulb: Option<(f64, &AtomicBool)>, _one: tokio::sync::MutexGuard<'_, ()>) -> Result<Option<String>> {
         let hub = &self.hub;
         if self.seen.files.lock().unwrap().is_none() {
             self.new_files().await?; // what is on the card before the first shot
