@@ -239,6 +239,11 @@ async fn push(ctl: &Ctl) -> Result<()> {
 
 async fn apply(ctl: &Arc<Ctl>, want: &Values, snapshot: bool) -> Result<Values> {
     let _one = ctl.shot.lock().await; // the panel's keys and a shot must not interleave
+    apply_locked(ctl, want, snapshot).await
+}
+
+/// `apply` with `ctl.shot` already held.
+async fn apply_locked(ctl: &Arc<Ctl>, want: &Values, snapshot: bool) -> Result<Values> {
     if ctl.list().iter().any(|j| j.state == "running") {
         return Err(Error::Conflict("camera: a job is running".into()));
     }
@@ -336,12 +341,17 @@ async fn post_camera(State(ctl): State<Arc<Ctl>>, b: Bytes) -> Result<Json<Value
 }
 
 async fn undo(State(ctl): State<Arc<Ctl>>) -> Result<Json<Value>> {
-    let Some(prev) = UNDO.lock().unwrap().last().cloned() else {
+    let _one = ctl.shot.lock().await; // before the pop: two undos never take the same snapshot
+    let Some(prev) = UNDO.lock().unwrap().pop() else {
         return Err(Error::Refused("camera: nothing to undo".into()));
     };
-    let v = apply(&ctl, &prev, false).await?;
-    UNDO.lock().unwrap().pop();
-    Ok(Json(json!({"ok": true, "values": v, "undo": UNDO.lock().unwrap().len()})))
+    match apply_locked(&ctl, &prev, false).await {
+        Ok(v) => Ok(Json(json!({"ok": true, "values": v, "undo": UNDO.lock().unwrap().len()}))),
+        Err(e) => {
+            UNDO.lock().unwrap().push(prev); // still the newest: every snapshot push holds ctl.shot
+            Err(e)
+        }
+    }
 }
 
 async fn get_presets(State(ctl): State<Arc<Ctl>>) -> Json<Value> {
@@ -354,7 +364,14 @@ async fn save_preset(State(ctl): State<Arc<Ctl>>, Path(name): Path<String>, b: B
     let v = if b.iter().all(|c| c.is_ascii_whitespace()) { Values::default() } else { values(&b)? };
     let v = if v == Values::default() { decode(&read_raw(&ctl).await?) } else { v };
     let dir = presets_dir(&ctl);
-    std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(format!("{name}.json")), serde_json::to_vec_pretty(&v).unwrap()))
+    let (file, tmp) = (dir.join(format!("{name}.json")), dir.join(format!("{name}.json.tmp")));
+    // temp + rename: a crash or a full disk never leaves half a preset (presets() skips the .tmp)
+    std::fs::create_dir_all(&dir)
+        .and_then(|_| std::fs::write(&tmp, serde_json::to_vec_pretty(&v).unwrap()))
+        .and_then(|_| std::fs::rename(&tmp, &file))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
         .map_err(|e| Error::Refused(format!("preset: cannot write {}: {e}", dir.display())))?;
     Ok(Json(json!({"ok": true, "name": name, "values": v})))
 }
@@ -456,6 +473,28 @@ mod tests {
         assert!(back.push);
         assert_eq!(decode(&after), decode(&before));
         assert_eq!(after.get(&ISO), Some(&64)); // the manual ISO code stays; AUTO is back on
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn concurrent_undos_take_one_snapshot_each() {
+        let root = PathBuf::from(crate::ROOT);
+        let (hub, jobs) = crate::worker::Hub::new(true, "demo");
+        let ctl = Ctl::new(hub.clone(), root.clone(), crate::session::Sessions::open(PathBuf::from("/nonexistent")));
+        std::thread::spawn(move || {
+            crate::worker::run(hub, jobs, move || Ok(Box::new(crate::demo::Demo::new(&root)) as Box<dyn crate::worker::Cam>))
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        UNDO.lock().unwrap().clear(); // the only test that touches the undo stack
+        let iso = |s: &str| serde_json::from_str::<Values>(&format!(r#"{{"iso":"{s}"}}"#)).unwrap();
+        let first = decode(&read_raw(&ctl).await.unwrap()).iso;
+        apply(&ctl, &iso("400"), true).await.unwrap();
+        apply(&ctl, &iso("1600"), true).await.unwrap();
+        assert_eq!(UNDO.lock().unwrap().len(), 2);
+        let (a, b) = tokio::join!(undo(State(ctl.clone())), undo(State(ctl.clone())));
+        assert!(a.is_ok() && b.is_ok());
+        assert_eq!(decode(&read_raw(&ctl).await.unwrap()).iso, first, "both snapshots applied, newest first");
+        assert!(UNDO.lock().unwrap().is_empty());
+        assert!(undo(State(ctl.clone())).await.is_err(), "nothing to undo");
     }
 
     #[test]

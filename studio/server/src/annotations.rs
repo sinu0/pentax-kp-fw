@@ -54,10 +54,14 @@ pub fn overlay(v: &Value, x: &Value) -> Value {
         Some(_) => {} // a label Studio does not know (Orange, ...) is kept as it was
         None => v["color"] = Value::Null,
     }
-    let ours = crate::xmp::description(&v);
-    let ours: Vec<&str> = ours.lines().collect();
-    let note: Vec<&str> = x["description"].as_str().unwrap_or("").lines().filter(|l| !ours.contains(l) || l.is_empty()).collect();
-    v["note"] = note.join("\n").trim().into();
+    // the description is the note, then our comment lines (xmp::description): only the comment lines are ours
+    let cs = crate::xmp::description(&json!({"comments": v["comments"]}));
+    let d = x["description"].as_str().unwrap_or("");
+    let note = match d.strip_suffix(cs.as_str()) {
+        Some(n) if n.is_empty() || n.ends_with('\n') => n.to_string(),
+        _ => d.lines().filter(|l| l.is_empty() || !cs.lines().any(|c| c == *l)).collect::<Vec<_>>().join("\n"),
+    };
+    v["note"] = note.trim().into();
     v
 }
 
@@ -67,7 +71,8 @@ pub fn stored(sess: &Sessions, local: &str) -> Result<Option<Value>> {
     let xmp = crate::xmp::path_for(&side.with_extension("")); // side is `X.DNG.json`
     let json = std::fs::read(&side).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
     let mtime = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    let x = std::fs::read_to_string(&xmp).ok().filter(|_| json.is_none() || mtime(&xmp) >= mtime(&side));
+    // set() writes the .xmp before the .json, so only an .xmp changed later (elsewhere) is strictly newer
+    let x = std::fs::read_to_string(&xmp).ok().filter(|_| json.is_none() || mtime(&xmp) > mtime(&side));
     Ok(match (json, x) {
         (j, Some(x)) => Some(overlay(&j.unwrap_or_default(), &crate::xmp::parse(&x))),
         (Some(j), None) => Some(normalize(&j)),
@@ -86,15 +91,15 @@ pub fn set(sess: &Sessions, local: &str, patch: &Value, from: &str) -> Result<Va
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let old = stored(sess, local)?.unwrap_or_default();
     let new = merge(&old, patch, from, &crate::ptp::local_time())?;
+    let xmp = crate::xmp::path_for(&side.with_extension("")); // side is `X.DNG.json`
+    let xmp_ok = crate::xmp::write(&xmp, &new).inspect_err(|e| eprintln!("annotations: {}: {e}", xmp.display())).is_ok(); // the .json holds the record anyway
     let tmp = side.with_extension("json.tmp");
     let io = |e: std::io::Error| Error::Refused(format!("cannot write {}: {e}", side.display()));
     std::fs::write(&tmp, new.to_string()).map_err(io)?;
     std::fs::rename(&tmp, &side).map_err(io)?; // atomic: a reader never sees half a file
     sess.changed(&s, &rel);
-    let xmp = crate::xmp::path_for(&side.with_extension("")); // side is `X.DNG.json`
-    match crate::xmp::write(&xmp, &new) {
-        Ok(()) => sess.changed(&s, &crate::xmp::rel_for(rel.trim_end_matches(".json"))),
-        Err(e) => eprintln!("annotations: {}: {e}", xmp.display()), // the .json holds the record anyway
+    if xmp_ok {
+        sess.changed(&s, &crate::xmp::rel_for(rel.trim_end_matches(".json")));
     }
     Ok(new)
 }
@@ -166,7 +171,36 @@ mod tests {
         let v = overlay(&ours, &x);
         assert_eq!((v["rating"].as_u64(), v["pick"].as_bool(), v["color"].as_str(), v["note"].as_str()), (Some(2), Some(false), Some("blue"), Some("n2")));
         assert_eq!(v["comments"], ours["comments"]);
+        // the note survives our own .xmp (note + comment lines) laid over the .json
+        let own = crate::xmp::parse(&crate::xmp::render(None, &ours).unwrap());
+        assert_eq!(overlay(&ours, &own), normalize(&ours));
         // a label Studio does not know keeps the old colour
         assert_eq!(overlay(&ours, &json!({"color": "orange", "description": ""}))["color"], "red");
+    }
+
+    #[test]
+    fn note_survives_later_writes_and_xmp_edited_elsewhere_wins() {
+        let d = std::env::temp_dir().join(format!("kp-ann-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let s = Sessions::open(d.clone());
+        s.create("S").unwrap();
+        std::fs::create_dir_all(d.join("S/Captures")).unwrap();
+        std::fs::write(d.join("S/Captures/x.JPG"), b"j").unwrap();
+        let l = "session/S/Captures/x.JPG";
+        set(&s, l, &json!({"note": "keep me\n\nline 2", "comment": "c1"}), "client").unwrap();
+        assert_eq!(get(&s, l).unwrap()["note"], "keep me\n\nline 2");
+        set(&s, l, &json!({"rating": 3}), "studio").unwrap();
+        let v = get(&s, l).unwrap();
+        assert_eq!((v["note"].as_str(), v["rating"].as_u64(), v["comments"].as_array().map(Vec::len)), (Some("keep me\n\nline 2"), Some(3), Some(1)));
+        let (xp, jp) = (d.join("S/Captures/x.xmp"), d.join("S/Captures/x.JPG.json"));
+        assert!(std::fs::read_to_string(&xp).unwrap().contains("keep me"));
+        // another app rewrites the .xmp later: it wins, the comments stay Studio's
+        let other = crate::xmp::render(std::fs::read_to_string(&xp).ok().as_deref(), &json!({"rating": 5, "note": "from LR", "comments": v["comments"]})).unwrap();
+        std::fs::write(&xp, other).unwrap();
+        let later = std::fs::metadata(&jp).unwrap().modified().unwrap() + std::time::Duration::from_secs(2);
+        std::fs::File::options().write(true).open(&xp).unwrap().set_modified(later).unwrap();
+        let v = get(&s, l).unwrap();
+        assert_eq!((v["note"].as_str(), v["rating"].as_u64(), v["comments"].as_array().map(Vec::len)), (Some("from LR"), Some(5), Some(1)));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

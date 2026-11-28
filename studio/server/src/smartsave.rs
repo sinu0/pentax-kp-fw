@@ -75,7 +75,7 @@ pub fn copy_atomic(src: &Path, root: &Path, rel: &str) -> std::io::Result<PathBu
 }
 
 /// Same bytes: sizes from metadata first, then both files compared in 64 KiB chunks.
-fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
+pub(crate) fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
     let mut left = std::fs::metadata(a)?.len();
     if std::fs::metadata(b)?.len() != left {
         return Ok(false);

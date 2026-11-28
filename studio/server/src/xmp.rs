@@ -53,7 +53,8 @@ fn prop(t: &str, name: &str) -> Option<String> {
             return Some(unesc(&r[..r.find(q)?]));
         }
     }
-    let i = t.find(&format!("<{name}"))?;
+    let open = format!("<{name}");
+    let i = t.match_indices(&open).map(|m| m.0).find(|&i| t[i + open.len()..].starts_with(['>', ' ', '/', '\n', '\t', '\r']))?;
     let r = &t[i..];
     let body = &r[r.find('>')? + 1..];
     let body = &body[..body.find(&format!("</{name}>"))?];
@@ -221,6 +222,10 @@ mod tests {
         // idempotent: writing the same again changes nothing
         assert_eq!(render(Some(&t), &a).unwrap(), t);
         assert!(render(Some("<junk/>"), &ann()).is_none());
+        // a longer tag with the same prefix is another property
+        let t = "<rdf:Description><xmp:RatingPercent>80</xmp:RatingPercent><xmp:Rating>3</xmp:Rating></rdf:Description>";
+        assert_eq!(parse(t)["rating"], 3);
+        assert!(parse("<rdf:Description><xmp:LabelX>Red</xmp:LabelX></rdf:Description>")["color"].is_null());
     }
 
     #[test]

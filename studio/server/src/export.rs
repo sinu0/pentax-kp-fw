@@ -161,11 +161,15 @@ fn numbered(name: &str, n: u32) -> String {
     }
 }
 
-/// Puts `src` into `dir/name` (a hard link, else a copy); a taken name gets a suffix, unless it holds a file of
-/// the same size (collected before: `None`) or `suffix` is off (sidecars stay next to their image's name).
+/// Puts `src` into `dir/name` (a hard link, else a copy); a taken name gets a suffix, unless it holds the same
+/// file or the same bytes (collected before: `None`) or `suffix` is off (sidecars stay next to their image's name).
 fn place(src: &Path, dir: &Path, name: &str, suffix: bool) -> Result<Option<PathBuf>> {
     let io = |e: std::io::Error| Error::Refused(format!("{}: {e}", dir.join(name).display()));
-    let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
+    let same = |a: &Path, b: &Path| {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| std::fs::metadata(p).map(|m| (m.dev(), m.ino())).ok();
+        id(a).is_some() && id(a) == id(b) || crate::smartsave::same_content(a, b).unwrap_or(false)
+    };
     for n in 1..1000 {
         let dst = dir.join(numbered(name, n));
         let taken = match std::fs::hard_link(src, &dst) {
@@ -183,7 +187,7 @@ fn place(src: &Path, dir: &Path, name: &str, suffix: bool) -> Result<Option<Path
                 Err(e) => return Err(io(e)),
             },
         };
-        if taken && (!suffix || len(src) == len(&dst)) {
+        if taken && (!suffix || same(src, &dst)) {
             return Ok(None);
         }
     }
@@ -308,7 +312,9 @@ fn figure(s: &Shot, thumb_b64: &str) -> String {
         Value::Bool(false) => " <b>REJECT</b>",
         _ => "",
     };
-    let notes: String = s.ann["comments"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str().map(|t| format!("<li>{}</li>", esc(t)))).collect();
+    let note = s.ann["note"].as_str().filter(|n| !n.is_empty());
+    let comments = s.ann["comments"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str());
+    let notes: String = note.into_iter().chain(comments).map(|t| format!("<li>{}</li>", esc(t))).collect();
     format!(
         r#"<figure><img src="data:image/jpeg;base64,{thumb_b64}" alt=""><figcaption><span class="n">{}</span><span class="r">{}{}{color}{pick}</span>{}</figcaption></figure>"#,
         esc(s.name()),
@@ -456,11 +462,17 @@ fn work(ctl: &Ctl, kind: &str, req: &Req, session: &str, base: &Path, shots: &[S
             }
             if !stop.load(Ordering::Relaxed) {
                 let out = reserve(&dir, "ContactSheet.html")?;
-                std::fs::File::create(&out).and_then(|mut f| f.write_all(sheet_html(session, &crate::ptp::local_time(), &figs).as_bytes())).map_err(|e| Error::Refused(e.to_string()))?;
+                if let Err(e) = std::fs::File::create(&out).and_then(|mut f| f.write_all(sheet_html(session, &crate::ptp::local_time(), &figs).as_bytes())) {
+                    let _ = std::fs::remove_file(&out);
+                    let _ = std::fs::remove_dir_all(&tmp);
+                    return Err(Error::Refused(format!("{}: {e}", out.display())));
+                }
                 let rel = rel_of(&out);
                 ctl.sessions.changed(session, &rel);
                 upd(|t| t.outputs.push(rel));
-                if req.png {
+                if req.png && thumbs.is_empty() {
+                    done(None, Some("ContactSheet.png: skipped, no thumbnail could be made".into()));
+                } else if req.png {
                     let out = reserve(&dir, "ContactSheet.png")?;
                     let mut a: Vec<OsString> = vec!["montage".into()];
                     for (p, l) in &thumbs {
@@ -552,6 +564,13 @@ mod tests {
         std::fs::write(src.join("y.jpg"), b"mine").unwrap();
         assert_eq!(place(&src.join("y.jpg"), &dst, "y.jpg", true).unwrap(), Some(dst.join("y-2.jpg")));
         assert_eq!(std::fs::read(dst.join("y.jpg")).unwrap(), b"other");
+        // same name and size, other bytes: another file; a copy with the same bytes: collected before
+        std::fs::write(dst.join("z.jpg"), b"abcd").unwrap();
+        std::fs::write(src.join("z.jpg"), b"wxyz").unwrap();
+        assert_eq!(place(&src.join("z.jpg"), &dst, "z.jpg", true).unwrap(), Some(dst.join("z-2.jpg")));
+        std::fs::write(dst.join("w.jpg"), b"same").unwrap();
+        std::fs::write(src.join("w.jpg"), b"same").unwrap();
+        assert_eq!(place(&src.join("w.jpg"), &dst, "w.jpg", true).unwrap(), None);
         assert_eq!(std::fs::read(src.join("A/x.jpg")).unwrap(), b"one", "Captures untouched");
         assert_eq!(reserve(&dst, "y.jpg").unwrap(), dst.join("y-3.jpg"));
         let _ = std::fs::remove_dir_all(&d);
@@ -570,7 +589,7 @@ mod tests {
     #[test]
     fn base64_and_sheet() {
         assert_eq!((base64(b""), base64(b"f"), base64(b"fo"), base64(b"foo")), ("".into(), "Zg==".into(), "Zm8=".into(), "Zm9v".into()));
-        let f = figure(&shot("Captures/A/x<1>.jpg", json!({"rating": 3, "pick": true, "color": "red", "comments": [{"text": "<b>hi</b>"}]})), "AAAA");
-        assert!(f.contains("★★★☆☆") && f.contains("PICK") && f.contains("&lt;b&gt;hi") && f.contains("x&lt;1&gt;.jpg") && !f.contains("<b>hi"));
+        let f = figure(&shot("Captures/A/x<1>.jpg", json!({"rating": 3, "pick": true, "color": "red", "note": "the note", "comments": [{"text": "<b>hi</b>"}]})), "AAAA");
+        assert!(f.contains("<li>the note</li><li>&lt;b&gt;hi") && f.contains("★★★☆☆") && f.contains("PICK") && f.contains("&lt;b&gt;hi") && f.contains("x&lt;1&gt;.jpg") && !f.contains("<b>hi"));
     }
 }
