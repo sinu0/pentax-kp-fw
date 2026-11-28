@@ -1,6 +1,6 @@
 # KP Studio — Engineering Plan & Handoff for Implementation
 
-**Status (2026-11-26, afternoon):** Live USB PTP full control is implemented and verified on the real Pentax KP (fw 1.31). Stage 0: the latest agent (setting bounds, FWDC guard, two-pass `fsls_scan`) is synced over PTP; power cycle and the `ls`/photo checks are pending. Stages 1 and 2 run in parallel (agent split below), against the API contract in `docs/kp-studio-api.md`.
+**Status (2026-11-28):** Stages 0–2 are done and in use on the real KP (HW JPEG live view up to 56 fps, keys, dials, focus, shoot, gallery, tether); the Studio, Gallery & Tether, Automation, KP Body and Dev tabs of Stages 3–6 exist in part. What is open is in the two Studio sections of `docs/handoff.md`; the API is `docs/kp-studio-api.md`. The rest of this file is the original plan and the design reference (sections 1 and 5 describe the state of 2026-11-26).
 
 ---
 
