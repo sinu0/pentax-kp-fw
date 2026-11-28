@@ -38,6 +38,9 @@ from emu.soc.stubs import jpeg
 RELEASE_CHECK_UPDATE = 0x4045F5A4   # ReleaseCheckService: refresh of its state bytes (this)
 USER_INFO_SERVICE, RING_ITEM = 0x6C, 0x61  # this+0x6c: UserDataInformationService, two 0xb7-byte buffers at [+4]+4, [+8]+4
 AE_SENSOR_VALID_LOG = 0x40936778    # in AeSensorControl::Initialize, r4 = this
+AE_WRITE_OUT = 0x409108F0           # FUN_409108f0: the AE program write-out, runs all the time
+REGISTRY = 0x41049D84               # CameraInformationServiceFactory: +0x08 StateInformationService
+PHOTOMETRY_DONE = 0x4104E6E7        # CaptureAssociatedDataHelper +0x3c3: photometry done in this power hold
 TRAINING_COMPLETE, STANDBY_IN_COMPLETE = 0x403D6260, 0x403D6230  # SLVS-EC input driver: PPU status bits 1 and 0
 WAIT_VD = 0x4092F118                # CaptureBayerService: wait for the sensor's VD (this, timeout ms)
 FIRST_VD_TIMED = 0x40934CDC         # in CaptureBayer: r0 = ms the first VD took, r4 = this; +0x72: m_PpuObReadComp
@@ -143,6 +146,18 @@ def install(machine):
     dc.tap(SRIC_DATE_WANTED, sric_date)
     dc.tap(RELEASE_CHECK_UPDATE, allow_ring)
     dc.tap(AE_SENSOR_VALID_LOG, lambda cpu: machine.write(cpu.reg("r4") + 0xC, b"\0"))
+
+    def photometry_done(cpu):
+        """shortcut: photometry done is faked at power hold (as kp-stub-capture.c), so the status screen shows Tv/Av in P;
+        upgrade when the AE sensor is modelled (docs/qemu-plan.md Q8)."""
+        state = machine.r32(REGISTRY + 8)
+        if state:
+            idx = machine.r32(state + 4 + 8)   # data buffers at +4/+8, index after them (bit 15: write on, read the other)
+            buf = machine.r32(state + 4 + 4 * ((~idx & 1) if idx & 0x8000 else idx & 1))
+            if machine.read(buf + 4, 1)[0] & 0x80:
+                machine.write(PHOTOMETRY_DONE, b"\1")
+
+    dc.tap(AE_WRITE_OUT, photometry_done)
     dc.stub(TRAINING_COMPLETE, ret=1)
     dc.stub(STANDBY_IN_COMPLETE, ret=1)
     dc.stub(WAIT_VD, lambda cpu: None)
