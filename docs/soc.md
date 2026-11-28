@@ -2,17 +2,17 @@
 
 Boots the camera firmware from its reset vector: MMU setup, scatterload, `main`, the REALOS kernel, the 1 ms tick, tasks and the idle loop all run as on the camera. Hardware is modelled by small device files; what is not worth modelling is faked at function level by stub files. Plan and platform facts: `docs/soc-plan.md`. Register notes: `docs/mmio.md`.
 
-Current state (2 cores, all stubs): the camera boots to the normal status screen at about 1.3 s guest time (no lens; with `lens=kaf` 0.8 s), the menu, keys, runtime mode/e-dials (`dial`, `sfd`, `fd`, `rd`, `sd`) and K-mount lens models (`--set lens=none|ka|kaf`) work, `soc view` shows the screen live in a browser with keyboard and dial controls, live view streams a host image (`--set liveview=PATH`), a full shutter press develops a host image (`--set photo=PATH`, default `logo:`) into an Exif JPEG on the emulated SD card with instant review, and pressing `disp` plays the captured JPEG back in mode 190. `docs/img/` has the frames.
+Current state (2 cores, all stubs): the camera boots to the normal status screen at about 1.3 s guest time (no lens; with `lens=kaf` 1.0 s), the menu, keys, runtime mode/e-dials (`dial`, `sfd`, `fd`, `rd`, `sd`) and K-mount lens models (`--set lens=none|ka|kaf`) work, `soc view` shows the screen live in a browser with keyboard and dial controls, live view streams a host image (`--set liveview=PATH`), a full shutter press develops a host image (`--set photo=PATH`, default `logo:`) into an Exif JPEG on the emulated SD card with instant review, and pressing `disp` plays the captured JPEG back in mode 190. `docs/img/` has the frames.
 
 | Guest time | Event (`--cores 2`) |
 |---|---|
 | 62 ms | `System is started`, `BasicFactory is started` |
 | 79 ms | NAND drives B, E mounted (stubs) |
-| 251 ms | NAND drive A mounted, `FileSystem is started` |
-| 314 ms | `Service is initialized`, `RootFactory is started` |
-| 840 ms | `StartupMode : Normal` |
-| 1144 ms | GUI mode 259 |
-| 1271 ms | mode 1 (StatusDisplayMode); first frame at 1506 ms (with `lens=kaf`: mode 1 at 812 ms, frame 1 at 1023 ms) |
+| 249 ms | NAND drive A mounted, `FileSystem is started` |
+| 310 ms | `Service is initialized`, `RootFactory is started` |
+| 834 ms | `StartupMode : Normal` |
+| 839 ms | GUI mode 259 |
+| 863 ms | mode 1 (StatusDisplayMode); first frame at 1268 ms (with `lens=kaf`: mode 1 at 695 ms, frame 1 at 1018 ms); about 500 ms of this is an emulator wait artifact ("Boot IPCU timeline") |
 
 The CC scans the keys from about 1500 ms, so use `wait 1500` before the first key.
 
@@ -319,7 +319,7 @@ The status screen now draws at about 0.7 s (see the table at the top of this fil
 
 - Speed (measured before the real-wait change; now about 2.0 s, see the top): about 3.5 s of host time per guest second, because the CC rarely idles (about 70 idles per second). It busy-waits on reload timers 1 and 4 (0x40100638, called from 0x400CE1E4) and in `CMainApplication::WaitFlashCom` (0x40021B54, 4.6 ms each).
 - Not from the CC: 2.3 s of the boot is the DC's wait for the card mount (454.6 to 2747.4 ms), and the frame is blocked by the JPEG decoder.
-- Not investigated: why the CC needs 947 ms to answer command 0x7100.
+- The CC's 947 ms answer to command 0x7100 cannot be re-measured: today's boots send no 0x7100. The slow answers now are 0x7C00/0x7E00 (about 100 ms each, an emulator park artifact; "Boot IPCU timeline" below).
 - The CC's second log function 0x4002A3F0 (same arguments as `cc_Log`) is not tapped. It prints `Accelerometer Init Error.` about 15 times per second: the level sensor behind `cc_i2c` reads 0.
 - The CC polls 0xD0004008 (unmodelled, reads 0) from its SwitchService at 0x4003FB38, and logs `PPU ... Comm Rx Count Error` and the assertion `AfSensor.cpp:360`: PPU and AF sensor answers are missing.
 - Key injection through the CC was not tested: there is no keys stub yet.
@@ -376,9 +376,16 @@ Faked or unknown: the pixel data (the DMA buffers stay zero), integration and co
 
 Half press with `--set lens=kaf` (`--keys "wait 1200; +sws; wait 600; -sws"`): AF.S runs without errors. `AfControl::OutFocusProcessInPredictorNg` and `AfPulse::ConvertPulseIntoDefocus` run, then `AfMotor::AfBacklashDriveSequence` and `AfMotor::SetStartPwmDrive` (about 9000 calls in 600 ms): the body AF motor is driven and the CC waits for its encoder pulses (`AfMotor::OnInterrupt`), which nothing sends. Focus OK needs (inferred) sensor data with a phase difference that converges, and motor encoder pulses that move the lens.
 
-Side effects of the strictly moving TMR (`timer32.py`): CC waits on elapsed time now last their real time. With no lens this moves the boot: the CC sends CC → DC command 0xA001 at 460 ms, while a DC task waits 200 ms on flag 0x4c (`twai_flg` at `CameraInstructionService::vfunc_4+0x6a0`); the DC answers at 661 ms, mode 1 comes at 822 ms instead of 486 ms and frame 1 at 1056 ms instead of 706 ms (all times in this paragraph measured before the real-wait change). Not traced further. With the KAF lens the boot was unchanged (frame 1 at 640 ms), and the CC answers a mode-dial turn in about 300 ms, as without a lens (it was about 350 ms with the AF errors). DC command 0x7100 is not sent in today's boots; 0x7304 is answered 390–430 ms after it is sent, with or without the AF model.
+Side effects of the strictly moving TMR (`timer32.py`): CC waits on elapsed time now last their real time. With no lens this moves the boot: the CC sends CC → DC command 0xA001 at 460 ms, while a DC task waits 200 ms on flag 0x4c (`twai_flg` at `CameraInstructionService::vfunc_4+0x6a0`); the DC answers at 661 ms, mode 1 comes at 822 ms instead of 486 ms and frame 1 at 1056 ms instead of 706 ms (all times in this paragraph measured before the real-wait change). Gone in today's boots (see "Boot IPCU timeline" below). With the KAF lens the boot was unchanged (frame 1 at 640 ms), and the CC answers a mode-dial turn in about 300 ms, as without a lens (it was about 350 ms with the AF errors). DC command 0x7100 is not sent in today's boots; 0x7304 is answered 390–430 ms after it is sent, with or without the AF model.
 
 Real waits on reload timers (`timer32.py`, `Machine.park`): a core that reads a reload timer's UF bit `SPIN_LIMIT` (16) times without it being set is parked until the real underflow, and an interrupt wakes it early. Waits keep their real length (before, the timer was skipped ahead after 1000 reads and the wait was cut short). Runs are about 26% faster in host time; the boot takes longer in guest time (mode 1 at 1271 ms instead of 822 ms with no lens).
+
+Boot IPCU timeline, re-measured 2026-11-28 (scratch taps on the IPCU SEND registers and on the functions below; `soc run --cores 2 --until frame`, deterministic):
+- No lens: `StartupMode` 834 ms, mode 259 at 839, mode 1 at 863, frame 1 at 1268 ms. `lens=kaf`: mode 259 at 671, mode 1 at 695, frame 1 at 1018 ms. The table at the top had older numbers (1506 ms).
+- The 200 ms wait on flag 0x4c is gone. Its site is `FUN_406cfab0` (the symbolizer named it `vfunc_4+0x6a0` after the nearest symbol): it sends DC → CC data 0x2600 on mailbox 0 and waits up to 200 ms (`EventFlag::WaitAnd_2(this+0x58, 1, 0, 200)`). All 11 waits of the no-lens boot end within 0.4 ms (12 with KAF, at most 5.3 ms). CC → DC 0xA001 now comes at 1148 ms, after mode 1, and is answered in 0.2 ms.
+- No DC command 0x7100 and no 0x7304 in either boot: the DC → CC commands are 0x7C00 (DPU register access, 9 up to frame 1) and 0x7E00. The CC handles 0x71 in `FUN_400b1a68`, from the same dispatcher as below.
+- What slows the no-lens boot now: 4 of the 9 0x7C00 commands (at 320, 437, 550, 841 ms; 3 with KAF) are answered only after about 101 ms, and 0x7E00 at 945 ms after 100.6 ms. The DC (`FUN_406d16c8`) waits 100 ms for the reply, logs `DPU Com Timeout` and sends again. The CC reads the command within 0.4 ms and its dispatcher `FUN_400b1ce4` (case 0x7c: `FUN_400b0ea8`, `DpuDriver::SetRegBit` / `ClearRegBit`) runs at once, but the reply goes through `FUN_400af758` -> `FUN_400af08c`: while the CC's previous send is not acknowledged (`this+0xb4`, here the mailbox 1 data notification sent 0.1 ms before) it starts a 100 ms one-shot and polls `+0xb4` and the timer (`FUN_4003e90c`). The DC acknowledges at 329.4 ms and the CC's IPCU interrupt (`FUN_400af680`, case 1) clears `+0xb4` at 329.6 ms, but the poll call stays parked until 421.4 ms: after an interrupt the next UF read parks again (`timer32.py`: `spins` stays at the limit), so the loop does not get back to its `+0xb4` check until a later wake (here the DC's resend). An emulator artifact: QEMU (real timers, no park) logs no `DPU Com Timeout` and reaches mode 1 at DC tick 327 (MTTCG, 2026-11-28). About 500 ms of the no-lens boot (and about 300 ms with KAF) is this wait.
+- The real KP's boot timing is not in the docs, so frame 1 cannot be compared with the camera.
 
 ## Live-view source (`emu/soc/framesource.py`)
 

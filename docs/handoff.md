@@ -59,7 +59,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [ ] Calibrate `ae_stats` K (`ae-k`) against a KP live-view gain for a known scene (with the owner), and give the cells colour (R, G, B from the frame) if AWB matters
 
 - [ ] Level 2: further performance optimization for interactive `soc view` (after key implementations: CC spin loops, LCD PNG encode/polling overhead, quantum tuning)
-- [ ] Level 2: find why the CC needs 947 ms to answer command 0x7100 (today's boots never send 0x7100; 0x7304 is answered in 390–430 ms)
+- [x] Level 2: find why the CC needs 947 ms to answer command 0x7100: obsolete, no 0x7100 (or 0x7304) in today's no-lens or KAF boots; the slow answers now are 0x7C00/0x7E00 (`docs/soc.md` "Boot IPCU timeline")
 - [ ] Level 2: CC inputs left (PPU comm, 0xD0004008 switch poll, accelerometer)
 - [ ] Level 2: AF.S focus OK: AF motor encoder pulses (`AfMotor::OnInterrupt`; the CC spins in `AfMotor::SetStartPwmDrive`) and AF-sensor pixel data with a converging phase difference
 - [x] QEMU viewfinder metering: find the status screen's gate for the Tv/Av boxes in P (forcing the AE info flags changed nothing; `docs/qemu-plan.md` Q8)
@@ -67,7 +67,8 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [x] QEMU status screen in P shows Tv/Av: `shortcut:` hook at 0x409108f0 sets photometry done in power hold, `tests/test_qemu_ae.py` (Q8)
 - [x] QEMU viewfinder metering: scene EV knob (QOM `/machine scene-ev`, default 10) so Bv follows the scene: `shortcut:` at the AE program's read of the photometry Bv, AE id 0x2b (Q8, `tests/test_qemu_ae.py`)
 - [ ] QEMU viewfinder metering: model the AE sensor itself (pattern, light colour) when needed (Q8)
-- [ ] Level 2: trace the no-lens boot race: CC→DC 0xA001 at 460 ms vs the DC's 200 ms wait on flag 0x4c (`CameraInstructionService::vfunc_4+0x6a0`); it moved frame 1 from ~700 to ~1060 ms (measured before the real-wait change; frame 1 is now at 1506 ms)
+- [x] Level 2: trace the no-lens boot race (0xA001 vs the 200 ms wait on flag 0x4c): gone, the wait (`FUN_406cfab0`, data 0x2600) ends within 0.4 ms, 0xA001 comes after mode 1; frame 1 is at 1268 ms (`docs/soc.md` "Boot IPCU timeline")
+- [ ] Level 2: let a core woken from a `timer32` park by an interrupt re-check its loop (reset `spins`), so the CC's ack wait `FUN_400af08c` ends at the IPCU ack; removes 4-5 `DPU Com Timeout`s, ~500 ms of the no-lens boot (`docs/soc.md` "Boot IPCU timeline")
 - [ ] Give USIO a per-channel CSIO slave hook and turn the CC port chip into a real slave
 - [ ] Confirm on a real KP that the movie menu has no star-quality line (photo of menu or settings dump, array index 0x6d)
 - [x] Spot-check `Class::vfunc_N` names in the emulator for a few classes
