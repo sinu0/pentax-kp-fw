@@ -190,7 +190,7 @@ checked before the write and read back after, as `./kp e2e mods` does from the h
 - [ ] Agent: add a read-only `mpl` query (`ref_mpl` for all 11 pools of the `FUN_4073d4e0` table, plus `wtskid`) so a pool leak outside Pool 0 can be seen over PTP
 - [ ] KP (with the owner, after `mpl` exists): `./kp studio`, read `mpl` once, take 5 Studio shots from the status screen (no LV), read `mpl` after each shot's download; a pool whose free total falls every shot is a leak, a falling largest block with a steady total is fragmentation
 - [x] Map the camera menu pages (tabs, lines, key paths) so an agent can drive menus through `/api/key` + `/api/screen.png` (`docs/menu-map.md`, `tools/menu_walk.py`: 17 pages, modes 74..90)
-- [ ] Menu map: add the sub-screens behind OK (never on Development menu lines) and the movie-lever variants of the tabs
+- [x] Menu map: sub-screens behind OK (ids, lines) and the movie-lever variants of the tabs: `docs/menu-map.md`, `tools/menu_walk.py sub|movie`
 - [x] Keep the per-mod word table in step with its one source, `patcher.c`: `tests/test_qemu_mods_each.py` fails when `tools/mods_patches.json` is stale; `--save KEY` updates only that key
 - [ ] Write the daemon task with its mailbox (on, off, state, all off) in QEMU; the patcher becomes its boot client
 - [ ] Make the menu's Mods tab and Studio (through the agent) clients: a change takes at once, MODS.INI only remembers it for the next boot
