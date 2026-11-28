@@ -38,7 +38,7 @@ Each message is one `KFRM` frame exactly as `KPHB_FRAME` (0x9F0A, `docs/kp-studi
 - RLE OSD bodies (`flags_out` bit 3/4) are decoded by the client.
 - `flags_out` bit 7: the LV is at half size (P1 bit 5 asked for it). The body is still NV12 of `lv_wh`; the client scales it to the OSD's size.
 
-Client -> server text messages: `{"flags": 15}` sets the `KPHB_FRAME` P1 flags (default 15 = LV + OSD0 + OSD1 + RLE; add 0x20 for the LV at half size, so 47; other bits are dropped); `{"pause": true}` stops polling, `{"pause": false}` resumes it.
+Client -> server text messages: `{"flags": 15}` sets the `KPHB_FRAME` P1 flags (default 15 = LV + OSD0 + OSD1 + RLE; add 0x20 for the LV at half size, so 47; other bits are dropped); `{"pause": true}` stops polling, `{"pause": false}` resumes it. Both are kept per connection: the camera is polled with the union of the flags of the unpaused clients, and only when all of them are paused does polling stop.
 
 ## WebSocket `/ws/events` (JSON text, server -> client)
 

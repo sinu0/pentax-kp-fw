@@ -1,6 +1,6 @@
 //! The one thread that talks to the camera: commands first, then frame polling, a status tick
 //! once a second, and reconnect (hot-plug) whenever the link drops.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -100,6 +100,9 @@ pub struct Hub {
     /// KPHB_FRAME P1, set by /ws/feed clients.
     pub flags: AtomicU32,
     pub paused: AtomicBool,
+    /// Per /ws/feed client (id -> flags, paused); `flags`/`paused` above are their combination.
+    feeds: Mutex<BTreeMap<u64, (u32, bool)>>,
+    next_feed: AtomicU64,
     /// A shot is on: no frame polling and no status tick (no LCD reads, no storage ops) until it ends.
     pub shooting: AtomicBool,
     /// ms since `t0` when the worker entered the camera call it is in, 0 when idle.
@@ -120,7 +123,34 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(25);
 /// The camera is "not answering" when one call has run this long.
 const STUCK: Duration = Duration::from_secs(6);
 
+/// Union of the flags of the unpaused clients; `None` when all are paused (or none are connected).
+pub fn combine_feeds(clients: impl IntoIterator<Item = (u32, bool)>) -> Option<u32> {
+    clients.into_iter().filter(|c| !c.1).map(|c| c.0).reduce(|a, b| a | b)
+}
+
 impl Hub {
+    pub fn feed_join(&self) -> u64 {
+        let id = self.next_feed.fetch_add(1, Relaxed);
+        self.feed_set(id, Some((self.flags.load(Relaxed), false)));
+        id
+    }
+
+    /// Set (or with `None` drop) one feed client's wants and republish the combination.
+    pub fn feed_set(&self, id: u64, v: Option<(u32, bool)>) {
+        let mut m = self.feeds.lock().unwrap();
+        match v {
+            Some(v) => m.insert(id, v),
+            None => m.remove(&id),
+        };
+        match combine_feeds(m.values().copied()) {
+            Some(f) => {
+                self.flags.store(f, Relaxed);
+                self.paused.store(false, Relaxed);
+            }
+            None => self.paused.store(true, Relaxed),
+        }
+    }
+
     pub fn new(demo: bool, usb: &'static str) -> (Arc<Hub>, mpsc::Receiver<Job>) {
         let (jobs, rx) = mpsc::channel();
         let hub = Hub {
@@ -133,6 +163,8 @@ impl Hub {
             events: broadcast::channel(256).0,
             flags: AtomicU32::new(15),
             paused: AtomicBool::new(false),
+            feeds: Mutex::new(BTreeMap::new()),
+            next_feed: AtomicU64::new(0),
             shooting: AtomicBool::new(false),
             busy_since: AtomicU64::new(0),
             t0: Instant::now(),
@@ -451,5 +483,18 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combine_feeds_unions_unpaused() {
+        assert_eq!(combine_feeds([(1, false), (4, true)]), Some(1));
+        assert_eq!(combine_feeds([(1, false), (4, false), (8, true)]), Some(5));
+        assert_eq!(combine_feeds([(1, true)]), None);
+        assert_eq!(combine_feeds([]), None);
     }
 }

@@ -378,7 +378,8 @@ async fn feed_loop(mut sock: WebSocket, app: Arc<App>) {
     let hub = &app.hub;
     let mut rx = hub.frames.subscribe();
     rx.mark_changed();
-    hub.paused.store(false, Relaxed);
+    let id = hub.feed_join();
+    let mut want = (hub.flags.load(Relaxed), false);
     let mut sent = [None, None];
     loop {
         tokio::select! {
@@ -397,18 +398,20 @@ async fn feed_loop(mut sock: WebSocket, app: Arc<App>) {
                 Some(Ok(Message::Text(t))) => {
                     let v: Value = serde_json::from_str(&t).unwrap_or_default();
                     if let Some(f) = v["flags"].as_u64() {
-                        hub.flags.store(f as u32 & 0x6F, Relaxed); // LV 1, OSD0 2, OSD1 4, RLE 8, LV half 0x20, LV HW JPEG 0x40
+                        want.0 = f as u32 & 0x6F; // LV 1, OSD0 2, OSD1 4, RLE 8, LV half 0x20, LV HW JPEG 0x40
                         sent = [None, None];
                     }
                     if let Some(p) = v["pause"].as_bool() {
-                        hub.paused.store(p, Relaxed);
+                        want.1 = p;
                     }
+                    hub.feed_set(id, Some(want));
                 }
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                 _ => {}
             }
         }
     }
+    hub.feed_set(id, None);
 }
 
 async fn events(State(app): S, ws: WebSocketUpgrade) -> Response {
