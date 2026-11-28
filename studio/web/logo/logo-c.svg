@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="KP Studio">
+  <defs><mask id="c-m" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+    <path d="M8.3 2.2h7.4l2.6 5.2H5.7z" fill="#fff" stroke="#fff" stroke-width="0.8" stroke-linejoin="round"/>
+    <circle cx="12" cy="14.2" r="8.3" fill="#fff"/>
+    <polygon points="12,11.2 14.85,13.27 13.76,16.63 10.24,16.63 9.15,13.27" fill="#000"/>
+    <path d="M12 11.2L16.66 7.82M14.85 13.27L19.51 16.66M13.76 16.63L11.99 22.1M10.24 16.63L4.48 16.63M9.15 13.27L7.37 7.8" stroke="#000" stroke-width="1.15" stroke-linecap="round"/>
+  </mask></defs>
+  <rect width="24" height="24" fill="#e3a04c" mask="url(#c-m)"/>
+</svg>

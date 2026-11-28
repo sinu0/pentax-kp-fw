@@ -49,7 +49,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .tb-left { display: flex; align-items: center; flex: none; width: var(--side-w); padding-left: 20px; }
 .tb-right { display: flex; align-items: center; justify-content: flex-end; gap: 12px; flex: 1; min-width: 0; }
 .brand { display: flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 500; letter-spacing: -0.01em; white-space: nowrap; }
-.brand-mark { width: 20px; height: 20px; fill: none; stroke: var(--amber); stroke-width: 2.2; stroke-linecap: round; }
+.brand-mark { flex: none; width: 24px; height: 24px; }
 .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; white-space: nowrap; color: var(--dim); }
 .pill[data-state="live"] { color: var(--text); }
 .pill[data-state="off"] { border-color: rgb(227 160 76 / 0.5); color: var(--amber); }
