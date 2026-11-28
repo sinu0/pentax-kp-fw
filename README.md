@@ -42,6 +42,7 @@ Do not press OK on Development Menu5 `LENS CPU FWUP`: it flashes the lens CPU.
 ## Where to read next
 
 - `docs/handoff.md`: current state and open tasks
+- `docs/index.md`: every doc in one line; `CLAUDE.md`: rules for agents
 - `docs/qemu-plan.md`: the QEMU emulator; `docs/soc.md`, `docs/scenarios.md`: the Python reference emulator
 - `docs/decisions.md`: decisions log; `docs/recovery-plan.md`: before anything is flashed
 - `docs/code-map.md`: firmware map and the Ghidra pseudo-C in `unpacked/decomp/` (optional, not needed to run)
