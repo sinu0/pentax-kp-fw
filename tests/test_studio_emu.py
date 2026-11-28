@@ -142,7 +142,7 @@ def main():
         port = free_port()
         q = boot(sd, root, sock)
         log = open(Path(td) / "server.log", "wb")
-        srv = subprocess.Popen([str(SERVER), "--emu", str(sock), "--port", str(port)], stdout=log, stderr=subprocess.STDOUT)
+        srv = subprocess.Popen([str(SERVER), "--emu", str(sock), "--port", str(port), "--sessions-dir", str(Path(td) / "sessions")], stdout=log, stderr=subprocess.STDOUT)
         api = Api(port)
         try:
             for _ in range(100):
@@ -305,9 +305,6 @@ def main():
                     srv.kill()
                 q.__exit__(None, None, None)
                 log.close()
-                if 'dl' in locals():
-                    (ROOT / "ext/studio-session" / time.strftime("%Y-%m-%d") / Path(dl["local"]).name).unlink(missing_ok=True)
-                    (ROOT / "ext/studio-session" / time.strftime("%Y-%m-%d") / (Path(dl["local"]).name + ".json")).unlink(missing_ok=True)
         print((Path(td) / "server.log").read_text()[-1500:])
         assert srv.returncode == 0, srv.returncode
     print(f"studio emu ok in {time.time() - t_start:.0f} s: state, feed + OSD cache, keys, ls, shoot pauses the feed, gallery, "

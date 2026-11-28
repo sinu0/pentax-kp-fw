@@ -62,6 +62,7 @@ All v1 rules hold (errors, 503 without a camera, `--demo` answers everything). N
 ## Server options
 - `--emu SOCKET`: talk to the agent in QEMU over the `kp-hostlink` unix socket (`./kp emu-link`) instead of USB. `State.usb` is then `"emu"`.
 - `./kp studio --emu` starts `./kp emu-link` and the server together.
+- `--sessions-dir DIR`: where the sessions live (default `ext/studio-session/`, see "Sessions").
 
 ## Controls
 | Method, path | Body | Answer |
@@ -76,15 +77,32 @@ All v1 rules hold (errors, 503 without a camera, `--demo` answers everything). N
 ## Gallery & Tether
 | Method, path | Answer |
 |---|---|
-| `GET /api/gallery?folder=C:\DCIM\101_2611` | `{"ok": true, "folders": [...], "files": [{"path", "name", "size", "local": "session/..." or null}]}` newest first; no `folder` = newest folder |
+| `GET /api/gallery?folder=C:\DCIM\101_2611` | `{"ok": true, "folders": [...], "files": [{"path", "name", "size", "local": "session/..." (the current session's copy) or null}]}` newest first; no `folder` = newest folder |
 | `GET /api/exif?path=C:\DCIM\...\IMGP0001.PEF` | | `{"ok": true, "exif": {"shutter": "1/125", "aperture": "F2.8", "iso": 400, "focal_mm": 35, "focus_mode": "AF-S", "af_point": "auto", "af_defocus": 199, "camera_temp_c": 24}}` (the last four from the Pentax MakerNote: FocusMode, AFPointSelected, AFInfo byte 6, CameraTemperature 0x0047 as signed °C) from the first 256 KB of a JPEG, DNG or PEF; fields the file lacks are left out, `{}` without Exif |
 | `GET /api/thumb?path=...&size=N` | JPEG: the embedded preview of a DNG/PEF, or the JPEG itself; cached on disk per `size`. `size` = long side in px the client needs (the grid and filmstrip send 320, 640 on a HiDPI screen): the smallest embedded preview of at least that size, the largest when none is big enough. Candidates: the TIFF previews (IFD1 160 px thumbnail, ~3 MB JpgFromRaw) and the Pentax MakerNote preview (720x480, ~55 KB; tags 2 size, 3 length, 4 start from the MakerNote start), so a tile costs ~55 KB for PEF, DNG and firmware JPEGs (the JPEG head read is 64 KB); a JPEG without a big-enough preview is read whole. No `size` = the largest preview / the whole file (single-picture view) |
 | `GET /api/raw.jpg?path=...[&wb=r,g,b]` | JPEG of a .PEF/.DNG developed on the host: the original is downloaded into the session folder (kept, a later download is free), `dcraw_emu -h -w -o 1` (half size, camera WB, sRGB) then `magick -quality 90`; cached in `ext/studio-session/raw/`. Optional `wb=r,g,b` = absolute raw-channel multipliers (each 0.05..32, else 400) replace the camera WB (`dcraw_emu -r r g b g`) and are part of the cache key; the Gallery look panel (`look.js`) sends them from its grey-card eyedropper. 400 for other files, 501 when `dcraw_emu` or `magick` is missing. The Gallery's RAW chip uses it (hidden in demo mode) |
-| `POST /api/download` `{"path": "..."}` | `{"ok": true, "local": "session/IMGP4425.DNG"}`; runs between frames, does not stop the feed for more than one chunk at a time |
-| `GET /session/<name>` | a downloaded file |
+| `POST /api/download` `{"path": "..."}` | `{"ok": true, "local": "session/Shoot1/Captures/LookA/Shoot1_LookA_0001.DNG"}` into the current session, named by its template (see "Sessions"); a file the session already has answers its `local` without reading the card again; runs between frames, does not stop the feed for more than one chunk at a time |
+| `GET /session/<session>/<folder>/.../<file>` | a downloaded file (every part a safe name, 404 otherwise) |
 | `POST /api/tether` `{"on": true, "auto_download": true}` | after each shot (Studio or the camera's own button) new files are found and downloaded; `{"type": "file", ...}` events as in v1, plus `"local"` |
 
-Session folder: `ext/studio-session/<date>/` (outside git). Pick/reject/star go to `<file>.json` next to the file: `POST /api/rate {"local": "...", "rating": 0..5, "pick": true|false|null}`.
+Pick/reject/star go to `<file>.json` next to the downloaded file: `POST /api/rate {"local": "...", "rating": 0..5, "pick": true|false|null}`.
+
+## Sessions (`studio/server/src/session.rs`)
+A session is a project folder under `--sessions-dir` (default `ext/studio-session/`, outside git): `<name>/Captures/<Look>/`, `Selects/`, `Output/`, `Trash/` and `<name>/session.json` (template, Look, last sequence number, and the download index: camera path -> file). The server starts in the session last selected (`<dir>/current`), else in one named by today's date (`2026-11-28`, created on its first download). The camera log stays in `ext/studio-session/<date>/camera.log`.
+
+| Method, path | Body | Answer |
+|---|---|---|
+| `GET /api/sessions` | | `{"ok": true, "current": "Shoot1", "sessions": ["Shoot1", "Shoot2"]}` (folders with a `session.json`) |
+| `POST /api/sessions` | `{"name": "Shoot2"}` | creates it and makes it current: `{"ok": true, "session": {...}}`; 409 when it exists |
+| `POST /api/session/select` | `{"name": "Shoot1"}` | opens an existing one (400 when there is none) |
+| `POST /api/session` | `{"template": "{session}_{sub}_{seq:04}", "sub": "LookA"}` | sets the current session's naming template and/or Look/SKU (`""` = none); either field may be left out |
+
+`State.session` (also in every state event) and the `session` of the answers above: `{"name", "template", "sub", "seq", "subs": [Look folders in Captures/]}`.
+
+- Downloads (`/api/download`, the RAW view's original, tether auto-download) are keyed by the camera path, so `IMGP0001.PEF` from `100PENTX` and `101PENTX` are two files; `/api/gallery`'s `local` is the current session's copy, so it is `null` again after a switch.
+- Names: session and Look names are safe names (`A-Z a-z 0-9 . _ -`, at most 64, no leading dot; `thumbs` and `raw` are reserved); `session/...` paths are checked part by part, nothing leaves the sessions dir.
+- Template tokens: `{session}`, `{sub}` (the Look), `{date}` (`YYYY-MM-DD`), `{seq}` or `{seq:04}` (zero-padded to 0..9 digits), `{orig}` (the card's name without the extension), `{iso}` and `{lens}` from the file's Exif (`{lens}` is the focal length, `35mm`: the KP names its lens only as a MakerNote LensType code). Characters outside the safe set become `-`, empty tokens leave no doubled or trailing `_`, the stem is cut at 48; an unknown token is a 400. The card's extension is kept.
+- Each new download takes the next sequence number (kept in `session.json`); a RAW+JPEG pair (same card name, other extension) shares one stem. A name already on disk or in the index gets `-2`, `-3`, ...: nothing is overwritten. Files on the card are only read.
 
 ## Automation (jobs)
 | Method, path | Body |
