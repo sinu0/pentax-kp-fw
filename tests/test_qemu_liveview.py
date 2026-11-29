@@ -1,4 +1,4 @@
-"""Q4: live view on the QEMU `kp` machine (scenarios of test_soc_liveview.py and test_soc_liveview_video.py). Flipping the
+"""Q4: live view on the QEMU `kp` machine. Flipping the
 live lever raises the mirror (mode 2), live view runs steadily in mode 3 (no sensor-link, process-wait or frame-drop
 errors), the LCD shows a picture, and the lever back leaves live view for mode 1. With a lavfi `testsrc` video as the
 source the frames change from one to the next, and switching the source at run time (qom-set on /machine/kp-framesrc)

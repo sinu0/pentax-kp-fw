@@ -1,4 +1,4 @@
-"""Q4: playback on the QEMU `kp` machine (the scenario of test_soc_playback.py): capture a photo to the SD card, boot
+"""Q4: playback on the QEMU `kp` machine: capture a photo to the SD card, boot
 again with that card and press `disp`: mode 190 shows the picture, 6016x4000 decoded and resized. MTTCG
 QEMU_PLAYBACK_RUNS times (default 2), once with -icount. Skips without a QEMU build or `magick`."""
 import os

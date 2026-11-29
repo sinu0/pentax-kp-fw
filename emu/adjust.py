@@ -1,8 +1,8 @@
 """The camera's own factory calibration on drive E:, from a Developers Menu 2 `CAMERA=>SD` backup (docs/soc.md).
 
 `firmware_root(backup)` returns a firmware directory like `unpacked/` (main.bin and res/, the rest linked) whose
-res/E holds the backup's adjustment files instead of the blank templates of the update package. Both emulators take
-it as their root (`-kernel ROOT/main.bin`, `soc run --root`). The directory is a cache in ext/adjust, one per backup
+res/E holds the backup's adjustment files instead of the blank templates of the update package. QEMU takes
+it as its root (`-kernel ROOT/main.bin`). The directory is a cache in ext/adjust, one per backup
 version and root: the backup is per-camera data and never goes into the repository.
 
 The split is the firmware's own `DSP ADJ DAT SD=>CAMERA` (FUN_405e9cdc): it reads all of `C:\\KBnnn.ADJ` and writes

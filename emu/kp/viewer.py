@@ -1,13 +1,12 @@
-"""Live viewer: run a level-2 machine continuously and show its LCD in a local web page.
+"""The browser viewer's page and endpoints; emu/targets/qemu_view.py (`kpemu.py qemu view`) runs it on QEMU.
 
-    kpemu.py soc view [--port 8765] [soc run options]      # then open http://127.0.0.1:8765/
+    kpemu.py qemu view [--port 8765] [...]      # then open http://127.0.0.1:8765/
 
-The machine runs in a background thread in steps of STEP_MS guest time. The display device
-writes each new LCD frame to `board["png"]` (a temporary file unless --png is given); after a
-step the viewer picks it up. Key events from the page are queued and applied between steps.
+A subclass runs the machine in `_run` and implements the key, dial and state hooks below. Key events from the
+page are queued and applied by the run thread.
 
     GET  /           the page (interactive Pentax KP rear body + inline JS/CSS)
-    GET  /body.jpg   rear photo of the black Pentax KP, 905x695 (emu/soc/kp_rear.jpg; not in git: it is
+    GET  /body.jpg   rear photo of the black Pentax KP, 905x695 (emu/kp/kp_rear.jpg; not in git: it is
                      Ricoh's product photo. Without it the hotspots sit on a plain grey body)
     GET  /frame.png  the latest LCD frame (overlaid into the body's LCD window)
     GET  /stream.mjpg  multipart/x-mixed-replace JPEG stream of the LCD, one part per changed frame (only when
@@ -15,27 +14,25 @@ step the viewer picks it up. Key events from the page are queued and applied bet
     GET  /state      JSON: guest_ms, speed (wall s per guest s), frames, dial, sfd, log (last line), stop
     POST /key        JSON {"name": "menu", "down": true}; name is a BUTTONS label or a key name
     POST /dial       JSON {"dial": "Av"} or {"sfd": 1} or {"turn": "fd"|"rd"|"sd", "steps": 1}
-    GET  /sources    JSON: current source spec, its error (or null) and the choices (framesource.list_sources:
-                     cameras, files of `--set media_dir=DIR`, the test picture)
+    GET  /sources    JSON: current source spec, its error (or null) and the choices (cameras, files of the
+                     media folder, the test picture)
     POST /source     JSON {"spec": "/dev/video0" | file path | "logo:"}: live-view source from the next frame on
     POST /upload?name=clip.mp4   raw body saved into media_dir (a temporary one if unset); then POST /source it
 """
 import json
 import queue
-import tempfile
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from emu.soc import framesource, keys
-from emu.soc.devices.cc_keys import DIAL_POSITIONS, parse_dial
+from emu.kp.keys import DIAL_POSITIONS, NAMES, ROTARY, parse_dial
 
 BODY_IMAGE = Path(__file__).with_name("kp_rear.jpg")
 
-STEP_MS = 20
 MAX_UPLOAD = 500 << 20
+VIDEO_EXT = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".mpg", ".mpeg", ".gif"}   # what /upload takes
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff", ".pef", ".dng"}
 MIN_HOLD_MS = 120          # > 2 CC 42 ms key-scan cycles so quick mouse clicks always register
 MIN_HOLD_SHUTTER_MS = 350  # shutter full press needs ~300 ms for ReleaseCheckService
 # label, key names pressed together, keyboard keys (KeyboardEvent.key; "Shift+Enter" for that chord)
@@ -278,12 +275,12 @@ poll();
 
 
 class Viewer:
-    """The web front end; this class runs a Python-emulator machine. emu/targets/qemu_view.py subclasses it for QEMU:
-    it replaces `_run` and the `_hold`/`_later`/`_dial`/`_sfd`/`_turn`/`_now` and state hooks."""
+    """The web front end. emu/targets/qemu_view.py subclasses it: `_run` and the `_hold`/`_later`/`_dial`/`_sfd`/
+    `_turn`/`_now` and state hooks talk to the machine."""
 
-    def __init__(self, machine, png_path, board=None):
-        self.m, self.png_path = machine, Path(png_path)
-        self.board = machine.board if board is None else board   # live-view source and media folder live here
+    def __init__(self, png_path):
+        self.png_path = Path(png_path)
+        self.board = {}                      # the live-view choice when the machine has no source device
         self.events = queue.Queue()          # (key name, pressed), applied by the run thread
         self.frames, self.png = 0, b""
         self.stream = None                   # an object with wait(last) -> (count, jpeg): enables /stream.mjpg
@@ -291,25 +288,6 @@ class Viewer:
         self.pressed_at, self.gen = {}, {}   # keep every quick click down for at least MIN_HOLD_MS
         self.quit = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
-
-    # what the run thread does to the machine (guest time in ms)
-    def _now(self):
-        return self.m.now_ms
-
-    def _later(self, ms, fn):
-        self.m.at(ms, fn)
-
-    def _hold(self, name, down):
-        keys.hold(self.m, name, down)
-
-    def _dial(self, code):
-        keys.dial(self.m, code)
-
-    def _sfd(self, pos):
-        keys.sfd(self.m, pos)
-
-    def _turn(self, name, steps):
-        keys.turn(self.m, name, steps)
 
     def _apply_events(self):
         pressed_at, gen = self.pressed_at, self.gen
@@ -336,47 +314,19 @@ class Viewer:
             elif kind == "turn":
                 self._turn(*args)
 
-    def _run(self):
-        m, disp = self.m, self.m.dev["disp"]
-        mark = (time.monotonic(), m.now_ms)
-        while not self.quit.is_set():
-            self._apply_events()
-            reason = m.run(ms=STEP_MS)
-            if disp.frames != self.frames:
-                self.png, self.frames = self.png_path.read_bytes(), disp.frames
-            now = (time.monotonic(), m.now_ms)
-            if now[1] - mark[1] >= 500:      # speed over the last half second of guest time
-                self.speed = (now[0] - mark[0]) / (now[1] - mark[1]) * 1000
-                mark = now
-            if not reason.startswith("time"):
-                self.stop_reason = reason
-                print(f"stop: {reason}", flush=True)
-                return
-
-    def _dial_name(self):
-        return self.m.dev["cc_keys"].dial_name
-
-    def _sfd_pos(self):
-        return self.m.dev["cc_keys"].sfd_pos
-
-    def _last_log(self):
-        return self.m.log[-1] if self.m.log else ""
-
     def frame_png(self):
         return self.png
 
     def source_state(self):
-        """(spec, error) of the live-view source."""
-        src = framesource.current(self.board)
-        return src.spec, src.error
+        """(spec, error) of the live-view source; without a source device the choice is only kept here."""
+        return self.board.get("liveview", "logo:"), None
 
     def select_source(self, spec):
         """Switch the live-view source; raises ValueError (bad spec) or TypeError; returns the spec."""
-        return framesource.select(self.board, spec).spec
-
-    def media_folder(self):
-        """Where uploads go; created on first use."""
-        return Path(self.board.setdefault("media_dir", tempfile.mkdtemp(prefix="kpemu-media-")))
+        if not isinstance(spec, str):
+            raise TypeError("spec must be a string")
+        self.board["liveview"] = spec
+        return spec
 
     def state(self):
         spec, error = self.source_state()
@@ -387,8 +337,7 @@ class Viewer:
 
     def sources(self):
         spec, error = self.source_state()
-        return {"current": spec, "error": error,
-                "sources": framesource.list_sources(self.board.get("media_dir"))}
+        return {"current": spec, "error": error, "sources": []}
 
     def handler(self):
         viewer = self
@@ -453,7 +402,7 @@ class Viewer:
                 if self.path == "/key":
                     try:
                         name, down = body["name"], bool(body["down"])
-                        names = _BY_LABEL.get(name) or ([name] if name in keys.NAMES else None)
+                        names = _BY_LABEL.get(name) or ([name] if name in NAMES else None)
                     except (KeyError, TypeError):
                         names = None
                     if not names:
@@ -471,7 +420,7 @@ class Viewer:
                             if not (0 <= pos <= 7):
                                 raise ValueError
                             viewer.events.put(("sfd", pos))
-                        elif "turn" in body and body["turn"] in keys.ROTARY:
+                        elif "turn" in body and body["turn"] in ROTARY:
                             viewer.events.put(("turn", body["turn"], int(body.get("steps", 1))))
                         else:
                             raise ValueError
@@ -489,7 +438,7 @@ class Viewer:
             def _upload(self):
                 name = Path(parse_qs(urlparse(self.path).query).get("name", [""])[0]).name
                 size = int(self.headers.get("Content-Length", 0))
-                if Path(name).suffix.lower() not in framesource.VIDEO_EXT | framesource.IMAGE_EXT or not 0 < size <= MAX_UPLOAD:
+                if Path(name).suffix.lower() not in VIDEO_EXT | IMAGE_EXT or not 0 < size <= MAX_UPLOAD:
                     return self._send(400, b'{"error": "want an image or video file up to 500 MB"}')
                 folder = viewer.media_folder()
                 folder.mkdir(parents=True, exist_ok=True)

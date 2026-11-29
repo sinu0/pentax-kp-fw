@@ -1,7 +1,8 @@
 """The picture the display controller shows, composed from its registers and guest RAM.
 
-    width, height, rgba, colours = render(disp, machine.read)    # disp = machine.dev["disp"]
-    save(machine, "out.png")                                     # the LCD picture as it is now
+    width, height, rgba, colours = render(disp, read)    # disp.r(offset) -> register, read(addr, n) -> bytes
+
+The reference model of qemu/hw/misc/kp-disp.c's composition (tests/test_qemu_ui.py compares the two).
 
 Layers of one interface, bottom to top:
 - main ("Vram"): YCbCr 4:2:0, a luma plane and an interleaved CbCr plane at half height (IDT = 4), full-range BT.601;
@@ -19,7 +20,7 @@ the picture is black; with FDOEN set it is the forced colour FODATA.
 
 The picture is in input coordinates, 720x480 for the LCD. The controller then scales it to the
 panel (640x480, HRSZ1 = 0x908); that is not applied, and neither are the colour matrices.
-`python -I emu/soc/frame.py` runs a self-check.
+`python -I emu/kp/frame.py` runs a self-check.
 """
 import functools
 import itertools
@@ -158,14 +159,6 @@ def render(disp, read, iface=LCD):
     if sys.byteorder == "big":
         pixels.byteswap()
     return width, height, pixels.tobytes(), len(set(canvas))
-
-
-def save(machine, path, iface=LCD):
-    """Write the picture as it is now to a PNG; returns (width, height, number of colours)."""
-    from emu import png
-    width, height, pixels, colours = render(machine.dev["disp"], machine.read, iface)
-    png.write(path, width, height, pixels)
-    return width, height, colours
 
 
 def _selftest():

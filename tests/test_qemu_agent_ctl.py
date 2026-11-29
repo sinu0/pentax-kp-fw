@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 from emu.targets.qemu import QEMU, Session  # noqa: E402
 from tools import kp_app, kp_usb  # noqa: E402
 
-BLOCK = 0x41300020   # the switch block the CC sends the DC (emu/soc/keys.py)
+BLOCK = 0x41300020   # the switch block the CC sends the DC (emu/kp/keys.py)
 
 
 def modes(q, at):

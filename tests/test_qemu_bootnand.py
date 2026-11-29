@@ -1,6 +1,6 @@
-"""Q5: `-machine kp,boot-nand=on` end to end: the Python SD Writer run writes a NAND image (as tests/test_soc_sdwriter.py (b)),
-QEMU's boot ROM model loads main from it (kp-romboot) and the firmware reaches "New Mode Id 1" and the status screen.
-Skips without a QEMU build. About 2 minutes (the Python SD Writer run).
+"""Q5: `-machine kp,boot-nand=on` end to end: the SD Writer on QEMU writes a NAND image (as tests/test_qemu_sdwriter.py (b)),
+QEMU's boot ROM model loads main from it (kp-romboot) and the firmware reaches "New Mode Id 1" and the status screen,
+through `kpemu.py qemu run --screendump`. Skips without a QEMU build.
 """
 import os
 import subprocess
@@ -10,14 +10,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
 
-from emu.soc.machine import Machine  # noqa: E402
+import backend  # noqa: E402
 from tools import pfw  # noqa: E402
 
 QEMU = Path(os.environ.get("KP_QEMU", ROOT / "ext/qemu/build/qemu-system-arm"))
 KPEMU = [sys.executable, "-I", str(ROOT / "tools/kpemu.py")]
 BLOCKS = 256
-SHUTDOWN = 0x40000B24
 
 
 def main():
@@ -26,15 +26,8 @@ def main():
         return
     files = pfw.sdwriter_files((ROOT / "download/fwdc232b.bin").read_bytes())
     with tempfile.TemporaryDirectory() as tmp:
-        card = Path(tmp) / "card"
-        card.mkdir()
-        for name, blob in files.items():
-            (card / name).write_bytes(blob)
-        nand = Path(tmp) / "k.nand"
-        m = Machine(mips=10, board={"boot_pins": 0, "nand": str(nand), "nand_blocks": BLOCKS, "sdcard": str(card)})
-        m.bus.poll_limit = 0
-        assert m.run(ms=60000, until=SHUTDOWN).startswith("pc:")
-        assert "complete!" in bytes(m.dev["usio"].tx).decode("latin-1")
+        text, nand = backend.sdwriter(tmp, "card", files, blocks=BLOCKS)
+        assert "complete!" in text and "Error occur" not in text, text[-1500:]
         shot = Path(tmp) / "boot.png"
         out = subprocess.run([*KPEMU, "qemu", "run", "--ms", "30000", "--until", r"New Mode Id 1$", "--after", "1500",
                               "--screendump", str(shot), "--qemu-arg=-machine", "--qemu-arg=kp,boot-nand=on",

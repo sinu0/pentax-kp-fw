@@ -4,8 +4,8 @@ unpacked.log
 __pycache__/
 .venv/
 ext/
-# Ricoh product photo used by soc view; local only (copyright)
-emu/soc/kp_rear.jpg
+# Ricoh product photo used by qemu view and Studio; local only (copyright)
+emu/kp/kp_rear.jpg
 # Per-camera calibration backups from Development Menu2 (serial/MAC/calibration, local only)
 camera-backup/
 mods/assets/kphb/doom/build/

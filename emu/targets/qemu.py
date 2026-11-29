@@ -25,7 +25,7 @@ from pathlib import Path
 
 from emu.adjust import firmware_root
 from emu.core import ROOT, load_symbols
-from emu.soc.devices.cc_keys import lens_arg
+from emu.kp.keys import lens_arg, parse_dial
 
 QEMU = Path(os.environ.get("KP_QEMU", ROOT / "ext/qemu/build/qemu-system-arm"))  # KP_QEMU: another build
 AUDIODEV = os.environ.get("KP_AUDIODEV", "none")  # -audiodev driver for the play stub (kp-stub-audio.c): none = silent; pipewire, pa, alsa to hear it
@@ -76,14 +76,14 @@ def display(window):
 
 def card_args(sdcard, tmp):
     """QEMU arguments for `--sdcard DIR|IMG`: the SD card on the SDHCI (a FAT32 image of the files in DIR, built by
-    emu/soc/fatimage.py, or IMG itself, writable) and, for a DIR, the machine property that makes the firmware's file
-    stub serve DIR as drive C: in place (as `--set sdcard=DIR` in the Python emulator), so files the firmware writes
+    emu/kp/fatimage.py, or IMG itself, writable) and, for a DIR, the machine property that makes the firmware's file
+    stub serve DIR as drive C: in place, so files the firmware writes
     land in DIR. shortcut: with an IMG the stub's C: is an empty temporary directory; read the image back with mtools."""
     if not sdcard:
         return []
     path = Path(sdcard).resolve()
     if path.is_dir():
-        from emu.soc import fatimage
+        from emu.kp import fatimage
         image = Path(tmp) / "card.img"
         data = fatimage.build(path)
         image.write_bytes(data)
@@ -306,7 +306,7 @@ def run(argv):
         # QEMU's own messages and the stubs' log lines (kp_log) on stderr, apart so they never split a UART line
         threading.Thread(target=lambda: [lines.put(b"qemu: " + raw) for raw in proc.stderr], daemon=True).start()
         qmp = Qmp(sock)
-        from emu.soc.devices.cc_keys import parse_dial  # -S: the keys device is set before the first instruction
+        # -S: the keys device is set before the first instruction
         for prop, value in (("lens", opts.lens and lens_arg(opts.lens)), ("dial", opts.dial and parse_dial(opts.dial)), ("sfd", opts.sfd)):
             if value is not None:
                 reply = qmp.call("qom-set", path="/machine/kp-keys", property=prop, value=value)

@@ -1,6 +1,6 @@
 """QEMU: the CC's thermistor A/D conversions answer the QOM knob /machine temp-c (qemu/hw/misc/kp-stub-level.c): the shared
 block 0x41301288 (7 x u16 big-endian AD codes) decodes with the DC's formulas (docs/temperature.md) to the knob's
-temperature. Python twin: tests/test_soc_temp.py. Skips without a QEMU build."""
+temperature. Skips without a QEMU build."""
 import math
 import sys
 from pathlib import Path

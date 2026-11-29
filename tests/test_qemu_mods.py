@@ -26,7 +26,7 @@ from emu.targets.qemu import QEMU, Session  # noqa: E402
 from tools import kp_app  # noqa: E402
 
 DEBUG_MODE = (0x40416D24, 0x40416D50)   # the two DEBUG_MODE flag getters (IsDebugMode 0x4071c3d8 calls the first)
-YWTH_LCD = 0x200C4310       # LCD interface main layer luminance alarm thresholds (emu/soc/frame.py)
+YWTH_LCD = 0x200C4310       # LCD interface main layer luminance alarm thresholds (emu/kp/frame.py)
 MODS = ["bitrate_factor_pct=150", "no_25min_limit=1", "zebra_high=235", "zebra_low=16", "movie_af_speed=1250",
         "movie_af_wobble_pct=75", "eye_af_side=1", "usb_normal=1", "debug_banner=."]
 

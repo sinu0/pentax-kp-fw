@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from emu.soc.devices.cc_keys import lens_arg, photo_lens_rom  # noqa: E402
+from emu.kp.keys import lens_arg, photo_lens_rom  # noqa: E402
 
 
 def photo(rom, big):
@@ -27,6 +27,4 @@ with tempfile.TemporaryDirectory() as tmp:
         p.write_bytes(photo(rom, big))
         assert photo_lens_rom(p) == rom, big
     assert lens_arg(f"file:{p}") == "kaf:" + rom.hex() and lens_arg("ka") == "ka"
-    from emu.soc.machine import Machine
-    Machine(cores=2, board={"lens": f"file:{p}"})   # the Python emulator takes it as a KAF lens with that ROM
 print("ok")

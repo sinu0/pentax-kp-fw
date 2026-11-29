@@ -1,10 +1,10 @@
-// KP Body tab: the rear body photo with the 17 hotspots of emu/soc/viewer.py, press-and-hold keys over
+// KP Body tab: the rear body photo with the 17 hotspots of emu/kp/viewer.py, press-and-hold keys over
 // POST /api/key {"action": "down"|"up"}, dials by wheel/drag/click/arrows, and a live LCD on the same WebGL renderer.
 import { $, el, S, on, api, sendKey, beacon, renderers, showError } from "./core.js";
 import { MD_MODES, mdPosition, backdropToAlpha } from "./logic.js";
 import { createRenderer } from "./gl.js";
 
-// emu/soc/viewer.py HOTSPOTS on kp_rear.jpg (905x695), in %: left, top, width, height, shape, kind, target, title.
+// emu/kp/viewer.py HOTSPOTS on kp_rear.jpg (905x695), in %: left, top, width, height, shape, kind, target, title.
 const HOTSPOTS = [
   [4.0, 19.5, 14.5, 10.5, "rect", "dial", "md", "Mode dial"],
   [55.2, 19.0, 14.0, 8.5, "rect", "sfd", "sfd", "Smart Function Dial"],

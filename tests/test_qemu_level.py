@@ -1,6 +1,6 @@
 """QEMU: the CC accelerometer (qemu/hw/misc/kp-stub-level.c) answers, CC shared data block 10 holds orientation 1
 (landscape) and roll 0 by default, and the live-view level gauge follows the QOM knob /machine level ("X,Y,Z" milli-g).
-Python twin: tests/test_soc_level.py. Skips without a QEMU build."""
+Skips without a QEMU build."""
 import sys
 import tempfile
 from pathlib import Path

@@ -1,4 +1,4 @@
-"""tests/test_soc_sdwriter_entry.py on QEMU (docs/mmio.md "Board version and the updater").
+"""SD Writer entry on QEMU (docs/mmio.md "Board version and the updater").
 
 `main` jumps to the SD Writer only when DC P0.5 (shutter full press) and PD.1 (AF/AE-L) read low and, for board versions above
 1, P9.1 (card door) reads low too. Checked for all 16 board versions and all 8 pin combinations (kp-gpio `board-ver` and
