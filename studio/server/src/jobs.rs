@@ -308,18 +308,18 @@ impl Ctl {
                     // +0x154 keeps the last result until the half press resets it to 0: wait for the 0, then the result
                     let (t, mut searching, mut result) = (Instant::now(), false, None);
                     while t.elapsed() < LV_AF_TIMEOUT {
-                        if let Ok(Some(cur)) = hub.run(|c| c.shot_readiness()).await {
-                            match cur.caf_result {
-                                Some(0) => searching = true,
-                                Some(v) if searching && t.elapsed() >= HALF_PRESS_MIN => {
-                                    result = Some(v);
-                                    break;
-                                }
-                                // no search started (AF.C keeps its result, or a search shorter than a poll): do not
-                                // hold the full LV_AF_TIMEOUT
-                                _ if !searching && t.elapsed() >= LV_AF_NO_SEARCH => break,
-                                _ => {}
+                        // a failed peek counts as "nothing seen": the no-search cutoff below still applies
+                        let caf = hub.run(|c| c.shot_readiness()).await.ok().flatten().and_then(|c| c.caf_result);
+                        match caf {
+                            Some(0) => searching = true,
+                            Some(v) if searching && t.elapsed() >= HALF_PRESS_MIN => {
+                                result = Some(v);
+                                break;
                             }
+                            // no search started (AF.C keeps its result, a search shorter than a poll, or no readiness
+                            // read): do not hold the full LV_AF_TIMEOUT
+                            _ if !searching && t.elapsed() >= LV_AF_NO_SEARCH => break,
+                            _ => {}
                         }
                         tokio::time::sleep(READY_POLL).await;
                     }
