@@ -21,6 +21,8 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - `movie_progressive`: cause found (`docs/movie-progressive.md`); retired on branch `retire-progressive` (KP check below); `./kp e2e mods` skips it on emu-level1.
 - All memory pools: stock `shell SYS_mplt` through the agent (no new op).
 - QEMU temp dirs no longer leak when a QEMU is killed.
+- QEMU and the Python emulator answer the CC thermistors from a `temp-c` knob (Studio `--emu` slider); only the thermistor channels, battery detect untouched.
+- `./kp test --no-turbo` at the end: 93/97; the 4 were test bugs, all fixed and rerun green: the KPHB menu tests matched an older `[MENU] open` line and released GREEN+INFO early (9 tests fixed), `test_qemu_log_ring` relied on the CC's `AD-Code 0` error spam; `test_qemu_lvjpeg` passes alone (load).
 
 ## Done 2026-11-28 (unattended run)
 - [x] Port the AF sensor PH ON->OFF reset to the Python emulator (`emu/soc/stubs/afsensor.py`: SP low at 0x400CE010; pending ADEND edges not cancelled); test_soc_afsensor, lens_dials, liveview pass
