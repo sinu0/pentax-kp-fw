@@ -1,4 +1,4 @@
-"""`kpemu.py qemu view`: the browser viewer (emu/soc/viewer.py, the same page and endpoints) on a running QEMU.
+"""`kpemu.py qemu view`: the browser viewer (emu/kp/viewer.py: its page and endpoints) on a running QEMU.
 
     kpemu.py qemu view [--port 8765] [--dial P|Av|..] [--sfd N] [--lens none|ka|kaf|file:PHOTO] [--single] [--root DIR] [--adjust DIR|none]
                        [--machine NAME] [--qemu-arg ARG ...]
@@ -28,8 +28,8 @@ import time
 from pathlib import Path
 
 from emu.adjust import BACKUP, adj_file, firmware_root
-from emu.soc.devices.cc_keys import DIAL_POSITIONS, lens_arg, parse_dial
-from emu.soc.viewer import Viewer
+from emu.kp.keys import DIAL_POSITIONS, lens_arg, parse_dial
+from emu.kp.viewer import Viewer
 from emu.targets import qemu as q
 
 KEYS = "/machine/kp-keys"
@@ -107,7 +107,7 @@ class JpegStream:
 
 class QemuViewer(Viewer):
     def __init__(self, qmp, proc, lines, png_path, media_dir, shm_path):
-        super().__init__(None, png_path, board={})
+        super().__init__(png_path)
         self.stream, self.shot_n = JpegStream(shm_path, self.quit), -1
         self.qmp, self.proc, self.lines, self.media = qmp, proc, lines, Path(media_dir)
         self.qmp_lock = threading.Lock()   # the HTTP threads read the live-view source too

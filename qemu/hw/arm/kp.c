@@ -3,6 +3,9 @@
  *
  * Level-2 emulator, see docs/qemu-plan.md (decision #27) in the pentax-kp-fw
  * repo. The memory map and device addresses are those of emu/soc/machine.py.
+ * The Python level-2 emulator (emu/soc) was retired by decision #38: the
+ * "port of emu/soc/..." notes in qemu/hw point into git history before 9c9ca16
+ * (`git show 9c9ca16^:emu/soc/<path>`); the shared pieces live in emu/kp/.
  *
  * Run (main.bin = unpacked/main.bin, loaded at 0x40000000; both cores reset
  * to 0x40300000 and the firmware parks CPU1 itself on MPIDR):

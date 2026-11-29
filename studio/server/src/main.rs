@@ -22,7 +22,7 @@ mod worker;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-/// The repository root (studio/web, ext/, emu/soc are found from here).
+/// The repository root (studio/web, ext/, emu/kp are found from here).
 pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 fn usage() -> ! {

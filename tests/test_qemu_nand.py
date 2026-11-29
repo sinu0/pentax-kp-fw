@@ -1,6 +1,6 @@
 """Q5: the QEMU NAND controller (kp-nandc) through qtest, and the RELC decoder on the real firmware stream.
 
-Skips without a QEMU build. Controller steps follow emu/soc/devices/nandc.py: erase, program by DMA (data and spare),
+Skips without a QEMU build. Controller steps follow qemu/hw/misc/kp-nandc.c: erase, program by DMA (data and spare),
 read back, a bad block that refuses erase and program, reset-done only with a NAND file, geometry registers.
 """
 import os

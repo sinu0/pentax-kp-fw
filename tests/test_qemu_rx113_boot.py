@@ -1,4 +1,4 @@
-"""tests/test_soc_rx113_boot.py on QEMU (docs/rx113-boot.md): a DC that never does the power-up handshake makes the RX113 log
+"""RX113 boot supervision on QEMU (docs/rx113-boot.md): a DC that never does the power-up handshake makes the RX113 log
 "HS error, SD BOOT mode." after 2 s + 10 s and keep holding; a normal boot does not. The dead DC is the SD Writer (boot pins held
 low), which never calls CpuHandShakeService::HandShake either. About 45 s."""
 import sys

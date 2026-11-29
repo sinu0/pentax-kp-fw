@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from emu.soc.stubs import jpeg  # noqa: E402
+from emu.kp import jpeg  # noqa: E402
 from emu.targets.qemu import QEMU, Session  # noqa: E402
 
 

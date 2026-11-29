@@ -1,5 +1,10 @@
 # Level-2 system emulator: plan (fw 1.31)
 
+> **Historical (retired 2026-11-30, decision #38).** The Python level-2 emulator (`emu/soc`, `kpemu.py soc run`/`soc view`)
+> is gone; QEMU (`docs/qemu-plan.md`) does its job. The platform facts below still hold. The `emu/soc/...` files named here and in `qemu/` comments
+> are in git: `git show 43767fb:emu/soc/<path>`. What QEMU, Studio and the tests still use moved to `emu/kp/`
+> (`keys.py`, `frame.py`, `viewer.py`, `fatimage.py`, `nand.py`).
+
 Source: planner reconnaissance (Fable, xhigh), 2026-11-25. Tags: **V** verified by disassembly or prototype, **V1** taken from level-1 files, **I** inferred.
 
 **Decision.** Stay on Unicorn + Python. Each core gets its own `Uc` instance, and the cores share RAM. We write exception entry, the GIC, the A9 timers and IRQ injection ourselves. A ~150-line prototype boots the DC image from 0x40300000 through MMU setup, scatterload, `main`, kernel start, 5110 tick IRQs and the idle `wfi`. The run is deterministic, and the prototype also starts CC on a second instance.

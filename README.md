@@ -27,7 +27,7 @@ loaded from the SD card on a stock camera (zero-flash), and firmware mods. Nothi
 | `./kp test [NAME\|quick] [-j N]` | Run `tests/test_*NAME*.py`, N at a time (default CPUs/6); logs go to `ext/<test>.log`, the table (test, result, seconds) to `ext/test-report.txt`. `quick`: boot, launcher, agent, hostlink, patcher and every MODS.INI mod on/off in ~20 s; `./kp test qemu`: the whole QEMU suite in ~5 min. Turbo is on by default: in the tests listed in `TURBO` (`tests/run.py`), waits that only wait for a firmware timer (the 1-minute auto power-off, the settle after a boot) run guest time 8-10 times faster; `--no-turbo` runs everything in real time, `--turbo K` sets K. Run `./kp test --no-turbo` regularly (before a merge, at least weekly): turbo starves the firmware a little, so it can hide a timing bug. |
 | `./kp build` | Rebuild QEMU (`./kp view` and friends also do it when `qemu/` changed). |
 
-The lower-level tools (`tools/kpemu.py`, `tools/pfw.py`, `tools/kpmod.py`, the Python emulator `kpemu.py soc ...`) are
+The lower-level tools (`tools/kpemu.py` with its function-level emulator, `tools/pfw.py`, `tools/kpmod.py`) are
 described in their own `--help` and in `docs/`.
 
 ## On the real camera (zero-flash)
@@ -43,6 +43,6 @@ Do not press OK on Development Menu5 `LENS CPU FWUP`: it flashes the lens CPU.
 
 - `docs/handoff.md`: current state and open tasks
 - `docs/index.md`: every doc in one line; `CLAUDE.md`: rules for agents
-- `docs/qemu-plan.md`: the QEMU emulator; `docs/soc.md`, `docs/scenarios.md`: the Python reference emulator
+- `docs/qemu-plan.md`: the QEMU emulator; `docs/soc.md`, `docs/scenarios.md`: device and firmware notes from the retired Python emulator
 - `docs/decisions.md`: decisions log; `docs/recovery-plan.md`: before anything is flashed
 - `docs/code-map.md`: firmware map and the Ghidra pseudo-C in `unpacked/decomp/` (optional, not needed to run)

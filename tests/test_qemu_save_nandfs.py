@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 r"""`[SAVE_NANDFS]` on stock fw 1.31 reads NAND and writes only C:\NANDFS.IMG (QEMU, `-M kp`; skips without a build).
 
-QEMU twin of tests/test_soc_save_nandfs.py. Card: only `C:\00078380.581` = `[SAVE_NANDFS]` and `C:\DEVELOP.MOD`
+Card: only `C:\00078380.581` = `[SAVE_NANDFS]` and `C:\DEVELOP.MOD`
 = Key A; `kp-keys door-open=1` at power-on (RX113 switch bit 7 low). After `Complete!` the main switch goes off
 and the run goes on to "PPU and DC/DC Shut Down" (the supply cut) and 1 s past it. A normal boot (door closed,
 empty card) with the same power-off is the baseline. Counted from the stubs' stderr lines: `flash write:` (the sector

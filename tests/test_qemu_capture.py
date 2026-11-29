@@ -1,5 +1,5 @@
 """Q4: a shutter press on the QEMU `kp` machine writes a valid 6016x4000 Exif JPEG to the SD card and enters instant
-review (mode 4); the scenario of test_soc_capture.py. MTTCG QEMU_CAPTURE_RUNS times (default 2), once with -icount.
+review (mode 4). MTTCG QEMU_CAPTURE_RUNS times (default 2), once with -icount.
 Skips without a QEMU build or `magick`."""
 import os
 import shutil
@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from emu.soc.stubs import jpeg  # noqa: E402
+from emu.kp import jpeg  # noqa: E402
 from emu.targets.qemu import QEMU, Session  # noqa: E402
 
 

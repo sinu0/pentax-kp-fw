@@ -175,9 +175,9 @@ Result of Q5:
 
 ### Q6: switch over
 
-- [ ] Make every `tests/test_soc_*.py` run against a backend chosen by an option (python or qemu). Started: `tests/backend.py` (`KP_BACKEND`, default python; `session(lens, dial, sfd)` with `run(ms|until)`, `dial`, `sfd`, `turn`, `press`, `frame`, `log`); on both backends: `test_soc_lens_dials.py` (boot log, e-dials, mode dial, sfd, 3rd dial), `test_soc_status.py` (boot log, status screen). The viewer tests stay per backend (`test_soc_viewer.py`, `test_qemu_viewer_kp.py`); capture, playback and live view are the other agent's; the rest not converted
-- [ ] Make QEMU the default for `soc run` and `soc view`; keep the Python emulator for reference diffs
-- [ ] Update `docs/soc.md`, `docs/scenarios.md` and the handoff
+- [x] Make every `tests/test_soc_*.py` run against a backend chosen by an option (python or qemu) (superseded: the Python emulator was retired, decision #38; `tests/backend.py` is QEMU-only). Started: `tests/backend.py` (`KP_BACKEND`, default python; `session(lens, dial, sfd)` with `run(ms|until)`, `dial`, `sfd`, `turn`, `press`, `frame`, `log`); on both backends: `test_soc_lens_dials.py` (boot log, e-dials, mode dial, sfd, 3rd dial), `test_soc_status.py` (boot log, status screen). The viewer tests stay per backend (`test_soc_viewer.py`, `test_qemu_viewer_kp.py`); capture, playback and live view are the other agent's; the rest not converted
+- [x] Make QEMU the default for `soc run` and `soc view`; keep the Python emulator for reference diffs (superseded: `soc run`/`soc view` were retired, decision #38; `qemu run`/`qemu view` remain, the boot and status references are frozen in `tests/data/` and `test_qemu_status.py`)
+- [x] Update `docs/soc.md`, `docs/scenarios.md` and the handoff (marked historical, decision #38)
 
 ### Q7: AF.S model and timing profile
 

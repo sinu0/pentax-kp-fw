@@ -19,7 +19,7 @@ All addresses are in main.bin (base 0x40000000). Pseudo-C is in `unpacked/decomp
 - `param_3 + 4` (`piVar2`) passed into `FUN_404e1770` is the start-up `SwitchInformation` snapshot. Its vtable slot `+8` checks whether a switch ID is active (pressed / open):
   - `0x00` = **OK** (CC key matrix row 0 bit 0)
   - `0x31` = **Playback / `disp`** (RX113 switch byte 0 bit 2, active low)
-  - `0x34` = **SD card door open** (RX113 switch byte 0 bit 7 = `0x80`, 1 = closed -> active/true when 0 = **open**; confirmed in `subcpu.bin` `switch_scan` P1.7 and `emu/soc/keys.py`)
+  - `0x34` = **SD card door open** (RX113 switch byte 0 bit 7 = `0x80`, 1 = closed -> active/true when 0 = **open**; confirmed in `subcpu.bin` `switch_scan` P1.7 and `emu/kp/keys.py`)
 - The flag block queried by `FUN_404e66bc` / `FUN_404e66c4` / `FUN_404e66e0` / `FUN_404e66f0` is **`CameraModeData`** inside `FlashMemoryService` record 3 (`pcCameraModeInfo`, `FUN_40737d00(flash, 3)` -> `FUN_404171f0`), **not** external shared memory (earlier guess corrected; `m_pcSharedMemory` is a separate field `this+0x4c` in `DebugService`).
   - Storage (`FUN_40a335bc`, 0x40a335bc): raw NAND sector **`0x1108`** (header `"CAMERA_MODE"`, 1 sector) with backup file **`B:\Mode.bin`**.
   - Magic values: `0x5aa5a55a` = enabled, `0xffffffff` (or `0`) = disabled.

@@ -1,8 +1,8 @@
 """Q2/Q3: the KP display and key devices on their own, `-M kp-devtest` + qtest (skips without a QEMU build).
 
 Display: a layer setup is written into the display registers and RAM through qtest and the QMP screendump is
-compared with emu/soc/frame.py's picture for the same registers and RAM. Keys: every key set through `qom-set`
-changes the bytes the CC reads (matrix, chip ports, the SWITCH register, GPIO pins) as emu/soc/devices/cc_keys.py says.
+compared with emu/kp/frame.py's picture for the same registers and RAM. Keys: every key set through `qom-set`
+changes the bytes the CC reads (matrix, chip ports, the SWITCH register, GPIO pins) as emu/kp/keys.py says.
 """
 import binascii
 import os
@@ -17,9 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))   # the test is run with -I
 
-from emu.soc import frame                                # noqa: E402
-from emu.soc.devices import cc_keys                      # noqa: E402
-from emu.soc.stubs.rx113 import SWITCH_BUTTONS           # noqa: E402
+from emu.kp import frame, keys                           # noqa: E402
+from emu.kp.keys import SWITCH_BUTTONS                   # noqa: E402
 from emu.targets.qemu import Qmp, spawn                         # noqa: E402
 
 QEMU = Path(os.environ.get("KP_QEMU", ROOT / "ext/qemu/build/qemu-system-arm"))
@@ -171,17 +170,17 @@ def display_test(m):
 
 def key_test(m):
     names = m.prop("key-names").split(",")
-    assert set(names) == set(cc_keys.KEYS) | set(SWITCH_BUTTONS), names
-    assert m.prop("dial") == cc_keys.DIAL["P"] and m.prop("sfd") == 7
-    rest = {"row": [0xFF, 0xFF, 0xFF, cc_keys.DIAL["P"] << 4 | cc_keys.SD_CODES[0]], "port": {1: 0xFF, 25: 0x17},
+    assert set(names) == set(keys.KEYS) | set(SWITCH_BUTTONS), names
+    assert m.prop("dial") == keys.DIAL["P"] and m.prop("sfd") == 7
+    rest = {"row": [0xFF, 0xFF, 0xFF, keys.DIAL["P"] << 4 | keys.SD_CODES[0]], "port": {1: 0xFF, 25: 0x17},
             "wake": 0x0E, "gpio": {P0: 0xBF, PD: 0xFF}}  # `main` is down from the start; kp-gpio idles P0 bit 6 (SRIC busy) low
     rest["row"][2] = 0xFF
 
-    def expect(down):   # what cc_keys.py would give with these keys pressed
+    def expect(down):   # what emu/kp/keys.py says with these keys pressed
         row, port, wake, gpio = list(rest["row"]), dict(rest["port"]), rest["wake"] | 1, dict(rest["gpio"])
         for name in down:
-            if name in cc_keys.KEYS:
-                source, index, mask = cc_keys.KEYS[name]
+            if name in keys.KEYS:
+                source, index, mask = keys.KEYS[name]
                 if source == "row":
                     row[index] &= ~mask
                 elif source == "port":
@@ -214,20 +213,20 @@ def key_test(m):
     assert m.qtest.readl(SWITCH) == 0x0F   # main switch off: bit 0 high
     m.prop("keys", 1 << names.index("main"))
     # dials, lens, e-dials
-    m.prop("dial", cc_keys.DIAL["Av"])
+    m.prop("dial", keys.DIAL["Av"])
     m.prop("sfd", 3)
-    assert m.prop("matrix") >> 24 == cc_keys.DIAL["Av"] << 4 | cc_keys.SD_CODES[0]
+    assert m.prop("matrix") >> 24 == keys.DIAL["Av"] << 4 | keys.SD_CODES[0]
     assert m.prop("matrix") >> 16 & 0xFF == 0xF8 | 3
     m.prop("turn-sd", 1)
-    assert m.prop("matrix") >> 24 & 0x0F == cc_keys.SD_CODES[-1]   # the index goes down for positive clicks
+    assert m.prop("matrix") >> 24 & 0x0F == keys.SD_CODES[-1]   # the index goes down for positive clicks
     m.prop("turn-sd", -1)
-    assert m.prop("matrix") >> 24 & 0x0F == cc_keys.SD_CODES[0]
+    assert m.prop("matrix") >> 24 & 0x0F == keys.SD_CODES[0]
     m.prop("turn-fd", 3)
     m.prop("turn-fd", -1)
     m.prop("turn-rd", -200)
     assert (m.prop("turn-fd"), m.prop("turn-rd")) == (2, -200)
     m.prop("lens", "kaf")
-    assert m.prop("ports") >> 8 == cc_keys.LENS_MODES["kaf"] and m.prop("lens") == "kaf"
+    assert m.prop("ports") >> 8 == keys.LENS_MODES["kaf"] and m.prop("lens") == "kaf"
     for name, value in (("dial", 0), ("dial", 4), ("sfd", 8), ("lens", "zoom"), ("keys", 1 << 40), ("matrix", 1)):
         reply = m.qmp.call("qom-set", path="/machine/kp-keys", property=name, value=value)
         assert isinstance(reply, dict) and "class" in reply, (name, value, reply)

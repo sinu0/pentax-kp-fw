@@ -1,5 +1,10 @@
 # Level-2 system emulator (fw 1.31)
 
+> **Historical (retired 2026-11-30, decision #38).** The Python level-2 emulator (`emu/soc`, `kpemu.py soc run`/`soc view`)
+> is gone; QEMU (`docs/qemu-plan.md`) does its job. The device and firmware notes below still hold: the QEMU devices are ports of these models. The `emu/soc/...` files named here and in `qemu/` comments
+> are in git: `git show 43767fb:emu/soc/<path>`. What QEMU, Studio and the tests still use moved to `emu/kp/`
+> (`keys.py`, `frame.py`, `viewer.py`, `fatimage.py`, `nand.py`).
+
 Boots the camera firmware from its reset vector: MMU setup, scatterload, `main`, the REALOS kernel, the 1 ms tick, tasks and the idle loop all run as on the camera. Hardware is modelled by small device files; what is not worth modelling is faked at function level by stub files. Plan and platform facts: `docs/soc-plan.md`. Register notes: `docs/mmio.md`.
 
 Current state (2 cores, all stubs): the camera boots to the normal status screen at about 0.65 s guest time (no lens and `lens=kaf`), the menu, keys, runtime mode/e-dials (`dial`, `sfd`, `fd`, `rd`, `sd`) and K-mount lens models (`--set lens=none|ka|kaf`) work, `soc view` shows the screen live in a browser with keyboard and dial controls, live view streams a host image (`--set liveview=PATH`), a full shutter press develops a host image (`--set photo=PATH`, default `logo:`) into an Exif JPEG on the emulated SD card with instant review, and pressing `disp` plays the captured JPEG back in mode 190. `docs/img/` has the frames.

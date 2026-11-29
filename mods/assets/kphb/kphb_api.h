@@ -35,7 +35,7 @@
 #define KPHB_SH_MAX_MODS     24u
 #define KPHB_SH_WORDS        (KPHB_SH_MOD0 + 4u * KPHB_SH_MAX_MODS)
 
-/* FileSystemService open modes (emu/soc/stubs/files.py) */
+/* FileSystemService open modes (qemu/hw/misc/kp-stub-files.c) */
 #define KPHB_O_CREATE   0
 #define KPHB_O_RDONLY   1
 #define KPHB_O_RDWR     2
@@ -47,7 +47,7 @@
 #define KPHB_SEEK_CUR   1
 #define KPHB_SEEK_END   2
 
-/* DC switch IDs (emu/soc/keys.py, table 0x40AA74E0) */
+/* DC switch IDs (emu/kp/keys.py, table 0x40AA74E0) */
 #define KPHB_KEY_OK       0x00u
 #define KPHB_KEY_LEFT     0x01u
 #define KPHB_KEY_RIGHT    0x02u

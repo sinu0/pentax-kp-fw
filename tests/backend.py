@@ -1,6 +1,5 @@
-"""One handle on a booted camera for scenario tests, on either emulator (docs/qemu-plan.md, Q6).
-
-    KP_BACKEND=python (default) or qemu
+"""One handle on a booted QEMU camera for scenario tests (docs/qemu-plan.md, Q6; the Python backend was retired,
+decision #38).
 
     with backend.session(lens="kaf", dial="M") as cam:
         cam.run(until=r"New Mode Id 1$")     # raises if the pattern does not come
@@ -9,11 +8,10 @@
         cam.frame()                           # (width, height, rgba bytes)
         cam.log                               # UART lines so far
 
-Time: `ms` is guest time on python and host time on qemu (which runs at 1.01 host s per guest s). The QEMU session
-is the same `-M kp` the viewer starts, driven by qom-set on /machine/kp-keys.
+Time: `ms` is host time (QEMU runs at 1.01 host s per guest s). The session is the same `-M kp` the viewer starts,
+driven by qom-set on /machine/kp-keys.
 """
 import contextlib
-import os
 import queue
 import re
 import subprocess
@@ -27,47 +25,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from emu import png  # noqa: E402
-from emu.soc.devices.cc_keys import lens_arg, parse_dial  # noqa: E402
+from emu.kp.keys import lens_arg, parse_dial  # noqa: E402
 from emu.targets import qemu as q  # noqa: E402
 
-BACKEND = os.environ.get("KP_BACKEND", "python")
 KEYS = "/machine/kp-keys"
-
-
-class Python:
-    def __init__(self, lens, dial, sfd):
-        from emu.soc.machine import Machine
-        board = {k: v for k, v in (("lens", lens), ("dial", dial), ("sfd", sfd)) if v is not None}
-        self.m = Machine(cores=2, board=board)
-
-    @property
-    def log(self):
-        return self.m.log
-
-    def run(self, ms=None, until=None):
-        reason = self.m.run(ms=ms or 30_000, until=until)
-        if until:
-            assert reason.startswith("log:"), f"{until!r} did not come: {reason}"
-        else:
-            assert reason.startswith("time:"), reason
-
-    def dial(self, pos):
-        self.m.dev["cc_keys"].set_dial(pos)
-
-    def sfd(self, pos):
-        self.m.dev["cc_keys"].set_sfd(pos)
-
-    def turn(self, name, steps):
-        self.m.dev["cc_keys"].turn(name, steps)
-
-    def press(self, name):
-        from emu.soc import keys
-        keys.press(self.m, name)
-
-    def frame(self):
-        from emu.soc import frame
-        w, h, rgba, _ = frame.render(self.m.dev["disp"], self.m.read)
-        return w, h, rgba
 
 
 class Qemu:
@@ -129,19 +90,14 @@ class Qemu:
 
 @contextlib.contextmanager
 def session(lens=None, dial=None, sfd=None):
-    """A booted-from-reset camera on the chosen backend; lens none|ka|kaf, dial P|Av|M|..., sfd 0..7."""
-    if BACKEND == "python":
-        yield Python(lens, dial, sfd)
-    elif BACKEND == "qemu":
-        with tempfile.TemporaryDirectory() as tmp:
-            cam = Qemu(tmp, lens, dial, sfd)
-            try:
-                yield cam
-            finally:
-                cam.proc.kill()
-                cam.proc.wait()
-    else:
-        raise SystemExit(f"KP_BACKEND={BACKEND!r}: use python or qemu")
+    """A booted-from-reset camera; lens none|ka|kaf, dial P|Av|M|..., sfd 0..7."""
+    with tempfile.TemporaryDirectory() as tmp:
+        cam = Qemu(tmp, lens, dial, sfd)
+        try:
+            yield cam
+        finally:
+            cam.proc.kill()
+            cam.proc.wait()
 
 
 def sdwriter(tmp, name, files=None, bad="", blocks=256, settle_ms=0):
@@ -155,17 +111,6 @@ def sdwriter(tmp, name, files=None, bad="", blocks=256, settle_ms=0):
         card.mkdir()
         for fname, blob in files.items():
             (card / fname).write_bytes(blob)
-    if BACKEND == "python":
-        from emu.soc.machine import Machine
-        board = {"boot_pins": 0, "nand": nand, "nand_blocks": blocks, "nand_bad": bad}
-        if card:
-            board["sdcard"] = str(card)
-        m = Machine(mips=10, board=board)
-        m.bus.poll_limit = 0
-        reason = m.run(ms=60000, until=0x40000B24)  # ShutDown
-        assert reason.startswith("pc:"), reason
-        m.run(ms=settle_ms)
-        return bytes(m.dev["usio"].tx).decode("latin-1"), nand
     args = ["-global", "kp-gpio.boot-pins=0", "-global", f"kp-nandc.file={nand}", "-global", f"kp-nandc.blocks={blocks}"]
     if bad:
         args += ["-global", f"kp-nandc.bad={bad}"]
@@ -178,10 +123,7 @@ def sdwriter(tmp, name, files=None, bad="", blocks=256, settle_ms=0):
 
 def boot_nand(nand, blocks, until, ms):
     """Boot the firmware from the NAND file as the boot ROM would; True when the UART line `until` comes within `ms` of guest
-    (both, guest time), False when the machine stops or runs out of time first."""
-    if BACKEND == "python":
-        from emu.soc.machine import Machine
-        return Machine(cores=2, board={"nand": nand, "boot": "nand"}).run(ms=ms, until=until).startswith("log:")
+    time, False when the machine stops or runs out of time first."""
     args = ["-machine", "kp,boot-nand=on", "-global", f"kp-nandc.file={nand}", "-global", f"kp-nandc.blocks={blocks}"]
     with q.Session(args=args) as cam:
         # the first seconds at real time (a boot at turbo K starves the firmware), the rest of a no-boot check turbo

@@ -14,16 +14,16 @@ One line per file in `docs/`. Each file's own header says what it covers and how
 - [fw-format](fw-format.md): Firmware update file format and what the updater checks.
 - [code-map](code-map.md): Ghidra regeneration steps and how to find code by feature.
 
-## Emulator (QEMU / Python)
+## Emulator (QEMU)
 
 - [qemu-plan](qemu-plan.md): Level-2 QEMU emulator milestones, risks and agent plan.
 - [qemu-plan-recon](qemu-plan-recon.md): Early reconnaissance behind the decision to move to QEMU.
-- [soc](soc.md): Level-2 Python system emulator: current state, run commands, adding devices.
-- [soc-plan](soc-plan.md): Original Unicorn-based level-2 emulator plan and work packages.
+- [soc](soc.md): The retired Python level-2 emulator (decision #38): device models and boot notes, still the firmware reference.
+- [soc-plan](soc-plan.md): Original Unicorn-based level-2 emulator plan (historical) and platform facts.
 - [emu-plan](emu-plan.md): Level-1 function emulator plan, prototype results and work packages.
 - [movie-qemu-plan](movie-qemu-plan.md): Plan and stage results for movie recording in QEMU.
 - [mmio](mmio.md): Hardware memory map, boot trace and peripheral models for the emulator.
-- [scenarios](scenarios.md): Function-entry traces showing which code runs for each screen or key.
+- [scenarios](scenarios.md): Function-entry traces (made with the retired Python emulator) showing which code runs for each screen or key.
 - [survey](survey.md): Debug command survey of the DC image, with findings.
 - [linux-m10v-compare](linux-m10v-compare.md): Our USIO, SD host and timer models checked against mainline Linux.
 - [milbeaut-related](milbeaut-related.md): Related Milbeaut and camera projects reviewed for SD boot ideas.
@@ -77,7 +77,7 @@ One line per file in `docs/`. Each file's own header says what it covers and how
 ## Historical (kept for reference; check against newer docs before relying on them)
 
 - [qemu-plan-recon](qemu-plan-recon.md): Reconnaissance for decision #27, superseded by the `qemu-plan.md` milestones.
-- [soc-plan](soc-plan.md): Unicorn-based plan; the level-2 emulator now targets QEMU, and `soc.md` describes the current state.
+- [soc-plan](soc-plan.md): Unicorn-based plan; the level-2 emulator is QEMU now, the Python one was retired (decision #38).
 - [emu-plan](emu-plan.md): Level-1 plan whose work packages appear built; looks finished, not checked.
 - [recovery-plan](recovery-plan.md): Its Stage 1 list is corrected by `sdwriter.md`, which it points to.
 - [kp-studio-plan](kp-studio-plan.md): Status snapshot from 2026-11-26; stage progress may have moved on since.
