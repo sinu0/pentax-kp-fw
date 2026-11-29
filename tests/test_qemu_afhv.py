@@ -66,10 +66,11 @@ def main():
 
             with kp_usb.Camera(kp_usb.SocketLink(sock)) as cam:
                 def set_orient(raw_val: int):
-                    # Update both double-buffer slots atomically via KPHB_POKE (avoids UART RX drops into SYS_reg)
-                    for slot in (s0, s1):
-                        cam.kphb_poke(slot + 4, bytes([raw_val]))
-                    q.run(350)
+                    # turn the camera with the accelerometer knob (docs/soc.md "Accelerometer: model": the sensor sits at
+                    # 45 degrees; orientation 1 = level, 3 = gravity -X, 4 = +X); since 2026-11-28 the CC writes the
+                    # orientation from the sensor, so a poke into the service's slots no longer holds
+                    q.qom_set("/machine", "level", {1: "-707,-707,0", 3: "-707,707,0", 4: "707,-707,0"}[raw_val])
+                    q.run(1000)
 
                 # Rotate Landscape (0) -> Portrait CW (raw=3, bucket=1) -> loads pt=7, area=2
                 at = len(q.log)
