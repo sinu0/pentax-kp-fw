@@ -253,7 +253,7 @@ Rust (axum + nusb). `./kp studio --demo` runs without a camera, `./kp studio` wi
 - [x] Check `./kp usb exposure` and the Studio read-out against the KP's status screen and battery icon (battery levels never seen in QEMU, which runs on DC IN) (2026-11-29 smoke: read-out and battery 100 confirmed by the owner)
 - [ ] KP: `./kp e2e shoot launcher catcher` and record the report (levers only on the owner's request from now on)
 - [ ] KP: `./kp e2e mods`, one mod at a time turned on live (no power cycle); note which ones do nothing live (read at boot) or lag (I-cache); each bug found goes KP -> QEMU repro -> fix (`docs/kp-e2e.md`)
-- [ ] KP: Studio did not reconnect after it was stopped mid-transfer (kernel resets the device every ~18 s, PTP times out); find whether the agent's PTP session needs a reset op, and stop Studio cleanly
+- [ ] KP check: Studio reconnects after it was stopped mid-transfer (likely covered since 4c8636f: 3 failed PTP opens -> USB port reset, 0x201e session-open accepted; reconnects after a battery swap worked on 2026-11-29): stop Studio during a large download, start it again, expect `camera connected` within ~30 s
 - [ ] Find what program 3 and the U modes' ISO AUTO look like on the KP (`docs/usb-live.md` "Exposure and battery", not checked)
 - [ ] Tether: the camera's own shots are found by listing DCIM every 2 s while the GUI rests; check on the KP that this listing never overlaps a card write
 
