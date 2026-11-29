@@ -86,3 +86,38 @@ After every trial: agent `ping` mode=1, QEMU MENU (74) and a QEMU-key shot worke
 - Not near starving: the smallest B seen, 168 MB, is far above the biggest single capture block (57 MB, `docs/stage4-stage6.md`; RAW ~29 MB). The first Studio LV hang printed `[DRAM] 0: 649863168(596787200)` (B = 569 MB) right before it stopped, and the mono A/B hang (2026-11-27) never reached a capture. Pool 0 does not explain either hang.
 - Our side allocates nothing per shot: the agent takes its 128 KB JPEG buffer (`jpg_buf_init`), the hostlink task stack and the USB task stack once; the server's list/GetObject path leaves no Pool 0 block (A unchanged at the next shot).
 - Not covered: the other 10 pools (`SYS_mplt` 0x40469c10 prints all of them on the debug shell); a leak there would not show in this line.
+
+## Shutter readiness from PowerHold sleep (`StateInformationService` + `ReleaseService`, 2026-11-29)
+
+**Why `PH OFF->ON.` + fixed sleep failed on the KP:**
+- `[code]` `PH OFF->ON.` is logged at the *start* of CC wake (`FUN_400cdf64`), while the CC is still inside its standby loop (`FUN_40023e50`, `cc_ctrl+0x173 == 0`). `StateInformationService` id `0x04` (`IsPowerHoldOn`, `byte[0] & 0x80`, built by `FUN_4002243c`) only flips to `1` at `FUN_40023e50` line 141 after standby exit completes.
+- `[code]` Immediately after standby exit, `FUN_40025fb4` sets `cc_ctrl+0x1a7 = 1` during post-wake lens/AF/LCD init, which holds **`StateInformationService` id `0x21` (`byte[4] & 0x80`, CC release-inhibit)** high (`1`). The same bit stays `1` whenever `AfService+0xfd == 0` (focus-priority AF not yet locked, `FUN_4005b374`), `AfService+0xfe == 1` (AF/AE busy), `FUN_400223cc != 0` (SR/aperture not ready), or `PowerHoldService+0x5f == 0`.
+- `[code]` On the DC, `ReleaseCheckService` (`0x404607a0`) handles the `swr` pin interrupt (EventFlag `0x08`) by calling `FUN_4045eb5c`, which blocks release if:
+  1. `!lv_af && cc_inhibit` (`StateInfo` id `0x26 == 0` and id `0x21 == 1`),
+  2. `FUN_40355a88(ReleaseService, 0) == 0` (`ReleaseService` `+0x39/+0x3a/+0x3b` not all 1, or `+0x38 != 0 && +0x3c == 0`), or
+  3. `FUN_4045e800` (`DspStateInfo` id 1 in `{7, 8, 0x10}`) / strobe charging / `rcs+0xd1 != 0`.
+  If `FUN_4045eb5c` returns `0` for the entire 150 ms `swr` hold, the shot is silently dropped.
+- `[code]` `CANCEL ExcuteWaveDetectExposure` (`AeSensorService` `FUN_40668a30`) is *cancelled by* capture start (6–24 ms before `New Mode Id 259` in KP logs) or by `PH ON->OFF.`, not awaited by `ReleaseCheckService`.
+- `[code]` In contrast, remote release (`ReleaseCheckService` EventFlag `0x200` / `0x400`, used by `0x9011` full path) calls `FUN_40460698(1)` (wakes PowerHold) and loops up to 320 times polling `StateInfo` id `0x21`, `ReleaseService`, and strobe before firing.
+
+**Real readiness signal (`KPHB_PEEK`, fw 1.31):**
+- `StateInformationService`: `CameraInformationServiceFactory` (`0x41049d84`) slot `+0x08`, vtable `0x40e200fc`, double-buffered at `+0x04/+0x08`, index at `+0x0c` (bit 15 = write in progress), 6 bytes at `*(buf) + 4`:
+  - `byte[0] & 0x80` (`id 0x04`): `ph_on` (`IsPowerHoldOn`)
+  - `byte[0] & 0x20` (`id 0x02`): `af_ok`
+  - `byte[2] & 0x40` (`id 0x11`): `busy_11` (waited to clear by `ReleaseCheckService::FUN_40460724`)
+  - `byte[4] & 0x80` (`id 0x21`): `cc_inhibit` (CC release-inhibit)
+  - `byte[5] & 0x40` (`id 0x26`): `lv_af` (LV / DC AF access mode, `SendAfAccessReq`)
+- `ReleaseService`: `*(0x410543ac + 4)`, vtable `0x40e07d40`, 5 bytes at `+0x38..+0x3d`:
+  - `rel_ok = (+0x39 != 0) && (+0x3a != 0) && (+0x3b != 0) && (+0x38 == 0 || +0x3c != 0)`
+- Ready predicate: `ph_on && !busy_11 && (lv_af || !cc_inhibit) && rel_ok`.
+
+**Verified in QEMU (`tests/test_qemu_ptp_capture.py`, `mode=icount`, `lens=kaf`) `[QEMU]`:**
+- Awake mode 1 (no `sws`): `State = 80 00 00 00 81 00` (`ph_on=1, cc_inhibit=1, lv_af=0`), `Rel[38..3b] = 00 01 01 01`.
+- Awake lever LV mode 3: `State = 80 00 00 00 81 40` (`ph_on=1, cc_inhibit=1, lv_af=1`).
+- After `PH ON->OFF.`: `State = 00 00 00 00 81 00` (`ph_on=0, cc_inhibit=1`).
+- After `hold sws` from `PH ON->OFF.`: `State = a0 00 00 00 01 00` (`ph_on=1, af_ok=1, cc_inhibit=0`), `Rel[38..3b] = 00 01 01 01`. Sending `hold swr, sleep 150, release swr, release sws` fires `259 -> 4 -> 1`, writes `IMGP0001.JPG`, and physical `MENU` still opens mode 74 afterwards.
+
+**Studio implementation (`studio/server/src/exposure.rs`, `jobs.rs`):**
+- Replaced the 1 s `camera.log` `PH ON` polling + 1.5 s blind sleep with direct `KPHB_PEEK` polling of `ShotReadiness` every 50 ms (up to 3.5 s from sleep, 2.0 s awake) behind `--allow-shoot`, keeping `hub.shooting = true` across the whole wake+release sequence.
+- In awake LV (`lv_af == true`), keeps the standard `SHOT` (`sleep 400` contrast-AF half-press); if vtables do not match (`--demo` or other fw), falls back cleanly to the previous sequence.
+- **Not modelled in QEMU (needs real KP verification):** real lens/AF sensor power-up latency after `PH OFF->ON.`, AF hunting duration in OVF focus-priority, and real USB/mwusb timing. See KP test plan in the handoff/PR notes.

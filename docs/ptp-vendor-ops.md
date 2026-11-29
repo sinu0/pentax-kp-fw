@@ -232,3 +232,25 @@ So in the simple path (0x10,5) is the shutter-release command and P2 is its argu
 5. Do not use `focus` with `FocusControlNew` for relative steps: 0x9017 takes one parameter handled by CC command 0x13 and answers 0xA00C when that fails. Keep it out of `kp_usb` until command 0x13 is traced.
 6. `condition`: strip the 12-byte container header, then parse `u32 count (0x8b)` followed by 139 words; print words by index. Names to add first (the clear ones): word 0 camera state, word 13/14 shutter (num, den), word 45 shooting mode id, word 26 ISO, words 67..68 shutter (num, den), word 69 aperture in tenths (word 70 = 10). Mark the rest "unknown" until a diff of dumps confirms them. Battery is not in this block.
 7. Add 0x9014 (SetLightMeteringMode, P1 0/1) and 0x9019 (aperture keep, P1 flag, P2 = aperture x10) to `OP` only if wanted; they are simple and checked. All of the ops above need vendor mode on first (else 0x2017).
+
+## QEMU evaluation of 0x9001 / 0x9011 / 0x9012 / 0x9008 (2026-11-29)
+
+Tested in QEMU over the emulator hostlink (`tests/test_qemu_ptp_capture.py`, `mode=icount`, `lens=kaf`; note the hostlink responder-reset artifact from `docs/lv-jpeg.md` where `VMODE+0x18` is poked back to 1 before vendor ops):
+
+- **Vendor mode (`0x9001`) side effects on LCD and physical keys `[QEMU]`:**
+  - `0x9001(0xD, 78380, 1, P4, P5)` (tested for `P4=0`/`P4=1`, `P5=0`/`P5=1`) immediately switches the camera to **GUI mode 0**, `DspState[0] = 1` (non-shooting), `ReleaseService +0x39 = 0` (`CaptureProcessService` stopped). The rear LCD goes blank and physical `MENU` / `INFO` keys do nothing.
+  - Turning vendor mode off (`0x9001(0xD, 78380, 0, ...)`) **leaves the camera stuck in GUI mode 0** with `MENU`/`INFO` dead until `shell camctl_setcammode 0` explicitly restores GUI mode 1 (after which `MENU` opens mode 74 again).
+- **Simple path (`0x9001` `P4=0`, `0x9011` -> `FUN_40a22d20` -> vendor cmd `(0x10, 5)` -> `CaptureCommandListener::OnRelease` `0x409a7494`) `[QEMU]` `[code]`:**
+  - From stock vendor mode (`gui=0`, `DspState[0]=1`): `0x9011(0, 0, 0, 0)` and `0x9011(0, 1, 0, 0)` answer `0x2001` but **do not shoot** (`FUN_40565b8c` case 5 requires `DspState[0] == 2`).
+  - From Remote LV (`0xD035=1`, `gui=14`): `0x9011(0, 0, 0, 0)` answers `0x2001`, drops back to `gui=0`, and **does not shoot**.
+  - From PowerHold OFF (`PH ON->OFF.` in `gui=0`): answers `0x2001`, does not wake PowerHold (`State[0] & 0x80` stays 0), and **does not shoot**.
+- **Full path (`0x9001` `P4=1`, `0x9011` -> `FUN_40a22aac` -> `CaptureCommandListener::OnNotifyWlanCommand` `0x409a9df8` -> `ReleaseService` `0x10`/`0x11` -> `ReleaseCheckService` EventFlag `0x200`) `[QEMU]` `[code]`:**
+  - From stock vendor mode (`gui=0`): `0x9011(0, 2, 0, 0)` + `0x9012(1)` calls `OnNotifyWlanCommand` (`0x2001`) but **does not shoot** because `ReleaseService +0x39 == 0` in mode 0.
+  - From PowerHold OFF (`PH ON->OFF.` in `gui=0`): `0x9011(0, 2, 0, 0)` **does wake PowerHold** (`PH OFF->ON.` via `ReleaseCheckService::FUN_40460698(1)`), clearing `cc_inhibit`, but still **does not shoot** while stuck in `gui=0` (`+0x39 == 0`).
+  - From forced status screen (`shell camctl_setcammode 0` -> `gui=1`, `DspState[0]=2`, `Rel+0x39=1` while vendor mode stays on): `0x9011(0, 2, 0, 0)` + `0x9012(1)` **shoots** and creates `IMGP*.JPG`.
+  - From Remote LV (`0xD035=1`, `gui=14`): `0x9011(0, 2, 0, 0)` + `0x9012(1)` **shoots** (`New Mode Id 259 -> 7 -> 14`, creates `IMGP*.JPG`), though QEMU logs `Assertion failed : ' LastCommand_StandbyExposure==false ' at AeSensorControl.cpp:188` and `LiveviewApertureControl Error 2`, and LCD/physical keys remain dead.
+- **Image retrieval (`0x9008 GetPentaxMainImage` / `0x9007 GetPentaxSubImage`) `[QEMU]` `[code]`:**
+  - `FUN_40a23bc8` takes `P1` = PTP object handle (from `0x1007 GetObjectHandles`), resolved via `FUN_409ec40c` (`PtpFileService::GetImageContentsReadInformation`, stream index 2 = main image).
+  - For folder handles (e.g. `0x4004000`, `0x4190000`), `0x9008` returns `0x2009` (Invalid Object Handle).
+  - For captured image handles (`0x8190001`, `0x8194002`, `0x8198003`), **`0x9008` returns `0x2001` with the full EXIF JPEG** (`828,642 B`, header `ff d8 ff e1`) and **`0x9007` returns `0x2001` with the sub-image preview** (`47,839 B`).
+- **Decision for Prism Studio:** Keep key emulation (`KPHB_CMD`) + `KPHB_PEEK` readiness polling (`docs/kp-shots.md`) instead of switching to `0x9011`. `0x9011` requires `0x9001` vendor mode, which blanks the LCD, disables physical keys/MENU/INFO, leaves the camera stuck in mode 0 on exit, breaks lever Live View (mode 3), and does not even shoot in mode 0 without either Remote LV (mode 14) or an injected `camctl_setcammode 0`.
