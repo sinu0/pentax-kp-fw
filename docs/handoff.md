@@ -197,9 +197,13 @@ Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry an
 - [x] Decide whether QEMU should stretch the CC's 1 ms `WaitAfCpControl` wait (0x4009966c) so that host load cannot abort a mode change: no stretch needed. The wait is 1000 ms; under load the DC's 0xa0/0x0f answer came before the CC set its wait flag (a send-then-set order) and was lost. `kp-stub-afsensor.c` sets the flag before the send (qemu-plan.md "CC AF control answer"); test_qemu_lvjpeg at 24 busy loops 5/8 failed before, 1/8 after, 0 timeouts
 - [ ] Find why lever LV (`hold live`) sometimes does not start within 8 s in test_qemu_lvjpeg at 24 busy loops (1 of 8 runs on either build, no AF_PWM_OFF_ERROR in the log)
 
-- [ ] MJPEG: write the measured capture fps into the AVI header, not the preset's target (KP clips play 2.4-4.8x slow; docs/mjpeg-video.md "First KP test")
-- [ ] MJPEG: recording loop like the Studio feed: asynchronous `JpegCodecPipeService` jobs, SD writes in their own task with a frame ring (stalls up to 86 ms), wait on the frame instead of 1 ms polling; goal 60 fps at 720p
-- [ ] MJPEG: find why some clips encode at 75-89 ms/frame (4-6 fps) while others take 8-9 ms
+- [x] MJPEG: write the measured capture fps into the AVI header, not the preset's target (KP clips play 2.4-4.8x slow; docs/mjpeg-video.md "First KP test") (branch `mjpeg-fast`; slow-mo keeps `slowmo_out_fps`, `cap=` in the log)
+- [x] MJPEG: recording loop like the Studio feed: asynchronous `JpegCodecPipeService` jobs, SD writes in their own task with a frame ring (stalls up to 86 ms), wait on the frame instead of 1 ms polling; goal 60 fps at 720p (branch `mjpeg-fast`: writer task behind a 4-block ring, capture at priority 10, codec overlapped through `EncodeProcess`'s own callback; the mailbox job is the agent's slower 3-pass fallback, not used; still 1 ms vsync polling: docs/mjpeg-video.md "Throughput rework")
+- [x] MJPEG: RAM burst for slow motion (`burst_s`, default 3 s on presets 6..9, IMAGE pool block with a 64 MB margin, then written with a progress HUD; branch `mjpeg-fast`)
+- [ ] KP (owner): `mjpeg-fast` test plan (docs/mjpeg-video.md "KP test plan for the rework"): 1080p60 and 720p streaming rates, `drop`/`fail`/`sub`/`max` fields, bursts with time, shutter and lever stops, a still shot after a big burst
+- [ ] MJPEG: wait on an LV vsync event instead of polling the counter with `sleep_ms(1)` (find the event flag the LV task sets per frame)
+- [ ] QEMU: `kp-stub-liveview.c` fills every recipe seen since boot, also those of ended LV sessions whose buffers the pool has handed out again (it overwrote the MJPEG ring); drop a recipe at LV stop, then let `test_qemu_mjpeg.py` run in one boot
+- [ ] MJPEG: find why some clips encode at 75-89 ms/frame (4-6 fps) while others take 8-9 ms (candidates from the code and the new `enc/max/sub/fail` log fields: docs/mjpeg-video.md "Throughput rework"; read them in the KP test)
 - [ ] MJPEG: find where still LV picks the sensor drive mode (the 0x406795CC patch leaves the LV vsync at 59.8/s) and why eDebugLiveViewMode=6 does not give 3000x2000 on the KP
 
 ### Emulator as a test tool (plan 2026-11-26)

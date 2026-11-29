@@ -40,13 +40,17 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
    - **Zero-patch (`0x06`):** uses stock Still LV directly.
    - **Pure data write (`eDebugLV = 6` -> `0x24`):** writes `*(u32*)(*(fac + 0x14) + 0x10) = 6` and `*(u8*)(*(fac + 0x14) + 0x0F) = 1`; cleared on preset change / exit.
    - **1-word RAM patch (`0x01, 0x07, 0x09, 0x10, 0x11, 0x12, 0x13`):** patches `SelectSensorDriveMode` (`0x406795CC`, stock `mov r4, #6` = `0xE3A04006`) via the uncached RW DRAM alias to `0xE3A04000 | mode`, and restores `0xE3A04006` on exit.
-3. **1-pass HW JPEG encode + closed-loop adaptive Q:**
+3. **1-pass HW JPEG encode + closed-loop adaptive Q, overlapped with the CPU work:**
    - Center-crops MCU16-aligned `(out_w, out_h)` directly via `(ysa, csa, pitch)` — zero resize, zero CPU pixel copy.
-   - Calls `JpegCodecService::EncodeProcess` (`0x40508AC4`) with `eCacheFlush = 2` (skip full L1 `svc #10`; uses range cache sync + PL310 clean/inv only on the encoded bitstream).
+   - `hw_jpeg_submit` calls `JpegCodecService::EncodeProcess` (`0x40508AC4`, `eCacheFlush = 2`: no full L1 flush; the only cache op is a range clean+invalidate over the encoded bytes). EncodeProcess takes the codec mutex (`jcs+0x20`), programs the codec and returns; the listener's event flag ends the frame (`hw_jpeg_wait`, 250 ms timeout, then `FUN_405092d8` stop + unlock).
+   - Two 1 MiB output buffers (ping-pong): while the codec encodes frame N, the loop copies frame N-1 into the ring and draws the HUD.
    - Adjusts `g_jpg_q` (`180..900`) between frames based on previous frame size vs target KB — zero retries per frame.
-4. **RIFF/AVI (`MJPG` + `idx1`) writer:**
-   - Stages chunks into a 2 MiB Pool-0 buffer (`WRITE_FLUSH_AT = 512 KiB`) for large sequential SD writes; 4096-byte aligned AVI header (`0x1000` start of `00dc` chunks); appends `idx1` keyframe index and back-patches the RIFF/AVI header at offset 0 on stop.
-   - Caps at `3.95 GiB` (FAT32 safe) and `16,384` frames per clip. Output: `C:\KPHB\MJPEG\MJP_NNNN.AVI`.
+4. **Capture loop and card writer (branch `mjpeg-fast`):**
+   - The recording loop raises its own task to priority 10 (apps start at 20, the GUI runs at 16) and goes back on stop. It polls the LV vsync counter (`LiveViewService+0x7E8`) with `sleep_ms(1)`; the KPHB API has no vsync wait.
+   - Chunks go into a RAM ring of 4 blocks (`ring_mb`, default 32 MB = 4 x 8 MB, from the IMAGE pool per clip). A writer task (priority 15, 8 KB stack) writes full blocks to the card; capture never calls `file_write`. With all 4 blocks queued, frames are dropped and counted (`drop=`).
+   - On stop: last block to the writer, wait for it, delete the task; `idx1` and the RIFF/AVI header (4096 B, `00dc` chunks from `0x1000`) are written by the main task. The AVI rate is the measured one (see below).
+   - Caps at `0xEC000000` B (FAT32 safe) and 36000 frames per clip. Output: `C:\KPHB\MJPEG\MJP_NNNN.AVI`.
+5. **RAM burst (slow-mo presets 6..9, `burst_s`, default 3):** one IMAGE pool block for `burst_s` x preset fps x 1.5 x target size, at most the largest free block minus 64 MB (`POOL_MARGIN`; a still capture takes ~57 MB); under 8 MB the clip is refused with `BURST: no RAM, pool max N MB` on the HUD. No writer runs: frames stay in RAM until `burst_s` has passed or the block is full, then the main task writes the block in 4 MB pieces (`BURST -> card N%` on the HUD), and frees it. JPEG, not raw NV12: the codec takes 1-3 ms at 640x368 and 3-9 ms at 720p on the KP, a 848x480 NV12 frame is 610 KB (5-10x a JPEG frame), and raw frames would need a CPU copy and cache maintenance over every frame plus a second encode pass afterwards.
 
 ## Presets (0..10)
 
@@ -70,7 +74,7 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
 
 - **Launch:** Open KPHB Launcher (`GREEN+INFO`), select **MJPEG Video** (`bg=1`), close menu (`MENU`).
 - **`GREEN` (alone):** Cycle preset `0..10` (on status screen before entering LV, or inside LV followed by re-entering LV so the sensor re-initializes in the new drive mode).
-- **`RAW/Fx` (in Live View):** Start / stop recording (`MJP_NNNN.AVI`) or run `HW Bench`.
+- **`RAW/Fx` (in Live View):** Start / stop recording (`MJP_NNNN.AVI`) or run `HW Bench`. A shutter half or full press or leaving live view also stops (and saves) the clip, a burst too.
 - **Stop app:** Toggle **MJPEG Video** off in Launcher — automatically restores `0x406795CC` to stock `0xE3A04006` and clears `eDebugLiveViewMode`.
 - **Optional config `C:\KPHB\MJPEG.INI`:**
   ```ini
@@ -79,25 +83,26 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
   slowmo_out_fps=24   # 0=measured capture fps, 24, 25, or 30 (default 24)
   max_frames=0        # 0=unlimited up to 16384/3.95 GiB
   override_sensor=1   # 1=enable sensor mode switching, 0=keep stock LV mode 0x06
+  burst_s=3           # slow-mo presets 6..9: seconds into RAM, then to the card; 0 = stream to the card (0..60)
+  ring_mb=32          # RAM between capture and the card writer, 4 blocks (8..256)
   ```
-- **Logs:** `C:\KPHB\MJPEG.LOG` records every saved clip (dimensions, frames, measured capture fps, playback fps, MB/s, avg HW JPEG ms) and full `HW Bench` tables.
+- **Logs:** `C:\KPHB\MJPEG.LOG` records every saved clip and full `HW Bench` tables. A clip line: `SAVED <path> WxH f=<frames> cap=<measured fps> play=<AVI fps> <MB/s> enc=<avg ms per encode> max=<ms> sub=<ms in EncodeProcess: codec mutex wait + setup> fail=<timeouts>/<overflow or empty>/<no SOI> drop=<ring full> miss=<sensor frames never encoded> blk=<blocks written> | burst wmax=<slowest card write ms> stop=<raw|shutter|lv|time|full|max|card|src|app>`, then `buffer freed: pool free A -> B`.
+- **AVI frame rate:** normal presets get the measured capture rate (`cap=`, frames 1..N over their capture times) in `avih` (us/frame) and `strh` (rate/scale = fps x 1000 / 1000); slow-mo presets get `slowmo_out_fps` (`play=`), the real rate stays in `cap=`.
 
 ## QEMU Verification `[QEMU]`
 
-Automated end-to-end test: `tests/test_qemu_mjpeg.py` (passes cleanly with zero firmware asserts and zero `ffmpeg` decode errors):
+`tests/test_qemu_mjpeg.py`, two boots on one card (2026-11-29, branch `mjpeg-fast`, ~165 s; zero firmware asserts, zero `ffmpeg -v error` output, `drop=0` in every clip). QEMU's codec stub takes ~50 ms per frame, so its rates say nothing about the KP's.
 
-| Clip / Step | Sensor Mode | Verified Output (`ffprobe` + `ffmpeg -v error`) |
+| Clip / Step | Preset / source | Checked |
 |---|---|---|
-| `MJP_0001.AVI` (`2K 24p Cinema`) | `0x01` (`2000×1126`) | `mjpeg`, `2000×1120`, `24/1 fps`, 3 frames, 311 KB |
-| `MJP_0002.AVI` (`2.5K Scope 1:1`) | `0x09` (`6000×1200`) | `mjpeg`, `2560×1088`, `30/1 fps`, 3 frames, 266 KB |
-| `MJP_0003.AVI` (`3K 2x2 Bin`) | `0x24` (`eDebugLV=6`, `3000×2000`) | `mjpeg`, `2992×1680`, `8/1 fps`, 3 frames, 503 KB |
-| `MJP_0004.AVI` (`1080p50 True`) | `0x10` (`2000×1334`) | `mjpeg`, `1920×1088`, `50/1 fps`, 3 frames, 132 KB |
-| `MJP_0005.AVI` (`720p100 Slow-Mo`) | `0x11` (`2000×800`) | `mjpeg`, `1280×720`, `24/1 fps`, 3 frames, 632 KB |
-| `MJP_0006.AVI` (`480p200 Slow-Mo`) | `0x13` (`2000×572`) | `mjpeg`, `848×480`, `24/1 fps`, 3 frames |
-| `HW Bench` (Preset 10) | `0x06` (`2000×800`) | Wrote `[MJPEG BENCH]`, `JPEG 640x368..1920x800`, and `SD write:` to `MJPEG.LOG` |
-| Clean stop | restored | `0x406795CC == 0xE3A04006` (stock restored) |
+| `MJP_0001..0004` | 2K 24p (0x01), 2.5K 1:1 (0x09), 3K (eDebugLV=6), 1080p50 (0x10) | size, 3 frames, `avih`/`strh`/ffprobe rate = measured `cap=` (~20 fps in QEMU) |
+| `MJP_0005..0006` | 720p100 (0x11), 480p200 (0x13) | 24 fps (`slowmo_out_fps`) in the AVI, `cap=` logged |
+| HW Bench, clean stop | stock 0x06 | `MJPEG.LOG` tables; `0x406795CC` back to `0xE3A04006` |
+| `MJP_0007` (second boot, one LV entry) | 1080p60 Scope, `ring_mb=8` (4 x 2 MB) | 400 frames, 33 MB through the writer task (`blk=17`: the ring wrapped 4 times), no drop, `wmax=7ms` |
+| `MJP_0008` | same LV, GREEN to 360p200, `burst_s=2` | burst block 22.8 MB, `stop=time` after 2 s, 41 frames at 24 fps, pool free total back to its value before the clip |
+| `MJP_0009` | same, shutter half press after 0.7 s | `stop=shutter`, 16 frames, valid AVI, pool free restored |
 
-Regression tests also verified: `tests/test_kphb_build.py` and `tests/test_qemu_launcher.py` (17 apps in `APPS.INI`).
+Emulator trap found here: `kp-stub-liveview.c` keeps every LV recipe it has seen since boot and fills all of them each vsync (`fill_recipe`, "all get the frame"). After an LV exit the firmware frees those buffers (the slot addresses change with every LV entry), the pool hands them to the next big allocation, and the stub keeps writing frames into them: in a single-boot test the 8 MB ring got LV pixels over 2.9 MB of `MJP_0007` (frames 228..398 broken). The KP does not do this. The test therefore records the ring and burst clips in a second boot with one LV entry; the stub fix (forget a recipe at `on_stop`) is a handoff task.
 
 ## KP Hardware Test Plan (for Owner)
 
@@ -115,6 +120,33 @@ All tests are RAM-only (zero NAND writes). Start from the safest zero-patch step
    - **Important L1 I-cache tip:** On a fresh cold boot, start **MJPEG Video** and select the desired preset (or set `preset=0` / `6` / `8` in `MJPEG.INI`) **before entering Live View for the first time**. That way `SelectSensorDriveMode` (`0x406795CC`) is patched before the CPU caches the stock instruction in L1 I-cache.
    - Enter Live View, confirm `SRC:` on the OSD0 HUD (`2000×1126` for `2K 24p`, `2000×1334` for `1080p50`, `2000×800` for `720p100`/`540p150`, `2000×572` for `480p200`/`360p200`), record a 3–5 s clip, and check `MJPEG.LOG` + `ffprobe`.
    - For high-speed presets (`100/150/200 fps`), use Manual exposure (`M` mode) with shutter speed `>= 1/200s` (or `>= 1/400s` at 200 fps) so exposure time doesn't cap sensor frame rate!
+
+## Throughput rework (branch `mjpeg-fast`, 2026-11-29) `[code]` `[QEMU]`
+
+The first KP test capped capture at ~39 fps with an 8-9 ms codec. Changes, one commit each: measured AVI rate; card writes in a writer task behind a RAM ring; codec overlapped with the CPU work; RAM burst for slow motion.
+
+Why some clips encoded at 75-89 ms/frame (from the code; not proven on the KP, the new log fields will tell):
+- The old `enc=` was misleading: the time of every encode *attempt* (a codec timeout costs 250 ms) divided by the *saved* frames. A few timeouts per second give 75-89 ms. Now `enc=` is per attempt, plus `max=` and `fail=timeout/overflow/no-SOI`.
+- The app task ran at priority 20, below the GUI (16) and the LV tasks. The codec's completion only sets an event flag; the task then waits for every ready task above it. The KP already showed 80-150 ms starvation of a priority-22 task (`ExtTransferSvc`) in busy live view (`docs/usb-live.md`). Capture now runs at 10.
+- `EncodeProcess` takes the codec mutex (`jcs+0x20`): a stock codec user holding it blocks the call. `sub=` now measures the time inside `EncodeProcess`.
+- Not the cache: with `eCacheFlush=2` EncodeProcess flushes nothing (`FUN_4073b7c0`/`c8` only for 1); our only cache op covers the encoded bytes. Not the crop: it is address arithmetic, no scaler (`cfg+0x24 = 0`).
+- The 4-6 fps clips took 175-245 ms per saved frame, more than `enc=`: the SD stalls (up to 86 ms in the bench) were in the same loop. They are in the writer now.
+
+The agent's "asynchronous `JpegCodecPipeService`" path: `hw_jpeg_encode_lv` uses the same direct `EncodeProcess` and waits for it; the `JpegCodecPipeService` mailbox job (`0x00C00001`) is only its fallback, a 3-pass rate-controlled encode through the low-priority `JpegPipeSrv` task (5-16 ms instead of 1-2 ms at 720x480 per agent.c). The Studio's 60 fps comes from small frames. So the app keeps `EncodeProcess` and uses its asynchrony instead: submit, store the previous frame and draw the HUD, then wait. One codec means one frame in flight; the overlap saves the copy and HUD time, not the encode.
+
+Frame wait: the KPHB API has no vsync wait and no LV event flag is known, so the loop still polls the vsync counter with `sleep_ms(1)` (it yields; at most ~1-2 ms late per frame).
+
+### KP test plan for the rework (owner present; RAM only)
+
+Card: `MJPEG.KPHB` from `mjpeg-fast`; read `C:\KPHB\MJPEG.LOG` after each step.
+1. Preset 5 (1080p60 Scope, stock LV mode, no patch), `burst_s` irrelevant: record 10 s. Expect `drop=0`, `cap=` near 59.8 if `enc=` < 16 ms, `wmax=` (card stalls) no longer lowering `cap=`; the clip plays at real speed. Note `enc/max/sub/fail/miss`.
+2. Preset 6 (720p100), `burst_s=0` (streaming): 10 s. Compare `cap=` with the first test's 26-39 fps; if `enc=` is again 75-89 ms, the new `fail=`, `sub=` and `max=` show which cause it is.
+3. Preset 6 with the default `burst_s=3`: HUD `BURST -> card N%` after 3 s, `stop=time`, `buffer freed: pool free A -> A`; then take a still photo (memory is back).
+4. Burst abort: start a burst and half-press the shutter (`stop=shutter`), and once by leaving live view with the lever (`stop=lv`): both AVIs play.
+5. Big burst: `burst_s=60` on preset 6: the block is clamped to the largest free block minus 64 MB (~250 MB in LV), the clip ends `stop=full`; then a still photo.
+6. `ring_mb=8` on preset 1 or 2 (big frames) to see `drop=` counting when the card cannot keep up.
+
+Risks on the KP: the capture task at priority 10 and the writer at 15 sit above the GUI, so the camera UI may lag while recording (both block in waits; a hang is possible if something spins); writes come from a second task (fine in QEMU, the KP's `FileSystemService` serializes calls); a shot during a burst's card write has only the 64 MB margin; a codec that never answers still costs 250 ms per frame (`fail=` counts it).
 
 ## First KP test (owner, 2026-11-29) `[KP]`
 
