@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as UrlPath, Query, State};
-use axum::http::{StatusCode, Uri, header};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -410,9 +410,35 @@ async fn ls(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<J
     Ok(Json(json!({"ok": true, "entries": entries})))
 }
 
-async fn file(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<Response> {
-    let data = files::read_all(&app.hub, &param(&q, "path")?).await?;
-    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], data).into_response())
+/// Inclusive (first, last) of a `Range: bytes=a-b` / `a-` / `-n` header in a file of `total` bytes, capped to RANGE_MAX.
+fn byte_range(h: &str, total: u64) -> Option<(u64, u64)> {
+    let (a, b) = h.strip_prefix("bytes=")?.split_once('-')?;
+    let last = total.checked_sub(1)?;
+    let (s, e) = if a.is_empty() { (total.saturating_sub(b.parse().ok()?), last) } else { (a.parse().ok()?, b.parse().map_or(last, |e: u64| e.min(last))) };
+    (s <= e).then_some((s, e.min(s + RANGE_MAX - 1)))
+}
+const RANGE_MAX: u64 = 8 << 20;
+
+/// `GET /api/file`: a card file (read-only, any path as before); a `Range` header gets 206, so a `<video>` can seek.
+async fn file(State(app): S, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Result<Response> {
+    let path = param(&q, "path")?;
+    let mime = match path.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
+        Some("avi") => "video/x-msvideo",
+        Some("mov") => "video/quicktime",
+        Some("mp4") => "video/mp4",
+        _ => "application/octet-stream",
+    };
+    let Some(h) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) else {
+        let data = files::read_all(&app.hub, &path).await?;
+        return Ok(([(header::CONTENT_TYPE, mime), (header::ACCEPT_RANGES, "bytes")], data).into_response());
+    };
+    let (_, total) = files::read(&app.hub, &path, 0, 1).await?;
+    let Some((s, e)) = byte_range(h, total) else {
+        return Ok((StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{total}"))]).into_response());
+    };
+    let (data, _) = files::read(&app.hub, &path, s, e - s + 1).await?;
+    let cr = format!("bytes {s}-{}/{total}", s + data.len() as u64 - 1);
+    Ok((StatusCode::PARTIAL_CONTENT, [(header::CONTENT_TYPE, mime.to_string()), (header::ACCEPT_RANGES, "bytes".into()), (header::CONTENT_RANGE, cr)], data).into_response())
 }
 
 fn parse_id(s: &str) -> Result<u32> {
@@ -588,6 +614,18 @@ async fn events_loop(mut sock: WebSocket, app: Arc<App>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn byte_ranges() {
+        assert_eq!(byte_range("bytes=0-9", 100), Some((0, 9)));
+        assert_eq!(byte_range("bytes=90-", 100), Some((90, 99)));
+        assert_eq!(byte_range("bytes=-10", 100), Some((90, 99)));
+        assert_eq!(byte_range("bytes=50-500", 100), Some((50, 99)));
+        assert_eq!(byte_range("bytes=0-", 100 << 20), Some((0, RANGE_MAX - 1)));
+        assert_eq!(byte_range("bytes=100-", 100), None);
+        assert_eq!(byte_range("bytes=0-", 0), None);
+        assert_eq!(byte_range("items=0-1", 100), None);
+    }
+
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

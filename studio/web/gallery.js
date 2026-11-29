@@ -4,6 +4,7 @@ import { $, $$, el, S, on, emit, api, showError, files, addFiles, ratings, rate,
 import { previewSize, rawWbQuery, lookPrefs } from "./look.js";
 import { backupChip, sharpness, rgbaToGray, histRgba, fmtBytes, galleryFilter, zoomPan, panClamp, renderName, safeName } from "./logic.js";
 import { COLORS, COLOR_HEX } from "./client-logic.js";
+import { isVideo, parseAvi } from "./avi.js";
 
 export const selected = () => selB;
 let folder = null, list = [], side = false, selA = null, selB = null, compare = false, loaded = false;
@@ -89,7 +90,8 @@ const shown = (p) => galleryFilter({ mode: $("#g-filter").value, color: $("#g-co
 function renderStrip() {
   $("#g-strip").replaceChildren(...list.filter(shown).map((p) => {
     const f = files.get(p), r = ratings.get(p);
-    const img = el("img", { loading: "lazy", alt: "", src: thumbUrl(p, devicePixelRatio > 1.5 ? 640 : 320) });
+    const img = isVideo(f.name) ? el("span", { className: "vid", textContent: "▶" }) // no camera preview of a clip
+      : el("img", { loading: "lazy", alt: "", src: thumbUrl(p, devicePixelRatio > 1.5 ? 640 : 320) });
     img.onerror = () => { img.hidden = true; };
     const notes = (r?.comments || []).map((c) => `\n💬 ${c.from}: ${c.text}`).join("");
     const b = el("button", { type: "button", className: `film-item${r?.pick === false ? " rejected" : ""}`, title: `${p}${notes}\nClick: B · Shift+click: A` },
@@ -155,7 +157,9 @@ async function showExif(f) {
 function setA(p) { selA = p; if (!compare) setCompare(true); else show(); }
 
 async function show() {
-  const f = selB && files.get(selB), cmp = compare && selA && selA !== selB;
+  const f = selB && files.get(selB), cmp = compare && selA && selA !== selB, vid = f && isVideo(f.name);
+  stopVideo();
+  $("#g-vid").hidden = !vid;
   $("#g-wrap").hidden = !f;
   $("#g-empty").hidden = !!f;
   for (const id of ["#g-onion", "#g-download", "#g-pick", "#g-reject"]) $(id).disabled = !f;
@@ -163,6 +167,17 @@ async function show() {
   for (const b of $$("#g-stars button")) b.disabled = !f;
   renderStrip();
   if (!f) return;
+  if (vid) { // a clip: its own player, no preview, sharpness, Exif or compare
+    for (const id of ["#g-wrap", "#g-side-wrap", "#g-label-a", "#g-label-b", "#g-raw"]) $(id).hidden = true;
+    for (const id of ["#g-sharp", "#g-exif"]) $(id).textContent = "—";
+    $("#g-onion").disabled = true;
+    $("#g-name").textContent = f.name;
+    $("#g-name").title = f.path;
+    $("#g-size").textContent = fmtBytes(f.size);
+    showLocal(f);
+    showRating();
+    return showVideo(f);
+  }
   $("#g-b").src = srcFor(selB);
   rawReset(f);
   if (lookPrefs().quality === "raw" && !$("#g-raw").hidden) $("#g-raw").click(); // preview quality "Host RAW"
@@ -193,6 +208,60 @@ async function show() {
   };
   label("#g-label-b", cmp ? "B" : "", selB, sb, cmp && sa);
   if (cmp) label("#g-label-a", "A", selA, sa, sb);
+}
+// ---- video: .MOV in a <video> (Range from /api/file), .AVI (MJPEG) fetched and drawn frame by frame on a canvas ----
+let vplay = null; // the AVI being shown; a new object per file, so a late fetch or frame can tell it is stale
+function stopVideo() {
+  vplay = null;
+  $("#g-mov").pause();
+  $("#g-mov").removeAttribute("src");
+  $("#g-mov").load(); // drops the download
+}
+async function showVideo(f) {
+  const avi = /\.avi$/i.test(f.name), url = `/api/file?path=${encodeURIComponent(f.path)}`;
+  $("#g-mov").hidden = avi;
+  $("#g-avi").hidden = $("#g-vbar").hidden = !avi;
+  if (!avi) { $("#g-mov").src = url; return; }
+  const me = (vplay = {}), cv = $("#g-avi"), btn = $("#g-play"), label = $("#g-frame");
+  btn.disabled = true;
+  btn.textContent = "Play";
+  label.textContent = "loading…";
+  const r = await fetch(url).catch((e) => ({ ok: false, status: 0, statusText: e.message, json: async () => ({}) }));
+  const buf = r.ok ? await r.arrayBuffer() : null;
+  if (vplay !== me) return;
+  const fail = (m) => { label.textContent = ""; showError(`${f.name}: ${m}`); };
+  if (!buf) return fail((await r.json().catch(() => ({}))).error || `HTTP ${r.status} ${r.statusText}`);
+  let a;
+  try { a = parseAvi(buf); } catch (e) { return fail(e.message); }
+  const last = a.frames.length - 1;
+  let i = 0, t0 = 0, busy = false;
+  const draw = async (k) => { // frame k, dropped when a newer clip was opened meanwhile
+    const { o, n } = a.frames[k];
+    const bmp = await createImageBitmap(new Blob([new Uint8Array(buf, o, n)], { type: "image/jpeg" })).catch(() => null);
+    if (vplay !== me || !bmp) return;
+    cv.width = bmp.width;
+    cv.height = bmp.height;
+    cv.getContext("2d").drawImage(bmp, 0, 0);
+    bmp.close();
+    label.textContent = `${k + 1} / ${a.frames.length} · ${+a.fps.toFixed(2)} fps`;
+  };
+  const tick = (t) => {
+    if (vplay !== me || !me.playing) return;
+    const want = Math.min(last, Math.floor(((t - t0) * a.fps) / 1000)); // frames the decoder cannot keep up with are skipped
+    if (want !== i && !busy) { busy = true; i = want; draw(i).finally(() => { busy = false; }); }
+    if (i === last && !busy) { me.playing = false; btn.textContent = "Play"; return; }
+    requestAnimationFrame(tick);
+  };
+  btn.onclick = () => {
+    me.playing = !me.playing;
+    btn.textContent = me.playing ? "Pause" : "Play";
+    if (!me.playing) return;
+    if (i >= last) { i = 0; draw(0); }
+    t0 = performance.now() - (i * 1000) / a.fps;
+    requestAnimationFrame(tick);
+  };
+  btn.disabled = false;
+  draw(0);
 }
 function showLocal(f) {
   $("#g-where").textContent = f.local ? "downloaded" : "on the card";

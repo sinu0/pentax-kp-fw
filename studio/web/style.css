@@ -436,6 +436,10 @@ select:hover:not(:disabled), input:hover:not(:disabled), textarea:hover:not(:dis
 input[type="range"] { accent-color: #c9c5bb; }
 .spacer { flex: 1; }
 .g-view { grid-area: 2 / 1; position: relative; min-height: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--well); }
+.g-vid { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px; }
+.g-vid video, .g-vid canvas { flex: 1; min-height: 0; max-width: 100%; object-fit: contain; background: #000; }
+.g-vbar { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+.thumb .vid { font-size: 22px; }
 .g-wrap { position: absolute; inset: 0; --split: 50%; }
 .g-wrap img, .g-wrap #g-look-cv { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 #g-look-cv { pointer-events: none; }

@@ -473,16 +473,28 @@ pub async fn folders(hub: &Hub) -> Result<Vec<String>> {
     Ok(f)
 }
 
+/// The gallery's extra folder: the MJPEG recorder's clips, `C:\KPHB\MJPEG\MJP_NNNN.AVI`.
+pub const MJPEG_FOLDER: &str = "MJPEG";
+
+/// A gallery folder name on the card: `MJPEG` or a DCIM folder (checked like any file name).
+fn folder_dir(folder: &str) -> Result<String> {
+    let f = safe_name(folder)?;
+    Ok(if f == MJPEG_FOLDER { "C:\\KPHB\\MJPEG".into() } else { format!("C:\\DCIM\\{f}") })
+}
+
 /// Picture files of a folder, newest first (shortcut: by name, the camera numbers them in order).
 pub async fn files(hub: &Hub, folder: &str) -> Result<Vec<Entry>> {
-    let p = format!("C:\\DCIM\\{}", safe_name(folder)?);
+    let p = folder_dir(folder)?;
     let mut f: Vec<Entry> = hub.run(move |c| c.ls(&p)).await?.into_iter().filter(|e| !e.dir).collect();
     f.sort_by(|a, b| b.name.cmp(&a.name));
     Ok(f)
 }
 
 pub async fn gallery(hub: &Hub, sess: &Sessions, folder: Option<String>) -> Result<Value> {
-    let folders = folders(hub).await?;
+    let mut folders = folders(hub).await?; // not for jobs.rs (tether): clips are no shots, so MJPEG is added here only
+    if matches!(hub.run(|c| c.ls("C:\\KPHB\\MJPEG")).await, Ok(e) if !e.is_empty()) {
+        folders.push(MJPEG_FOLDER.into());
+    }
     let Some(folder) = folder.or_else(|| folders.first().cloned()) else {
         return Ok(json!({"ok": true, "folders": [], "files": []}));
     };
@@ -491,7 +503,7 @@ pub async fn gallery(hub: &Hub, sess: &Sessions, folder: Option<String>) -> Resu
         .await?
         .into_iter()
         .map(|e| {
-            let path = format!("C:\\DCIM\\{folder}\\{}", e.name);
+            let path = format!("{}\\{}", folder_dir(&folder).unwrap_or_default(), e.name);
             let local = sess.local_of(&path);
             let side: Value = local.as_deref().and_then(|l| crate::annotations::stored(sess, l).ok().flatten()).unwrap_or_default(); // json and xmp
             json!({"path": path, "name": e.name, "size": e.size, "local": local, "rating": side["rating"], "pick": side["pick"],
@@ -540,6 +552,15 @@ pub async fn sync(hub: &Arc<Hub>, root: &Path) -> Result<(Vec<String>, Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_dirs() {
+        assert_eq!(folder_dir("MJPEG").unwrap(), "C:\\KPHB\\MJPEG");
+        assert_eq!(folder_dir("100_0101").unwrap(), "C:\\DCIM\\100_0101");
+        for bad in ["..", "a\\b", "../KPHB", ""] {
+            assert!(folder_dir(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn lens_names() {
