@@ -185,9 +185,12 @@ static bool dyn_cycle(ARMCPU *cpu, void *opaque)
     uint32_t n[7] = { 0 }, acc = kp_r32(cpu, G_ALG + 0x50);
     uint64_t mask = kp_r32(cpu, G_ALG + 0x88) | (uint64_t)kp_r32(cpu, G_ALG + 0x8C) << 32;
     for (int b = 0; b < 64 && mask >> b; b++) {
-        uint8_t st;
+        uint8_t st = 0xFF;   /* counted as not measured when the read fails */
+        uint32_t ent = kp_r32(cpu, acc + 0x24 + 4 * b);
 
-        kp_read(cpu, kp_r32(cpu, acc + 0x24 + 4 * b) + 0xCC, &st, 1);
+        if (ent >= 0x40000000 && ent < 0x80000000) {   /* RAM only: a junk pointer must not reach MMIO */
+            kp_read(cpu, ent + 0xCC, &st, 1);
+        }
         n[st < 6 ? st : 6]++;
     }
     kp_log("af: %lld ns dyn %u %u %u %u %u %u %u travel %d\n", (long long)kp_now_ns(), n[0], n[1], n[2], n[3], n[4], n[5],
