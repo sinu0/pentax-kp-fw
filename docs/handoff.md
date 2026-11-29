@@ -6,7 +6,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 
 ## State (2026-11-28)
 
-- **Emulator:** QEMU 11.1.3 with our KP board in C (`qemu/`, `docs/qemu-plan.md`) is the main tool: boot, keys and dials, SD card, capture, playback, live view from a picture/video source, AF.S and AF.C, movie REC up to the codec (`docs/movie-qemu-plan.md`). The Python/Unicorn emulator (`soc run`/`soc view`) stays as the reference.
+- **Emulator:** QEMU 11.1.3 with our KP board in C (`qemu/`, `docs/qemu-plan.md`) is the main tool: boot, keys and dials, SD card, capture, playback, live view from a picture/video source, AF.S and AF.C, movie REC up to the codec (`docs/movie-qemu-plan.md`). The Python level-2 emulator (`emu/soc`, `soc run`/`soc view`) was retired (decision #38, branch `retire-pysoc`); what QEMU and Studio still use from it is in `emu/kp/`.
 - **On the KP (zero-flash):** debug mode loads the KPHB loader from the card; the loader relocates itself and every app into firmware pool blocks (`docs/stage4-stage6.md`). Apps: launcher menu (GREEN+INFO), patcher (MODS.INI mods in RAM, `docs/mods.md`), agent (USB vendor ops for Studio, exception catcher with blue screen and `CRASH.TXT`), Doom and others.
 - **KP Studio** (`studio/`, `docs/kp-studio-plan.md`, `docs/kp-studio-api.md`): Rust server + WebGL UI; live feed (HW JPEG LV up to 56 fps), keys/dials/focus, shoot, gallery and tether. `./kp studio --demo` and `--emu` run without the camera. `./kp e2e` runs KP checks with the owner (`docs/kp-e2e.md`).
 - **Tests:** `./kp test quick` (~50 s) before a card goes to the camera; `./kp test qemu`; `./kp test` (~91 tests, ~13 min at -j 3, needs ~1.5 GB free in `/tmp`). Timing-heavy tests run under icount; under -j 4 `test_qemu_liveview`, `test_qemu_astro3`, `test_qemu_sdwriter_entry`, `test_qemu_lv_af` (seen at -j 3, 2026-11-30) can fail from load: rerun with `-j 1` first. Run `./kp test --no-turbo` before a merge and weekly.
@@ -21,7 +21,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 4. Branch `lv-af-shot`: Studio shots in LV with an AF lens (AF.S off focus, flat wall, MF switch, AF.C).
 5. Branch `ptp-pri-restore`: PTP priorities back to stock when the feed is idle (see its task line).
 6. MJPEG video (`mjpeg.kphb`, merged on the owner's word): its HW Bench preset first, then `docs/mjpeg-video.md`'s plan.
-Between card syncs: `./kp e2e smoke`. Decisions waiting: #38 (Python emulator), #39 (safe mode retry), which movie_progressive retirement to keep, the AF-C mods.
+Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry), which movie_progressive retirement to keep, the AF-C mods.
 
 ## Night run 2026-11-29 (owner away, camera unplugged)
 
@@ -31,7 +31,7 @@ Between card syncs: `./kp e2e smoke`. Decisions waiting: #38 (Python emulator), 
 - `movie_progressive`: cause found (`docs/movie-progressive.md`); retired on branch `retire-progressive` (KP check below); `./kp e2e mods` skips it on emu-level1.
 - All memory pools: stock `shell SYS_mplt` through the agent (no new op).
 - QEMU temp dirs no longer leak when a QEMU is killed.
-- QEMU and the Python emulator answer the CC thermistors from a `temp-c` knob (Studio `--emu` slider); only the thermistor channels, battery detect untouched.
+- QEMU answers the CC thermistors from a `temp-c` knob (Studio `--emu` slider); only the thermistor channels, battery detect untouched.
 - Viewfinder AF-C runs and tracks in QEMU (branch `qemu-afc`, `tests/test_qemu_afc.py`, `docs/af-loop-model.md` 9); `docs/af-loop-model.md` sections 5..8, dropped by mistake in c03c4ac, are back.
 - Lost RX113 presses fixed in the QEMU stub (press held until the DC reads it, lost switch change resent; `press_until` gone). Full suite after that merge: **97/97**.
 - Viewfinder AF-C in QEMU (merged qemu-afc): tracks a moving subject (`/machine/kp-af target-speed`), AF hold Off/Low/High measured; both planned AF-C mods checkable by a runtime poke (commands in the AF-C tasks). Full suite after that: **98/98**.
@@ -110,14 +110,14 @@ Between card syncs: `./kp e2e smoke`. Decisions waiting: #38 (Python emulator), 
 - [x] Feed the PW6 AE/AWB buffer (`recipe+0x54`, 5 w u32 per row: Y sums, then {N, R, G, B} per cell) with exposure-scaled luma from `kp-stub-liveview.c` `ae_stats()` and rerun the AF tests; fallback the `shortcut:` gain 1x hook at `FUN_409b311c` (`docs/af-loop-model.md` 4.4: buffer of LVA+0x6ac8 at `FUN_4057e72c`, LV gain settles at 2.07x, `on_display` force removed, LV AF -6/+6 pulses after 1.8/1.5 s)
 - [ ] Calibrate `ae_stats` K (`ae-k`) against a KP live-view gain for a known scene (with the owner), and give the cells colour (R, G, B from the frame) if AWB matters
 
-- [ ] Level 2: further performance optimization for interactive `soc view` (after key implementations: CC spin loops, LCD PNG encode/polling overhead, quantum tuning) (Python emulator: on hold, decision #38 proposes freezing emu/soc; QEMU covers the same ground)
+- [x] Level 2: further performance optimization for interactive `soc view` (after key implementations: CC spin loops, LCD PNG encode/polling overhead, quantum tuning) (retired with the Python emulator, decision #38)
 - [x] Level 2: find why the CC needs 947 ms to answer command 0x7100: obsolete, no 0x7100 (or 0x7304) in today's no-lens or KAF boots; the slow answers now are 0x7C00/0x7E00 (`docs/soc.md` "Boot IPCU timeline")
 - [x] Level 2: CC inputs left (PPU comm, 0xD0004008 switch poll, accelerometer): analysed, split below (`docs/soc.md` "CC inputs left")
 - [x] Level 2: answer the CC accelerometer (MMA8452Q, I2C 0x1C) in Python and QEMU, gravity knob `level`, tests `test_soc_level` / `test_qemu_level`; the live-view level gauge follows the knob (`docs/soc.md` "Accelerometer: model")
-- [ ] Level 2: trace the DC path from CC block 10 (0x413009C0) to the level gauge and the source of the CC's 45 degree sensor rotation (`docs/soc.md` "Accelerometer: model") (Python emulator: on hold, decision #38 proposes freezing emu/soc; QEMU covers the same ground)
-- [ ] Level 2: CC PPU comm: AF rows from PPU 0x110000 / 0x128000 (protocol done in both, data zero; part of the AF.S pixel-data task below) (Python emulator: on hold, decision #38 proposes freezing emu/soc; QEMU covers the same ground)
-- [ ] Level 2: 0xD0004008 bits 2..4 (`FUN_4003fac4` ch 2..0): find their meaning (low value; bits 0/1 done in both) (Python emulator: on hold, decision #38 proposes freezing emu/soc; QEMU covers the same ground)
-- [ ] Level 2: AF.S focus OK: AF motor encoder pulses (`AfMotor::OnInterrupt`; the CC spins in `AfMotor::SetStartPwmDrive`) and AF-sensor pixel data with a converging phase difference (Python emulator: on hold, decision #38 proposes freezing emu/soc; QEMU covers the same ground)
+- [ ] Level 2: trace the DC path from CC block 10 (0x413009C0) to the level gauge and the source of the CC's 45 degree sensor rotation (`docs/soc.md` "Accelerometer: model") (on QEMU now: the Python emulator was retired, decision #38)
+- [ ] Level 2: CC PPU comm: AF rows from PPU 0x110000 / 0x128000 (protocol done in both, data zero; part of the AF.S pixel-data task below) (on QEMU now: the Python emulator was retired, decision #38)
+- [ ] Level 2: 0xD0004008 bits 2..4 (`FUN_4003fac4` ch 2..0): find their meaning (low value; bits 0/1 done in both) (on QEMU now: the Python emulator was retired, decision #38)
+- [ ] Level 2: AF.S focus OK: AF motor encoder pulses (`AfMotor::OnInterrupt`; the CC spins in `AfMotor::SetStartPwmDrive`) and AF-sensor pixel data with a converging phase difference (on QEMU now: the Python emulator was retired, decision #38)
 - [x] QEMU viewfinder metering: find the status screen's gate for the Tv/Av boxes in P (forcing the AE info flags changed nothing; `docs/qemu-plan.md` Q8)
 - [x] QEMU viewfinder metering: check power hold, photometry-done byte 0x4104e6e7 and AE bits after a half press in P, then add the 0x409108f0 `shortcut:` hook (`docs/qemu-plan.md` Q8)
 - [x] QEMU status screen in P shows Tv/Av: `shortcut:` hook at 0x409108f0 sets photometry done in power hold, `tests/test_qemu_ae.py` (Q8)
@@ -166,7 +166,7 @@ Between card syncs: `./kp e2e smoke`. Decisions waiting: #38 (Python emulator), 
 - [ ] Owner: pick a launcher hotkey the stock GUI ignores (GREEN+INFO opens the control panel; candidates AF/AE-L, AF, AF-mode button)
 - [ ] Check on the KP: menu Info tab no longer flickers, `[MENU] close (OSD1 taken back N times)`, Mods tab save + restart
 - [ ] Owner: take one JPEG/PEF per lens on the KP (lens ROM is in MakerNote tag 0x207 from byte 16, 0x00..0x2d; soc.md "KAF lens ROM")
-- [x] KP: check the lens ROM offset on a real photo (two KP photos in `ext/`: byte 16, the id 0x13 at byte 35 matches `LensType`): copy one JPEG from the card, run `.venv/bin/python -I -c "from emu.soc.devices.cc_keys import photo_lens_rom; print(photo_lens_rom('IMGP0001.JPG').hex())"` and compare with `exiftool -LensInfo5 -b`; QEMU shots have the ROM at byte 16 of tag 0x207, not 20
+- [x] KP: check the lens ROM offset on a real photo (two KP photos in `ext/`: byte 16, the id 0x13 at byte 35 matches `LensType`): copy one JPEG from the card, run `.venv/bin/python -I -c "from emu.kp.keys import photo_lens_rom; print(photo_lens_rom('IMGP0001.JPG').hex())"` and compare with `exiftool -LensInfo5 -b`; QEMU shots have the ROM at byte 16 of tag 0x207, not 20
 - [x] Find who reads KAF2/3 lens ROM bytes 0x13..0x2d: CC `FUN_400bae7c` via `FUN_400ba930`/`FUN_400ba904` (soc.md "KAF lens ROM")
 - [x] Serve lens ROM 0x13..0x2d: hook `FUN_400ba864`, 46-byte `kaf:HEX` from tag 0x207 bytes 16..61 (soc.md "KAF lens ROM", `tests/test_qemu_lens_rom.py`)
 - [ ] Serve lens ROM tag bytes 64..127 (the `this+0x114` block, `FUN_400ba5cc`) and check the lens-motor path (command 0x8922) with a state 0x3018 lens
@@ -184,6 +184,12 @@ Between card syncs: `./kp e2e smoke`. Decisions waiting: #38 (Python emulator), 
 - [x] Add a `door-open` property to `kp-keys.c` and port `test_soc_save_nandfs.py` to QEMU (`tests/test_qemu_save_nandfs.py`; `-machine kp,flash=FILE` added; developers-mode.md)
 - [ ] Plan the QEMU + Rust level-2 emulator (decision #27) from a recon of qemu-expeed and QEMU's Rust device support
 - [ ] Drop `emu/soc/kp_rear.jpg` from history (commit 83a45d5) before any public push
+- [ ] Move the local, git-ignored `emu/soc/kp_rear.jpg` to `emu/kp/kp_rear.jpg` in the main checkout (Studio's KP Body tab and `qemu view` look there now)
+- [ ] QEMU test for the CC AF-sensor start-up: M100 found, no AF errors for 300 ms, no lens and KAF (was test_soc_afsensor; needs the CC's cc_Log lines on QEMU)
+- [ ] QEMU test for the service modes: Debug tab Mode 91 and modes 182..185 after DEBUG_MODE via 00078380.581 + DEVELOP.MOD (was test_soc_service_modes)
+- [ ] QEMU test for `B:\` storage: a byte of res/B/Mode.bin (128 bytes) and of res/B/LogData.bin reaches the firmware (was test_soc_storage)
+- [ ] QEMU test for timer32: periodic IRQ, one-shot underflow without interrupt, the busy-wait skip (was test_soc_timer32; qtest on kp-timer32)
+- [ ] test_zeroflash: enable SCRIPT_EN_MODE through DEVELOP.MOD and `-machine kp,flash=` instead of patching main.bin (was its Python step 1)
 
 ### Emulator as a test tool (plan 2026-11-26)
 

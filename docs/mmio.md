@@ -156,7 +156,7 @@ IRQ entry (0x01004040, verified by disassembly and by tick delivery):
 | P5.4 | TINT (AF sensor) | M100 integration line, read back with SP | CC `FUN_4009b2e8` |
 | P0.4 | ADEND (AF sensor) | A/D end; EXIU channel 28, GIC 216 | CC `AfSensorReadout::OnInterrupt` 0x400a20ac, `WaitAdEnd` 0x400a250c |
 
-- The CC runs on core 1 of the same SoC and reads the DC pins itself. So P0.5 and PD.1 are the real buttons, not separate test lines: the CC scan builds the switch block from them, and the DC reads them too. `emu/soc/devices/cc_keys.py` already drives `swr` and `afstart` through these pins.
+- The CC runs on core 1 of the same SoC and reads the DC pins itself. So P0.5 and PD.1 are the real buttons, not separate test lines: the CC scan builds the switch block from them, and the DC reads them too. `emu/kp/keys.py` already drives `swr` and `afstart` through these pins.
 - Switch block byte 7 bit 2 (P9.1) has no switch id in the DC table at 0x40AA74E0 (byte 7 ids: 0x26 mask 1, 0x27 mask 2, 0x28 8, 0x29 0x10, 0x2a 0x20, 0x2b 0x80). Who on the DC uses that bit is not known.
 - The pin does not appear in any other reader: the only references to logical id 0x84 (card door) are the CC `SwitchService::Create` and its table entry; DC drivers never ask for it. The RX113 reports the card door too (its own P1.7, switch id 0x34), separately.
 
@@ -269,7 +269,7 @@ Unicorn behaviour the emulator depends on (2.1.4):
 | 0xFFF50000 | IPCU: 8 mailboxes at +0x100 + 0x80·n, GIC 48 + unit (DC 0, CC 2), +0x900 taken bitmap; mailbox 2 = inter-core lock | `devices/cc_ipcu.py` |
 | 0x2C090030 +0xE | USIO ch3 FBYTE (FIFO byte counts), CC AF-sensor link | `devices/usio.py` |
 | GPIO P4.1 / P3.7 / P6.2 | mechanics: mirror up, mirror down, shutter charge (rest: 1 / 0 / 0) | `devices/gpio.py` |
-| 0x41300020 | 17-byte switch block, CC → DC, active-low | `emu/soc/keys.py` (table) |
+| 0x41300020 | 17-byte switch block, CC → DC, active-low | `emu/kp/keys.py` (table) |
 
 ## Inferred
 

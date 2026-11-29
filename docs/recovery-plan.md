@@ -44,7 +44,7 @@ A short sample of the Ghidra output (`unpacked/decomp/_unnamed/40000000/`, 190 f
    - `SDRAM.PAR` and `NAND.PAR`: look for their contents as tables in `main.bin` or in the factory paths of the updater (types 0, 1, 3, 4 in `docs/fw-format.md`); otherwise write them from the decoded layouts;
    - `DATA.BIN`: sram code + the main stream taken from `download/fwdc232b.bin` with `tools/pfw.py`;
    - the sram code part stays a placeholder until the stage 4 dump.
-7. Write a small "NAND boot" in the emulator: it reads the LUT and the sdram code back from the model NAND, decodes the RELC stream into `0x40000000` and starts the normal level-2 boot. **Corrected:** the sram code does not look like a first-stage loader, so this step models the boot ROM (`emu/soc/romboot.py`), which reads block 0 and the tables itself. It is our model of an unseen ROM.
+7. Write a small "NAND boot" in the emulator: it reads the LUT and the sdram code back from the model NAND, decodes the RELC stream into `0x40000000` and starts the normal level-2 boot. **Corrected:** the sram code does not look like a first-stage loader, so this step models the boot ROM (`emu/kp/nand.py`), which reads block 0 and the tables itself. It is our model of an unseen ROM.
 
 **Files and tools.** `emu/soc/stubs/nand.py`, a new `emu/soc/devices/nandc.py`, `emu/soc/devices/sdhci.py`, `emu/targets/soc.py`, `tools/pfw.py` (a new `sdwriter` subcommand that builds the three files), `docs/sdwriter.md`.
 
@@ -81,7 +81,7 @@ A short sample of the Ghidra output (`unpacked/decomp/_unnamed/40000000/`, 190 f
    - P0.5 should be the shutter full press;
    - PD.1 should be AF/AE-L;
    - P9.1: look at what `port_init_production` sets for it (pull, direction) and whether any other code reads it, for example a lens, a grip or a test pad.
-   - Confirm the button meanings in the CC switch block (`emu/soc/keys.py`). If the CC rather than the DC reads those keys, the DC pins are separate test lines.
+   - Confirm the button meanings in the CC switch block (`emu/kp/keys.py`). If the CC rather than the DC reads those keys, the DC pins are separate test lines.
 3. LED on P9.2: blinks twice, then the SD Writer. Find which LED it is (card-access LED or self-timer LED) from other P9.2 users.
 4. Owner, on the camera, read-only: hold shutter + AF/AE-L while switching on, with no card, and report the LED. Two blinks mean the button path is reachable on this board version. Otherwise P9.1 is a test pad. With no card the SD Writer stops with an error before the first write, **provided the error path really stops it**: the error routine `FUN_40000b54` prints the index, calls `FUN_40000b24` (prints `ShutDown`, sets bit 3 of a register, probably the power hold) and then **returns**, and `FUN_40006adc` carries on after every error. If that bit does not cut power at once, the flow can reach the writer `FUN_400012c8` with whatever is in the buffers. Gate: ask the owner only after the emulator shows that a no-card run never reaches `FUN_400012c8`, and after the bit's register is identified.
 
@@ -240,7 +240,7 @@ Result (2026-11-25, `docs/rx113-boot.md`): the hypothesis is rejected. On a fail
 2. It starts the app as a new µITRON task, with the firmware's own `cre_tsk`/`sta_tsk`, not inside the hook.
 3. API as a table of function pointers passed in r0:
    - OSD layer draw: find the layer the GUI uses for overlays;
-   - CC switch-block keys (`0x41300020`, `emu/soc/keys.py`);
+   - CC switch-block keys (`0x41300020`, `emu/kp/keys.py`);
    - SD files through the firmware's file API;
    - the 1 ms time;
    - `malloc`/`free` on a firmware pool.

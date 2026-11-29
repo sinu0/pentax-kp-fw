@@ -72,7 +72,7 @@ Build and verify:
 ```sh
 .venv/bin/python -I mods/assets/kphb/build.py
 .venv/bin/python -I tools/kpmod.py build dump --out /tmp/kp_dump.bin
-.venv/bin/python -I tests/test_soc_dump.py
+.venv/bin/python -I tests/test_qemu_dump.py
 ```
 
 ---
