@@ -4,7 +4,8 @@
  *
  * The line data (docs/af-loop-model.md, 3): the firmware's correlation compares two images A and B of n samples.
  * Before a block's contrast check and again before its defocus measurement (WAVE_CHECK, MEASURE) the hook writes a textured pattern into the two images A, B of n samples, B shifted by
- * the defocus the lens model implies, so the firmware's own correlation, defocus conversion and decisions run on it.
+ * the defocus the lens model implies at the end of the last integration (ADEND rising), so the firmware's own correlation,
+ * defocus conversion and decisions run on it; a subject or lens that moves during the read-out shows in the next one.
  * shift [samples] = (target - pos) [pulses] x gain; the sign and `gain` are the calibration of the model
  * (docs/af-loop-model.md, 6.2). QOM /machine/kp-af: shift-gain (1/10000 sample per pulse), shift-force (a fixed shift
  * in 1/16 sample + 100000 for calibration, 0 = off).
@@ -42,6 +43,7 @@ static int16_t pattern[PATTERN + 2 * BLOCK_MAX];   /* the scene: smoothed pseudo
 
 static const uint32_t sio_addrs[] = { 0x4009BBD4, 0x4009BE04, 0x4009C0CC };  /* AfSensorSio and two variants (this, tx, rx, n) */
 static QEMUTimer *rise, *fall;
+static double shift;   /* the shift of the last integration: every block of one read-out sees the same moment, as on the sensor */
 
 static void edge(bool level)
 {
@@ -99,8 +101,6 @@ static double scene(double x)
 static bool scene_in(ARMCPU *cpu, void *opaque)
 {
     uint32_t a = kp_arg(cpu, 1), b = kp_arg(cpu, 2), n = kp_arg(cpu, 3);
-    double shift = shift_force ? ((double)shift_force - FORCE_ORIGIN) / 16
-                               : ((double)kp_af.target - kp_af.pos) * shift_gain / 10000;
     uint16_t line[BLOCK_MAX];
 
     if (n == 0 || n > BLOCK_MAX || a < 0x01000000 || b < 0x01000000) {
@@ -117,7 +117,12 @@ static bool scene_in(ARMCPU *cpu, void *opaque)
     return false;
 }
 
-static void rise_cb(void *opaque) { edge(true); }
+static void rise_cb(void *opaque)   /* the integration ends: the scene is taken now, the blocks are read out later */
+{
+    shift = shift_force ? ((double)shift_force - FORCE_ORIGIN) / 16 : ((double)kp_af.target - kp_af.pos) * shift_gain / 10000;
+    edge(true);
+}
+
 static void fall_cb(void *opaque) { edge(false); }
 
 static void reset(void *opaque)   /* a power cycle: the sensor starts over with SP low and no integration running */

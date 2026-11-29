@@ -6,7 +6,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 
 ## State (2026-11-28)
 
-- **Emulator:** QEMU 11.1.3 with our KP board in C (`qemu/`, `docs/qemu-plan.md`) is the main tool: boot, keys and dials, SD card, capture, playback, live view from a picture/video source, AF.S, movie REC up to the codec (`docs/movie-qemu-plan.md`). The Python/Unicorn emulator (`soc run`/`soc view`) stays as the reference.
+- **Emulator:** QEMU 11.1.3 with our KP board in C (`qemu/`, `docs/qemu-plan.md`) is the main tool: boot, keys and dials, SD card, capture, playback, live view from a picture/video source, AF.S and AF.C, movie REC up to the codec (`docs/movie-qemu-plan.md`). The Python/Unicorn emulator (`soc run`/`soc view`) stays as the reference.
 - **On the KP (zero-flash):** debug mode loads the KPHB loader from the card; the loader relocates itself and every app into firmware pool blocks (`docs/stage4-stage6.md`). Apps: launcher menu (GREEN+INFO), patcher (MODS.INI mods in RAM, `docs/mods.md`), agent (USB vendor ops for Studio, exception catcher with blue screen and `CRASH.TXT`), Doom and others.
 - **KP Studio** (`studio/`, `docs/kp-studio-plan.md`, `docs/kp-studio-api.md`): Rust server + WebGL UI; live feed (HW JPEG LV up to 56 fps), keys/dials/focus, shoot, gallery and tether. `./kp studio --demo` and `--emu` run without the camera. `./kp e2e` runs KP checks with the owner (`docs/kp-e2e.md`).
 - **Tests:** `./kp test quick` (~50 s) before a card goes to the camera; `./kp test qemu`; `./kp test` (~91 tests, ~13 min at -j 3, needs ~1.5 GB free in `/tmp`). Timing-heavy tests run under icount; under -j 4 `test_qemu_liveview`, `test_qemu_astro3`, `test_qemu_sdwriter_entry` can fail from load: rerun with `-j 1` first. Run `./kp test --no-turbo` before a merge and weekly.
@@ -22,6 +22,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - All memory pools: stock `shell SYS_mplt` through the agent (no new op).
 - QEMU temp dirs no longer leak when a QEMU is killed.
 - QEMU and the Python emulator answer the CC thermistors from a `temp-c` knob (Studio `--emu` slider); only the thermistor channels, battery detect untouched.
+- Viewfinder AF-C runs and tracks in QEMU (branch `qemu-afc`, `tests/test_qemu_afc.py`, `docs/af-loop-model.md` 9); `docs/af-loop-model.md` sections 5..8, dropped by mistake in c03c4ac, are back.
 - Lost RX113 presses fixed in the QEMU stub (press held until the DC reads it, lost switch change resent; `press_until` gone). Full suite after that merge: **97/97**.
 - `./kp test --no-turbo` at the end: 93/97; the 4 were test bugs, all fixed and rerun green: the KPHB menu tests matched an older `[MENU] open` line and released GREEN+INFO early (9 tests fixed), `test_qemu_log_ring` relied on the CC's `AD-Code 0` error spam; `test_qemu_lvjpeg` passes alone (load).
 
@@ -115,7 +116,14 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [x] Spot-check `Class::vfunc_N` names in the emulator for a few classes
 - [x] Decode the control-panel item enum and menu line tables to name popups 32..73 and dialogs 92..189 (`docs/gui-modes.md`: all but 127)
 - [x] Read the run-time custom-menu line table (`0x41023914`, 25 x 0x20) to map the Custom 1..4 lines to 186/187/189 arguments
-- [ ] Write AF-C mods (motion threshold W+10, AF hold High 2000 ms) once a full AF-C loop can be checked
+- [x] QEMU: make the viewfinder AF-C loop checkable: `tests/test_qemu_afc.py` (AF.C and Hold AF Status 0xa9 through the agent, subject `target-speed`, motor pulses in the moving-object drive, line data latched per integration; `docs/af-loop-model.md` 9)
+- [ ] Write AF-C mods (motion threshold W+10, AF hold High 2000 ms): needs the owner (decision #23); the QEMU check of each is below
+  - W+10: `.venv/bin/python -I tests/test_qemu_afc.py --poke 40085404:e283500f:e283500a` (`docs/af.md` patch 1): "smallest step with most blocks moving" goes 55 -> 50 pulses (+50: 4 % -> 100 %); the ramps must stay inside the stock limits (mean <= 80, max <= 250 pulses; measured 31.5 / 39.0 and 177 / 186). On the KP: the burst test of `docs/af.md`.
+  - High 2000 ms: `--poke 40085114:030014b0:030017d0` (patch 2): level 3 waits ~2019 ms before the first drive (stock ~1215, field 2000), levels 0 and 1 unchanged (~10, ~415 ms).
+- [ ] Re-run `tools/af_sweep.py` and the AF.S profile table: `docs/af-loop-model.md` 7 and 8 are stale (test_qemu_af +400 now ends -55 after 4 drives, at main too; the table says +10 after 1)
+- [ ] QEMU AF-C: a subject in one block (per-block shift in `kp-stub-afsensor.c`) to exercise the block selection and the hold to another block
+- [ ] Find the per-block factor that puts the AF-C motion flip at ~37 units (1.6 x the threshold 23, `docs/af-loop-model.md` 9)
+- [ ] KP (owner): measure the body AF motor speed (pulses/s at full duty) to set `rmax`; it sets the overshoot of the AF-C moving-object drive in QEMU
 - [x] Name the `Wobbling` states and thresholds (from code only, `docs/af.md` "`Wobbling` states and thresholds")
 - [x] Trace where the `Wobbling` engine bit (0x820b bit 2) comes from: the lens's own reply, screw-drive lenses always classic (`docs/soc.md` "KAF lens ROM")
 - [ ] Find which in-lens-motor lenses set 0x820b bit 2 (PLM / newer DC likely): needs the 0x8205/0x8223/0x820b replies of real lenses

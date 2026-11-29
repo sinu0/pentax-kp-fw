@@ -249,7 +249,8 @@ Notes:
 
 ## Open questions
 
-- [ ] Map the DC menu settings to CoreCom ids 0x180 / 0x181 and find the AF.C priority settings.
+- [x] Map the DC menu settings to CoreCom ids 0x180 / 0x181 (0x180 = DC setting 0xa8, 0x181 = 0xa9 Hold AF Status: `docs/af-loop-model.md` 9).
+- [ ] Find the AF.C priority settings.
 - [ ] Read the AF-C block-selection functions 0x400879f8..0x4008b4f8.
 - [x] Move the AF-C check script into `emu/targets/afc.py` (`kpemu.py afc [--patch]`).
 - `Wobbling`: states and thresholds named from the code (see the section above); still open: which real lenses set bit 2 of 0x820b (screw-drive lenses never do), and a run in QEMU.
@@ -282,8 +283,8 @@ There is no time-based velocity model in steps 1–8: the "prediction" is the le
 
 | Accessor field | CoreCom id | Use | Status |
 |---|---|---|---|
-| +0x45 | 0x181 | AF hold level 0..3 → `SetHoldTime` 0x400850ec | verified; Off/Low/Medium/High of the menu inferred |
-| +0x44 | 0x180 | read by AfPredictor and sequence code (value 2 changes the correlation path) | read, meaning unknown |
+| +0x45 | 0x181 | AF hold level 0..3 → `SetHoldTime` 0x400850ec; from DC setting **0xa9** (Hold AF Status, user-data byte 0x75 in `BuildUserData` 0x406d49ec) | verified; in QEMU 0 / 1 / 3 hold 0 / 400 / 1200 ms (`docs/af-loop-model.md` 9) |
+| +0x44 | 0x180 | read by AfPredictor and sequence code (value 2 changes the correlation path); from DC setting 0xa8 (user-data byte 0x74) | read, meaning unknown |
 | +0x18, +0x27, +0x28 | 0x2c0, 0x75, 0x76 | flags read by the block-selection code | read, meaning unknown |
 
 AF.C first-frame and continuous priority (focus / release / fps) were **not found** in the CC code. The CC releases after `WaitLensStopBeforeExposure` 0x400569b8 (1000 ms timeout, `AFC_Release_TIMEOUT`); the priority decision is probably on the DC side (inferred).

@@ -1,6 +1,6 @@
 # AF loop model: design for the QEMU model (fw 1.31)
 
-Design (sections 1 to 6) and results (section 7: the model is built, AF.S runs in QEMU). Goal: run the phase-AF loop (AF.S on the CC) in QEMU so that its timing can be measured (`docs/qemu-plan.md`, Q7). Companion docs: `docs/af.md` (AF map, speed tables, AF-C), `docs/soc.md` ("CC AF sensor"), `emu/soc/stubs/afsensor.py`, `qemu/hw/misc/kp-stub-afsensor.c` (M100 start-up, and since Q7 the line data), `kp-stub-afmotor.c`, `kp-stub-aflog.c`.
+Design (sections 1 to 6) and results (section 7: the model is built, AF.S runs in QEMU; 8: parameter sweep; 9: AF-C). Goal: run the phase-AF loop (AF.S on the CC) in QEMU so that its timing can be measured (`docs/qemu-plan.md`, Q7). Companion docs: `docs/af.md` (AF map, speed tables, AF-C), `docs/soc.md` ("CC AF sensor"), `emu/soc/stubs/afsensor.py`, `qemu/hw/misc/kp-stub-afsensor.c` (M100 start-up, and since Q7 the line data), `kp-stub-afmotor.c`, `kp-stub-aflog.c`.
 
 Legend: **[F]** fact, read in the Ghidra pseudo-C (`unpacked/decomp/`) or measured in a run, with the address; **[G]** guess or inference, to be checked. Addresses are CC image addresses (CPU1). `FUN_x` means an unnamed function: `unpacked/decomp/_unnamed/*/FUN_x.c`. Names without a `FUN_` are in `unpacked/symbols.txt`.
 
@@ -222,3 +222,235 @@ All [F] from the decompilation unless marked. LVA = `LiveViewServiceAeAfAwb` (`L
 - `shortcut:` grey cells, whole frame as the window, gamma 2.2, K fixed (QOM `/machine/kp-liveview` `ae-k`, default 26000). Upgrade if colour, the metering window or a scene's absolute brightness matters.
 - Result (icount, default test picture, lens `kaf`): the AE settles within about 10 runs at LV gain +0x6870 = 0x4261 (2.07x, +0x6874 = 4982), c within +-7 / 256 EV, settled flag LVA+0x682b = 1; LVA+0x6ac0 is 1 when mode 3 comes. K sets the level: from boot, K 26000 / 40000 / 60000 / 80000 give 2.07x / 3.15x / 4.67x / 6.15x; changing K while running holds the old exposure longer (the AE keeps it while the level is in its band). QOM `ae-gain` (+0x6870) and `ae-settled` (+0x682b) are read-only, for the tests.
 - AF effect (`tests/test_qemu_lv_af.py`, which now also checks 1x <= gain <= 8x and settled): +600 pulses: -6 after 1768 ms (was -16 after 2437 ms), -700: +6 after 1510 ms (was +21 after 1977 ms), grey picture out of focus after 7900 ms (was 8361 ms).
+
+## 5. Parameters that set AF speed and behaviour
+
+"RAM" = a field of a live object (written by a debug stub or the monitor at run time, no patch of code). "Image" = a literal or table inside the loaded CC/DC image in DRAM (QEMU can write it at run time; on the camera it is a code patch, `docs/af.md` has patch proposals). Defaults are read from the image.
+
+### 5.1 Phase AF (CC)
+
+| Parameter | Address | Meaning | Default | Where |
+|---|---|---|---|---|
+| K value (pulses per mm) | `AfPulse+0x5a` (object from `FUN_40061cfc()`) | lens constant; converts defocus to pulses | 360 (`lens=kaf` test ROM) | RAM (from lens data) |
+| Backlash | `AfPulse+0xf8` | pulses of backlash drive before the real drive | from lens | RAM |
+| Search / min drive | literals in `FUN_4006efcc` 0x4006efcc, `FUN_4006e388` 0x4006e388 | 0x14 = 20 pulses = shortest drive; level thresholds 20 and 4 pulses remaining | 20, 4 | Image |
+| Drive level timer | literals 500 / 1000 / 2000 in `FUN_4006e388`, `SetStartPwmDrive` 0x4006f700, `AfMotor::PwmTimerControlProcess` 0x4006df84 (`level x 500`) | supervision slice per level, µs | 500, 1000, 1500, 2000 | Image |
+| PWM phases | `FUN_4006e95c` (on 1000 / off 500 at level 1; 500 / 1000 or 2000 at 2, 3) | motor power per level | see 2.3 | Image |
+| Timer override | `AfMotor+0x92` (ushort), `AfMotor+0x78` (ushort, contrast mode) | replaces the level timer when non-zero | 0 (not set); writers not found | RAM |
+| Slow-down distance table | 0x40103a3a (2 shorts per 100 pulses, one per direction, 29 rows; `FUN_4006ee18` -> `AfMotor+0x80`) | pulses left when full power ends and level 1 starts (section 8) | 100, 200, 300 | Image |
+| Reverse-brake time | `AfMotor::GetReverseBrakeTime` 0x4006e288 constants 0x4d, 0x7d, 0xa5, 0xcd (x 4 µs by level) | brake time at the end of a drive | 0x4d..0xcd | Image |
+| Stall timeout | `FUN_4006dd38` 0x4006dd38 returns 0x1e | ms without a pulse before the drive is stopped | 30 | Image |
+| Drive error timeouts | 0x3e9 (1000 ms) in the `AfMotor` sequences; 0x1e (30 ms) `AfWaitForReverse` | | 1000 ms | Image |
+| In-focus width W | `AfFocus::SetInFocusWidth` 0x4006236c, table 0x40103313 = 12, 13, 15, 18, 22, 26 per aperture step, scale `+0xd3 / 32` | how close counts as focus | 12..26 (1/256 mm) | Image table + RAM scale |
+| Check-focus width | `AfFocus::SetCheckFocusWidth` 0x40062eb8 | W + contrast dependent margin + 25 | | Image |
+| Windows, hold times, motion threshold, AF.A thresholds | `docs/af.md` "Phase AF-C" (`G_ALG` 0x402005b8 fields, `SetHoldTime` 0x400850ec, W + 15 at 0x40085404) | AF-C and tracking behaviour | 400/800/1200 ms hold, W + 15 | RAM (windows) / Image (literals) |
+| Magnification M | `AfOperationData+0xd2` (`GetSfMagnification` 0x4005115c) | shift to defocus gain | 232..238 | RAM (adjust data) |
+| Integration time, gain, AGC | `AfSensorData::SetIntegralTimeZoneData` 0x4009cac4, `SetGainStep` 0x4009cb20, `AfSensorSoftAgc`, `AfSensorIntegral`, `AfSensorExtraGain` | measurement time per zone (4 µs/step), gain 1x..64x | per zone, from light | RAM (per run) |
+| Release timeout | 0x3e8 in `AfControl::WaitLensStopBeforeExposure` 0x400569b8 | ms | 1000 | Image |
+| Measurement cycle | no constant: the cycle is integration + A/D + SPI read + processing; one SPI read is `n x 0x80` bytes per row, 12 rows | | 12.6 ms in the emulator | emergent |
+
+Candidate levers for **faster AF.S** ([G], to be tested with the model; risk = mechanical): the drive level slices and PWM phases (higher duty at the end of the drive: the last 20 and 3 pulses run at 1/2 and 1/3 power), the thresholds 20 and 4 (later slow-down), the brake table, backlash pulses, the 112 ms start-up gap if it is real, the 12.6 ms measurement cycle (SPI read time: rows are read one at a time with an end check in between), and the integration time ceiling.
+
+### 5.2 Contrast AF (DC), from `docs/af.md`
+
+| Parameter | Address | Default | Where |
+|---|---|---|---|
+| Search speed override `CAF_SetSearchParam` (pulses/s) | `ContrastAfService+0x15d68` | 0 = computed | RAM (debug command) |
+| Movie speed cap per lens | table 0x40aaa73c, default period 1250 us at 0x406ca02c, 0x406ca0d4 | 800 pulses/s | Image |
+| Still limits per lens | table 0x40aaa6f4 | 6944 / 250..3003 | Image |
+| Still cap, body-driven lens | `movweq r6, #7000` at 0x405ca6e8 | 7000 | Image |
+| Step multipliers 4.8 / 2.4 / 1.2, depth 0.06 mm | 0x405ca4e0.., 0x405cb2c8 | | Image |
+| Wobble step 1275.0 | 0x4091e7b0 | 36 pulses at f/2.8, K = 1000 | Image |
+| Wobble hunting thresholds | float literals listed in `docs/af.md` | 0.008..0.05 | Image |
+
+## 6. Build plan for the model in QEMU
+
+House style: `qemu/hw/misc/kp-stub-<name>.c`, one file per Python module, hooks through `kp_hook(addr, KP_CC, fn, opaque)` (`kp-hook.h`: `kp_arg`, `kp_return`, `kp_wait`, `kp_r32`, `kp_read`, `kp_write`, `kp_ext_irq`, `kp_irq`), timers on `QEMU_CLOCK_VIRTUAL`, shortcuts commented `shortcut:`, pin levels through `kp_gpio_set_level` (`kp-ui.h`). Time: run with `-icount shift=0,sleep=off` for host-independent numbers; every device timer uses the virtual clock.
+
+### 6.1 Devices and hooks
+
+1. **`kp-timer32.c`: event-count mode.** When a timer's CSL (bits 10..12 of TMCSR) is 3, TMR does not run on the 27 MHz clock; it decrements by one per `kp_timer32_count(n, pulses)` call from the motor model; underflow (TMR 0 -> reload or stop) latches UF and raises the timer IRQ (timer 2: GIC 130). `timer32.py` has the same gap (CSL = 3 treated as a divided clock). Smallest change: a hook-free function in the timer device that the motor model calls.
+2. **`kp-stub-afmotor.c`** (new): the body motor and the lens position.
+   - State: `pos` (pulses, float or int), `target`, `dir`, `level`, a pulse timer.
+   - Observe the firmware, do not replace it. Hooks on the drive primitives (all in CC): `FUN_4005e7b0` (PWM A: on, off), `FUN_4005e744` (PWM B: on, off), `FUN_4005e498`, `FUN_4005e46c`, `FUN_4005e570`, `FUN_4005e608` (presets), `FUN_4005e81c`, `FUN_4005e848` (coast), `FUN_4006da98` (stop). From the arguments the model knows direction and duty. Call the original (`return false` from the hook), as the afsensor stub does.
+   - Speed: `rate = duty x R_max` pulses/s (**calibrate** `R_max`; start from 3000 and check the 30 ms stall limit and that level 3 still produces pulses faster than every 30 ms; contrast AF caps give 800..7000 pulses/s for the same motor: `docs/af.md`). Start with a step in the first 5 ms (acceleration) if needed.
+   - Pulse: every `1/rate` s, `pos += dir`, `kp_timer32_count(2, 1)`, set EXIU 16 pending (`qemu_irq_pulse(kp_ext_irq(16))`). The firmware's `FUN_4005ed50` (pending flag) reads the EXIU REQSTA/RAW bit, so the EXIU edge channel must be configured (the firmware does) and the pulse must latch (edge channel: latches until REQCLR, `kp-exiu.c`).
+   - Timer 5 needs nothing (it is a normal reload timer, interrupts at `level x 500` µs).
+   - UDC ch 3: only for contrast AF (`AfAccessor+0xec == 1`): count register 0x2c014060 follows `pos` (a small register device) and the UDC interrupt GIC 95; not needed for AF.S.
+   - Stop condition: with PWM off the position stops; the model adds a short coast (a few pulses) when mode 3/brake is set.
+   - Lens position to image: expose `pos` (QOM property, read-only) to the sensor model.
+3. **`kp-stub-afsensor.c`** (extend): the pixel data.
+   - Level A (start here): hook **`AfCorrelation::OperateCorrelationAll` 0x4007d2e0** (entry; args A, B, n are in r1, r2, r3) and write the synthetic images into the two buffers before the real code runs: `A[i] = P(i)`, `B[i] = P(i - s)` for `i` in `[0, n + 2 * range)`, 16-bit LE, with `P` a textured pattern (see 3.3), `s = round(c x (target_pos - pos))`. The real correlation, defocus conversion and all decision code then run on the data. Caveat: the correction code before it runs on zero data (harmless).
+   - Level B (later, for the PPU transfer time and the raw format): hook **`FUN_400764ac(ppu, ppu_addr, length)`** (0x400764ac): fill `*(ppu+0x144)` with `length` bytes of the raw rows (ch 0: 0x110000.. -> SRAM 0x0100a000+, ch 1: 0x128000.. -> 0x0100c370+), return 1 after a delay of `length x 8 / spi_rate` (SPI rate unknown; `PPU AfSensor ReadRequest Comm Time` prints the real transfer time, 3.2 and `FUN_40076374`). Needs the raw-to-wave mapping (3.2) and is only worth it if the read-out time is a lever.
+   - Shift model: the lens "target position" is the subject distance in pulses (a QOM property, or a function of the frame source for later); `defocus [1/256 mm] = (target - pos) x 256 / K` (2.3, [F]); `s = defocus x 256 / M` in correlation shift units (**calibrate with step 6.4**, M about 235).
+   - Integration time: keep the stub's fixed ADEND times (0.2 ms rise, 0.8 ms fall) at first; then use `0.004 ms x integral_steps` read from `AfSensorData` zone data so the integration time follows the pattern contrast (low light = long integration, the biggest real-time cost besides the drive).
+4. Done in `kp-stub-liveview.c` and `kp-stub-afmotor.c` (4.1). Plan was: **`kp-stub-afcaf.c`** (later, contrast AF): registers 0x20042000 (control: AFTRG, AFEBEN, AFINTENB, AFINTFLG, as plain storage plus a flag) and 0x20042400 + 0x80i (H, V, Y). Compute them per frame from `kp-framesrc.c` luma, write them, set AFINTFLG, raise the frame interrupt (find the factor, see 4). Then `Wobbling` and `ContrastAfService` run on a webcam.
+
+### 6.2 Calibration of the shift unit (do this once)
+
+1. With hook A, set `s` to a constant (0, +4, +8, -8 samples) and read the result at `AfOperationAccessor::GetBackupDefocus` (0x4004fee4, block 0x55) or at `AfPredictor::MeasureDefocus` return, or from the AF log line (`AfDebug` `Defocus [1/256mm]`).
+2. Fit `defocus = g x s`; set `c` in the sensor model so that `(target - pos) x 256 / K = g x s`. Expect g of the order of 20..60 (1/256 mm per sample), [G].
+3. Repeat for another block type and for the sign (SA/SB order).
+
+### 6.3 What to measure and where to log (virtual time, one `kp_log` line each)
+
+Log `t_ns`, event, key values; the first column of 1.2 gives the order. Points:
+
+1. SWS pin change (key device) and `FUN_400799d4` (CC sees it).
+2. First AF task turn `FUN_400207b8`; pass start `FUN_40059728` (and the idle gap before the first command, 1.2).
+3. Integration: `FUN_400a2ab4` (start, mode), ADEND rise and fall, `AfSensorReadout::OnInterrupt` entries, `FUN_400a301c` return.
+4. Read-out: `FUN_400a27f8` entry and exit, `WaitAdEnd` entries (ch), each `FUN_400764ac` (length, duration).
+5. Compute: `AfCorrelation::OperateCorrelationAll` entry/exit, `AfPredictor::MeasureDefocus` exit (defocus), `AfControl::OutFocusProcessInPredictorNg` or `FUN_40058e18` (decision), pass end `FUN_4004bcc8(.., 9)`.
+6. Drive: `FUN_4006efcc` (kind, target pulses), first PWM write, first pulse, level changes (`AfMotor+0x6f` read after each pulse), underflow IRQ (target reached), `FUN_4006da98` (stop), `AfBacklashDriveSequence` entry/exit.
+7. Result: every `AfAccessor::AfAppReturnProcess` code (focus OK) and release.
+8. Derived numbers per AF.S: total (half press to focus OK), time in integration, in read-out, in compute, in drive, in the fixed waits; number of measurement cycles and drives; final defocus against W.
+
+Run the same scenario with the speed parameters of 5.1 changed at run time through a QOM property that writes the image word or the object field after the CC reaches the AF task (the hook that sees `FUN_400207b8` first) and compare the 8 numbers. The mechanical risk of a parameter is judged by the pulse rate it implies against the 30 ms stall limit and the brake table, not by the model.
+
+### 6.4 Open questions and guesses to check first
+
+1. [G] The 112 ms gap between the first pass (1268.4) and the first command (1380.2): what the task waits for (a DC command? the lens-info exchange?). Trace `FUN_40024f98` and the CoreCom path; if real, it dominates AF.S latency from a cold half press.
+2. [G] Encoder pulse rate per PWM duty and the meaning of `FUN_4006ea30` (timer 5 without pulse); read the rest of `AfMotor` (0x4006e95c..0x4006ea30, `FUN_4006ec38`) and `AfTestData`; the debug log ("Pwm", pulse interval array +0x98) would give real values.
+3. [G] The unit of the interpolated correlation shift and the real value of M for the user's body (`AfOperationData+0xd2`, adjust data).
+4. Answered in 4.1: no AF-unit interrupt (the frame event is `FUN_405cf04c`), inputs H, Y, gain, npix, pulses. Noise table and filter registers: 4.2 (IIR format and the taps' scale open). Open: where the area windows sit in multi-area and face modes.
+5. [G] Timer 2 clock source (event count) and which pin is EXIU 16 (the model does not need it).
+6. [G] PWM register layout (`FUN_40038584`: control registers at +0x201c / +0x202c of the 0x2c010000 block) and mode 1/2/3 bit meanings (0x200, 0x201): only the argument-level hooks are used, so this is not blocking.
+7. [G] Focus confirmation: which `AfAppReturnProcess` code or CoreCom message carries "focus OK" to the DC (`AfCoreComAccessor`, `FUN_4004e5c4`, `FUN_4004e81c`); needed for the "half press to confirmation" timestamp. Until then use the AF log state ids (`FUN_4005d504`, ids 0xb..0x12) as the markers.
+8. [G] Names of the AF task and its priority; the raw-to-wave mapping of the SPI rows for the level B sensor model (3.2).
+9. [G] SDM/DC lens path: the lens command answers (`0x8912`, `0x8203`, `0x8016`) for lenses that move themselves; a second step once the screw-drive path works.
+
+## 7. Results (Q7, QEMU, `tests/test_qemu_af.py`)
+
+**AF.S reaches focus OK.** With `lens=kaf` a half press (`sws`) makes the firmware's own chain measure, drive the body motor and settle; the lens ends within the in-focus width of the target. Everything is the firmware's code; the model supplies the encoder pulses (motor stub), the line images (sensor stub) and the timing taps (log stub). Several corrections to section 1..6, all [F] from the runs:
+
+- **Focus OK** is the return code **0xc of `FUN_400582e4`** (`AfControl`, called in the pass `FUN_40059728` or its twin `FUN_40059d38` after the decision: 0 = first drive, 1 = correction drive, 0xc = in focus). The pass then logs `AfDebug` state 3, calls `FUN_400581a0(this, 0xc)` and locks: `FUN_40059728` runs every 7 us (state 1, checkpoint `AfAppReturnProcess` 9). The tap `decision` of `kp-stub-aflog.c` logs it. (A beep or an AF frame was not looked for: the LCD is blank during a half press, see section 8.)
+- **The CC measures all the time**: while no half press is active the pass `FUN_40059d38` ("pass_c") runs a full measurement (integrate, read, 85 blocks) every 6.3 ms (that is the 12.6 ms of section 1.2 on QEMU timing). A half press does not start AF; it changes the pass to `FUN_40059728` 1 to 5 ms later, which uses the last measurement: first drive at +5 ms. So a subject that moves at the press can end in focus OK at once on a measurement of the old one (no drive): `tests/test_qemu_af.py` failed 5 runs in 32 that way when the last idle measurement was 8+ ms old (the CC's 1 ms tick then stalls about 5 guest ms: the firmware's own flash exchange, next item), and now moves `target` 30 ms before the press.
+- **The CC's tick stalls ~5 ms in its flash exchange (firmware, not the emulator)**: about every 128 guest ms `CMainApplication::WaitFlashCom` (0x40021B54, 8 callers, which one not traced; `flash_com` tap, level 1) clocks an exchange on the A9 global timer: two 100 us steps, then comparator 0x6e1b7 (451000 counts, 4.5 ms) with GIC 27 enabled and GIC 50, 61, 93, 129 (the 1 ms tick), 200, 208, 209 and 216 **disabled in the distributor** (QEMU `-trace gic_disable_irq`), and busy-waits on a RAM flag that the GIC 27 handler sets. The tick and everything else on the CC wait until it ends; the pending GIC 129 is taken right after (gap 4.8..5.7 ms). It lies at the same guest times with or without QMP calls (stop/cont, qom-set, qom-get) and at both tap levels; "after QMP calls" was chance (tests poll every 10..30 ms). The Python emulator shows the same 4.6 ms wait (docs/soc.md). Not known: whether a real KP with no flash on the hot shoe runs the exchange this often. `tests/test_qemu_cc_tick.py` checks that every gap over 1.5 ms holds a flash exchange.
+- **What starts the pass**: `FUN_4005a3cc` (called by `FUN_4005bc20`, `PowerHoldService` on the 1 ms reload-timer-1 interrupt, GIC 129) reads the half-press switch itself (`FUN_4005f520` = bit 1 of 0xD0004008, 0 = pressed). Not the DC and not the command block `FUN_40020734` (that stays 0,2,3 in both emulators).
+- **The correlation is not called by the correlation stage with the sensor data**: `OperateCorrelationAll` is only reached when the wave data pass the contrast check `FUN_4007aab8(this, A, B, n)`, and `AfFilter` flattens A and B (to 16384) before `AfPredictor::MeasureDefocus` (0x40098898, same A, B, n, args r1..r3). The sensor stub therefore writes the scene at **both** entries. The buffers lie in the heap among live objects (`0x7ffc....`, A and B 0xfc8 apart): write exactly n samples, no margin (a margin before A overwrote the `PowerHoldService` busy byte and stopped the whole CC service: AF never started).
+- A drive is not one count: `FUN_4006ee7c` reloads reload timer 2 every 2.5 ms with the pulses still to go (the firmware re-measures during the drive); the drive ends when the level logic of 2.3 stops it and the next pass decides 0xc.
+- Positive defocus makes the firmware drive half-bridge B (`FUN_4005e46c` / `FUN_4005e570`); the model moves the lens toward the target on B (+1). A target beyond the infinity end (negative from the start position) gives decision 0xc at once (no drive possible).
+
+**Constants of the model** (calibrated with the constant-shift run: force `shift-force` = 100000 + 16 x s, read `defocus` after `FUN_4008002c`):
+
+| Constant | Value | Source |
+|---|---|---|
+| shift unit of the correlation (`FUN_4008002c` argument) | about 256 per sample (s = +8: 2086, s = -8: -2030, s = 0: 17..19) | run |
+| defocus per sample of shift | about 115 units of 1/256 mm (+8: 920, -8: -860; blocks 0x35/0x36 type 3 halve M = 232) | run |
+| `shift-gain` | 60 / 10000 sample per pulse = 0.006 (1 pulse = 256 / K = 0.711 units, K = 360 pulses/mm) | measured: +400 pulses read back as defocus 294 (275..301 by block), 413 pulses driven |
+| scene | 4000 +- about 2000 counts, 5-tap smoothed pseudo-random edges (LCG seed 12345), B = scene shifted by (target - pos) x gain with linear interpolation | stub |
+| `R_max` (`rmax`) | 3000 pulses/s at full duty; pulse rate = duty x R_max, duty = on / (on + off) of the PWM call (`FUN_4005e874`, `e7b0`, `e744`) or 1 for the full-power presets | assumption; the firmware's 30 ms stall limit is not hit, level 3 (duty 0.2) still gives 600 pulses/s |
+| ADEND timing | rise 0.2 ms, fall 0.8 ms after the edge was taken (unchanged) | stub |
+| time scale | `-icount shift=0`: one guest instruction = 1 ns | QEMU; the real CC clock is not known, so times scale with that |
+
+**Profile** (`tests/test_qemu_af.py`, `-icount shift=0,sleep=off`, guest ms from the half press, +-1 ms because the press time is the guest ms counter; `table.py`-style run, lens at rest at the start of each row, targets in pulses from the lens position):
+
+| target | final error | key seen (`pass`) | first correlation | drive start | drive end | confirm measurement | focus OK | drives |
+|---|---|---|---|---|---|---|---|---|
+| 0 | 0 | 5.4 | 1.1 | - | - | 1.1 | 8.6 | 0 |
+| +100 | -42 | 5.6 | 1.2 | 5.6 | 234.5 | 243.1 | 244.8 | 4 |
+| +400 | +10 | 5.6 | 1.5 | 5.6 | 184.5 | 193.4 | 198.6 | 1 |
+| +800 | +6 | 5.8 | 1.4 | 5.8 | 341.5 | 351.0 | 357.4 | 1 |
+| +1500 | +10 | 13.6 | 1.8 | 13.6 | 606.2 | 607.6 | 614.9 | 2 |
+| +3000 | +10 | 6.6 | 0.9 | 6.6 | 1098.1 | 1100.4 | 1107.6 | 2 |
+| -800 | +17 | 5.6 | 0.9 | 5.6 | 335.5 | 345.2 | 351.9 | 1 |
+
+(first integration is 0.2 to 7 ms: the idle measurement is already running, so "first correlation" is the measurement before the pass takes over.) Reading: **the drive is 95 % of the time** (about 0.4 ms per pulse at the start rate and 1.7 ms per pulse in the last 20 pulses): +400 pulses take 180 ms, +3000 take 1.09 s. A short move is expensive (+100: 4 drives, 245 ms: the 20-pulse minimum drive and the slow tail, the correction drives repeat). The tail (drive end to focus OK: 6 to 15 ms) is one measurement cycle plus the decision; the half press itself costs 5 ms.
+
+**The 112 ms gap is not a half-press wait.** In the Python run it was the start-up of the AF task (first pass at 1268.4, nothing until 1380): the half press at 1200 fell into the boot of the CC and the gap was read as a reaction to it. On QEMU the half press reaches the pass in 1 to 5 ms (above). What the gap really was is not reproduced: at start-up QEMU shows one 35 ms hole (the first integration at 176.6 ms waits for the ADEND falling edge that the sensor stub loses because the firmware has not unmasked INT1 yet: `AF_SENSOR_READ_ERROR`, `FUN_400a301c` times out after 31 ms). The DC side is slow instead: the DC notices a half press only at its switch scan (`SwitchService::BuildSwitchInfo` every 85..130 ms: 39, 165, 291, 421, 546 ms ...), then does `DoSwitch` and a DPU command (0x7C00, set/clear port 5 bit 1, reply 6.5 ms later; with it the status LCD goes dark); that latency, up to 125 ms, is probably what the user sees as "AF is slow to react" on the LCD but it does not delay AF.
+
+**Taps and properties** (`/machine/kp-af`): `target`, `pos` (read only), `rmax`, `shift-gain`, `shift-force`, `trace` (1: log every PWM call with on, off and the caller, and every pulse-motor event), `poke` (write only: `addr << 32 | word` is written into guest memory, the parameter sweep of section 8), `log` (1: timeline points, 2: per-block debug; env `KP_AF_LOG` sets it from the start). Log lines `af: <virtual ns> ns <point> <r0> <r1> <r2>` on stderr (`qemu: ` lines in `Session.log`). Level 2 is 100 000 lines per guest second: the Python side cannot drain that in time; keep it to short windows.
+
+**Open**: the lens model has no acceleration, no brake pulses after the stop, no end stops (a drive past the infinity end is not stopped); the real `R_max` and the CC clock; the AF frame and the beep were not looked at; SDM lenses (`lens=ka` has no AF); the speed parameters of 5.1 were varied in section 8; the Python emulator still lacks the line data.
+
+## 8. Parameter sweep (`tools/af_sweep.py`, QEMU `-icount`)
+
+Method: after boot (1.7 s guest) one image word of the CC is written through `/machine/kp-af` `poke` (never `main.bin`; the words are the ones a `MODS.INI` `patch32` would change, the tool checks the old value against the image), then a half press with the lens at rest and the target 0, +100, +400, +800, +1500, +3000, -800 pulses away. **One session per target**: a half press leaves AF state behind (a second press in the same session took 1142 ms for +1500 instead of 604). Each cell: guest ms from the half press to focus OK, number of drives, final error in pulses. The table is the output of `tools/af_sweep.py` (run to run identical: icount).
+
+**Where the time goes (the sweep's first finding).** The move is **not** at the level-1 duty. A drive starts at **full power** (`FUN_4005e46c`/`e498`, level 0) and only when the pulses still to go fall below `AfMotor+0x80` does level 1 (duty 0.67) begin. `+0x80` comes from the **stop-distance table at 0x40103a3a** (`FUN_4006ee18`; row = (target pulses - 1) / 100, two shorts per row, one per direction): 100 for targets up to 100 pulses, 200 up to 500, 300 above. So +1500 pulses = 1200 pulses at full duty (400 ms), 280 at 0.67 (144 ms), then the 20-pulse tail at 0.33 and 0.20 (29 ms) and the brake. The table is therefore the "start braking" distance, the level 1 PWM only shapes the last 300 pulses. (Sections 2.3 and 5.1 first called the table the brake time; they now say the same as this section.) Not present on the AF.S path with the test lens: backlash (`kind` 5 drives never start: only kinds 0 and 1 occur, the KAF test ROM has no backlash) and the stall timeout; the integration-time ceiling is not modelled (the sensor stub's integration is fixed; the whole measurement is 6 to 9 ms of the 70 to 1100 ms).
+
+| change (words, ARM instructions of the CC image) | 0 | +100 | +400 | +800 | +1500 | +3000 | -800 |
+|---|---|---|---|---|---|---|---|
+| base (stock) | 8.6 ms, 0d, +0 | 243.1 ms, 4d, -42 | 199.1 ms, 1d, +11 | 355.6 ms, 1d, +5 | 603.7 ms, 2d, +10 | 1110.2 ms, 2d, +10 | 349.4 ms, 1d, +17 |
+| L1-off100: level 1 PWM off 500 -> 100 us (duty 0.67 -> 0.91) | 8.6 ms, 0d, +0 | 73.0 ms, 1d, +12 | 180.6 ms, 1d, +11 | 335.4 ms, 2d, +9 | 571.6 ms, 2d, +7 | 1074.0 ms, 2d, +8 | 325.3 ms, 2d, +18 |
+| L2-off500: level 2 off 1000 -> 500 (0.33 -> 0.50) | 8.6 ms, 0d, +0 | 222.3 ms, 4d, -42 | 193.6 ms, 1d, +11 | 350.4 ms, 1d, +5 | 596.9 ms, 2d, +9 | 1102.2 ms, 2d, +10 | 344.4 ms, 1d, +17 |
+| L3-off1000: level 3 off 2000 -> 1000 (0.20 -> 0.33) | 8.6 ms, 0d, +0 | 234.3 ms, 4d, -42 | 196.6 ms, 1d, +11 | 352.5 ms, 1d, +5 | 601.7 ms, 2d, +10 | 1103.2 ms, 2d, +10 | 347.4 ms, 1d, +17 |
+| L23: L2 and L3 together | 5.6 ms, 0d, +0 | 203.0 ms, 4d, -42 | 187.8 ms, 1d, +8 | 347.4 ms, 1d, +5 | 579.5 ms, 1d, +5 | 1097.1 ms, 2d, +10 | 341.4 ms, 1d, +17 |
+| T12: level 1 -> 2 at 12 pulses instead of 20 | 8.6 ms, 0d, +0 | 228.0 ms, 4d, -42 | 190.6 ms, 1d, +11 | 348.4 ms, 1d, +5 | 602.7 ms, 2d, +10 | 1104.2 ms, 2d, +10 | 343.4 ms, 1d, +17 |
+| T8: level 1 -> 2 at 8 pulses | 8.6 ms, 0d, +0 | 220.0 ms, 4d, -42 | 189.6 ms, 1d, +11 | 347.4 ms, 1d, +5 | 600.7 ms, 2d, +10 | 1103.2 ms, 2d, +10 | 343.4 ms, 1d, +17 |
+| T12-2: thresholds 20, 4 -> 12, 2 | 8.6 ms, 0d, +0 | 224.0 ms, 4d, -43 | 193.6 ms, 1d, +12 | 350.4 ms, 1d, +6 | 584.6 ms, 1d, +5 | 1102.2 ms, 2d, +11 | 344.4 ms, 1d, +16 |
+| slice-half: level 2 / 3 / brake supervision slices 1000 / 2000 / 2000 -> 500 / 1000 / 1000 us | 8.6 ms, 0d, +0 | 243.1 ms, 4d, -42 | 197.6 ms, 1d, +11 | 355.6 ms, 1d, +5 | 586.6 ms, 1d, +5 | 1110.2 ms, 2d, +10 | 349.4 ms, 1d, +17 |
+| brake-half: reverse-brake times (0x4d, 0xa5, 0xcd, 0x7d) halved | 8.6 ms, 0d, +0 | 243.1 ms, 4d, -42 | 199.1 ms, 1d, +11 | 355.6 ms, 1d, +5 | 604.2 ms, 2d, +9 | 1110.2 ms, 2d, +10 | 350.4 ms, 1d, +18 |
+| tbl-x0.67: stop-distance table x 2/3 (300 -> 200 pulses) | 7.6 ms, 0d, +0 | 238.4 ms, 4d, -42 | 191.6 ms, 1d, +12 | 358.5 ms, 2d, +9 | 591.6 ms, 2d, +7 | 1094.1 ms, 2d, +8 | 348.4 ms, 2d, +18 |
+| tbl-x0.5: table x 1/2 (300 -> 150) | 8.6 ms, 0d, +0 | 76.1 ms, 1d, +12 | 182.0 ms, 1d, +11 | 348.4 ms, 2d, +8 | 580.6 ms, 2d, +7 | 1083.1 ms, 2d, +7 | 337.5 ms, 2d, +18 |
+| best = L1-off100 + L2 + L3 + T12 | 8.6 ms, 0d, +0 | 62.0 ms, 1d, +12 | 170.5 ms, 1d, +11 | 321.3 ms, 2d, +9 | 554.4 ms, 2d, +7 | 1055.9 ms, 2d, +8 | 311.2 ms, 2d, +18 |
+| L1-off100 + table x 2/3 | 8.6 ms, 0d, +0 | 212.2 ms, 4d, -42 | 178.6 ms, 1d, +10 | 332.3 ms, 2d, +8 | 567.8 ms, 2d, +8 | 1069.0 ms, 2d, +7 | 323.3 ms, 2d, +17 |
+| L1-off100 + table x 1/2 | 8.6 ms, 0d, +0 | 214.3 ms, 4d, -42 | 175.6 ms, 1d, +11 | 329.3 ms, 2d, +8 | 564.5 ms, 2d, +8 | 1067.0 ms, 2d, +8 | 321.3 ms, 2d, +18 |
+
+**Reading.**
+- All gains are small, **2 to 14 %**, because 90 % of a long move is already at full duty. The sweep cannot beat the model's `R_max` (3000 pulses/s); +3000 pulses already runs at 2700 pulses/s on average. A faster AF.S on the camera is bounded by the real motor, not by these parameters.
+- **L1-off100 is the largest single lever** (-9 % at +400 / +800 / -800, -5 % at +1500, -3 % at +3000) and `best` (L1 + L2 + L3 + T12) adds a little (-14 % at +400, -10 % at +800, -8 % at +1500, -5 % at +3000).
+- **+100 pulses is chaotic, not a gain.** With the stock firmware it makes 4 drives (ping-pong around the target with 14 to 30 pulse overshoots) and ends 42 pulses off; every change that happens to land the first drive differently ends in one drive (62 to 76 ms) or in 4 (220 to 243 ms). Treat it as noise of the AF decision for tiny defocus, not as a speed result.
+- The drive counts +1500 1 vs 2 (T12-2, slice-half) is the same effect: whether the first drive arrives inside the in-focus width.
+- Final errors do not get worse (+5 to +18 pulses; in-focus width 12..26 units is 17..36 pulses at K = 360).
+- brake-half and the supervision slices only change the pauses; they show no gain except where they shift the drive count, and **their effect on a real motor cannot be judged here**.
+
+**What depends on the model's assumptions.** (1) Speed = duty x `R_max`, linear: a real DC motor on a screw drive has friction, a load-dependent top speed and a duty at which it saturates; the gain of L1-off100 is only as big as the motor still gains speed between duty 0.67 and 0.91. (2) **No inertia, no overshoot after the stop**: the model stops the lens exactly where the firmware stops the PWM, so every braking change (table, brake times, slices, thresholds T) looks free. A real motor with a gear train coasts; the table (300 pulses of slow zone) and the reverse-brake pulses exist for that. The model cannot say where overshoot starts; **tbl-x0.67 / x0.5 and brake-half are not recommended without a measurement.** (3) No clutch slip, no end stops, no backlash.
+
+**Mechanical risk per change** (screw-drive lens: the body motor turns the lens's focus screw through a clutch; a hard stop at an end with the motor still driving slips the clutch):
+
+| change | risk | why |
+|---|---|---|
+| L1-off100 | low to moderate | the approach runs at 0.91 instead of 0.67 duty, still below the 1.00 of the cruise phase the camera already uses; arrives at the slow zone a little faster |
+| L2 / L3 (0.33 -> 0.50, 0.20 -> 0.33) | low | the final landing stays slower than level 1; tail stalls less often |
+| T12 / T8 / T12-2 (later slow-down) | moderate | the last 8 to 12 pulses are run faster and the brake starts closer to the target: overshoot grows with motor inertia |
+| slice-half, brake-half | moderate to high | shorter reverse-brake / settle times: the motor may still be turning when the next measurement starts |
+| table x 2/3, x 1/2 | high | halves the braking distance of long moves from full power; the stock numbers are what keeps a long drive from overshooting the target and, at the end of travel, from hitting the stop at speed |
+
+**Recommendation** (apply with the MODS.INI patcher, `patch32=0xADDR,0xOLD,0xNEW`; ARM instruction words of the CC image in the CC's function `FUN_4006e95c`, address and old word verified against `unpacked/main.bin` by the tool):
+
+1. `patch32=0x4006E97C,0xE30051F4,0xE3005064` : level 1 PWM off 500 -> 100 us (duty 0.67 -> 0.91). Best gain, lowest risk. About -9 % AF.S time on 400 to 800 pulse moves, -5 % on 1500.
+2. `patch32=0x4006E9B4,0xE30053E8,0xE30051F4` and `patch32=0x4006EA04,0xE30057D0,0xE30053E8` : level 2 off 1000 -> 500 and level 3 off 2000 -> 1000 (0.33 -> 0.50 and 0.20 -> 0.33). Together -2 to 4 % alone (the +1500 move saves a whole correction drive); low risk because the landing is still slower than level 1.
+3. `patch32=0x4006E3F8,0xE3500010,0xE3500008` : slow down at 12 pulses instead of 20. Gain 1 to 4 % (alone), moderate risk; **skip unless the real camera shows no overshoot with 1 and 2**.
+
+`best` (1 + both of 2 + 3) is -14 % at +400 and -5 % at +3000 in the model; with 1 and 2 only the gain is about 1 % smaller (`L1-off100` + `L23` were not run as a pair).
+
+**Check on the real camera first.**
+- That the patched words take effect at all: the CC core runs from the image in DRAM and has its own instruction cache; `docs/stage4-stage6.md` says USR code has no `ICIALLU`. A patch applied after the AF code ran may sit behind a cached copy. Read the PWM `on / off` through the debug UART or the `trace` of the AF debug (`FUN_4005e7b0` arguments) or time one move.
+- That the motor really runs faster at duty 0.91 than at 0.67 (pulse rate against the stock rate on the same move, e.g. +800 pulses: the stock firmware needs about 2 ms per pulse at level 1).
+- Overshoot and final position with the new levels at both ends of the lens travel (a lens at infinity or at the near end), and that the clutch does not slip or click when a long move ends at an end stop.
+- 100 repeats of one short move (+100 pulses and +400): focus OK rate and the number of correction drives, because the model's ping-pong at +100 is not understood and may be a model artefact.
+- Temperature of the body motor and battery drain over a series of 30 AF.S.
+
+**LCD during a half press** (an earlier open item). Not a `kp-disp.c` bug. The LCD interface goes to the forced colour (`LCD_OUT_FDOEN` = 1, `FODATA` black) and both OSD area enables (`OSD0_AREN`, `OSD1_AREN`) are cleared about 195 ms after the press (the DC's `UiService::DoSwitch` path, the same time as the DPU 0x7C00 exchange, which only sets or clears a CC port bit and does not touch the display). `emu/soc/frame.py` and `kp-disp.c` read these registers the same way, and the **Python emulator blanks the screen too** (FDOEN = 1 at +195 ms; checked with `frame.render`); it only looked as if it kept the picture because `--png` writes a new frame only when it has more than one colour, so the file keeps the last status screen. After the release the DC draws the status screen again. The firmware does it, so QEMU matches; `tests/test_qemu_af.py` (`lcd_half_press`) checks it: picture before, one colour during, the identical picture after.
+
+## 9. AF-C (viewfinder phase AF, continuous; 2026-11-29, `tests/test_qemu_afc.py`)
+
+**AF.C runs and tracks in QEMU** with the firmware's own servo, hold and motion classification (`docs/af.md` "Phase AF-C"). Set-up: `lens=kaf`, an agent card with `HOSTLINK.ON`, `setting set 0xa0 2` (AF.C) and `setting set 0xa9 N` (Hold AF Status 0..3) over the hostlink, then INFO twice (the control panel's push sends the user data to the CC). Hold the half press; the subject moves with `/machine/kp-af` `target-speed` (pulses per second of guest time, `target` follows every 1 ms; exact under `-icount`) or jumps with `target`.
+
+What was missing (all in the existing stubs):
+- **Subject motion in guest time**: `target-speed` (`kp-stub-afmotor.c`). A host-side ramp through QMP works too but lands at host-dependent guest times.
+- **Motor pulses in the moving-object drive** [F]: in AF.C the CC's drive kind 6 (decision 0xb) restarts the PWM (`FUN_4005e7b0` / `e744`, lr 0x4006e1a0) every ~0.63 ms. The model re-armed its pulse timer at each call, so at duty 0.67 the lens ran at ~1250 instead of 2000 pulses/s and at duty <= 0.5 it never moved: the CC stopped the drive as stalled and then decided "in focus" (0xc) every cycle with the subject 900 pulses away (2 ramps in 3). Now a pulse already due stays while the direction holds (as for the DC's drives).
+- **One moment per read-out**: the line data were made from `target - pos` when each block was processed, so a jump during the ~0.65 ms of block processing split one measurement (25 of 50 blocks moving). `kp-stub-afsensor.c` now takes the shift at ADEND rising (end of the integration).
+- **Observability**: `kp-stub-aflog.c` logs `dyn n0 n1 n2 n3 n4 n5 n6 travel t` per classification cycle (log level 1): counts of block dynamic states 0 still, 1/2 moving, 3/4 jump, 5 no previous result, 6 not measured, read where `AnalyzeObjectState` 0x4008bb20 returns (byte +0xcc of the set-1 entry `*(*(G_ALG+0x50) + 0x24 + 4 b)`, blocks up to the highest bit of the mask G_ALG+0x88); `t` = lens travel of block 0 (G_MOV+0x48). A hook on `SetObjectDynamicState` (85 calls a cycle, each under the BQL) instead slowed MTTCG enough to fail `test_qemu_launcher` in `./kp test quick`.
+
+Not needed: continuous integration timing (the CC measures all the time: every ~8 ms when idle or holding, every 2.5..5 ms during the moving-object drive with the lens moving; the overlap flag G_MOV+4 0x40205f58 is 1 from about 1000 pulses/s, which makes the hold x0.75); the RGB/AE sensor is no input of the CC's AF-C chain.
+
+Facts [F, QEMU]:
+- **Setting 0xa9 is the AF hold level**: `BuildUserData` 0x406d49ec writes setting 0xa9 to user-data byte 0x75 and 0xa8 to 0x74; the CC reads CoreCom ids 0x180 / 0x181 from section 0x1c bytes 0x74 / 0x75 (`FUN_400b42a0` -> `FUN_400b3598` -> `FUN_400b3560`, table 0x4011a110). Levels 0 / 1 / 3 gave the hold field G_ALG+0x20 (0x402005d8) = 0 / 400 / 1200 ms. Default 1 (Low).
+- **Decision codes in AF.C** (`FUN_400582e4(af_control, code)`, third argument 2): 0 plain drive, 1 correction drive, 0xb moving-object drive (kind 6: measures and re-targets while it drives), 0xc in focus. In AF.C 0xc repeats every cycle (no lock), also during a hold.
+- **Windows with `lens=kaf`** (read at run time): range +0x22 = 332, in-focus +0x28 = 83, jump +0x2c = 166, motion threshold +0x2a = 23 (W = 8, not 12).
+
+Measured (`-icount`, guest ms; tables of the test; runs repeat within a few ms and pulses, not bit for bit):
+
+| Check | Result (stock) |
+|---|---|
+| Small jump with the lens in focus: share of blocks moving in the first cycles | 40 pulses (28 units): 4 %, 50 (36): 4 %, 55 (39): 84 %, 60 (43): 100 % (2 runs identical). [G] 2 of 50 blocks (high contrast) move from 40; the flip at ~37 units is about 1.6 x the threshold 23, the per-block factor (contrast, reliability) was not traced |
+| Ramp +-1000 pulses/s, after 300 ms | mean \|error\| 19..55 pulses, max 88..195, mean signed +31..+43 (+) / -12..+7 (-) over 4 runs; the lens ends within 180 of the subject |
+| Ramp pattern | a ~400 ms cycle: two plain drives, a moving-object drive (duty 0.67 = 2000 pulses/s in the model, runs up to 50..70 pulses ahead), then a 128-pulse correction drive back and a catch-up drive |
+| Ramp +2000 pulses/s | the lens does ~1575 pulses/s in the moving-object drive and falls behind (the model's `rmax` 3000) |
+| Jump +600 pulses (427 units, above the hold limit 346) | first drive after 412..419 ms (Low, 400), 1211..1221 ms (High, 1200), 6..14 ms (Off); during the hold the CC decides 0xc every ~8 ms; afterwards the lens ends 2..4 pulses off |
+
+Mod checks (run-time pokes only, nothing applied, decision #23): W + 10 (`--poke 40085404:e283500f:e283500a`, field +0x2a = 18): the flip moves to 50 pulses (50: 4 % -> 100 %), ramps mean 31.5 / 39.0, max 177 / 186. High 2000 ms (`--poke 40085114:030014b0:030017d0`): High waits 2019 ms (field 2000); Low and Off unchanged.
+
+Not modelled: lens speed is duty x `rmax` ([G] 3000) with no inertia and no backlash, so the moving-object drive's overshoot and the correction pattern depend on it (a 40-pulse backlash in the model made tracking fail: the firmware expects no play for this test lens, so it was left out); the subject is one plane over all blocks, so the 5-column block selection and the hold to another block run on uniform data (a subject in one block needs per-block shifts in the sensor stub); the sensor's integration time and AGC (fixed 0.2 ms); the real CC clock. `tests/test_qemu_af.py` gives the same with and without these changes (+400: -55 pulses after 4 drives, +1500: -19); the tables of 7 (+400: +10 after 1 drive) and 8 are older than both, so re-run `tools/af_sweep.py` before using their numbers.
