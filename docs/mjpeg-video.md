@@ -16,16 +16,16 @@ The Pentax KP's H.264 encoder is capped at Level 4.0/4.1 (~245.8k macroblocks/s 
 
 Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBayerParameter` (`FUN_40958a20`), `FUN_409cfcb8`, and `SynchronousSignalDriver` (`FUN_409f92c4`, exact `hd_alt` clock `49,090 kHz`):
 
-| Mode ID | Bayer Table | Active NV12 (`w × h`, pitch) | Sync ID | Exact Sensor FPS | Notes |
+| Mode ID | Bayer Table (`GetCaptureBayerParameterNumber`) | Active NV12 (`w × h`, pitch) | Sync ID | Exact Sensor FPS | Notes |
 |---|---|---|---|---|---|
-| `0x01` | 0 | `2000 × 1126` (`0x800`) | 5 | **23.99 fps** | Factory 24p Movie sensor readout |
-| `0x06` | 10 | `2000 × 800` (`0x800`) | 10 | **59.98 fps** | Stock Still LiveView (zero `.text` patch) |
-| `0x07` | 2 | `2000 × 1334` (`0x800`) | 12 | **29.97 fps** | 3:2 Open Gate readout |
-| `0x09` | 4 | `6000 × 1200` (`0x17C0`) | 13 | **30.00 fps** | 1:1 unbinned full-width strip (AF-zoom mode) |
-| `0x10` | 2 | `2000 × 1334` (`0x800`) | 14 | **50.00 fps** | True `>1080`-line progressive readout at 50 Hz (stock `1080i60` mode `0x03` only reads `2000×600`) |
-| `0x11` | 10 | `2000 × 800` (`0x800`) | 15 | **100.00 fps** | Factory high-speed CAF 100 Hz readout |
-| `0x12` | 10 | `2000 × 800` (`0x800`) | 16 | **150.22 fps** | Factory high-speed CAF 150 Hz readout |
-| `0x13` | 11 | `2000 × 572` (`0x800`) | 17 | **200.30 fps** | Factory high-speed CAF 200 Hz readout |
+| `0x01` | 10 | `2000 × 1126` (`0x800`) | 5 | **23.99 fps** | Factory 24p Movie sensor readout |
+| `0x06` | 4 | `2000 × 800` (`0x800`) | 10 | **59.98 fps** | Stock Still LiveView (zero `.text` patch) |
+| `0x07` | 9 | `2000 × 1334` (`0x800`) | 12 | **29.97 fps** | 3:2 Open Gate readout |
+| `0x09` | 0 | `6000 × 1200` (`0x17C0`) | 13 | **30.00 fps** | 1:1 unbinned full-width strip (AF-zoom mode) |
+| `0x10` | 9 | `2000 × 1334` (`0x800`) | 14 | **50.00 fps** | True `>1080`-line progressive readout at 50 Hz (stock `1080i60` mode `0x03` only reads `2000×600`) |
+| `0x11` | 4 | `2000 × 800` (`0x800`) | 15 | **100.00 fps** | Factory high-speed CAF 100 Hz readout |
+| `0x12` | 4 | `2000 × 800` (`0x800`) | 16 | **150.22 fps** | Factory high-speed CAF 150 Hz readout |
+| `0x13` | 6 | `2000 × 572` (`0x800`) | 17 | **200.30 fps** | Factory high-speed CAF 200 Hz readout |
 | `0x24` | 13 | `3000 × 2000` (`0xBE0`) | 25 | **7.49 fps** | 2×2 binned 6 MP readout via `eDebugLiveViewMode = 6` (pure RAM data write) |
 
 ## Pipeline Architecture `[code]` `[QEMU]`
@@ -39,14 +39,19 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
 2. **Reversible sensor mode switching:**
    - **Zero-patch (`0x06`):** uses stock Still LV directly.
    - **Pure data write (`eDebugLV = 6` -> `0x24`):** writes `*(u32*)(*(fac + 0x14) + 0x10) = 6` and `*(u8*)(*(fac + 0x14) + 0x0F) = 1`; cleared on preset change / exit.
-   - **1-word RAM patch (`0x01, 0x07, 0x09, 0x10, 0x11, 0x12, 0x13`):** patches `SelectSensorDriveMode` (`0x406795CC`, stock `mov r4, #6` = `0xE3A04006`) via the uncached RW DRAM alias to `0xE3A04000 | mode`, and restores `0xE3A04006` on exit.
-3. **1-pass HW JPEG encode + closed-loop adaptive Q:**
+   - **Sync-table redirect (`0x11`, `0x12`, branch `lv-sensor-modes`):** keeps stock mode 6 and points SynchronousSignalDriver sync entry 0xA at entry 0xF/0x10 (100/150 Hz), a heap data write; see "Sensor drive modes in still LV".
+   - **1-word RAM patch (`0x01, 0x07, 0x09, 0x10, 0x13`):** patches `SelectSensorDriveMode` (`0x406795CC`, stock `mov r4, #6` = `0xE3A04006`) via the uncached RW DRAM alias to `0xE3A04000 | mode`, then evicts the line from the L1 I-cache (64 `bx lr` stubs at the same VA mod 8 KB), and restores `0xE3A04006` on exit.
+3. **1-pass HW JPEG encode + closed-loop adaptive Q, overlapped with the CPU work:**
    - Center-crops MCU16-aligned `(out_w, out_h)` directly via `(ysa, csa, pitch)` — zero resize, zero CPU pixel copy.
-   - Calls `JpegCodecService::EncodeProcess` (`0x40508AC4`) with `eCacheFlush = 2` (skip full L1 `svc #10`; uses range cache sync + PL310 clean/inv only on the encoded bitstream).
+   - `hw_jpeg_submit` calls `JpegCodecService::EncodeProcess` (`0x40508AC4`, `eCacheFlush = 2`: no full L1 flush; the only cache op is a range clean+invalidate over the encoded bytes). EncodeProcess takes the codec mutex (`jcs+0x20`), programs the codec and returns; the listener's event flag ends the frame (`hw_jpeg_wait`, 250 ms timeout, then `FUN_405092d8` stop + unlock).
+   - Two 1 MiB output buffers (ping-pong): while the codec encodes frame N, the loop copies frame N-1 into the ring and draws the HUD.
    - Adjusts `g_jpg_q` (`180..900`) between frames based on previous frame size vs target KB — zero retries per frame.
-4. **RIFF/AVI (`MJPG` + `idx1`) writer:**
-   - Stages chunks into a 2 MiB Pool-0 buffer (`WRITE_FLUSH_AT = 512 KiB`) for large sequential SD writes; 4096-byte aligned AVI header (`0x1000` start of `00dc` chunks); appends `idx1` keyframe index and back-patches the RIFF/AVI header at offset 0 on stop.
-   - Caps at `3.95 GiB` (FAT32 safe) and `16,384` frames per clip. Output: `C:\KPHB\MJPEG\MJP_NNNN.AVI`.
+4. **Capture loop and card writer (branch `mjpeg-fast`):**
+   - The recording loop raises its own task to priority 10 (apps start at 20, the GUI runs at 16) and goes back on stop. It polls the LV vsync counter (`LiveViewService+0x7E8`) with `sleep_ms(1)`; the KPHB API has no vsync wait.
+   - Chunks go into a RAM ring of 4 blocks (`ring_mb`, default 32 MB = 4 x 8 MB, from the IMAGE pool per clip). A writer task (priority 15, 8 KB stack) writes full blocks to the card; capture never calls `file_write`. With all 4 blocks queued, frames are dropped and counted (`drop=`).
+   - On stop: last block to the writer, wait for it, delete the task; `idx1` and the RIFF/AVI header (4096 B, `00dc` chunks from `0x1000`) are written by the main task. The AVI rate is the measured one (see below).
+   - Caps at `0xEC000000` B (FAT32 safe) and 36000 frames per clip. Output: `C:\KPHB\MJPEG\MJP_NNNN.AVI`.
+5. **RAM burst (slow-mo presets 6..9, `burst_s`, default 3):** one IMAGE pool block for `burst_s` x preset fps x 1.5 x target size, at most the largest free block minus 64 MB (`POOL_MARGIN`; a still capture takes ~57 MB); under 8 MB the clip is refused with `BURST: no RAM, pool max N MB` on the HUD. No writer runs: frames stay in RAM until `burst_s` has passed or the block is full, then the main task writes the block in 4 MB pieces (`BURST -> card N%` on the HUD), and frees it. JPEG, not raw NV12: the codec takes 1-3 ms at 640x368 and 3-9 ms at 720p on the KP, a 848x480 NV12 frame is 610 KB (5-10x a JPEG frame), and raw frames would need a CPU copy and cache maintenance over every frame plus a second encode pass afterwards.
 
 ## Presets (0..10)
 
@@ -70,7 +75,7 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
 
 - **Launch:** Open KPHB Launcher (`GREEN+INFO`), select **MJPEG Video** (`bg=1`), close menu (`MENU`).
 - **`GREEN` (alone):** Cycle preset `0..10` (on status screen before entering LV, or inside LV followed by re-entering LV so the sensor re-initializes in the new drive mode).
-- **`RAW/Fx` (in Live View):** Start / stop recording (`MJP_NNNN.AVI`) or run `HW Bench`.
+- **`RAW/Fx` (in Live View):** Start / stop recording (`MJP_NNNN.AVI`) or run `HW Bench`. A shutter half or full press or leaving live view also stops (and saves) the clip, a burst too.
 - **Stop app:** Toggle **MJPEG Video** off in Launcher — automatically restores `0x406795CC` to stock `0xE3A04006` and clears `eDebugLiveViewMode`.
 - **Optional config `C:\KPHB\MJPEG.INI`:**
   ```ini
@@ -79,25 +84,26 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
   slowmo_out_fps=24   # 0=measured capture fps, 24, 25, or 30 (default 24)
   max_frames=0        # 0=unlimited up to 16384/3.95 GiB
   override_sensor=1   # 1=enable sensor mode switching, 0=keep stock LV mode 0x06
+  burst_s=3           # slow-mo presets 6..9: seconds into RAM, then to the card; 0 = stream to the card (0..60)
+  ring_mb=32          # RAM between capture and the card writer, 4 blocks (8..256)
   ```
-- **Logs:** `C:\KPHB\MJPEG.LOG` records every saved clip (dimensions, frames, measured capture fps, playback fps, MB/s, avg HW JPEG ms) and full `HW Bench` tables.
+- **Logs:** `C:\KPHB\MJPEG.LOG` records every saved clip and full `HW Bench` tables. A clip line: `SAVED <path> WxH f=<frames> cap=<measured fps> play=<AVI fps> <MB/s from first to last frame> enc=<avg ms per encode> max=<ms> sub=<ms in EncodeProcess: codec mutex wait + setup> fail=<timeouts>/<overflow or empty>/<no SOI> drop=<ring full> miss=<sensor frames never encoded> blk=<blocks written> | burst wmax=<slowest card write ms> stop=<raw|shutter|lv|time|full|max|card|src|app>`, then `buffer freed: pool free A -> B`.
+- **AVI frame rate:** normal presets get the measured capture rate (`cap=`, frames 1..N over their capture times) in `avih` (us/frame) and `strh` (rate/scale = fps x 1000 / 1000); slow-mo presets get `slowmo_out_fps` (`play=`), the real rate stays in `cap=`.
 
 ## QEMU Verification `[QEMU]`
 
-Automated end-to-end test: `tests/test_qemu_mjpeg.py` (passes cleanly with zero firmware asserts and zero `ffmpeg` decode errors):
+`tests/test_qemu_mjpeg.py`, two boots on one card (2026-11-29, branch `mjpeg-fast`, ~165 s; zero firmware asserts, zero `ffmpeg -v error` output, `drop=0` in every clip). QEMU's codec stub takes ~50 ms per frame, so its rates say nothing about the KP's.
 
-| Clip / Step | Sensor Mode | Verified Output (`ffprobe` + `ffmpeg -v error`) |
+| Clip / Step | Preset / source | Checked |
 |---|---|---|
-| `MJP_0001.AVI` (`2K 24p Cinema`) | `0x01` (`2000×1126`) | `mjpeg`, `2000×1120`, `24/1 fps`, 3 frames, 311 KB |
-| `MJP_0002.AVI` (`2.5K Scope 1:1`) | `0x09` (`6000×1200`) | `mjpeg`, `2560×1088`, `30/1 fps`, 3 frames, 266 KB |
-| `MJP_0003.AVI` (`3K 2x2 Bin`) | `0x24` (`eDebugLV=6`, `3000×2000`) | `mjpeg`, `2992×1680`, `8/1 fps`, 3 frames, 503 KB |
-| `MJP_0004.AVI` (`1080p50 True`) | `0x10` (`2000×1334`) | `mjpeg`, `1920×1088`, `50/1 fps`, 3 frames, 132 KB |
-| `MJP_0005.AVI` (`720p100 Slow-Mo`) | `0x11` (`2000×800`) | `mjpeg`, `1280×720`, `24/1 fps`, 3 frames, 632 KB |
-| `MJP_0006.AVI` (`480p200 Slow-Mo`) | `0x13` (`2000×572`) | `mjpeg`, `848×480`, `24/1 fps`, 3 frames |
-| `HW Bench` (Preset 10) | `0x06` (`2000×800`) | Wrote `[MJPEG BENCH]`, `JPEG 640x368..1920x800`, and `SD write:` to `MJPEG.LOG` |
-| Clean stop | restored | `0x406795CC == 0xE3A04006` (stock restored) |
+| `MJP_0001..0004` | 2K 24p (0x01), 2.5K 1:1 (0x09), 3K (eDebugLV=6), 1080p50 (0x10) | size, 3 frames, `avih`/`strh`/ffprobe rate = measured `cap=` (~20 fps in QEMU) |
+| `MJP_0005..0006` | 720p100 (0x11), 480p200 (0x13) | 24 fps (`slowmo_out_fps`) in the AVI, `cap=` logged |
+| HW Bench, clean stop | stock 0x06 | `MJPEG.LOG` tables; `0x406795CC` back to `0xE3A04006` |
+| `MJP_0007` (second boot, one LV entry) | 1080p60 Scope, `ring_mb=8` (4 x 2 MB) | 400 frames, 33 MB through the writer task (`blk=17`: the ring wrapped 4 times), no drop, `wmax=7ms` |
+| `MJP_0008` | same LV, GREEN to 360p200, `burst_s=2` | burst block 22.8 MB, `stop=time` after 2 s, 41 frames at 24 fps, pool free total back to its value before the clip |
+| `MJP_0009` | same, shutter half press after 0.7 s | `stop=shutter`, 16 frames, valid AVI, pool free restored |
 
-Regression tests also verified: `tests/test_kphb_build.py` and `tests/test_qemu_launcher.py` (17 apps in `APPS.INI`).
+Emulator trap found here: `kp-stub-liveview.c` keeps every LV recipe it has seen since boot and fills all of them each vsync (`fill_recipe`, "all get the frame"). After an LV exit the firmware frees those buffers (the slot addresses change with every LV entry), the pool hands them to the next big allocation, and the stub keeps writing frames into them: in a single-boot test the 8 MB ring got LV pixels over 2.9 MB of `MJP_0007` (frames 228..398 broken). The KP does not do this. The test therefore records the ring and burst clips in a second boot with one LV entry; the stub fix (forget a recipe at `on_stop`) is a handoff task.
 
 ## KP Hardware Test Plan (for Owner)
 
@@ -116,6 +122,51 @@ All tests are RAM-only (zero NAND writes). Start from the safest zero-patch step
    - Enter Live View, confirm `SRC:` on the OSD0 HUD (`2000×1126` for `2K 24p`, `2000×1334` for `1080p50`, `2000×800` for `720p100`/`540p150`, `2000×572` for `480p200`/`360p200`), record a 3–5 s clip, and check `MJPEG.LOG` + `ffprobe`.
    - For high-speed presets (`100/150/200 fps`), use Manual exposure (`M` mode) with shutter speed `>= 1/200s` (or `>= 1/400s` at 200 fps) so exposure time doesn't cap sensor frame rate!
 
+## Throughput rework (branch `mjpeg-fast`, 2026-11-29) `[code]` `[QEMU]`
+
+The first KP test capped capture at ~39 fps with an 8-9 ms codec. Changes, one commit each: measured AVI rate; card writes in a writer task behind a RAM ring; codec overlapped with the CPU work; RAM burst for slow motion.
+
+Why some clips encoded at 75-89 ms/frame (from the code; not proven on the KP, the new log fields will tell):
+- The old `enc=` was misleading: the time of every encode *attempt* (a codec timeout costs 250 ms) divided by the *saved* frames. A few timeouts per second give 75-89 ms. Now `enc=` is per attempt, plus `max=` and `fail=timeout/overflow/no-SOI`.
+- The app task ran at priority 20, below the GUI (16) and the LV tasks. The codec's completion only sets an event flag; the task then waits for every ready task above it. The KP already showed 80-150 ms starvation of a priority-22 task (`ExtTransferSvc`) in busy live view (`docs/usb-live.md`). Capture now runs at 10.
+- `EncodeProcess` takes the codec mutex (`jcs+0x20`): a stock codec user holding it blocks the call. `sub=` now measures the time inside `EncodeProcess`.
+- Not the cache: with `eCacheFlush=2` EncodeProcess flushes nothing (`FUN_4073b7c0`/`c8` only for 1); our only cache op covers the encoded bytes. Not the crop: it is address arithmetic, no scaler (`cfg+0x24 = 0`).
+- The 4-6 fps clips took 175-245 ms per saved frame, more than `enc=`: the SD stalls (up to 86 ms in the bench) were in the same loop. They are in the writer now.
+
+The agent's "asynchronous `JpegCodecPipeService`" path: `hw_jpeg_encode_lv` uses the same direct `EncodeProcess` and waits for it; the `JpegCodecPipeService` mailbox job (`0x00C00001`) is only its fallback, a 3-pass rate-controlled encode through the low-priority `JpegPipeSrv` task (5-16 ms instead of 1-2 ms at 720x480 per agent.c). The Studio's 60 fps comes from small frames. So the app keeps `EncodeProcess` and uses its asynchrony instead: submit, store the previous frame and draw the HUD, then wait. One codec means one frame in flight; the overlap saves the copy and HUD time, not the encode.
+
+Frame wait: the KPHB API has no vsync wait and no LV event flag is known, so the loop still polls the vsync counter with `sleep_ms(1)` (it yields; at most ~1-2 ms late per frame).
+
+### KP test plan for the rework (owner present; RAM only)
+
+Card: `MJPEG.KPHB` from `mjpeg-fast`; read `C:\KPHB\MJPEG.LOG` after each step.
+1. Preset 5 (1080p60 Scope, stock LV mode, no patch), `burst_s` irrelevant: record 10 s. Expect `drop=0`, `cap=` near 59.8 if `enc=` < 16 ms, `wmax=` (card stalls) no longer lowering `cap=`; the clip plays at real speed. Note `enc/max/sub/fail/miss`.
+2. Preset 6 (720p100), `burst_s=0` (streaming): 10 s. Compare `cap=` with the first test's 26-39 fps; if `enc=` is again 75-89 ms, the new `fail=`, `sub=` and `max=` show which cause it is.
+3. Preset 6 with the default `burst_s=3`: HUD `BURST -> card N%` after 3 s, `stop=time`, `buffer freed: pool free A -> A`; then take a still photo (memory is back).
+4. Burst abort: start a burst and half-press the shutter (`stop=shutter`), and once by leaving live view with the lever (`stop=lv` or `stop=src`: the source falls back to the LCD plane before the GUI mode changes; before the fix it kept encoding that plane at ~500 fps until `stop=full` and starved the GUI, KP 2026-11-29): both AVIs play.
+5. Big burst: `burst_s=60` on preset 6: the block is clamped to the largest free block minus 64 MB (~250 MB in LV), the clip ends `stop=full`; then a still photo.
+6. `ring_mb=8` on preset 1 or 2 (big frames) to see `drop=` counting when the card cannot keep up.
+
+Risks on the KP: the capture task at priority 10 and the writer at 15 sit above the GUI, so the camera UI may lag while recording (both block in waits; a hang is possible if something spins); writes come from a second task (fine in QEMU, the KP's `FileSystemService` serializes calls); a shot during a burst's card write has only the 64 MB margin; a codec that never answers still costs 250 ms per frame (`fail=` counts it).
+
+### KP test of the rework (owner, 2026-11-29) `[KP]`
+
+All 6 steps passed (MJPEG.LOG, `ffprobe`/`ffmpeg` 0 errors on the downloaded clips):
+
+| step | clip | result |
+|---|---|---|
+| 1. preset 5, 10 s | `MJP_0013` 1920x800 | **59.97 fps** (was 17.9-30.8), enc 5 ms max 9, drop 0, card stall wmax 285 ms absorbed by the ring |
+| 2. preset 6 streaming | `MJP_0014` 1280x720 | **50.02 fps** (was 26-39), enc 5 ms, drop 0; = the sensor rate (`vd/s*10=500`): the app is no longer the limit, 100 Hz is not reached |
+| 3. preset 6 burst 3 s | `MJP_0015` | 151 f, 50.2 fps, `stop=time`, pool restored |
+| 4. burst + half press / lever | `MJP_0020` / `MJP_0021` | `stop=shutter` 117 f / `stop=src` 204 f, both 50 fps, UI as stock |
+| 5. burst 60 s + still | `MJP_0022` | 3000 f, 49.99 fps, `stop=time`, pool restored, the still shot fine |
+| 6. preset 1, `ring_mb=8` | `MJP_0023` 2000x1328 | **30.01 fps** (was 19), enc 10 ms, drop 0, wmax 85 ms; sensor mode 7 (`vd/s*10=299`) |
+
+Found and fixed during the test: leaving LV with the lever mid-burst encoded the LCD-plane fallback (its "vsync" is the
+ms tick) at ~500 fps until `stop=full` and starved the GUI (slow UI); the clip now ends `stop=src` when the source stops
+being the full-size LV buffer. The HUD is not drawn outside LV, and OSD0 is only turned off while it shows the app's
+buffer (turning it off blindly blanked the firmware's status screen). `miss=` ignored backward vsync steps (was 64k).
+
 ## First KP test (owner, 2026-11-29) `[KP]`
 
 Card: emu-level1 + `MJPEG.KPHB`, `MJPEG.INI` per step; clips checked with `ffprobe`/`ffmpeg` (MJP_0002, MJP_0007 downloaded: decode clean, sharp frames).
@@ -131,3 +182,45 @@ Card: emu-level1 + `MJPEG.KPHB`, `MJPEG.INI` per step; clips checked with `ffpro
 Findings: the ~39 fps ceiling is the recording loop, not the encoder (8-9 ms/frame at 720p): synchronous `EncodeProcess`, SD writes in the same loop (stalls up to 86 ms) and 1 ms sleep polling. The Studio feed reaches 60 fps with asynchronous `JpegCodecPipeService` jobs (lv-jpeg.md). The AVI frame rate is the preset's target, not the measured capture rate.
 
 Memory for a RAM burst (KP, `shell SYS_mplt`, 2026-11-29): pool IMAGE on the status screen 698,984,448 B free, largest gettable block 423,733,248 B; in LV (GUI mode 12, FramingAdjustMode) 759,347,200 B free, largest gettable **316,292,096 B**. About 250 MB leaves margin: ~400 raw 848x480 NV12 frames (2 s at 200 fps) or ~2300 720p JPEG frames.
+
+## Sensor drive modes in still LV (2026-11-29, branch `lv-sensor-modes`)
+
+Tags: [code] fw 1.31 disassembly/decompilation, [QEMU] gdb breakpoints and memory reads on the QEMU `kp` machine (no I-cache, VSYNC stub fixed at 30 Hz), [G] guess.
+
+### 1. Who picks the drive mode
+
+- [code] Only `LiveViewService::SelectSensorDriveMode(lv, movie, zoom, r3)` 0x406795C0 computes a mode; no other code writes one. Its 7 call sites: `SetupLiveView` 0x4067B708 (`movie = lv+0x959C`, zoom 0x100), `FUN_40679814` 0x406798B0/0x406799E4 (LV re-select on flags `lv+0x7D4` bit 0/1, zoom 0x100), `FUN_4067a274` 0x4067A3D8 (zoom `lv+0x94B8`, set by magnify `FUN_4067c540`), `FUN_4067a4c8`/`FUN_4067a628` (zoom `*(lv+0xA80)+0x3428)+8`), `FUN_4067ab78` 0x4067AD90 (recipe +0x442/+0x450). The result goes to FrontEndViewDriver (`lv+0xA38`) +0x24 (next) / +0x20 (current).
+- [code] Still LV at zoom 1x (`zoom <= 0x100`, movie 0): `lv+0x7DB` (StartLiveView kind; 0 still, 1 movie, 2/3 with request bit 0x80000/0x100000) = 2 or 3 gives 0xB; else eDebugLiveViewMode on (below) gives 0x18..0x24; else the default `r4 = 6` set at **0x406795CC**. So 0x406795CC **is** the still-LV path (and the only default). Zoom 1x-8x gives 7/8/0xC/0xD, >= 8x gives 9/10/0xE/0xF, movie gives 1..5. Modes 0x10..0x17 are never returned: the high-speed modes are dead code on the KP (no AF-C gating either, they are simply unused).
+- [code] The mode reaches the sensor only through `LVS::fn_40673c10` (SLVS-EC training) -> `FUN_409d02d8` -> `FUN_409d0290`: `FUN_409cff94` sets the sensor readout from `GetCycleFieldUniversal(mode)`, and `FUN_409cfcb8(mode)` (GetSyncSignal) gives the sync id that `FUN_409fafe8` programs into the SG (`SynchronousSignalDriver` = `*(*(lv+0xA38)+0x10)+0x14`; its PWM register driver `m_PPUControlPwmRegDriver` at +0x90: HD period-1 at +0x64, VD lines at +0x6A). That happens in `SetupLiveView` and in `FUN_40676bac`/`FUN_40678474` (mode change while LV runs). `FUN_4067ab78` can change +0x24 and the Bayer window without reprogramming the sensor.
+- [QEMU] Still LV entry calls SelectSensorDriveMode once (from SetupLiveView, `lr` 0x4067B70C, kind 0, zoom 0x100) and never before it at boot; stock: mode 6, sync 0xA, SG HD 758 x VD 1586, Bayer table 4 = 2000x800. With `mov r4,#0x11` written before LV: mode 0x11, sync 0xF, HD 540 x VD 1334 (100 Hz). With 0x13: sync 0x11, HD 540 x VD 666, Bayer 6 = 2000x572. So in the logic the patch works.
+- [code] `lv+0x7E8` is incremented by `FUN_406710d0` on interrupt 0x80000001, the ImageInterruptDriver enable bit 0 at 0x2004002C (mask 0x1111), which the QEMU stub models as the sensor VSYNC (GIC 65); it is reset only in SetupLiveView. So it counts sensor (SG) VD, not the display [code, 75%].
+- Why the KP stayed at 59.8/s: not settled. The patched word did land in DRAM (read back). The likely cause is a stale L1 I-cache line (USR mode cannot invalidate; QEMU has no I-cache, and its boot never runs the function before LV, so it would need an earlier LV in that power cycle or a prefetch) [G]. The KP's "still LV source 2000x1334" in the 3K run is Bayer table 9 or 2, i.e. modes 7/0xC/0x10/0x22 or 0x14/0x19, not 6 or 0x24: most likely a magnified LV (zoom > 1x gives mode 7, 2000x1334 at 30 Hz) or a later re-select [G]. The new `sensor_diag` line answers both on the next run.
+
+### 2. What the high-speed modes need
+
+- [code] Sync table (`FUN_409f92c4`, entry k at `ssd+0x14+4k` -> u16 {HD clocks, 100, div, VD lines, half, alt}): 0xA = 758 x 1586 (mode 6, 59.98 Hz); 0xF = 540 x 1334 (100.0 Hz), 0x10 = 540 x 888 (150.2 Hz), 0x11 = 540 x 666 (200.3 Hz), 0xE = 540 x 2668 (50 Hz). Same SG clock, so the rates follow from HD x VD.
+- [code] Modes 0x11 and 0x12 have the **same** sensor readout (`GetCycleFieldUniversal` 9 -> readout 4) and Bayer window (table 4, 2000x800) as mode 6; only the sync entry differs. Mode 0x13 uses readout 5 and table 6 (2000x572), needed because 800 lines do not fit a 666-line frame.
+- [code] For sync ids 0xE..0x11 the VD count is scaled by `ssd+0x94`/1024 (vfunc +0x30; 1024 in QEMU), also in `GetAnySycSignalVSyncTimeUs`. AE and the display delay read the timings through the same SSD (`FEVD+0x14` = the same object [QEMU]) by sync id, so a redirected entry is seen consistently.
+- [code] The VD can be lengthened at run time (`FUN_409fa27c`: div x n lines, [G] AE for long shutter times) and is toggled by +-1 line (`FUN_409fa2b4`, +0x98/+0x9A; [G] display phase lock). So shutter times longer than the frame (10 ms at 100 Hz) will lower the rate: use M mode, 1/250 s or shorter.
+- No DC/CC handshake depends on the drive mode in this path [code: none found; CC traffic in LV is AF/aperture].
+
+### 3. eDebugLiveViewMode
+
+- [code] LiveViewState (`lv+0xA7C` = `factory+0x14`): +0xF on/off, +0x10 index (0..12 -> 0x21,0x19,0x1B,0x1D,0x1F,0x22,**0x24**,0x1A,0x1C,0x1E,0x23,0x18,0x20; > 15 logs "Error eDebugLiveViewMode Max"). Set by the LiveViewDebugService shell command `m` (`FUN_4098d54c`, "Fixed Sensor Mode %d %d"); cleared only by the constructor. Adjust bit 0x34 (`FUN_40728cc0`) forces it on with the index from adjust +0xCC.
+- [code] It is read on every SelectSensorDriveMode call (still, zoom 1x, kind 0/1), by the LV buffer setup `FUN_4054d118` (6096x4144 buffers; index 6 picks buffer ids 0x10/0x11), and it disables the normal display update in `FUN_40671aa8`. It takes effect at the next SetupLiveView, so it must be written before LV entry. [QEMU] 3K preset gives mode 0x24, 3000x2000.
+- The KP result (2000x1334) is not explained by the code path; see the diag line.
+
+### 4. Minimal RAM-only 100 Hz (prototype in `mjpeg.c`)
+
+- **Redirect sync entry 0xA to 0xF**: `ssd = *(*(*(*(0x4054C470())+4)+0xA38)+0x10)+0x14)` (QEMU: 0x4306E6DC); `*(ssd+0x3C) = *(ssd+0x50)` (150 Hz: `*(ssd+0x50+4)` = entry 0x10). Checked before the write: entry 0xA is {758, .., 1586}, the source {540, .., 1334/888}. Restored on preset change and exit. A heap write, no .text, no I-cache. Mode stays 6, so readout, window, AE switches and mode-6 checks are stock; the SG gets exactly what stock mode 0x11 would program (except the `ssd+0x94` scale, 1024 in QEMU). [QEMU] diag `mode=6 sync=10 hd=540 vd=1334`; test_qemu_mjpeg green.
+- 200 Hz needs mode 0x13 (other readout): still the 0x406795CC word patch, now followed by an I-cache eviction. [QEMU] `mode=19 sync=17 hd=540 vd=666`.
+- Confidence: SG programmed to 100 Hz on the KP 75%; sensor and LV pipeline running steadily at 100 Hz 50% (unknown: ColorProcess/display at 100 VD/s, "Frame Drop by Process"); recording 100 distinct fps also needs the faster record loop (the loop tops out at ~39 fps today).
+- `sensor_diag`: 2.5 s after each LV entry (vsync sampled at 1.5 s, no sleep in the main loop: an earlier 1 s sleep there swallowed key presses), one line in `MJPEG.LOG`: `[MJPEG] sensor mode=<FEVD+0x20> sync=<ssd+0x80> hd=<SG+0x64+1> vd=<SG+0x6A+1> hs=<ssd+0x94> kind=<lv+0x7DB> zoom=<lv+0x94B8> vd/s*10=<lv+0x7E8 over 1 s>`.
+
+### KP test (owner present, one LV entry per step, bright light, M mode 1/250 s or shorter)
+
+1. Preset 5 (stock, no write): expect `mode=6 sync=10 hd=758 vd=1586 ... vd/s*10=~600`. Confirms the pointer chain and the counter.
+2. Cold boot, `preset=6`, start the app on the status screen, enter still LV once: expect `hd=540 vd=1334 vd/s*10=~1000`. Watch the LCD (stutter or hang is acceptable); record 3 s.
+3. Same with `preset=7` (150 Hz): `vd=888`, ~1502.
+4. `preset=8` (200 Hz, word patch + eviction): `mode=19 sync=17 vd=666`, ~2003. `mode=6` here means the patch still was not fetched.
+5. `preset=3` (3K): `mode=36 sync=25`; any other mode with `zoom` or `kind` not 256/0 names the path that overrode it.
