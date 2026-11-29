@@ -87,7 +87,7 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
   burst_s=3           # slow-mo presets 6..9: seconds into RAM, then to the card; 0 = stream to the card (0..60)
   ring_mb=32          # RAM between capture and the card writer, 4 blocks (8..256)
   ```
-- **Logs:** `C:\KPHB\MJPEG.LOG` records every saved clip and full `HW Bench` tables. A clip line: `SAVED <path> WxH f=<frames> cap=<measured fps> play=<AVI fps> <MB/s> enc=<avg ms per encode> max=<ms> sub=<ms in EncodeProcess: codec mutex wait + setup> fail=<timeouts>/<overflow or empty>/<no SOI> drop=<ring full> miss=<sensor frames never encoded> blk=<blocks written> | burst wmax=<slowest card write ms> stop=<raw|shutter|lv|time|full|max|card|src|app>`, then `buffer freed: pool free A -> B`.
+- **Logs:** `C:\KPHB\MJPEG.LOG` records every saved clip and full `HW Bench` tables. A clip line: `SAVED <path> WxH f=<frames> cap=<measured fps> play=<AVI fps> <MB/s from first to last frame> enc=<avg ms per encode> max=<ms> sub=<ms in EncodeProcess: codec mutex wait + setup> fail=<timeouts>/<overflow or empty>/<no SOI> drop=<ring full> miss=<sensor frames never encoded> blk=<blocks written> | burst wmax=<slowest card write ms> stop=<raw|shutter|lv|time|full|max|card|src|app>`, then `buffer freed: pool free A -> B`.
 - **AVI frame rate:** normal presets get the measured capture rate (`cap=`, frames 1..N over their capture times) in `avih` (us/frame) and `strh` (rate/scale = fps x 1000 / 1000); slow-mo presets get `slowmo_out_fps` (`play=`), the real rate stays in `cap=`.
 
 ## QEMU Verification `[QEMU]`

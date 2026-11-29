@@ -186,9 +186,32 @@ static void mem_zero(void *dst, uint32_t n) {
     while (n--) *p++ = 0u;
 }
 
+/* Word copy for a word-aligned src (the codec buffer); dst is a movi chunk, 4- or 2-aligned (RIFF pads to even).
+ * No unaligned word access: dst % 4 == 2 merges two source words per store. */
 static void mem_copy(void *dst, const void *src, uint32_t n) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
+    if (!((uint32_t)s & 3u) && n >= 8u) {
+        const uint32_t *ws = (const uint32_t *)s;
+        if (!((uint32_t)d & 3u)) {
+            uint32_t *wd = (uint32_t *)d;
+            for (; n >= 4u; n -= 4u) *wd++ = *ws++;
+            d = (uint8_t *)wd;
+            s = (const uint8_t *)ws;
+        } else if (((uint32_t)d & 3u) == 2u) {
+            uint32_t w = *ws++;
+            *(uint16_t *)d = (uint16_t)w;  /* now dst is word-aligned, w's high half pending */
+            uint32_t *wd = (uint32_t *)(d + 2u);
+            for (n -= 4u; n >= 4u; n -= 4u) {
+                uint32_t nx = *ws++;
+                *wd++ = (w >> 16) | (nx << 16);
+                w = nx;
+            }
+            *(uint16_t *)wd = (uint16_t)(w >> 16);
+            d = (uint8_t *)wd + 2u;
+            s = (const uint8_t *)ws;
+        }
+    }
     while (n--) *d++ = *s++;
 }
 
@@ -1169,7 +1192,7 @@ static void record_avi_session(void) {
         /* Stop on fresh RAW press, on the shutter button, or when live view ends */
         uint32_t raw_down = api->key_is_down(KPHB_KEY_RAW);
         if (!raw_down) raw_was_down = 0u;
-        else if (!raw_was_down && r->frames + pend_n >= 1u) { why = "raw"; break; }
+        else if (!raw_was_down && (r->frames || pend_n)) { why = "raw"; break; }
         if (api->key_is_down(KPHB_KEY_SWS) || api->key_is_down(KPHB_KEY_SWR)) { why = "shutter"; break; }
         uint32_t now0 = api->ticks_ms();
         if (now0 - t_lv >= 50u) {
@@ -1281,8 +1304,7 @@ static void record_avi_session(void) {
     }
 
     /* Finalize RIFF/AVI header at offset 0 */
-    uint32_t total_ms = api->ticks_ms() - t_start;
-    if (!total_ms) total_ms = 1u;
+    uint32_t cap_ms = (frames >= 2u && t_last != t_first) ? t_last - t_first : 1u;  /* capture span, not the card flush */
     uint32_t cap_x1000 = (frames >= 2u) ? fps_x1000(frames - 1u, t_last - t_first) : 0u;
     if (cap_x1000 >= 1000u && !(pr->is_slowmo && g_slowmo_fps)) play_x1000 = cap_x1000;
     else if (pr->is_slowmo && g_slowmo_fps) play_x1000 = g_slowmo_fps * 1000u;
@@ -1291,7 +1313,7 @@ static void record_avi_session(void) {
     api->file_write(fh, g_avi_hdr, AVI_HDR_SIZE);
     api->file_close(fh);
 
-    uint32_t mbps_x10 = udiv32(udiv32(movi_bytes, 1024u) * 10u, total_ms);
+    uint32_t mbps_x10 = udiv32(udiv32(movi_bytes, 1024u) * 10u, cap_ms);
     uint32_t avg_enc = enc_n ? udiv32(enc_ms_sum, enc_n) : 0u;
 
     char line[256];
