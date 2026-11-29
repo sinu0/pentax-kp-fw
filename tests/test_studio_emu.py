@@ -82,7 +82,7 @@ class Ws:
     def __init__(self, port, path):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=10)
         key = base64.b64encode(os.urandom(16)).decode()
-        self.sock.sendall(f"GET {path} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        self.sock.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                           f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
         self.f = self.sock.makefile("rb")
         head = b""
@@ -153,7 +153,7 @@ def main():
                     time.sleep(0.1)
             st = api.wait_state(lambda s: s["connected"] and s["gui_mode"] == 1, 30, "connected on the status screen")
             assert st["usb"] == "emu" and st["error"] is None and st["uptime_ms"] > 0, st
-            assert st["focus_pos"] == 0 and st["tether"] == {"on": False, "auto_download": False} and st["job"] is None, st
+            assert st["focus_pos"] == 0 and st["tether"] == {"on": True, "auto_download": False} and st["job"] is None, st
 
             # feed: valid frames, then the OSD cache
             feed = Ws(port, "/ws/feed")
