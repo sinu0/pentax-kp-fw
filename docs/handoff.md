@@ -13,6 +13,15 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - **Known emulator issues:** on a very busy host (20+ busy loops) presses that change the GUI mode can be lost to the CC's `AfSensor.cpp:360` assertion (emulation too slow; RX113 presses fixed, `docs/qemu-plan.md`); the Log-task Data Abort is a firmware log-ring race worked around in `kp.c`.
 - **Owner's priority:** emulation, understanding the firmware and better tools; no new firmware mods until the owner says so (decision #23).
 
+## Next KP session (owner present), in this order
+
+1. emu-level1 as is (no card change): Studio shot from meter sleep (readiness poll), Camera Control after a change on the camera / a battery swap, AF/metering chips, the INFO toast, the camera's own shot in Recent.
+2. Branch `safe-mode` (sync the card from it): 3 boots, see its task line below. Lowest risk first: it only adds a mark file.
+3. Branch `retire-progressive`: PATCHER.LOG `retired, ignored`, menu without "Movie 1080p60", 1080i records.
+4. Branch `lv-af-shot`: Studio shots in LV with an AF lens (AF.S off focus, flat wall, MF switch, AF.C).
+5. Branch `mjpeg-video` (Gemini; a new mod, decision #23): its HW Bench preset first, then its plan.
+Between card syncs: `./kp e2e smoke`. Decisions waiting: #38 (Python emulator), #39 (safe mode retry), which movie_progressive retirement to keep, the AF-C mods.
+
 ## Night run 2026-11-29 (owner away, camera unplugged)
 
 - Full suite 94/95 at the start (`test_qemu_afhv` was stale since the accelerometer model; fixed). Studio tests after all changes: `test_studio_emu`, `test_qemu_shutter`, `test_qemu_ptp_capture`, unit 77/77, web 76/76.
