@@ -9,6 +9,7 @@
 #include "kp-regs.h"
 
 static uint32_t enabled;
+static bool blk_log;   /* KP_AF_BLK set: read once at init, the hook runs at every block */
 static uint32_t shift_this;   /* the AfDefocus object of the last shift conversion */
 
 static const struct { uint32_t addr; const char *name; unsigned level; } points[] = {
@@ -175,6 +176,12 @@ static bool check_defocus(ARMCPU *cpu, void *opaque)   /* AfPredictor::CheckDefo
  * 0 still, 1/2 moving, 3/4 jump, 5 no previous result, 6 not measured (0xff), and the lens travel of block 0
  * (G_MOV+0x48, 1/256 mm). Memory reads, not a hook per block: that one (85 a cycle, each under the BQL) slowed MTTCG. */
 #define G_ALG 0x402005B8
+
+/* RAM only: a junk pointer read from the guest must not reach MMIO (debug reads go to devices too) */
+static bool ram(uint32_t a)
+{
+    return a >= 0x40000000 && a < 0x80000000;
+}
 static const uint32_t analyze_ret[] = { 0x4008E1C4, 0x40091E98, 0x40093998, 0x40093A1C };
 
 static bool dyn_cycle(ARMCPU *cpu, void *opaque)
@@ -188,7 +195,7 @@ static bool dyn_cycle(ARMCPU *cpu, void *opaque)
         uint8_t st = 0xFF;   /* counted as not measured when the read fails */
         uint32_t ent = kp_r32(cpu, acc + 0x24 + 4 * b);
 
-        if (ent >= 0x40000000 && ent < 0x80000000) {   /* RAM only: a junk pointer must not reach MMIO */
+        if (ram(ent)) {
             kp_read(cpu, ent + 0xCC, &st, 1);
         }
         n[st < 6 ? st : 6]++;
@@ -206,14 +213,15 @@ static bool blk_in(ARMCPU *cpu, void *opaque) { cur_block = kp_arg(cpu, 1); retu
 
 static bool blk_result(ARMCPU *cpu, void *opaque)
 {
-    uint32_t p = kp_arg(cpu, 0);
-    int16_t raw, sum;
+    uint32_t p = kp_arg(cpu, 0), q;
+    int16_t raw = 0, sum = 0;
 
-    if (enabled == 1 && getenv("KP_AF_BLK")) {
+    if (enabled == 1 && blk_log && ram(p)) {
         kp_read(cpu, p + 0x64, &raw, 2);
         kp_read(cpu, p + 0x62, &sum, 2);
+        q = kp_r32(cpu, p + 0x18);
         kp_log("af: %lld ns blk %u shift %d corrected %d defocus %d lens %d\n", (long long)kp_now_ns(), cur_block, raw, sum,
-               (int)kp_r32(cpu, kp_r32(cpu, p + 0x18) + 0x1c), (int)(kp_af.target - kp_af.pos));
+               ram(q) ? (int)kp_r32(cpu, q + 0x1c) : 0, (int)(kp_af.target - kp_af.pos));
     }
     return false;
 }
@@ -224,11 +232,13 @@ static bool dec_info(ARMCPU *cpu, void *opaque)
 {
     if (enabled) {
         uint32_t e = kp_r32(cpu, kp_r32(cpu, kp_arg(cpu, 0) + 0x58) + 0x178);
-        uint8_t sel;
-        uint16_t d;
+        uint8_t sel = 0xFF;
+        uint16_t d = 0;
 
-        kp_read(cpu, e + 0xC8, &sel, 1);
-        kp_read(cpu, e + 0xB8, &d, 2);
+        if (ram(e)) {
+            kp_read(cpu, e + 0xC8, &sel, 1);
+            kp_read(cpu, e + 0xB8, &d, 2);
+        }
         kp_log("af: %lld ns dec code %x block %u defocus %u lens %d\n", (long long)kp_now_ns(), kp_arg(cpu, 1), sel, d,
                (int)(kp_af.target - kp_af.pos));
     }
@@ -241,10 +251,12 @@ static bool drv_info(ARMCPU *cpu, void *opaque)
 {
     if (enabled) {
         uint32_t c = kp_r32(cpu, kp_arg(cpu, 0) + 0x2C);
-        int16_t p, x;
+        int16_t p = 0, x = 0;
 
-        kp_read(cpu, c + 0x32, &p, 2);
-        kp_read(cpu, c + 0xF8, &x, 2);
+        if (ram(c)) {
+            kp_read(cpu, c + 0x32, &p, 2);
+            kp_read(cpu, c + 0xF8, &x, 2);
+        }
         kp_log("af: %lld ns drv kind %u pulses %d backlash %d\n", (long long)kp_now_ns(), kp_arg(cpu, 1), p, x);
     }
     return false;
@@ -262,6 +274,7 @@ void kp_stub_aflog_init(void)
 {
     Object *af = object_resolve_path_component(qdev_get_machine(), "kp-af");   /* made by kp_stub_afmotor_init */
 
+    blk_log = getenv("KP_AF_BLK") != NULL;
     enabled = getenv("KP_AF_LOG") ? atoi(getenv("KP_AF_LOG")) : 0;   /* logging from the start: the QOM property comes after the boot began */
     object_property_add_uint32_ptr(af, "log", &enabled, OBJ_PROP_FLAG_READWRITE);
     for (int i = 0; i < ARRAY_SIZE(points); i++) {

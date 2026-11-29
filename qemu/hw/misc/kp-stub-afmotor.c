@@ -154,7 +154,10 @@ static void pulse_cb(void *opaque)
     /* Play between the motor (its encoder makes the pulses) and the focus group: after a reversal the first `backlash`
      * pulses only take up the play, pos stays. lash = motor - lens position, 0 .. backlash (backlash: in contact on the +
      * side). The CC adds its own estimate to every reversal drive (decision 1, AfPulse+0xf8: 40 with lens=kaf). */
-    int moved = lash + dir < 0 || lash + dir > (int)backlash ? dir : 0;
+    int moved;
+
+    lash = MIN(lash, (int)backlash);   /* backlash lowered over QOM: lash past it would freeze */
+    moved = lash + dir < 0 || lash + dir > (int)backlash ? dir : 0;
 
     if (kp_af.pos + moved < ORIGIN - kp_af.range || kp_af.pos + moved > ORIGIN + kp_af.range) {
         arm();   /* the end stop: the motor stalls, no pulse */

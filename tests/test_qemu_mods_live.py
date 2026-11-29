@@ -16,7 +16,7 @@ if not QEMU.exists():
     print(f"skip: needs {QEMU}")
     sys.exit(0)
 mods = [m for m in mods_ini.live() if m[0] not in kp_e2e.BOOT_ONLY]
-assert len(mods) >= 15, [m[0] for m in mods]
+assert len(mods) >= 14, [m[0] for m in mods]   # 14 since movie_progressive was retired
 with tempfile.TemporaryDirectory(prefix="kp-modlive-") as td:
     root, sd = kp_app.prepare("launcher", Path(td))
     (sd / "KPHB/HOSTLINK.ON").write_text("test\r\n")

@@ -88,9 +88,7 @@ def main():
             at = len(q.log)
             toggle()
             assert q.wait(r"\[LVTRACK\] running", 3000, at), q.text()[-1500:]
-            q.run(700)
-            q.press("menu", 150)
-            q.run(700)
+            q.run(700)   # toggle()'s MENU closed the launcher; one more (lost before the RX113 fix) opened the camera menu
 
             at = len(q.log)
             q.hold("live")
