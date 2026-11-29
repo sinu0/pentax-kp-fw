@@ -25,6 +25,8 @@ const SHOT_RELEASE: [&str; 4] = ["hold swr", "sleep 150", "release swr", "releas
 const READY_POLL: Duration = Duration::from_millis(50);
 const READY_TIMEOUT_ASLEEP: Duration = Duration::from_millis(3500);
 const READY_TIMEOUT_AWAKE: Duration = Duration::from_millis(2000);
+/// The longest wait for the live-view contrast-AF result (QEMU: 1.5-6 s in focus, 7.6 s to give up on a flat picture).
+const LV_AF_TIMEOUT: Duration = Duration::from_millis(8000);
 /// The shortest half press before the full press, as in `SHOT` (AF and metering start on it).
 const HALF_PRESS_MIN: Duration = Duration::from_millis(400);
 
@@ -293,9 +295,40 @@ impl Ctl {
             hub.shooting.store(true, Relaxed);
             async {
                 if r0.lv_af && r0.is_ready() {
-                    // Live View awake and ready: ReleaseCheckService ignores cc_inhibit in LV (`id 0x26`),
-                    // so keep the standard half-press + 400 ms contrast-AF sequence.
-                    return self.shot_keys(bulb, false).await;
+                    // Live view: ReleaseCheckService ignores cc_inhibit (`id 0x26`), but focus priority drops a full
+                    // press before the contrast-AF search ends. cc_inhibit is 1 in LV only with an AF lens (QEMU: 0 with
+                    // a KA lens or none), so MF or an unknown ContrastAfService keeps the plain 400 ms half press.
+                    if !r0.cc_inhibit || r0.caf_result.is_none() {
+                        return self.shot_keys(bulb, false).await;
+                    }
+                    hub.run(|c| c.cmd(&["hold sws".into()])).await?;
+                    sws_held = true;
+                    // +0x154 keeps the last result until the half press resets it to 0: wait for the 0, then the result
+                    let (t, mut searching, mut result) = (Instant::now(), false, None);
+                    while t.elapsed() < LV_AF_TIMEOUT {
+                        if let Ok(Some(cur)) = hub.run(|c| c.shot_readiness()).await {
+                            match cur.caf_result {
+                                Some(0) => searching = true,
+                                Some(v) if searching && t.elapsed() >= HALF_PRESS_MIN => {
+                                    result = Some(v);
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
+                        tokio::time::sleep(READY_POLL).await;
+                    }
+                    eprintln!(
+                        "kp-studio: shot: live-view AF {} after {} ms",
+                        match result {
+                            Some(1) => "in focus",
+                            Some(_) => "out of focus (focus priority may drop the shot)",
+                            None if searching => "timeout",
+                            None => "no search seen",
+                        },
+                        t.elapsed().as_millis(),
+                    );
+                    return self.shot_keys(bulb, true).await;
                 }
                 // OVF/status screen (awake or asleep), or meter asleep / ReleaseService busy:
                 // hold `sws` (wakes PowerHold if asleep, triggers metering/AF) and wait for `is_ready()`.
@@ -781,10 +814,22 @@ mod tests {
         assert_eq!(cmds_r, vec![vec!["hold sws".to_string()], SHOT_RELEASE.map(String::from).to_vec()]);
         assert!(t0.elapsed() >= HALF_PRESS_MIN, "{:?}", t0.elapsed());
 
-        // Live View awake: uses full SHOT sequence directly (preserves 400 ms contrast-AF window).
+        // Live view, MF (no CC release inhibit) or no ContrastAfService: the plain SHOT sequence (400 ms half press).
         let lv = ShotReadiness { ph_on: true, cc_inhibit: true, lv_af: true, rel_ready: [true; 3], ..Default::default() };
-        let (file2, cmds2) = run_case(vec![lv]).await;
-        assert_eq!(file2.as_deref(), Some("C:\\DCIM\\100_0101\\IMGP0001.DNG"));
-        assert_eq!(cmds2, vec![SHOT.map(String::from).to_vec()]);
+        let lv_mf = ShotReadiness { cc_inhibit: false, caf_result: Some(1), ..lv };
+        for st in [lv, lv_mf] {
+            let (file2, cmds2) = run_case(vec![st]).await;
+            assert_eq!(file2.as_deref(), Some("C:\\DCIM\\100_0101\\IMGP0001.DNG"));
+            assert_eq!(cmds2, vec![SHOT.map(String::from).to_vec()]);
+        }
+
+        // Live view with an AF lens: hold sws, skip the stale result (1 from the last half press), wait through the
+        // search (0) for the new result, then the release-only sequence.
+        let af = |r| ShotReadiness { caf_result: Some(r), ..lv };
+        let t0 = Instant::now();
+        let (file3, cmds3) = run_case(vec![af(1), af(1), af(0), af(0), af(0), af(0), af(0), af(0), af(0), af(0), af(1)]).await;
+        assert_eq!(file3.as_deref(), Some("C:\\DCIM\\100_0101\\IMGP0001.DNG"));
+        assert_eq!(cmds3, vec![vec!["hold sws".to_string()], SHOT_RELEASE.map(String::from).to_vec()]);
+        assert!(t0.elapsed() >= Duration::from_millis(450), "{:?}", t0.elapsed());
     }
 }
