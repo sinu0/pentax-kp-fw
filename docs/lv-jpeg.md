@@ -78,6 +78,8 @@ The camera has a "remote live view": the live-view pipeline encodes each frame t
   3. `shell camctl_setcammode 6`: mode 14, and JPEG frames arrive at `PtpFileService`.
   4. `shell camctl_setcammode 0`: mode 1, and MENU works.
 - Emulator-link artifact [QEMU + code]: over the link the agent dispatches PTP ops itself, so `ExternalOperationService`'s loop never handles a transaction. Every frame post (event 0x2000) ends an event batch with result 0, and the loop calls vt+0x10 `FUN_409deccc`. That resets the responders (`FUN_409e73e0` -> `FUN_409e73ac` -> `FUN_406ad3d0`) and clears the vendor flag, so 0x9006 answers 0x2017 after the first post. The gdb breakpoint on 0x409e73ac showed the caller 0x409ded08 <- 0x409df3c4. The test sets +0x18 again before each 0x9006. On real USB every transaction goes through that loop [inferred: no reset there].
+  - Because of that reset, the test waits before the 0x1016 LV stop until a frame is held (+0x318 not 0): one frame is in flight, so no post (and no reset) can come between its flag poke and the op. Without the wait the stop answered 0x2017 about 1 in 19 times [QEMU].
+  - On a heavily loaded host the CC's `AfSensor::WaitAfCpControl` (0x4009966c, waits at most 1 ms) times out: `AF_PWM_OFF_ERROR` and an assertion on CpuCore, and the mode change stops. Then mode 14 sends no frame and the test fails "no frame without vendor mode" [QEMU, load average 30+]. Emulation speed, not the LV path (the same assertion as in qemu-plan.md's RX113 note).
 
 **Rate and size** [inferred unless marked]
 - The encode runs at the LV frame rate divided by 1, 2 or 4. The host can read at most that rate: one frame in flight, released by the read.

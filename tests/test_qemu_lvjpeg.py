@@ -118,6 +118,12 @@ def half_check(q, cam):
           f"{rates[1]:.0f} FPS (QEMU rates; the KP's cost is the uncached reads), mean |d| {diff:.1f}")
 
 
+def cc_hint(q):
+    """The CC's 1 ms AF PWM-off wait times out when the host starves QEMU (heavy load): the mode change it was in stops."""
+    return "; the CC's WaitAfCpControl timed out (AF_PWM_OFF_ERROR): QEMU starved by host load" \
+        if "AF_PWM_OFF_ERROR" in q.text() else ""
+
+
 def encodes(q):
     return sum(1 for _, line in q.log if "jpeg: encoded" in line)
 
@@ -138,7 +144,7 @@ def main():
 
                 before = encodes(q)
                 cam.kphb_cmd(["hold live"])
-                assert mode_after(q, cam, 3, 8000) == 3, "lever live view did not start"
+                assert mode_after(q, cam, 3, 8000) == 3, "lever live view did not start" + cc_hint(q)
                 q.run(2000)
                 assert encodes(q) == before, "lever live view ran the JPEG encoder"
                 lvs = find_lvs(cam)
@@ -164,8 +170,17 @@ def main():
                 assert first, "no frame from GetLiveViewFrameData"
                 w, h = jpeg_size(first)
                 print(f"(a) vendor: {fps:.1f} FPS, {size} B/frame, {w}x{h}")
+                # A post between the flag poke and the op clears the flag (0x2017). None comes while a frame is held:
+                # one frame is in flight and only a read releases it.
+                for _ in range(150):
+                    if cam.kphb_peek(PFS + 0x318, 4) != bytes(4):
+                        break
+                    q.run(20)
+                else:
+                    raise AssertionError("no frame held before the LV stop" + cc_hint(q))
                 cam.kphb_poke(VMODE + 0x18, b"\x01")
-                assert ptp(cam, 0x1016, (0xD035,), send=b"\x00")[0] == 0x2001
+                rc = ptp(cam, 0x1016, (0xD035,), send=b"\x00")[0]
+                assert rc == 0x2001, hex(rc) + cc_hint(q)
                 assert mode_after(q, cam, 1) == 1
                 assert ptp(cam, 0x9001, (0xD, MODEL, 0, 0, 0))[0] == 0x2001
                 assert mode_after(q, cam, 0) == 0
@@ -182,7 +197,7 @@ def main():
                 assert "setcammode complete" in cam.kphb_cmd(["shell camctl_setcammode 6"])
                 assert mode_after(q, cam, 14) == 14
                 first, fps, size = frames(q, cam, 3.0)
-                assert first, "no frame without vendor mode"
+                assert first, "no frame without vendor mode" + cc_hint(q)
                 w2, h2 = jpeg_size(first)
                 print(f"(b) camctl_setcammode 6: {fps:.1f} FPS, {size} B/frame, {w2}x{h2}")
                 assert "setcammode complete" in cam.kphb_cmd(["shell camctl_setcammode 0"])
