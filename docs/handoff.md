@@ -188,9 +188,10 @@ Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry an
 - [ ] Drop `emu/soc/kp_rear.jpg` from history (commit 83a45d5) before any public push
 - [x] Move the local, git-ignored `emu/soc/kp_rear.jpg` to `emu/kp/kp_rear.jpg` in the main checkout (Studio's KP Body tab and `qemu view` look there now)
 - [ ] QEMU test for the CC AF-sensor start-up: M100 found, no AF errors for 300 ms, no lens and KAF (was test_soc_afsensor; needs the CC's cc_Log lines on QEMU)
-- [ ] QEMU test for the service modes: Debug tab Mode 91 and modes 182..185 after DEBUG_MODE via 00078380.581 + DEVELOP.MOD (was test_soc_service_modes)
-- [ ] QEMU test for `B:\` storage: a byte of res/B/Mode.bin (128 bytes) and of res/B/LogData.bin reaches the firmware (was test_soc_storage)
-- [ ] QEMU test for timer32: periodic IRQ, one-shot underflow without interrupt, the busy-wait skip (was test_soc_timer32; qtest on kp-timer32)
+  - partly done: `tests/test_qemu_afsensor.py` (3 s): M100 start-up OK on both lens settings, no errors for 300 ms without a lens; with `kaf` QEMU logs AF_SENSOR_READ_ERROR + INT1 dump (~237 ms after M100 OK) and VMS_CHANGE_TIME_OVER_ERROR, which the Python model did not, so the strict check stays open until that is understood
+- [x] QEMU test for the service modes: Debug tab Mode 91 and modes 182..185 after DEBUG_MODE via 00078380.581 + DEVELOP.MOD (was test_soc_service_modes) -> `tests/test_qemu_service_modes.py` (27 s)
+- [x] QEMU test for `B:\` storage: a byte of res/B/Mode.bin (128 bytes) and of res/B/LogData.bin reaches the firmware (was test_soc_storage) -> `tests/test_qemu_storage.py` (3 s; the contents are found in guest RAM)
+- [x] QEMU test for timer32: periodic IRQ, one-shot underflow without interrupt, the busy-wait skip (was test_soc_timer32; qtest on kp-timer32) -> `tests/test_qemu_timer32.py` (<1 s; a guest program, no qtest in the build; the busy-wait skip does not exist in QEMU)
 - [ ] test_zeroflash: enable SCRIPT_EN_MODE through DEVELOP.MOD and `-machine kp,flash=` instead of patching main.bin (was its Python step 1)
 - [ ] Find why `test_qemu_lvjpeg` fails about 1 run in 3 with the old and the new IPCU ("no frame without vendor mode", or the 0x1016 SetDevicePropValue answer), alone too
 
