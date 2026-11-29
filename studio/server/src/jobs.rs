@@ -402,7 +402,7 @@ impl Ctl {
                 }
                 // the meter was asleep or ReleaseService busy in LV: the half press has started the search, wait for it too
                 if last.lv_af && last.cc_inhibit && last.caf_result.is_some() {
-                    lv_af_wait(hub, None).await?;
+                    lv_af_wait(hub, Some(r0.caf_result)).await?;
                 }
                 self.shot_keys(bulb, true).await
             }
