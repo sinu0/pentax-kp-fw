@@ -18,6 +18,8 @@ pub fn qom_args(name: &str, v: &Value) -> Result<(&'static str, &'static str, Va
     let ranged = |lo: f64, hi: f64| if (lo..=hi).contains(&n) { Ok(n) } else { Err(Error::Refused(format!("knob {name}: {lo}..{hi}"))) };
     match name {
         "scene-ev" => Ok(("/machine", "scene-ev", json!(ranged(-5.0, 25.0)?.round() as i64))),
+        // thermistor temperature in °C, docs/temperature.md
+        "temp-c" => Ok(("/machine", "temp-c", json!(ranged(-10.0, 70.0)?))),
         // camera roll in degrees (Z = 0), docs/soc.md "Accelerometer: model"
         "roll" => {
             let t = ranged(-45.0, 45.0)?.to_radians();
@@ -27,7 +29,7 @@ pub fn qom_args(name: &str, v: &Value) -> Result<(&'static str, &'static str, Va
         }
         // lens-target offset from the subject in AF steps
         "subject" => Ok(("/machine/kp-af", "target", json!(AF_ORIGIN + ranged(-4000.0, 4000.0)?.round() as i64))),
-        _ => Err(Error::Refused(format!("unknown knob {name}: scene-ev, roll, subject"))),
+        _ => Err(Error::Refused(format!("unknown knob {name}: scene-ev, temp-c, roll, subject"))),
     }
 }
 
@@ -76,8 +78,9 @@ mod tests {
         assert_eq!(qom_args("scene-ev", &json!(15)).unwrap().2, json!(15));
         assert_eq!(qom_args("roll", &json!(0)).unwrap().2, json!("-707,-707,0"));
         assert_eq!(qom_args("subject", &json!(-250)).unwrap().2, json!(99_750));
+        assert_eq!(qom_args("temp-c", &json!(40.5)).unwrap().2, json!(40.5));
         assert_eq!(qom_args("roll", &json!(3)).unwrap().2, json!("-669,-743,0")); // docs/soc.md: 3 degrees
-        for (n, v) in [("scene-ev", json!(99)), ("roll", json!("x")), ("subject", json!(1e9)), ("kp-keys", json!(1)), ("level", json!("1,2,3"))] {
+        for (n, v) in [("scene-ev", json!(99)), ("temp-c", json!(71)), ("roll", json!("x")), ("subject", json!(1e9)), ("kp-keys", json!(1)), ("level", json!("1,2,3"))] {
             assert!(matches!(qom_args(n, &v), Err(Error::Refused(_))), "{n}");
         }
     }

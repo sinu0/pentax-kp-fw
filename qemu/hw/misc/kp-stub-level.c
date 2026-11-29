@@ -9,6 +9,7 @@
 #include "kp-hook.h"
 #include <math.h>
 #include "qapi/error.h"
+#include "qapi/visitor.h"
 
 #define READ 0x400B654C        /* (this, reg, u8 *out) -> 1 ok */
 #define READ_BURST 0x400B7150  /* (this, reg, u8 *buf, n) -> 1 ok */
@@ -16,6 +17,8 @@
 #define WHO_AM_I 0x0D
 #define STATUS 0x00
 #define OUT_X 0x01
+#define ADC_READ 0x40041FF8    /* (adc, channel, bits) -> code: ThermistorAdService's one A/D conversion */
+#define DPU_MUX 0x4002D778     /* (dpu, mux): the DPU's input mux for channel 3 */
 
 static uint8_t regs[0x40];      /* PULSE_SRC (0x22) stays 0: no tap event */
 static int level[3] = { -707, -707, 0 };
@@ -72,8 +75,53 @@ static bool acc_write(ARMCPU *cpu, void *opaque)
     return kp_return(cpu, 1);
 }
 
+/* Thermistors (docs/temperature.md): the CC converts channels 0x12 and 2 (formula A, ids 0 and 1), 4 (C, id 4) and 3
+ * (B with DPU mux 0/1, ids 2 and 3; A with mux 2, id 5). Every conversion returns the code of the temp-c knob, the
+ * inverse of the DC's formulas (studio/server/src/temp.rs `ad_to_c`), and the CC copies them to shared RAM 0x41301288. */
+static double temp_c = 25;
+static unsigned dpu_mux;
+
+static double temp_code(unsigned channel)
+{
+    double k = temp_c + 273.15, r;
+
+    if (channel == 4) {                 /* C */
+        r = exp(4250 / k - 14.254);
+        return 1024 * r / (0.2 + r);
+    }
+    if (channel == 3 && dpu_mux != 2) { /* B: rises with the code */
+        return 768 / (exp(4034 / k - 13.53) + 0.06912 + 0.75);
+    }
+    r = exp(4100 / k - 13.751);         /* A */
+    return 1024 * r / (0.44118 + r);
+}
+
+static bool adc_read(ARMCPU *cpu, void *opaque)
+{
+    unsigned ch = kp_arg(cpu, 1);
+
+    if (ch != 0x12 && ch != 2 && ch != 3 && ch != 4) {
+        return false;   /* not a thermistor (0x14, battery detect, ...): the firmware's own conversion runs, as before */
+    }
+    return kp_return(cpu, MAX(1, MIN(1023, (int)lround(temp_code(ch)))));
+}
+
+static bool mux_tap(ARMCPU *cpu, void *opaque)
+{
+    dpu_mux = kp_arg(cpu, 1) & 3;
+    return false;
+}
+
+static void temp_visit(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    visit_type_number(v, name, &temp_c, errp);
+}
+
 void kp_stub_level_init(void)
 {
+    object_property_add(qdev_get_machine(), "temp-c", "number", temp_visit, temp_visit, NULL, NULL);
+    kp_hook(ADC_READ, KP_CC, adc_read, NULL);
+    kp_hook(DPU_MUX, KP_CC, mux_tap, NULL);
     object_property_add_str(qdev_get_machine(), "level", level_get, level_set);
     kp_hook(READ, KP_CC, acc_read, NULL);
     kp_hook(READ_BURST, KP_CC, acc_read_burst, NULL);
