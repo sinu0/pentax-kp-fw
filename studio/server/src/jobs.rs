@@ -27,6 +27,8 @@ const READY_TIMEOUT_ASLEEP: Duration = Duration::from_millis(3500);
 const READY_TIMEOUT_AWAKE: Duration = Duration::from_millis(2000);
 /// The longest wait for the live-view contrast-AF result (QEMU: 1.5-6 s in focus, 7.6 s to give up on a flat picture).
 const LV_AF_TIMEOUT: Duration = Duration::from_millis(8000);
+/// The half press resets the result to 0 within ~220 ms (QEMU); no 0 by then means no search to wait for.
+const LV_AF_NO_SEARCH: Duration = Duration::from_millis(600);
 /// The shortest half press before the full press, as in `SHOT` (AF and metering start on it).
 const HALF_PRESS_MIN: Duration = Duration::from_millis(400);
 
@@ -313,6 +315,9 @@ impl Ctl {
                                     result = Some(v);
                                     break;
                                 }
+                                // no search started (AF.C keeps its result, or a search shorter than a poll): do not
+                                // hold the full LV_AF_TIMEOUT
+                                _ if !searching && t.elapsed() >= LV_AF_NO_SEARCH => break,
                                 _ => {}
                             }
                         }
@@ -831,5 +836,16 @@ mod tests {
         assert_eq!(file3.as_deref(), Some("C:\\DCIM\\100_0101\\IMGP0001.DNG"));
         assert_eq!(cmds3, vec![vec!["hold sws".to_string()], SHOT_RELEASE.map(String::from).to_vec()]);
         assert!(t0.elapsed() >= Duration::from_millis(450), "{:?}", t0.elapsed());
+
+        // Live view with an AF lens but no search seen (the result never goes to 0, e.g. AF.C): fire after
+        // LV_AF_NO_SEARCH, not after LV_AF_TIMEOUT
+        let tb = Instant::now();
+        let _ = run_case(vec![lv_mf]).await; // the fake's own fixed cost per shot (file settling), no AF wait
+        let base = tb.elapsed();
+        let t1 = Instant::now();
+        let (file4, cmds4) = run_case(vec![af(1)]).await;
+        assert_eq!(file4.as_deref(), Some("C:\\DCIM\\100_0101\\IMGP0001.DNG"));
+        assert_eq!(cmds4, vec![vec!["hold sws".to_string()], SHOT_RELEASE.map(String::from).to_vec()]);
+        assert!(t1.elapsed() < base + Duration::from_secs(2), "{:?} vs base {base:?}", t1.elapsed());
     }
 }
