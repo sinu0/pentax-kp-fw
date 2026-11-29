@@ -256,6 +256,12 @@ static char *put_u(char *p, uint32_t v) {
     return p;
 }
 
+static char *put_x(char *p, uint32_t v) {  /* 8 hex digits */
+    for (int s = 28; s >= 0; s -= 4) *p++ = "0123456789abcdef"[(v >> s) & 15u];
+    *p = 0;
+    return p;
+}
+
 static char *put_u4(char *p, uint32_t v) {
     for (int i = 3; i >= 0; i--) {
         uint32_t d = 1u;
@@ -505,6 +511,18 @@ static void sensor_diag(uint32_t t0, uint32_t v0) {
         }
     p = put_s(p, "\r\n");
     log_append(line);
+    /* ColorProcess Ch0 output unit (0x20061000: YWCTL +0x204 bank mode bits 8-9, YWBANK +0x210 start bank bits 4-5,
+     * bank addresses +0x240..+0x24C) next to the YCC slots lvbm+0x4C..: which slot the ISP really writes */
+    uint32_t fac = ((uint32_t (*)(void))FW_LV_FACTORY)(), lvbm = fac ? *(const volatile uint32_t *)(fac + 0x1Cu) : 0u;
+    p = put_s(line, "[MJPEG] yw ctl="); p = put_x(p, R(0x20061204u));
+    p = put_s(p, " bank="); p = put_x(p, R(0x20061210u));
+    for (uint32_t i = 0u; i < 4u; i++) { p = put_s(p, i ? "," : " a="); p = put_x(p, R(0x20061240u + 4u * i)); }
+    if (ram_ptr(lvbm))
+        for (uint32_t i = 0u; i < 4u; i++) {
+            p = put_s(p, i ? "," : " slots="); p = put_x(p, *(const volatile uint32_t *)(lvbm + 0x4Cu + 4u * i));
+        }
+    p = put_s(p, "\r\n");
+    log_append(line);
 }
 
 /* --- Camera & LiveView inspection --- */
@@ -550,7 +568,10 @@ static int get_lv_frame_src(lv_frame_src_t *out) {
                 uint32_t sp = *(const volatile uint16_t *)(bayer + 10u);
                 uint32_t uv_off = *(const volatile uint32_t *)(lvbm + 0x108u);
                 uint32_t ridx = *(const volatile uint32_t *)FW_LVBM_RING_IDX & 3u;
-                uint32_t slot = (ridx + 2u) & 3u; /* 2 slots behind active write = completed */
+                /* Still LV (kind 0, recipe type 0): ColorProcess Ch0 always writes YCC slot 0, and the firmware's own
+                 * LCD resize reads slot 0 (SetupResizeProcessConfig 0x409C8130). The other slots are never written in
+                 * still LV (KP: pink 0xFF / noise frames). Movie LV keeps the old guess (its clips looked right). */
+                uint32_t slot = *(const volatile uint8_t *)(lv + 0x7DBu) ? (ridx + 2u) & 3u : 0u;
                 uint32_t yb = *(const volatile uint32_t *)(lvbm + 0x4Cu + slot * 4u);
                 if (yb >= RAM_BASE && yb < 0x80000000u &&
                     sw >= 160u && sw <= 6096u && sh >= 120u && sh <= 4144u &&
@@ -591,6 +612,7 @@ static int get_lv_frame_src(lv_frame_src_t *out) {
  * EncodeProcess takes the codec mutex, programs the codec and returns; the listener fires when the frame is done.
  * hw_jpeg_submit / hw_jpeg_wait split the two so the caller works while the codec runs. */
 static uint32_t g_enc_to, g_enc_ovf, g_enc_bad;  /* failed encodes: no answer in 250 ms, too big/empty, no SOI */
+static uint32_t g_pink;  /* frames whose Y samples are all 0xFF: a buffer the ISP never wrote (KP self-check) */
 
 static uint32_t hw_jpeg_submit(const lv_frame_src_t *src, uint32_t out_w, uint32_t out_h, uint8_t *dst) {
     if (!dst || !g_eflg_ok || out_w < 64u || out_h < 64u) return 0u;
@@ -1101,6 +1123,17 @@ static int store_frame(const uint8_t *jpg, uint32_t n, uint32_t t_cap) {
     return 1;
 }
 
+/* Five Y words (centre, quadrant centres) all 0xFFFFFFFF = an unwritten LV buffer; lines invalidated first */
+static int y_unwritten(const lv_frame_src_t *s) {
+    static const uint8_t fx[5] = { 2, 1, 3, 1, 3 }, fy[5] = { 2, 1, 1, 3, 3 };  /* quarters of w and h */
+    for (uint32_t i = 0u; i < 5u; i++) {
+        uint32_t a = (s->y_base + (s->h * fy[i] >> 2) * s->pitch + (s->w * fx[i] >> 2)) & ~3u;
+        cache_sync_range(a, 4u);
+        if (*(const volatile uint32_t *)a != 0xFFFFFFFFu) return 0;
+    }
+    return 1;
+}
+
 /* --- Main MJPEG AVI recording session --- */
 static void record_avi_session(void) {
     const mjpeg_preset_t *pr = &PRESETS[g_preset];
@@ -1179,12 +1212,11 @@ static void record_avi_session(void) {
     mem_zero(r, sizeof(*r));
     r->cur = g_ring;
     r->burst = burst;
-    g_enc_to = g_enc_ovf = g_enc_bad = 0u;
+    g_enc_to = g_enc_ovf = g_enc_bad = g_pink = 0u;
     uint32_t missed = 0u;               /* sensor frames that came and went between two encodes */
     uint32_t enc_n = 0u, enc_ms_sum = 0u, enc_max = 0u, sub_ms_sum = 0u;
     uint32_t pend_n = 0u, pend_t = 0u;  /* encoded frame waiting to be stored (in g_jpg_buf[pend_k]) */
     uint32_t k = 0u, pend_k = 0u;
-    uint32_t last_ring = 0xFFFFFFFFu;
     uint32_t last_vsync = 0xFFFFFFFFu;
     const uint32_t full0 = src.is_fullres;  /* the source kind the clip started on */
     uint32_t t_start = api->ticks_ms();
@@ -1226,7 +1258,7 @@ static void record_avi_session(void) {
         /* KP: after the lever ends LV the source falls back to the LCD plane, whose "vsync" is the ms tick; at prio 10
          * that encoded junk at ~500 fps and starved the GUI until the burst was full */
         if (!get_lv_frame_src(&src) || src.is_fullres != full0 || src.w < out_w || src.h < out_h) { why = "src"; break; }
-        if (src.ring_idx == last_ring && src.vsync == last_vsync) {
+        if (src.vsync == last_vsync) {  /* a ring index change is a recipe handout, not a frame */
             api->sleep_ms(1);
             continue;
         }
@@ -1234,8 +1266,8 @@ static void record_avi_session(void) {
             uint32_t d = (src.vsync - last_vsync) & 0xFFFFu;
             if (d > 1u && d < 0x8000u) missed += d - 1u;  /* a backward step is a counter reset, not 65k frames */
         }
-        last_ring  = src.ring_idx;
         last_vsync = src.vsync;
+        if (src.is_fullres && y_unwritten(&src)) g_pink++;
 
         uint32_t te0 = api->ticks_ms();
         uint32_t jcs = hw_jpeg_submit(&src, out_w, out_h, g_jpg_buf[k]);
@@ -1354,6 +1386,7 @@ static void record_avi_session(void) {
     p = put_s(p, " sub="); p = put_u(p, enc_n ? udiv32(sub_ms_sum, enc_n) : 0u);
     p = put_s(p, " fail="); p = put_u(p, g_enc_to); p = put_s(p, "/"); p = put_u(p, g_enc_ovf);
     p = put_s(p, "/"); p = put_u(p, g_enc_bad);
+    p = put_s(p, " pink="); p = put_u(p, g_pink);
     p = put_s(p, " drop="); p = put_u(p, dropped);
     p = put_s(p, " miss="); p = put_u(p, missed);
     p = put_s(p, burst ? " burst" : " blk="); if (!burst) p = put_u(p, g_ring_head);

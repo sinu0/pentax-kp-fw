@@ -227,6 +227,13 @@ Tags: [code] fw 1.31 disassembly/decompilation, [QEMU] gdb breakpoints and memor
 - `sensor_diag` now adds `[MJPEG] lvae svr=<FEVD+0x18> shr=<FEVD+0x1A> lva=<+0x69B0,+0x69B4,+0x69B8,+0x69BC,+0x6810,+0x6814,+0x6818,+0x681C,+0x6848,+0x6968>` (QEMU: `svr=0 shr=4 lva=8544,9992,0,4,59994,50040,9999,5,9999,4992`).
 - Next KP run (E1, logging only): stock and 100 Hz preset, each at ISO 3200 1/400 s and at ISO 100 in bright light 1/2000 s. Lead hypothesis: the 100 Hz run shows svr=1 and time ~13-17 ms; bright ISO 100 gives svr=0 and ~100/s. E2 (only if E1 points there, needs the owner): force a short LV exposure through the debug object `FUN_40725b30()` (D+4 on; LV_INTEG_TIME D+0x17 = 1, D+0x9C = 4000 us); D+4 enables the other debug flags too, log them first.
 
+### Which LV buffer holds the frame (2026-11-30, static analysis; fix not yet checked on the KP)
+
+- [KP] Many frames of every clip since the first test were uniform pink (NV12 all 0xFF: a buffer never written) or noise, alternating with good ones; `ffprobe`/`ffmpeg` decode such JPEGs without errors, so only looking at frames shows it.
+- [code] 0x410037DC is the YCC index of `AllocRecipeBuffer` 0x4054DE64 (index block 0x410037D0): the last slot handed to a recipe, not a written or completed bank. `FUN_4054D118` (from SetupLiveView, every LV entry) allocates 4 YCC slots (w*h*2+0x40, lvbm+0x4C aligned, +0x5C raw, +0x108 = w*h C offset).
+- [code, 85%] Still lever LV uses recipe type 0 (+0x440 = 1, `FUN_406748D0`); `SetupDevelopmentDestinationCh0` 0x409C7708 forces the start bank to 0 then, and `SetupResizeProcessConfig` 0x409C8030 (~0x409C8130) feeds the LCD resize from slot 0 (`FUN_409CD7B0(lvbm, 0)`). So in still LV the full-size frame is always in slot 0; the app's `(ridx + 2) & 3` hit slot 0 one time in four. Movie LV (+0x440 = 0) uses the recipe's own slot (recipe+0x58); the movie clips looked right with the old guess, so movie LV keeps it.
+- Fix: still LV (`lv+0x7DB` = 0) reads slot 0; a new frame is a change of `lv+0x7E8` only. Slot 0 is rewritten every frame while the codec reads it [G: at most a tear, no pink]. Self-check: `pink=` in the SAVED line (5 Y words all 0xFF, lines invalidated first) and once per LV entry `[MJPEG] yw ctl=<0x20061204> bank=<0x20061210> a=<0x20061240..4C> slots=<lvbm+0x4C..58>` (expect the bank addresses = slots, start bank 0).
+
 ### KP test (owner present, one LV entry per step, bright light, M mode 1/250 s or shorter)
 
 1. Preset 5 (stock, no write): expect `mode=6 sync=10 hd=758 vd=1586 ... vd/s*10=~600`. Confirms the pointer chain and the counter.
