@@ -370,7 +370,8 @@ checked before the write and read back after, as `./kp e2e mods` does from the h
 - [x] Keep the per-mod word table in step with its one source, `patcher.c`: `tests/test_qemu_mods_each.py` fails when `tools/mods_patches.json` is stale; `--save KEY` updates only that key
 - [ ] Write the daemon task with its mailbox (on, off, state, all off) in QEMU; the patcher becomes its boot client
 - [ ] Make the menu's Mods tab and Studio (through the agent) clients: a change takes at once, MODS.INI only remembers it for the next boot
-- [ ] Add a safe mode: a BOOTING mark on the card at start, cleared after a stable start; found at boot -> start without mods (done on branch `safe-mode`, waits for the KP check)
+- [x] Add a safe mode: a BOOTING mark on the card at start, cleared after a stable start; found at boot -> start without mods (`docs/mods.md` "Safe mode", decision #39, `tests/test_qemu_safe_mode.py`; branch `safe-mode`)
+- [ ] KP (with the owner) safe mode: sync the `safe-mode` patcher/agent/menu to a launcher card with `MODS.INI`; boot, status screen, wait 15 s, check `C:\KPHB\BOOTING` is gone (Studio file list or card reader); create an empty `C:\KPHB\BOOTING`, boot: expect `SAFE MODE` in the debug banner and the `SAFE MODE` line in `PATCHER.LOG`, no mod effect, mark gone; boot again: mods back
 - [ ] Show the mods that were on in the blue screen and CRASH.TXT; name the mod whose words hold the faulting PC (the catcher only sets a flag; the daemon acts)
 - [ ] Invalidate the I-cache after a code word changes, from the exception handler's privileged mode (user mode cannot ICIALLU)
 - [ ] Measure the daemon's CPU cost in QEMU (instructions per second while idle) and the KP's LV frame rate with it running

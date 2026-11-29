@@ -2895,6 +2895,20 @@ static int crash_test(int fw) {
     return t;
 }
 
+/* Safe mode (patcher.c): the boot is stable once the GUI has had a mode for 10 s and no fault was caught; then the
+ * boot mark goes. A fault before that keeps it, so the next boot runs without MODS.INI. MENU.KPHB does the same. */
+static void boot_mark_tick(void) {
+    static uint32_t t0, done;
+    uint32_t mode = get_gui_mode_id();
+    if (done || mode == 0u || mode == 0xFFFFFFFFu) return;   /* no GUI mode yet */
+    uint32_t now = api->ticks_ms();
+    if (!t0) t0 = now | 1u;
+    if (now - t0 < 10000u) return;
+    done = 1;
+    if (g_sh && g_sh[KPHB_SH_CRASH_SEQ]) return;
+    if (api->file_delete("C:\\KPHB\\BOOTING")) api->printf("[AGENT] stable start: C:\\KPHB\\BOOTING deleted\n");
+}
+
 __attribute__((section(".text.entry")))
 void app_main(const kphb_api_t *a) {
     api = a;
@@ -2910,6 +2924,7 @@ void app_main(const kphb_api_t *a) {
         uart_ring_drain();
         diag_drain();
         crash_drain();
+        boot_mark_tick();
         process_rpc_if_pending();
         dial_watch();
         usb_deferred_tick();
