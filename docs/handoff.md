@@ -192,7 +192,8 @@ Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry an
 - [ ] QEMU test for `B:\` storage: a byte of res/B/Mode.bin (128 bytes) and of res/B/LogData.bin reaches the firmware (was test_soc_storage)
 - [ ] QEMU test for timer32: periodic IRQ, one-shot underflow without interrupt, the busy-wait skip (was test_soc_timer32; qtest on kp-timer32)
 - [ ] test_zeroflash: enable SCRIPT_EN_MODE through DEVELOP.MOD and `-machine kp,flash=` instead of patching main.bin (was its Python step 1)
-- [ ] Find why `test_qemu_lvjpeg` fails about 1 run in 3 with the old and the new IPCU ("no frame without vendor mode", or the 0x1016 SetDevicePropValue answer), alone too
+- [x] Find why `test_qemu_lvjpeg` fails about 1 run in 3 with the old and the new IPCU ("no frame without vendor mode", or the 0x1016 SetDevicePropValue answer), alone too: two causes. (1) Test race: a frame post (it resets the vendor flag over the emulator link) landed between the flag poke and the 0x1016 LV stop, answer 0x2017 (seen 1 in 19 stops); the test now waits until a frame is held (`PtpFileService`+0x318), when no post can come. (2) Host load (load average 30+ from other sessions, or 24 busy loops): the CC's 1 ms `AfSensor::WaitAfCpControl` wait times out (`AF_PWM_OFF_ERROR` + assertion), the mode change it was in stops, and remote LV never sends a frame (or lever LV never starts). Every "no frame" failure had that assertion; none at 12 busy loops on a quiet host. Not fixed: the test names it in its failure message (lv-jpeg.md)
+- [ ] Decide whether QEMU should stretch the CC's 1 ms `WaitAfCpControl` wait (0x4009966c) so that host load cannot abort a mode change (lv-jpeg.md, qemu-plan.md RX113 note)
 
 ### Emulator as a test tool (plan 2026-11-26)
 
