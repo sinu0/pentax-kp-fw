@@ -149,6 +149,24 @@ Card: `MJPEG.KPHB` from `mjpeg-fast`; read `C:\KPHB\MJPEG.LOG` after each step.
 
 Risks on the KP: the capture task at priority 10 and the writer at 15 sit above the GUI, so the camera UI may lag while recording (both block in waits; a hang is possible if something spins); writes come from a second task (fine in QEMU, the KP's `FileSystemService` serializes calls); a shot during a burst's card write has only the 64 MB margin; a codec that never answers still costs 250 ms per frame (`fail=` counts it).
 
+### KP test of the rework (owner, 2026-11-29) `[KP]`
+
+All 6 steps passed (MJPEG.LOG, `ffprobe`/`ffmpeg` 0 errors on the downloaded clips):
+
+| step | clip | result |
+|---|---|---|
+| 1. preset 5, 10 s | `MJP_0013` 1920x800 | **59.97 fps** (was 17.9-30.8), enc 5 ms max 9, drop 0, card stall wmax 285 ms absorbed by the ring |
+| 2. preset 6 streaming | `MJP_0014` 1280x720 | **50.02 fps** (was 26-39), enc 5 ms, drop 0; = the sensor rate (`vd/s*10=500`): the app is no longer the limit, 100 Hz is not reached |
+| 3. preset 6 burst 3 s | `MJP_0015` | 151 f, 50.2 fps, `stop=time`, pool restored |
+| 4. burst + half press / lever | `MJP_0020` / `MJP_0021` | `stop=shutter` 117 f / `stop=src` 204 f, both 50 fps, UI as stock |
+| 5. burst 60 s + still | `MJP_0022` | 3000 f, 49.99 fps, `stop=time`, pool restored, the still shot fine |
+| 6. preset 1, `ring_mb=8` | `MJP_0023` 2000x1328 | **30.01 fps** (was 19), enc 10 ms, drop 0, wmax 85 ms; sensor mode 7 (`vd/s*10=299`) |
+
+Found and fixed during the test: leaving LV with the lever mid-burst encoded the LCD-plane fallback (its "vsync" is the
+ms tick) at ~500 fps until `stop=full` and starved the GUI (slow UI); the clip now ends `stop=src` when the source stops
+being the full-size LV buffer. The HUD is not drawn outside LV, and OSD0 is only turned off while it shows the app's
+buffer (turning it off blindly blanked the firmware's status screen). `miss=` ignored backward vsync steps (was 64k).
+
 ## First KP test (owner, 2026-11-29) `[KP]`
 
 Card: emu-level1 + `MJPEG.KPHB`, `MJPEG.INI` per step; clips checked with `ffprobe`/`ffmpeg` (MJP_0002, MJP_0007 downloaded: decode clean, sharp frames).
