@@ -184,7 +184,7 @@ Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry), 
 - [x] Add a `door-open` property to `kp-keys.c` and port `test_soc_save_nandfs.py` to QEMU (`tests/test_qemu_save_nandfs.py`; `-machine kp,flash=FILE` added; developers-mode.md)
 - [ ] Plan the QEMU + Rust level-2 emulator (decision #27) from a recon of qemu-expeed and QEMU's Rust device support
 - [ ] Drop `emu/soc/kp_rear.jpg` from history (commit 83a45d5) before any public push
-- [ ] Move the local, git-ignored `emu/soc/kp_rear.jpg` to `emu/kp/kp_rear.jpg` in the main checkout (Studio's KP Body tab and `qemu view` look there now)
+- [x] Move the local, git-ignored `emu/soc/kp_rear.jpg` to `emu/kp/kp_rear.jpg` in the main checkout (Studio's KP Body tab and `qemu view` look there now)
 - [ ] QEMU test for the CC AF-sensor start-up: M100 found, no AF errors for 300 ms, no lens and KAF (was test_soc_afsensor; needs the CC's cc_Log lines on QEMU)
 - [ ] QEMU test for the service modes: Debug tab Mode 91 and modes 182..185 after DEBUG_MODE via 00078380.581 + DEVELOP.MOD (was test_soc_service_modes)
 - [ ] QEMU test for `B:\` storage: a byte of res/B/Mode.bin (128 bytes) and of res/B/LogData.bin reaches the firmware (was test_soc_storage)
