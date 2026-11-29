@@ -111,6 +111,8 @@ pub struct Hub {
     next_feed: AtomicU64,
     /// A shot is on: no frame polling and no status tick (no LCD reads, no storage ops) until it ends.
     pub shooting: AtomicBool,
+    /// The camera's PowerHold is off (meter asleep), from the last `PH ON->OFF.` / `PH OFF->ON.` of its log.
+    pub asleep: AtomicBool,
     /// ms since `t0` when the worker entered the camera call it is in, 0 when idle.
     busy_since: AtomicU64,
     t0: Instant,
@@ -184,6 +186,7 @@ impl Hub {
             feeds: Mutex::new(BTreeMap::new()),
             next_feed: AtomicU64::new(0),
             shooting: AtomicBool::new(false),
+            asleep: AtomicBool::new(false),
             busy_since: AtomicU64::new(0),
             t0: Instant::now(),
             held: Mutex::new(BTreeSet::new()),
@@ -273,6 +276,14 @@ pub fn lv_name(hdr: &[u32; 12]) -> Option<String> {
         };
         format!("{}x{}{tag}", hdr[4] & 0xFFFF, hdr[4] >> 16)
     })
+}
+
+/// The PowerHold state the last `PH` line of a log chunk leaves: Some(true) asleep, Some(false) awake.
+pub fn sleep_state(text: &str) -> Option<bool> {
+    match (text.rfind("PH ON->OFF."), text.rfind("PH OFF->ON.")) {
+        (Some(a), Some(b)) => Some(a > b),
+        (a, b) => a.map(|_| true).or(b.map(|_| false)),
+    }
 }
 
 /// Append camera log text to ext/studio-session/<date>/camera.log (errors ignored: the log is a debugging aid).
@@ -384,6 +395,9 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
                             Ok((seq, text)) => {
                                 log_seq = seq;
                                 if !text.is_empty() {
+                                    if let Some(off) = sleep_state(&text) {
+                                        hub.asleep.store(off, Relaxed);
+                                    }
                                     keep_log(&text); // on disk as it comes: after a camera hang this is all that is left
                                     let _ = hub.logs.send((seq, text));
                                 }
@@ -537,6 +551,14 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sleep_state_from_log() {
+        assert_eq!(sleep_state("[1] New Mode Id 1\n"), None);
+        assert_eq!(sleep_state("[1] PH ON->OFF.\n"), Some(true));
+        assert_eq!(sleep_state("[1] PH ON->OFF.\n[2] PH OFF->ON.\n"), Some(false));
+        assert_eq!(sleep_state("[2] PH OFF->ON.\n[1] New Mode Id 1\n[1] PH ON->OFF.\n"), Some(true)); // log order wins
+    }
 
     #[test]
     fn feed_client_leaves_on_drop() {

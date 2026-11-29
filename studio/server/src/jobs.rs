@@ -274,6 +274,16 @@ impl Ctl {
         } else {
             let _ = self.new_files().await?; // files from the camera's own button go to tether
         }
+        // KP 2026-11-29: a shot sent while the meter sleeps (PowerHold off) only woke it, no release; wake it first
+        // with a short half press and wait for PH ON (the status tick reads the log; it stops once `shooting` is set)
+        if bulb.is_none() && hub.asleep.load(Relaxed) {
+            hub.run(|c| c.cmd(&["press sws 200".into()])).await?;
+            let end = Instant::now() + Duration::from_secs(3);
+            while hub.asleep.load(Relaxed) && Instant::now() < end {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
         hub.shooting.store(true, Relaxed);
         let r = self.shot_keys(bulb).await;
         // release whatever happened (the agent's sequence releases too; this covers a failed send)
