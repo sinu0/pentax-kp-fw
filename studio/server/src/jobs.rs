@@ -19,6 +19,12 @@ const KNOWN_MODES: [u32; 6] = [1, 2, 3, 74, 190, 191];
 
 /// Half press, full press, release: what a finger does (400 ms for AF, 150 ms full press).
 const SHOT: [&str; 6] = ["hold sws", "sleep 400", "hold swr", "sleep 150", "release swr", "release sws"];
+/// Full press and release when `sws` is already held down and readiness has cleared.
+const SHOT_RELEASE: [&str; 4] = ["hold swr", "sleep 150", "release swr", "release sws"];
+/// Readiness poll interval and timeouts (ms) when polling StateInformationService + ReleaseService.
+const READY_POLL: Duration = Duration::from_millis(50);
+const READY_TIMEOUT_ASLEEP: Duration = Duration::from_millis(3500);
+const READY_TIMEOUT_AWAKE: Duration = Duration::from_millis(2000);
 
 /// Card files seen so far (path), so a shot or tether reports each new file once.
 #[derive(Default)]
@@ -274,22 +280,79 @@ impl Ctl {
         } else {
             let _ = self.new_files().await?; // files from the camera's own button go to tether
         }
-        // KP 2026-11-29: a shot sent while the meter sleeps (PowerHold off) only woke it, no release; wake it first
-        // with the half press held, as a finger does, until PH ON shows in the log (the status tick reads it; it stops
-        // once `shooting` is set), then 1.5 s (KP: a full press ~1 s after PH ON was ignored, ~2 s after shot); SHOT's own `hold sws` keeps it down and its end releases it
-        let asleep = bulb.is_none() && hub.asleep.load(Relaxed);
-        if asleep {
-            hub.run(|c| c.cmd(&["hold sws".into()])).await?;
-            let t = Instant::now();
-            while hub.asleep.load(Relaxed) && t.elapsed() < Duration::from_secs(3) {
-                tokio::time::sleep(Duration::from_millis(100)).await;
+        // Poll the firmware's own release gate (`StateInformationService` + `ReleaseService`, fw 1.31)
+        // via KPHB_PEEK instead of guessing a delay after the CC's `PH OFF->ON.` log line (which fires
+        // at the start of wake, before `IsPowerHoldOn` [id 0x04] and CC release-inhibit [id 0x21] clear).
+        let initial = hub.run(|c| c.shot_readiness()).await.ok().flatten();
+        let mut asleep = initial.map_or_else(|| hub.asleep.load(Relaxed), |r| !r.ph_on);
+        let mut sws_held = false;
+        let r = if let Some(r0) = initial {
+            hub.asleep.store(!r0.ph_on, Relaxed);
+            hub.shooting.store(true, Relaxed);
+            async {
+                if r0.lv_af && r0.is_ready() {
+                    // Live View awake and ready: ReleaseCheckService ignores cc_inhibit in LV (`id 0x26`),
+                    // so keep the standard half-press + 400 ms contrast-AF sequence.
+                    return self.shot_keys(bulb, false).await;
+                }
+                // OVF/status screen (awake or asleep), or meter asleep / ReleaseService busy:
+                // hold `sws` (wakes PowerHold if asleep, triggers metering/AF) and wait for `is_ready()`.
+                hub.run(|c| c.cmd(&["hold sws".into()])).await?;
+                sws_held = true;
+                let timeout = if asleep { READY_TIMEOUT_ASLEEP } else { READY_TIMEOUT_AWAKE };
+                let t = Instant::now();
+                let mut last = r0;
+                while t.elapsed() < timeout {
+                    if let Ok(Some(cur)) = hub.run(|c| c.shot_readiness()).await {
+                        last = cur;
+                        hub.asleep.store(!cur.ph_on, Relaxed);
+                        if cur.is_ready() {
+                            break;
+                        }
+                    }
+                    tokio::time::sleep(READY_POLL).await;
+                }
+                let ms = t.elapsed().as_millis();
+                if asleep || !last.is_ready() {
+                    eprintln!(
+                        "kp-studio: shot: {} after {} ms (was_asleep={}, ph={}, inh={}, lv={}, rel={})",
+                        if last.is_ready() { "ready" } else { "readiness timeout" },
+                        ms,
+                        asleep,
+                        last.ph_on as u8,
+                        last.cc_inhibit as u8,
+                        last.lv_af as u8,
+                        last.rel_ok() as u8,
+                    );
+                }
+                // If LV became active during wake, give contrast-AF its half-press window before full press.
+                if last.lv_af && t.elapsed() < Duration::from_millis(400) {
+                    tokio::time::sleep(Duration::from_millis(400) - t.elapsed()).await;
+                }
+                self.shot_keys(bulb, true).await
             }
-            eprintln!("kp-studio: shot: meter asleep, {} after {} ms", if hub.asleep.load(Relaxed) { "no PH ON" } else { "PH ON" }, t.elapsed().as_millis());
-            tokio::time::sleep(Duration::from_millis(1500)).await;
-        }
-        hub.shooting.store(true, Relaxed);
-        let r = self.shot_keys(bulb).await;
-        // release whatever happened (the agent's sequence releases too; this covers a failed send)
+            .await
+        } else {
+            // Fallback when readiness peek is unavailable (--demo or unrecognized firmware vtables).
+            if bulb.is_none() && asleep {
+                hub.run(|c| c.cmd(&["hold sws".into()])).await?;
+                sws_held = true;
+                let t = Instant::now();
+                while hub.asleep.load(Relaxed) && t.elapsed() < Duration::from_secs(3) {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                eprintln!(
+                    "kp-studio: shot: meter asleep (log fallback), {} after {} ms",
+                    if hub.asleep.load(Relaxed) { "no PH ON" } else { "PH ON" },
+                    t.elapsed().as_millis(),
+                );
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+            }
+            asleep = asleep || hub.asleep.load(Relaxed);
+            hub.shooting.store(true, Relaxed);
+            self.shot_keys(bulb, sws_held).await
+        };
+        // release whatever happened (the agent's sequence releases too; this covers a failed send or wake error)
         if r.is_err() {
             let _ = hub.run(|c| c.cmd(&["release swr".into(), "release sws".into()])).await;
         }
@@ -314,11 +377,13 @@ impl Ctl {
         Ok(found.iter().map(|f| f.0.clone()).max())
     }
 
-    async fn shot_keys(&self, bulb: Option<(f64, &AtomicBool)>) -> Result<()> {
+    async fn shot_keys(&self, bulb: Option<(f64, &AtomicBool)>, sws_held: bool) -> Result<()> {
         let hub = &self.hub;
-        let lines: Vec<String> = match bulb {
-            None => SHOT.map(String::from).to_vec(),
-            Some(_) => ["hold sws", "sleep 400", "hold swr"].map(String::from).to_vec(),
+        let lines: Vec<String> = match (bulb, sws_held) {
+            (None, false) => SHOT.map(String::from).to_vec(),
+            (None, true) => SHOT_RELEASE.map(String::from).to_vec(),
+            (Some(_), false) => ["hold sws", "sleep 400", "hold swr"].map(String::from).to_vec(),
+            (Some(_), true) => vec!["hold swr".into()],
         };
         hub.run(move |c| c.cmd_async(&lines)).await?;
         let wait_done = || async {
@@ -629,5 +694,91 @@ mod tests {
         }
         assert_eq!(ease(Some("inout"), 0.5), 0.5);
         assert!(ease(Some("inout"), 0.1) < 0.1);
+    }
+
+    #[tokio::test]
+    async fn shoot_polls_readiness_from_sleep_and_lv() {
+        use crate::exposure::ShotReadiness;
+        use crate::frame::{Frame, OsdCache};
+        use crate::worker::{Cam, Entry, Telemetry};
+
+        struct FakeCam {
+            states: std::collections::VecDeque<ShotReadiness>,
+            cmds: Arc<Mutex<Vec<Vec<String>>>>,
+            files: Vec<String>,
+        }
+        impl Cam for FakeCam {
+            fn cmd(&mut self, lines: &[String]) -> Result<String> {
+                self.cmds.lock().unwrap().push(lines.to_vec());
+                Ok("ok\r\n".into())
+            }
+            fn cmd_async(&mut self, lines: &[String]) -> Result<()> {
+                self.cmds.lock().unwrap().push(lines.to_vec());
+                if lines.iter().any(|l| l == "hold swr") {
+                    self.files.push(format!("IMGP{:04}.DNG", self.files.len() + 1));
+                }
+                Ok(())
+            }
+            fn cmd_poll(&mut self) -> Result<Option<String>> {
+                Ok(Some("ok\r\n".into()))
+            }
+            fn ls(&mut self, path: &str) -> Result<Vec<Entry>> {
+                Ok(match path {
+                    "C:\\DCIM" => vec![Entry { name: "100_0101".into(), dir: true, size: 0 }],
+                    _ => self.files.iter().map(|n| Entry { name: n.clone(), dir: false, size: 1000 }).collect(),
+                })
+            }
+            fn read_range(&mut self, _: &str, _: u64, _: usize) -> Result<(Vec<u8>, u64)> { Ok((vec![], 0)) }
+            fn write_file(&mut self, _: &str, _: &[u8]) -> Result<()> { Ok(()) }
+            fn mkdir(&mut self, _: &str) -> Result<()> { Ok(()) }
+            fn stat(&mut self, _: &str) -> Result<Option<u64>> { Ok(None) }
+            fn setting_get(&mut self, _: u32) -> Result<u8> { Ok(0) }
+            fn setting_set(&mut self, _: u32, _: u32) -> Result<u8> { Ok(0) }
+            fn status(&mut self) -> Result<Telemetry> {
+                Ok(Telemetry { gui_mode: 1, uptime_ms: 1, log_seq: 0, board: 15, sd_total: None, sd_free: None })
+            }
+            fn gui_mode(&mut self) -> Result<u32> { Ok(1) }
+            fn log(&mut self, s: u32) -> Result<(u32, String)> { Ok((s, String::new())) }
+            fn frame(&mut self, _: u32, _: &mut OsdCache) -> Result<Frame> { Err(Error::Ptp("unused".into())) }
+            fn temp_ad(&mut self) -> Result<Vec<u8>> { Ok(vec![0; 14]) }
+            fn shot_readiness(&mut self) -> Result<Option<ShotReadiness>> {
+                Ok(Some(if self.states.len() > 1 {
+                    self.states.pop_front().unwrap()
+                } else {
+                    *self.states.front().unwrap()
+                }))
+            }
+        }
+
+        let run_case = |states: Vec<ShotReadiness>| async move {
+            let (hub, rx) = Hub::new(false, "emu");
+            let cmds = Arc::new(Mutex::new(Vec::new()));
+            let mut cam = FakeCam { states: states.into(), cmds: cmds.clone(), files: vec![] };
+            let worker = std::thread::spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    let _ = job(Ok(&mut cam));
+                }
+            });
+            let ctl = Arc::new(Ctl::new(hub.clone(), PathBuf::new(), Sessions::open(PathBuf::from("/nonexistent"))));
+            let f = ctl.shoot(None).await.unwrap();
+            drop(ctl);
+            drop(hub);
+            let _ = worker.join();
+            (f, cmds.lock().unwrap().clone())
+        };
+
+        let asleep = ShotReadiness { ph_on: false, cc_inhibit: true, rel_ready: [true; 3], ..Default::default() };
+        let waking = ShotReadiness { ph_on: true, cc_inhibit: true, rel_ready: [true; 3], ..Default::default() };
+        let ready = ShotReadiness { ph_on: true, af_ok: true, cc_inhibit: false, rel_ready: [true; 3], ..Default::default() };
+        let (file, cmds) = run_case(vec![asleep, asleep, waking, ready]).await;
+        assert_eq!(file.as_deref(), Some("C:\\DCIM\\100_0101\\IMGP0001.DNG"));
+        // Holds sws once, waits for ph_on && !cc_inhibit, then sends release-only sequence (no duplicate hold sws / sleep 400).
+        assert_eq!(cmds, vec![vec!["hold sws".to_string()], SHOT_RELEASE.map(String::from).to_vec()]);
+
+        // Live View awake: uses full SHOT sequence directly (preserves 400 ms contrast-AF window).
+        let lv = ShotReadiness { ph_on: true, cc_inhibit: true, lv_af: true, rel_ready: [true; 3], ..Default::default() };
+        let (file2, cmds2) = run_case(vec![lv]).await;
+        assert_eq!(file2.as_deref(), Some("C:\\DCIM\\100_0101\\IMGP0001.DNG"));
+        assert_eq!(cmds2, vec![SHOT.map(String::from).to_vec()]);
     }
 }

@@ -600,6 +600,10 @@ impl Cam for Camera {
         Ok(raw.decode(iso))
     }
 
+    fn shot_readiness(&mut self) -> Result<Option<crate::exposure::ShotReadiness>> {
+        crate::exposure::read_readiness(|a, n| self.peek(a, n))
+    }
+
     fn temp_ad(&mut self) -> Result<Vec<u8>> {
         self.peek(crate::temp::AD_ADDR, crate::temp::AD_LEN)
     }

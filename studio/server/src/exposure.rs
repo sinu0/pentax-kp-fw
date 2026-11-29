@@ -19,13 +19,103 @@ const SETTING_UM_STRIDE: u32 = 0x70e;
 const SETTING_TABLE_OFF: u32 = 0x97a;
 const SETTING_PEEK_LEN: usize = 0x1ae; // all user settings 0..0x1ad in one 430-byte KPHB_PEEK
 /// (offset in the registry, vtable, offset of the two buffer pointers in the service, data bytes)
+const STATE: (u32, u32, usize, usize) = (0x08, 0x40e2_00fc, 4, 6);
 const MODE: (u32, u32, usize, usize) = (0x10, 0x40e1_cbd0, 0xc, 0x28);
 const AE: (u32, u32, usize, usize) = (0x14, 0x40e1_67b4, 0xc, 0x40);
 const BATT: (u32, u32, usize, usize) = (0x1c, 0x40e2_a464, 4, 2);
 const HORIZ: (u32, u32, usize, usize) = (0x20, 0x40e2_ba0c, 8, 0x12);
 const SR: (u32, u32, usize, usize) = (0x48, 0x40e2_c224, 8, 0x20);
+/// ReleaseServiceFactory (`FUN_403676f4`): *(+4) = ReleaseService* (vt `0x40e0_7d40`),
+/// bytes +0x38..+0x3d checked by `FUN_40355a88` (release permission gate).
+const REL_FACTORY: u32 = 0x4105_43ac;
+const REL_VT: u32 = 0x40e0_7d40;
 /// The per-user-mode setting that turns ISO AUTO on in P, Tv, Av, AUTO (`FUN_4070d728`).
 pub const ISO_AUTO_SETTING: u32 = 0x69;
+
+/// Firmware shutter-readiness state read directly from `StateInformationService` and `ReleaseService`
+/// via `KPHB_PEEK` (fw 1.31). Mirrors the release gate in `ReleaseCheckService` (`FUN_4045eb5c`)
+/// and `ReleaseService` (`FUN_40355a88`).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct ShotReadiness {
+    /// `StateInformationService` id 0x04 (`byte[0] & 0x80`): CC PowerHold ON (`cc_ctrl+0x173 != 0`).
+    pub ph_on: bool,
+    /// `StateInformationService` id 0x02 (`byte[0] & 0x20`): AF/focus-lock active.
+    pub af_ok: bool,
+    /// `StateInformationService` id 0x11 (`byte[2] & 0x40`): CC IPC busy flag waited to clear by `FUN_40460724`.
+    pub busy_11: bool,
+    /// `StateInformationService` id 0x21 (`byte[4] & 0x80`): CC release-inhibit (1 while PH off, post-wake
+    /// init `cc_ctrl+0x1a7 == 1`, AF focus-priority not locked `AfService+0xfd == 0`, or SR/lens busy).
+    pub cc_inhibit: bool,
+    /// `StateInformationService` id 0x26 (`byte[5] & 0x40`): LV / DC AF access mode (`SendAfAccessReq`).
+    pub lv_af: bool,
+    /// `ReleaseService` +0x38: active release sequence (0 = idle).
+    pub rel_busy: u8,
+    /// `ReleaseService` +0x39/+0x3a/+0x3b: CaptureProcess / readout / command ready flags.
+    pub rel_ready: [bool; 3],
+    /// `ReleaseService` +0x3c: re-entry permit.
+    pub rel_reenter: bool,
+}
+
+impl ShotReadiness {
+    /// Mirrors `FUN_40355a88(ReleaseService, 0)`: all three ready flags set and not mid-sequence.
+    pub fn rel_ok(&self) -> bool {
+        self.rel_ready[0] && self.rel_ready[1] && self.rel_ready[2] && (self.rel_busy == 0 || self.rel_reenter)
+    }
+
+    /// True when the firmware's wake, CC release-inhibit (in OVF), and `ReleaseService` gates all allow release.
+    pub fn is_ready(&self) -> bool {
+        self.ph_on && !self.busy_11 && (self.lv_af || !self.cc_inhibit) && self.rel_ok()
+    }
+}
+
+/// Read `StateInformationService` and `ReleaseService` readiness flags.
+/// Returns `Ok(None)` when the pointers or vtables do not match fw 1.31.
+pub fn read_readiness(mut peek: impl FnMut(u32, usize) -> Result<Vec<u8>>) -> Result<Option<ShotReadiness>> {
+    let reg = peek(REGISTRY, 0x0c)?;
+    if word(&reg, 0) != REGISTRY_VT {
+        return Ok(None);
+    }
+    let (slot, vt, bufs, len) = STATE;
+    let svc = word(&reg, slot as usize);
+    if !ram(svc) {
+        return Ok(None);
+    }
+    let h = peek(svc, bufs + 12)?;
+    let idx = word(&h, bufs + 8);
+    let buf = word(&h, bufs + 4 * (if idx & 0x8000 != 0 { !idx & 1 } else { idx & 1 }) as usize);
+    if word(&h, 0) != vt || !ram(buf) {
+        return Ok(None);
+    }
+    let st = peek(buf + 4, len)?;
+    if st.len() < len {
+        return Ok(None);
+    }
+
+    let rf = peek(REL_FACTORY + 4, 4)?;
+    let rel_svc = word(&rf, 0);
+    if !ram(rel_svc) {
+        return Ok(None);
+    }
+    let rel_hdr = peek(rel_svc, 4)?;
+    if word(&rel_hdr, 0) != REL_VT {
+        return Ok(None);
+    }
+    let rel = peek(rel_svc + 0x38, 5)?;
+    if rel.len() < 5 {
+        return Ok(None);
+    }
+
+    Ok(Some(ShotReadiness {
+        ph_on: st[0] & 0x80 != 0,
+        af_ok: st[0] & 0x20 != 0,
+        busy_11: st[2] & 0x40 != 0,
+        cc_inhibit: st[4] & 0x80 != 0,
+        lv_af: st[5] & 0x40 != 0,
+        rel_busy: rel[0],
+        rel_ready: [rel[1] != 0, rel[2] != 0, rel[3] != 0],
+        rel_reenter: rel[4] != 0,
+    }))
+}
 
 // HttpRequestSpec's tables (1/2 and 1/3 EV steps merged; the codes never clash), shutter strings as the LCD shows them.
 const TV: &[(u8, &str)] = &[(28, "30\""), (31, "25\""), (32, "20\""), (33, "20\""), (36, "15\""), (39, "13\""), (40, "10\""), (41, "10\""), (44, "8\""), (47, "6\""), (48, "6\""), (49, "5\""), (52, "4\""), (55, "3\""), (56, "3\""), (57, "2.5\""), (60, "2\""), (63, "1.6\""), (64, "1.5\""), (65, "1.3\""), (68, "1\""), (71, "0.8\""), (72, "0.7\""), (73, "0.6\""), (76, "0.5\""), (79, "0.4\""), (80, "0.3\""), (81, "0.3\""), (84, "1/4"), (87, "1/5"), (88, "1/6"), (89, "1/6"), (92, "1/8"), (95, "1/10"), (96, "1/10"), (97, "1/13"), (100, "1/15"), (103, "1/20"), (104, "1/20"), (105, "1/25"), (108, "1/30"), (111, "1/40"), (112, "1/45"), (113, "1/50"), (116, "1/60"), (119, "1/80"), (120, "1/90"), (121, "1/100"), (124, "1/125"), (127, "1/160"), (128, "1/180"), (129, "1/200"), (132, "1/250"), (135, "1/320"), (136, "1/350"), (137, "1/400"), (140, "1/500"), (143, "1/640"), (144, "1/750"), (145, "1/800"), (148, "1/1000"), (151, "1/1250"), (152, "1/1500"), (153, "1/1600"), (156, "1/2000"), (159, "1/2500"), (160, "1/3000"), (161, "1/3200"), (164, "1/4000"), (167, "1/5000"), (168, "1/6000"), (169, "1/6400"), (172, "1/8000"), (175, "1/10000"), (176, "1/12000"), (177, "1/12800"), (180, "1/16000"), (184, "1/24000")];
@@ -573,5 +663,51 @@ mod tests {
         assert_eq!(run(0, 0).decode(None).custom_image.as_deref(), Some("Mono"));
         assert_eq!(run(1, 0).decode(None).custom_image.as_deref(), Some("Mono"));
         assert_eq!(run(6, 6).decode(None).custom_image.as_deref(), Some("Mono"));
+    }
+
+    #[test]
+    fn shot_readiness_chain_and_predicate() {
+        let w = |v: u32| v.to_le_bytes();
+        let make = |idx: u32, st: [u8; 6], rel: [u8; 5]| {
+            let mut mem = std::collections::HashMap::<u32, u8>::new();
+            let mut put = |a: u32, b: &[u8]| b.iter().enumerate().for_each(|(i, v)| _ = mem.insert(a + i as u32, *v));
+            put(REGISTRY, &[0; 0x10]);
+            put(REGISTRY, &w(REGISTRY_VT));
+            put(REGISTRY + STATE.0, &w(0x4305_0000));
+            put(0x4305_0000, &[w(STATE.1), w(0x4305_0100), w(0x4305_0200), w(idx)].concat());
+            let cur = (idx & 1 == 1) != (idx & 0x8000 != 0);
+            put(if cur { 0x4305_0200 + 4 } else { 0x4305_0100 + 4 }, &st);
+            put(REL_FACTORY + 4, &w(0x42ff_a174));
+            put(0x42ff_a174, &w(REL_VT));
+            put(0x42ff_a174 + 0x38, &rel);
+            read_readiness(move |a, n| {
+                (0..n as u32)
+                    .map(|i| mem.get(&(a + i)).copied().ok_or(Error::Ptp(format!("unmapped {:#x}", a + i))))
+                    .collect()
+            })
+            .unwrap()
+            .unwrap()
+        };
+
+        // Double-buffer selection across all 4 index states: awake + sws ready in OVF
+        for idx in [0, 1, 0x8000, 0x8001] {
+            let r = make(idx, [0xa0, 0, 0, 0, 0x01, 0], [0, 1, 1, 1, 0]);
+            assert!(r.ph_on && r.af_ok && !r.busy_11 && !r.cc_inhibit && !r.lv_af && r.rel_ok());
+            assert!(r.is_ready(), "idx {idx:#x}");
+        }
+        // Asleep (PH off) -> not ready
+        assert!(!make(0, [0x00, 0, 0, 0, 0x81, 0], [0, 1, 1, 1, 0]).is_ready());
+        // Awake OVF without AF/wake-init cleared (cc_inhibit=1) -> not ready
+        assert!(!make(0, [0x80, 0, 0, 0, 0x81, 0], [0, 1, 1, 1, 0]).is_ready());
+        // Busy bit 0x11 set -> not ready
+        assert!(!make(0, [0xa0, 0, 0x40, 0, 0x01, 0], [0, 1, 1, 1, 0]).is_ready());
+        // Live View (id 0x26 = 0x40) bypasses cc_inhibit
+        assert!(make(0, [0x80, 0, 0, 0, 0x81, 0x40], [0, 1, 1, 1, 0]).is_ready());
+        // ReleaseService busy without re-entry -> not ready; with re-entry -> ready; missing +0x39 -> not ready
+        assert!(!make(0, [0xa0, 0, 0, 0, 0x01, 0], [1, 1, 1, 1, 0]).is_ready());
+        assert!(make(0, [0xa0, 0, 0, 0, 0x01, 0], [1, 1, 1, 1, 1]).is_ready());
+        assert!(!make(0, [0xa0, 0, 0, 0, 0x01, 0], [0, 0, 1, 1, 0]).is_ready());
+        // Wrong vtable -> Ok(None)
+        assert_eq!(read_readiness(|_, n| Ok(vec![0; n])).unwrap(), None);
     }
 }
