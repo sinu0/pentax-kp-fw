@@ -42,6 +42,11 @@ with tempfile.TemporaryDirectory(prefix="kp-agentdiag-") as td:
             print("\n".join(l for l in text2.splitlines() if "ExtTransferSvc" in l))
             pri = cam.kphb_cmd(["pri"]).strip()
             print(pri)
+            q.run(4000)                                # no frames for > 3 s: stock priorities again
+            seq3, text3 = cam.kphb_log(0)
+            idle = cam.kphb_cmd(["pri"]).strip()
+            print(idle)
     assert f_lines == 0 and boost1 == 1 and boost2 == 2, (f_lines, boost1, boost2)
     assert " was 15 " not in pri, pri   # the original priority, not the boosted one
-    print("qemu agent diag ok: no [F] lines without LV, boost again after a USB restart, pri reports the original priority")
+    assert "feed idle: PTP tasks back to stock priorities" in text3 and "no frame seen yet" in idle, (idle, text3[-500:])
+    print("qemu agent diag ok: no [F] lines without LV, boost again after a USB restart, pri reports the original priority, stock priorities after 3 s without frames")

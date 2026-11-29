@@ -2105,6 +2105,21 @@ static int find_task(uint32_t name) {
 }
 static volatile uint32_t g_last_frame_ms;
 
+/* The feed boost (frame_check) lasts while frames come: 3 s without one puts the PTP task and ExtTransferSvc back to
+ * their stock priorities, so a large download without the feed runs below the GUI again (the camera's own UI keeps its
+ * speed); the next frame boosts them again (g_ptp_tid = 0). */
+static void feed_idle_tick(void) {
+    if (g_ptp_tid <= 0 || !g_last_frame_ms || api->ticks_ms() - g_last_frame_ms < 3000u) return;
+    ((int (*)(int, int))FW_CHG_PRI)(g_ptp_tid, g_ptp_pri0 >= 4 && g_ptp_pri0 <= 22 ? g_ptp_pri0 : 18);
+    int xt = find_task(FW_NAME_EXTXFER);
+    if (xt > 0) ((int (*)(int, int))FW_CHG_PRI)(xt, 22);
+    g_ptp_tid = 0;
+    if (diag_begin()) {
+        diag_str("[AGENT] feed idle: PTP tasks back to stock priorities\n");
+        diag_end();
+    }
+}
+
 static uint32_t frame_check(kphb_ptp_op_t *op) {
     /* ExtTransferSvc / PTP task defaults to priority 22 (below GuiApplicationBase=16),
      * so back-LCD OSD1 redraws while panning preempt USB LV for 25-30 ms. Boost to 15
@@ -2915,6 +2930,7 @@ void app_main(const kphb_api_t *a) {
         usb_deferred_tick();
         if (g_hl_on) hostlink_tick();
         if ((tick & 1u) == 0u) usb_hotplug_tick();   /* every 100 ms */
+        if ((tick % 20u) == 0u) feed_idle_tick();       /* every 1 s */
         /* Skip 15 ms SD-card AGENT.IN lookup while KPHB_FRAME is actively streaming LV */
         if ((tick % 5u) == 0u && (!g_last_frame_ms || (api->ticks_ms() - g_last_frame_ms) >= 2000u)) {
             take_commands();                         /* every 250 ms when idle */
