@@ -216,15 +216,19 @@ async fn emu_knob(b: Bytes) -> Result<Response> {
     Ok(Json(json!({"ok": true})).into_response())
 }
 
+/// A shot runs as its own task: a client that goes away mid-shot (page reload, a bridge timeout) drops this handler,
+/// and a dropped shot would leave the half press held and `shooting` set (the keys go out in several steps).
 async fn shoot(State(app): S) -> Result<Json<Value>> {
-    let file = app.ctl.shoot(None).await?;
+    let ctl = app.ctl.clone();
+    let file = tokio::spawn(async move { ctl.shoot(None).await }).await.map_err(|e| Error::Ptp(format!("shot task: {e}")))??;
     Ok(Json(json!({"ok": true, "file": file})))
 }
 
 /// External trigger (footswitch, MIDI or OSC bridge): `/api/shoot`, but a shot already in flight is refused at once
 /// instead of queueing another one behind it. Same `--allow-shoot` guard; the server listens on 127.0.0.1 only.
 async fn trigger(State(app): S) -> Result<Json<Value>> {
-    let file = app.ctl.try_shoot().await?;
+    let ctl = app.ctl.clone();
+    let file = tokio::spawn(async move { ctl.try_shoot().await }).await.map_err(|e| Error::Ptp(format!("shot task: {e}")))??;
     Ok(Json(json!({"ok": true, "file": file})))
 }
 

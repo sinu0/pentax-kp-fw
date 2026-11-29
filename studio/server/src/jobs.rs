@@ -25,6 +25,8 @@ const SHOT_RELEASE: [&str; 4] = ["hold swr", "sleep 150", "release swr", "releas
 const READY_POLL: Duration = Duration::from_millis(50);
 const READY_TIMEOUT_ASLEEP: Duration = Duration::from_millis(3500);
 const READY_TIMEOUT_AWAKE: Duration = Duration::from_millis(2000);
+/// The shortest half press before the full press, as in `SHOT` (AF and metering start on it).
+const HALF_PRESS_MIN: Duration = Duration::from_millis(400);
 
 /// Card files seen so far (path), so a shot or tether reports each new file once.
 #[derive(Default)]
@@ -306,7 +308,9 @@ impl Ctl {
                     if let Ok(Some(cur)) = hub.run(|c| c.shot_readiness()).await {
                         last = cur;
                         hub.asleep.store(!cur.ph_on, Relaxed);
-                        if cur.is_ready() {
+                        // the half press at least as long as SHOT's: a peek just after `hold sws` can still show the
+                        // rest state, which is "ready" with AF.C, MF or release priority (no AF window then)
+                        if cur.is_ready() && t.elapsed() >= HALF_PRESS_MIN {
                             break;
                         }
                     }
@@ -324,10 +328,6 @@ impl Ctl {
                         last.lv_af as u8,
                         last.rel_ok() as u8,
                     );
-                }
-                // If LV became active during wake, give contrast-AF its half-press window before full press.
-                if last.lv_af && t.elapsed() < Duration::from_millis(400) {
-                    tokio::time::sleep(Duration::from_millis(400) - t.elapsed()).await;
                 }
                 self.shot_keys(bulb, true).await
             }
@@ -774,6 +774,12 @@ mod tests {
         assert_eq!(file.as_deref(), Some("C:\\DCIM\\100_0101\\IMGP0001.DNG"));
         // Holds sws once, waits for ph_on && !cc_inhibit, then sends release-only sequence (no duplicate hold sws / sleep 400).
         assert_eq!(cmds, vec![vec!["hold sws".to_string()], SHOT_RELEASE.map(String::from).to_vec()]);
+
+        // Viewfinder, ready at rest (AF.C, MF): the half press still lasts HALF_PRESS_MIN before the full press
+        let t0 = Instant::now();
+        let (_, cmds_r) = run_case(vec![ready]).await;
+        assert_eq!(cmds_r, vec![vec!["hold sws".to_string()], SHOT_RELEASE.map(String::from).to_vec()]);
+        assert!(t0.elapsed() >= HALF_PRESS_MIN, "{:?}", t0.elapsed());
 
         // Live View awake: uses full SHOT sequence directly (preserves 400 ms contrast-AF window).
         let lv = ShotReadiness { ph_on: true, cc_inhibit: true, lv_af: true, rel_ready: [true; 3], ..Default::default() };
