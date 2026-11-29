@@ -86,6 +86,7 @@ After every trial: agent `ping` mode=1, QEMU MENU (74) and a QEMU-key shot worke
 - Not near starving: the smallest B seen, 168 MB, is far above the biggest single capture block (57 MB, `docs/stage4-stage6.md`; RAW ~29 MB). The first Studio LV hang printed `[DRAM] 0: 649863168(596787200)` (B = 569 MB) right before it stopped, and the mono A/B hang (2026-11-27) never reached a capture. Pool 0 does not explain either hang.
 - Our side allocates nothing per shot: the agent takes its 128 KB JPEG buffer (`jpg_buf_init`), the hostlink task stack and the USB task stack once; the server's list/GetObject path leaves no Pool 0 block (A unchanged at the next shot).
 - Not covered: the other 10 pools (`SYS_mplt` 0x40469c10 prints all of them on the debug shell); a leak there would not show in this line.
+- All pools on demand (2026-11-29, QEMU): the agent's `shell SYS_mplt` prints the 12 variable-size pools (unknown, IMAGE, PPU, IQ, FACEDETECT, CAPTURERECIPE, WLAN, USB, FILE, AUDIO, NEWOPERATOR, SYSTEM) with size, used, free and gettable bytes; `shell SYS_mplt N` gives pool N's detail. From Studio: `POST /api/cmd {"lines":["shell SYS_mplt"]}`. QEMU after boot: IMAGE 715853824 free, USB 41060 free of 524288.
 
 ## Shutter readiness from PowerHold sleep (`StateInformationService` + `ReleaseService`, 2026-11-29)
 
