@@ -72,6 +72,7 @@ Found by dumping all 0x2F8 settings before and after each change in the camera's
 | RAW type | 0xd7 | 0 PEF, 1 DNG | sticks | setter |
 | AE metering | 0xda | 0 Multi, 1 Center, 2 Spot (Still 1 menu) | sticks, but the CC keeps its own copy: shots keep the old metering until the push (below); after the push Exif MeteringMode follows (Spot, Center) | setter + push |
 | AF mode (viewfinder) | 0xa0 | 1 AF.S, 2 AF.C, 3 AF.A (control panel) | as metering: Exif FocusMode follows after the push (AF-S, AF-C) | setter + push |
+| Hold AF Status | 0xa9 | 0 Off, 1 Low (default), 2 Medium, 3 High; user-data byte 0x75 = CC CoreCom 0x181 | as metering: reaches the CC only with the push; QEMU: AF.C hold 0 / 400 / 1200 ms for 0 / 1 / 3 (`docs/af-loop-model.md` 9) | none |
 | Drive | 0x0 | 0 Single, 1/2/3 Cont H/M/L, 4 Timer 12 s, 5 Timer 2 s, 21 Timer + Cont, 9 Bracketing, 12 Mirror up, 14 Multi-exposure, 19 Interval. 0x13a follows 0x0 on every popup change; 0x1 keeps the last Cont speed (1..3), 0x2 the last timer (4, 5, 21) | as metering: the status screen, `/api/exposure` drive and Exif DriveMode follow only after the push; without it the drive popup still opens on the CC's drive | setter for 0x0, 0x13a and 0x1 or 0x2 + push (Single, Cont H/M/L, Timer 12 s/2 s only) |
 | LV exposure simulation | none | fw 1.31 has no such setting: no GUI text for it, and the Live View menu (Still 5) has only Grid, Electronic Level, Histogram, Highlight Alert, Flicker Reduction | n/a | shown disabled |
 

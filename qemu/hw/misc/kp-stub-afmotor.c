@@ -9,8 +9,8 @@
  * |target - pos|, so both AF systems focus on the same subject.
  * QOM, /machine/kp-af: target (pulses, writable), pos (read only), rmax (pulses/s at full duty, writable),
  * depth (pulses of defocus that halve the contrast-AF values, writable), range (end stops at 100000 +- range,
- * writable; [G] 4000, the lens travel is not known), trace (1: log every PWM call), poke (write
- * only: addr << 32 | word into guest memory).
+ * writable; [G] 4000, the lens travel is not known), target-speed (pulses/s, signed: the subject moves, `target` follows
+ * every 1 ms of guest time; 0 stops it), trace (1: log every PWM call), poke (write only: addr << 32 | word into guest memory).
  */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
@@ -61,6 +61,10 @@ static uint32_t dc_ch[2];      /* the DC FocusService's two PWM channel drivers,
 static bool dc_drive;          /* the last drive came from the DC (live view), not the CC's AfMotor */
 static KpRegs udc_regs;
 static uint32_t udcr, rcr, csr, ccr;
+static int32_t target_speed;   /* pulses/s: a moving subject in guest time (AF-C tests), exact under -icount */
+static QEMUTimer *subject_timer;
+static int64_t subject_ns;
+static double subject_frac;
 
 static void udc_update(void)
 {
@@ -126,15 +130,19 @@ static const KpReg udc_table[] = {
 
 static void arm(void)
 {
+    static int armed_dir;
     int64_t ns = dir && duty > 0 ? (int64_t)(1e9 / (duty * kp_af.rmax)) : 0;
 
-    if (ns && dc_drive) {   /* a pulse already due sooner stays: the DC's speed loop sets the duty every 100 us */
+    /* A pulse already due sooner stays while the direction holds: the DC's speed loop sets the duty every 100 us and the
+     * CC's moving-object drive (AF.C) restarts the PWM every ~0.6 ms; re-arming at each call never let a pulse out. */
+    if (ns && (dc_drive || dir == armed_dir)) {
         timer_mod_anticipate(pulse_timer, kp_now_ns() + ns);
     } else if (ns) {
         timer_mod(pulse_timer, kp_now_ns() + ns);
     } else {
         timer_del(pulse_timer);
     }
+    armed_dir = dir;
 }
 
 static void pulse_cb(void *opaque)
@@ -249,6 +257,35 @@ static bool dc_off(ARMCPU *cpu, void *opaque)
     return false;
 }
 
+static void subject_cb(void *opaque)
+{
+    int64_t now = kp_now_ns();
+    double d = subject_frac + target_speed * (now - subject_ns) / 1e9;
+
+    kp_af.target += (int32_t)d;
+    subject_frac = d - (int32_t)d;
+    subject_ns = now;
+    if (target_speed) {
+        timer_mod(subject_timer, now + 1000000);
+    }
+}
+
+static void speed_set(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    int32_t x;
+
+    if (visit_type_int32(v, name, &x, errp)) {
+        subject_cb(NULL);   /* the old speed up to now, then the new one from now */
+        target_speed = x;
+        subject_cb(NULL);
+    }
+}
+
+static void speed_get(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    visit_type_int32(v, name, &target_speed, errp);
+}
+
 /* poke = addr << 32 | word: write a 32-bit guest word at run time (the parameter sweep, docs/af-loop-model.md 8; the image
  * file is never touched, like a MODS.INI patch32). */
 static void poke_set(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
@@ -281,6 +318,8 @@ void kp_stub_afmotor_init(void)
     object_property_add_uint32_ptr(obj, "range", &kp_af.range, OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "trace", &trace, OBJ_PROP_FLAG_READWRITE);
     object_property_add(obj, "poke", "uint64", NULL, poke_set, NULL, NULL);
+    object_property_add(obj, "target-speed", "int32", speed_get, speed_set, NULL, NULL);
+    subject_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, subject_cb, NULL);
     pulse_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, pulse_cb, NULL);
     kp_regs_init(&udc_regs, obj, "kp-udc3", NULL, udc_table, ARRAY_SIZE(udc_table), 0x18);
     memory_region_add_subregion_overlap(get_system_memory(), UDC_BASE, &udc_regs.iomem, 1);

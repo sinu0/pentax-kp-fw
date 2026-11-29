@@ -169,6 +169,33 @@ static bool check_defocus(ARMCPU *cpu, void *opaque)   /* AfPredictor::CheckDefo
     return false;
 }
 
+/* AF-C block states (docs/af.md "Block states"), read where AnalyzeObjectState returns (its 4 call sites): for each block
+ * of the cycle's mask (G_ALG+0x88, 64 bit; the loop runs up to its highest bit) the dynamic state byte +0xcc of the
+ * accessor's set-1 entry (*(G_ALG+0x50) + 0x24 + 4 block, as SetObjectDynamicState). One line per cycle: counts of
+ * 0 still, 1/2 moving, 3/4 jump, 5 no previous result, 6 not measured (0xff), and the lens travel of block 0
+ * (G_MOV+0x48, 1/256 mm). Memory reads, not a hook per block: that one (85 a cycle, each under the BQL) slowed MTTCG. */
+#define G_ALG 0x402005B8
+static const uint32_t analyze_ret[] = { 0x4008E1C4, 0x40091E98, 0x40093998, 0x40093A1C };
+
+static bool dyn_cycle(ARMCPU *cpu, void *opaque)
+{
+    uint32_t n[7] = { 0 }, acc = kp_r32(cpu, G_ALG + 0x50);
+    uint64_t mask = kp_r32(cpu, G_ALG + 0x88) | (uint64_t)kp_r32(cpu, G_ALG + 0x8C) << 32;
+
+    if (!enabled) {
+        return false;
+    }
+    for (int b = 0; b < 64 && mask >> b; b++) {
+        uint8_t st;
+
+        kp_read(cpu, kp_r32(cpu, acc + 0x24 + 4 * b) + 0xCC, &st, 1);
+        n[st < 6 ? st : 6]++;
+    }
+    kp_log("af: %lld ns dyn %u %u %u %u %u %u %u travel %d\n", (long long)kp_now_ns(), n[0], n[1], n[2], n[3], n[4], n[5],
+           n[6], (int)kp_r32(cpu, 0x40205F9C));
+    return false;
+}
+
 static Point *new_point(const char *name, unsigned level)
 {
     Point *p = g_new(Point, 1);
@@ -196,4 +223,7 @@ void kp_stub_aflog_init(void)
     kp_hook(0x40020398, KP_CC, cmd_dump, NULL);
     kp_hook(0x4008002C, KP_CC, shift_in, NULL);
     kp_hook(0x40097E18, KP_CC, check_defocus, NULL);
+    for (int i = 0; i < ARRAY_SIZE(analyze_ret); i++) {
+        kp_hook(analyze_ret[i], KP_CC, dyn_cycle, NULL);
+    }
 }
