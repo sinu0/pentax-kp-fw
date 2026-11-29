@@ -276,7 +276,7 @@ impl Ctl {
         }
         // KP 2026-11-29: a shot sent while the meter sleeps (PowerHold off) only woke it, no release; wake it first
         // with the half press held, as a finger does, until PH ON shows in the log (the status tick reads it; it stops
-        // once `shooting` is set), then 500 ms; SHOT's own `hold sws` keeps it down and its end releases it
+        // once `shooting` is set), then 1.5 s (KP: a full press ~1 s after PH ON was ignored, ~2 s after shot); SHOT's own `hold sws` keeps it down and its end releases it
         let asleep = bulb.is_none() && hub.asleep.load(Relaxed);
         if asleep {
             hub.run(|c| c.cmd(&["hold sws".into()])).await?;
@@ -285,7 +285,7 @@ impl Ctl {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             eprintln!("kp-studio: shot: meter asleep, {} after {} ms", if hub.asleep.load(Relaxed) { "no PH ON" } else { "PH ON" }, t.elapsed().as_millis());
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            tokio::time::sleep(Duration::from_millis(1500)).await;
         }
         hub.shooting.store(true, Relaxed);
         let r = self.shot_keys(bulb).await;
