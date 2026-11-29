@@ -413,7 +413,7 @@ mod tests {
         assert_eq!((e.mode.as_deref(), e.shutter.as_deref(), e.aperture.as_deref(), e.iso.as_deref()), (Some("Av"), Some("1/125"), Some("F8.0"), Some("AUTO 200")));
         assert_eq!((e.orient, e.roll, e.pitch, e.sr), (Some(1), Some(-3), Some(2), Some(true)));
         assert_eq!((e.custom_image.as_deref(), e.wb.as_deref(), e.format.as_deref(), e.af_mode.as_deref(), e.af_area.as_deref(), e.drive.as_deref(), e.metering.as_deref()),
-                   (Some("Auto"), Some("AWB"), Some("RAW DNG"), Some("AF.S"), Some("Select"), Some("Single"), Some("Multi")));
+                   (Some("Auto"), Some("AWB"), Some("RAW DNG"), None, Some("Select"), Some("Single"), None)); // AF/metering: not in the trailer
     }
 
     #[test]

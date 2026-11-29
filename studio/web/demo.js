@@ -182,7 +182,7 @@ export function createDemo({ onFrame, onEvent }) {
   const state = (t = temps()) => ({
     connected: true, demo: true, usb: null, fps, frame_ms: Math.round(buildMs), gui_mode: mode, gui_mode_name: GUI[mode] ?? `Mode_${mode}`, held: [...held],
     uptime_ms: Math.round(performance.now() - t0), sd_total: 64e9, sd_free: sdFree, battery: null, board: 15, log_seq: seq, error: null, focus_pos: focus,
-    temps: t, temp_level: tempLevel(t), session: sessInfo(),
+    temps: t, temp_level: tempLevel(t), session: sessInfo(), tether: { ...tether },
   });
   const setMode = (m) => {
     if (m === 3 && mode !== 3) lvSince = performance.now();

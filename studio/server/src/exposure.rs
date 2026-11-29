@@ -258,7 +258,9 @@ pub fn decode_packed(b: &[u8]) -> Option<Exposure> {
         v[0xe6] = b[26];
         v
     });
-    Some(Raw { ae, mode, batt, horiz, sr, settings }.decode(None))
+    let mut e = Raw { ae, mode, batt, horiz, sr, settings }.decode(None);
+    (e.af_mode, e.metering) = (None, None); // settings 0xa0 / 0xda are not in the trailer: the worker keeps the last full read's
+    Some(e)
 }
 
 impl Raw {
@@ -295,6 +297,10 @@ impl Raw {
             e.custom_image = self.setting(0xe6).and_then(custom_image).map(Into::into);
             e.wb = self.setting(0x32).and_then(white_balance).map(Into::into);
             e.af_area = self.setting(0x8f).and_then(lv_af_area).map(Into::into);
+            // the settings, not ModeInformation bytes 2/4: those read AF.A for AF.C and Center for Spot against the
+            // shots' Exif in QEMU (docs/sysparam.md); Studio pushes every change, so the settings are what the CC uses
+            e.af_mode = self.setting(0xa0).and_then(af_mode).map(Into::into);
+            e.metering = self.setting(0xda).and_then(metering).map(Into::into);
             if let (Some(fmt), Some(raw_fmt), Some(sz), Some(q)) =
                 (self.setting(0xd2), self.setting(0xd7), self.setting(0xd3), self.setting(0xd6))
             {
@@ -303,8 +309,6 @@ impl Raw {
         }
         if let Some(m) = &self.mode {
             if m.len() >= 0x15 {
-                e.af_mode = af_mode(m[0x02]).map(Into::into);
-                e.metering = metering(m[0x04]).map(Into::into);
                 let sub41 = (m[0x14] & 0x30) >> 4;
                 let sub3b = (m[0x13] & 0x30) >> 4;
                 let sub3c = (m[0x13] & 0xc0) >> 6;
@@ -369,23 +373,22 @@ pub fn white_balance(v: u8) -> Option<&'static str> {
     })
 }
 
-/// AE Metering from ModeInformationService id 4 (`m[0x04]`, `FUN_4061b668` -> `0x40d9c7d0` -> `0x41011858`).
+/// AE metering from setting 0xda (Still 1 menu; docs/sysparam.md "Camera Control settings", Exif-checked).
 pub fn metering(v: u8) -> Option<&'static str> {
     Some(match v {
-        1 => "Multi",
-        2 => "Center",
-        3 => "Spot",
-        4 => "Highlight",
+        0 => "Multi",
+        1 => "Center",
+        2 => "Spot",
         _ => return None,
     })
 }
 
-/// AF Mode from ModeInformationService id 2 (`m[0x02]`, `FUN_4061b638` -> `0x40d9c810` -> `0x41011838`).
+/// Viewfinder AF mode from setting 0xa0 (control panel; Exif FocusMode follows after the push).
 pub fn af_mode(v: u8) -> Option<&'static str> {
     Some(match v {
-        0 => "AF.S",
-        1 => "AF.C",
-        2 => "AF.A",
+        1 => "AF.S",
+        2 => "AF.C",
+        3 => "AF.A",
         _ => return None,
     })
 }
@@ -562,11 +565,8 @@ mod tests {
         assert_eq!(white_balance(15), Some("Fl L"));
         assert_eq!(white_balance(16), Some("CTE"));
         assert_eq!(white_balance(17), Some("Multi-AWB"));
-        assert_eq!(metering(1), Some("Multi"));
-        assert_eq!(metering(2), Some("Center"));
-        assert_eq!(metering(3), Some("Spot"));
-        assert_eq!(af_mode(0), Some("AF.S"));
-        assert_eq!(af_mode(1), Some("AF.C"));
+        assert_eq!((metering(0), metering(1), metering(2), metering(3)), (Some("Multi"), Some("Center"), Some("Spot"), None));
+        assert_eq!((af_mode(0), af_mode(1), af_mode(2), af_mode(3)), (None, Some("AF.S"), Some("AF.C"), Some("AF.A")));
         assert_eq!(lv_af_area(4), Some("Select"));
         assert_eq!(lv_af_area(6), Some("Multi"));
         assert_eq!(drive_mode(0, 0, 0, 0), Some("Single"));
@@ -626,7 +626,7 @@ mod tests {
             assert_eq!((e.shutter.as_deref(), e.aperture.as_deref(), e.iso.as_deref(), e.ev.as_deref()), (Some("1/125"), Some("F8.0"), Some("100"), Some("0.0")));
             assert_eq!(e.battery, Some(66.into()));
             assert_eq!((e.orient, e.roll, e.pitch), (Some(1), Some(2), Some(-2)));
-            assert_eq!((e.af_mode.as_deref(), e.metering.as_deref(), e.drive.as_deref(), e.sr), (Some("AF.S"), Some("Multi"), Some("Single"), Some(true)));
+            assert_eq!((e.af_mode.as_deref(), e.metering.as_deref(), e.drive.as_deref(), e.sr), (None, None, Some("Single"), Some(true))); // no settings slice in the fake
         }
         let raw = read(fake(2, 0)).unwrap();
         assert!(raw.needs_iso_setting());

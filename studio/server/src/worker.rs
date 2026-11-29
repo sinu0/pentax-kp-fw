@@ -291,11 +291,17 @@ pub fn sleep_state(text: &str) -> Option<bool> {
 }
 
 /// Append camera log text to ext/studio-session/<date>/camera.log (errors ignored: the log is a debugging aid).
-fn keep_log(text: &str) {
+/// QEMU writes emu-camera.log and the demo nothing, so a KP session's log never mixes with them (2026-11-29).
+fn keep_log(usb: &str, text: &str) {
+    let name = match usb {
+        "demo" => return,
+        "emu" => "emu-camera.log",
+        _ => "camera.log",
+    };
     use std::io::Write;
     let dir = crate::files::session_dir(std::path::Path::new(crate::ROOT));
     let _ = std::fs::create_dir_all(&dir);
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("camera.log")) {
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(name)) {
         let _ = f.write_all(text.as_bytes());
     }
 }
@@ -402,7 +408,7 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
                                     if let Some(off) = sleep_state(&text) {
                                         hub.asleep.store(off, Relaxed);
                                     }
-                                    keep_log(&text); // on disk as it comes: after a camera hang this is all that is left
+                                    keep_log(hub.usb, &text); // on disk as it comes: after a camera hang this is all that is left
                                     let _ = hub.logs.send((seq, text));
                                 }
                             }
@@ -496,6 +502,10 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
                     } else if let Some((_, h, lv)) = &last_lv {
                         (f.hdr[4], f.hdr[5], f.lv) = (h[4], h[5], lv.clone());
                         f.hdr[1] |= h[1] & 0x181; // has_lv, half, jpeg as the camera sent them
+                    }
+                    if let Some(e) = f.exposure.as_mut() {
+                        let prev = hub.exposure.lock().unwrap(); // the LV trailer has no AF mode / metering: keep the last full read's
+                        (e.af_mode, e.metering) = (prev.af_mode.clone(), prev.metering.clone());
                     }
                     if let Some(e) = &f.exposure {
                         last_frame_exp = Instant::now();
