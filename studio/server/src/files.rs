@@ -218,6 +218,7 @@ pub fn exif_summary(head: &[u8]) -> Option<Value> {
             match (tag, u16_at(e)) {
                 (0x000D, Some(x)) => if let Some(l) = [(3, "MF"), (16, "AF-S"), (17, "AF-C"), (18, "AF-A")].iter().find(|l| l.0 == x) { v["focus_mode"] = l.1.into() },
                 (0x000E, Some(x)) => v["af_point"] = if x == 0xFFFF { "auto" } else { "manual" }.into(),
+                (0x003F, _) => if let (Some(&a), Some(&b)) = (t.get(e), t.get(e + 1)) { v["lens_type"] = format!("{a} {b}").into() }, // LensType (series, id)
                 (0x0047, _) => if let Some(&c) = t.get(e) { v["camera_temp_c"] = (c as i8).into() }, // CameraTemperature, int8s deg C
                 (0x021F, _) => if let Some(d) = u32_at(e).and_then(|o| t.get(m + o as usize + 6)) { v["af_defocus"] = (*d).into() }, // AFInfo byte 6
                 _ => {}
@@ -350,6 +351,37 @@ fn unique_tmp(out: &Path, ext: &str) -> PathBuf {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     out.with_extension(format!("{}-{n}.{ext}", std::process::id()))
+}
+
+/// A short file-name form of the lens with Pentax LensType `code` ("8 200" -> `DA16-85mm`), from exiftool's lens table
+/// (read once, ~0.4 s); None without exiftool or for a code it does not know.
+pub fn lens_name(code: &str) -> Option<String> {
+    static TABLE: std::sync::OnceLock<std::collections::HashMap<String, String>> = std::sync::OnceLock::new();
+    let t = TABLE.get_or_init(|| {
+        let out = std::process::Command::new("exiftool").args(["-listx", "-Pentax:LensType"]).output();
+        let xml = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let mut m = std::collections::HashMap::new();
+        for part in xml.split("<key id='").skip(1) {
+            let (Some((id, rest)), true) = (part.split_once('\''), part.contains("<val lang='en'>")) else { continue };
+            let name = rest.split("<val lang='en'>").nth(1).and_then(|x| x.split('<').next()).unwrap_or("");
+            m.entry(id.to_string()).or_insert_with(|| name.replace("&amp;", "&"));
+        }
+        m
+    });
+    t.get(code).map(|n| short_lens(n)).filter(|s| !s.is_empty())
+}
+
+/// "HD PENTAX-DA 16-85mm F3.5-5.6 ED DC WR" -> "DA16-85mm": no maker prefix, up to the focal length, file-name safe.
+fn short_lens(name: &str) -> String {
+    let n = name.trim_start_matches("smc ").trim_start_matches("HD ").replace("PENTAX-", "").replace("PENTAX ", "");
+    let mut words = Vec::new();
+    for w in n.split_whitespace() {
+        words.push(w);
+        if w.contains("mm") {
+            break;
+        }
+    }
+    words.concat().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '.').collect()
 }
 
 /// The developed-RAW cache: a half-size JPEG is ~1-2 MB.
@@ -507,6 +539,18 @@ pub async fn sync(hub: &Arc<Hub>, root: &Path) -> Result<(Vec<String>, Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lens_names() {
+        assert_eq!(short_lens("HD PENTAX-DA 16-85mm F3.5-5.6 ED DC WR"), "DA16-85mm");
+        assert_eq!(short_lens("smc PENTAX-FA 50mm F1.4"), "FA50mm");
+        assert_eq!(short_lens("Sigma 17-70mm F2.8-4 DC Macro"), "Sigma17-70mm");
+        assert_eq!(short_lens("A Series Lens"), "ASeriesLens"); // no focal length: the whole name
+        if std::process::Command::new("exiftool").arg("-ver").output().is_ok() {
+            assert_eq!(lens_name("8 200").as_deref(), Some("DA16-85mm"));
+            assert_eq!(lens_name("255 255"), None);
+        }
+    }
 
     fn tiff(entries: &[(u16, u16, u32, u32)], next: u32) -> Vec<u8> {
         let mut b = b"II*\0\x08\0\0\0".to_vec();
@@ -712,6 +756,7 @@ mod tests {
             assert!(e["shutter"].is_string() && e["aperture"].is_string() && e["iso"].is_u64(), "{f}: {e}");
             assert_eq!((&e["focus_mode"], &e["af_point"], &e["af_defocus"]), (&json!("AF-S"), &json!("auto"), &json!(199)), "{f}: {e}");
             assert_eq!(e["camera_temp_c"], json!(24), "{f}: exiftool -CameraTemperature says 24 C");
+            assert_eq!(e["lens_type"], json!("8 200"), "{f}: exiftool -LensType -b says 8 200");
         }
     }
 

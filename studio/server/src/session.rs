@@ -319,7 +319,9 @@ impl Sessions {
                 }
                 None => {
                     m.seq += 1;
-                    let lens = exif.and_then(|e| e["focal_mm"].as_u64()).map(|f| format!("{f}mm")); // shortcut: focal length, the KP names its lens only as a MakerNote LensType code
+                    // the lens by name (exiftool's table, only when the template asks), else the focal length
+                    let named = m.template.contains("{lens}").then(|| exif.and_then(|e| e["lens_type"].as_str()).and_then(crate::files::lens_name)).flatten();
+                    let lens = named.or_else(|| exif.and_then(|e| e["focal_mm"].as_u64()).map(|f| format!("{f}mm")));
                     let date = &crate::ptp::local_time()[..10];
                     let v = Vars { session: &name, sub: &m.sub, date, seq: m.seq, orig, iso: exif.and_then(|e| e["iso"].as_u64()), lens };
                     let stem = render(&m.template, &v)?;
