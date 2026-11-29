@@ -12,9 +12,14 @@ ready() {
         echo "not set up yet: run ./kp setup" >&2
         exit 1
     fi
-    # our QEMU devices changed since the last build: rebuild (seconds)
+    # our QEMU devices changed since the last build: rebuild (seconds); not from a worktree whose ext/ is a link to the
+    # main checkout's, which would put this tree's devices into the shared build under every other run (2026-11-30)
     if [ -n "$(find "$ROOT/qemu" -newer "$QEMU_BIN" -print -quit)" ]; then
-        "$ROOT/tools/qemu/build.sh" >/dev/null
+        if [ -L "$ROOT/ext" ]; then
+            echo "kp: qemu/ is newer than the shared QEMU build; not rebuilding from this worktree (run tools/qemu/build.sh here on purpose)" >&2
+        else
+            "$ROOT/tools/qemu/build.sh" >/dev/null
+        fi
     fi
 }
 
