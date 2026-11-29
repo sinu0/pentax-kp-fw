@@ -51,7 +51,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [x] Studio: Focus sweep ("Find range" in the stack card): drives `/api/focus` +-range in strides (cap 60 positions), reads the live-view focus map per position, proposes start/step/frames from per-cell peaks (`sweepPlan` in `logic.js`), chart, Cancel returns the focus; demo `?demo&depth` or a running sweep makes the picture's sharpness depend on focus per half (-300 / +200); `ext/screenshots/studio-focus-sweep.png`
 - [ ] KP check (owner): Find range on a real macro scene (settle time, step vs the focus map; the feed is kept on while sweeping from the Automation tab)
 - [ ] Studio: compare the new status panel with the KP's own status screen (owner); read the real shots-left count instead of the ~28 MB estimate
-- [ ] Studio: HUD (dashed) and OSD (solid) layer buttons both show amber in the left rail
+- [x] Studio: HUD (dashed) and OSD (solid) layer buttons both show amber in the left rail (fixed in 12d9929: only the shown layer is amber, HUD waiting for LV has a dot)
 - [x] Studio HDR bracketing job and Automation card: exposure compensation is setting 0x2d (Xv code, 64 = 0 EV; `docs/sysparam.md`), set by EV button + rear dial because a setter write does not reach the AE; QEMU 3 frames -2/0/+2 EV in Exif, value restored
 - [ ] KP check (owner): Studio HDR job on the real camera (EV button + rear dial path, restore after cancel), and whether the dial needs other timings there
 - [x] Studio Gallery: grid and filmstrip tiles use the Pentax MakerNote preview (720x480, ~55 KB instead of 3-12 MB); RAW view develops PEF/DNG on the host (`dcraw_emu`, ~0.4 s)
@@ -158,9 +158,9 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [ ] Add `B:\Mode.bin` and flash record 0x70 from `KBnnn.ADJ` to `--adjust` if a test needs them
 - [ ] Stage 1: sync the proto v2 agent to the KP, power-cycle, run `./kp usb bench-feed` (flags 0x1, 0xf) and compare with stock `GetLiveViewFrameData` 0x9006; record the numbers in `docs/usb-live.md`
 - [ ] KP: `shell camctl_setcammode 6`, then `0`; check GUI mode 14 and back to 1, and note what the LCD shows in mode 14
-- [ ] Agent: JPEG live-view op (store on, `camctl_setcammode 6`, read `FUN_409ec18c`/`FUN_409ec1a0`, release `FUN_409ec1b4`), then measure FPS and frame size on the KP (on hold: in QEMU mode 14 turns the LCD's LV layer off and ignores MENU/INFO, so the camera is not usable meanwhile)
-- [ ] KP: `./kp usb bench-feed --flags 0x1` and `--flags 0x1 --half` in live view, and with 0xf; record FPS and ms/frame in `docs/usb-live.md`
-- [ ] Studio: make `LV ½` the default on USB if the KP numbers show it faster
+- [x] Agent: JPEG live-view op (store on, `camctl_setcammode 6`, read `FUN_409ec18c`/`FUN_409ec1a0`, release `FUN_409ec1b4`), then measure FPS and frame size on the KP (on hold: in QEMU mode 14 turns the LCD's LV layer off and ignores MENU/INFO, so the camera is not usable meanwhile) (superseded 2026-11-26: the agent encodes LV with JpegCodecPipeService in lever LV, ~60 fps / 28 KB on the KP, `docs/lv-jpeg.md`)
+- [x] KP: `./kp usb bench-feed --flags 0x1` and `--flags 0x1 --half` in live view, and with 0xf; record FPS and ms/frame in `docs/usb-live.md` (superseded: HW JPEG LV is the default, 60 fps measured on the KP 2026-11-29)
+- [x] Studio: make `LV ½` the default on USB if the KP numbers show it faster (superseded: HW JPEG is the default)
 - [ ] Decide whether to put ExtTransferSvc/ExtOprationSvc back to 22/18 when the feed stops (now 15 until power-off; stock PTP downloads then also run above the GUI)
 - [ ] KP: watch for back-LCD stutter or GUI lag while Studio streams with the boosted PTP tasks
 - [ ] Research: an agent encode job through the LV JPEG queue (`FUN_4067145c(lvs, 4, ...)`) with its own reply object, encoding the LCD's LV plane; first check how it shares the codec with a still capture
@@ -168,7 +168,7 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [ ] Check on the KP that OSD layers are cleared to `0x01000000` as in QEMU (else KPHB_FRAME RLE falls back to raw)
 - [ ] Agent: `shell` capture without moving the shared UART ring counters (printf hook or own buffer), so serial logs from other tasks are not lost (no clean way without a hook found; needs the ring's TX drain traced, `docs/usb-live.md` "Agent guards")
 - [x] `kp_usb`: stock-PTP `get`/`put` fallback accepts `C:\KPHB\...` paths (`stock_key`; A:/E: are refused with a hint to start the agent)
-- [ ] KP: try `shoot --tether` on the full path (`remote on` with P4 = 1, `InitiatePentaxCapture (0, 2, 0, 0)`, then always `TerminatePentaxCapture (1)`), as `docs/ptp-vendor-ops.md` suggests; then change `kp_usb`
+- [x] KP: try `shoot --tether` on the full path (`remote on` with P4 = 1, `InitiatePentaxCapture (0, 2, 0, 0)`, then always `TerminatePentaxCapture (1)`), as `docs/ptp-vendor-ops.md` suggests; then change `kp_usb` (dropped 2026-11-29: QEMU shows 0x9001 vendor mode blanks the LCD, kills keys and leaves GUI mode 0; `docs/ptp-vendor-ops.md`)
 - [ ] Name the GetAllCondition words by diffing dumps taken while turning one dial at a time (`./kp usb condition -o`)
 - [ ] Write a `fwlog` KPHB app: copy the firmware's `Log()` output (ring buffer or a hook) to `C:\KPHB\FW.LOG`, so KP runs can be diffed against QEMU logs (also the way to catch the P-mode live-view reset)
 - [ ] Write a `snap` KPHB app: on a key, save the task list, LCD/OSD layer registers, AudioDriver/AudioService structs and GIC enable/pending bits to the card; compare with QEMU in the same state
