@@ -220,7 +220,7 @@ Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0
 - [x] KP check 2026-11-29: ISO in Sv, EV large -> 0, status screen 100 % OSD cache hit (no LV transfer), the camera's own shot in Recent (the shot from meter sleep stays open above)
 - [x] KP: `./kp e2e smoke` after the 2026-11-29 card sync: 6/6 (TOTAL ok=44 err=0, AGENT 0x729C0000, MENU 0x729A0000; exposure read-out confirmed by the owner)
 - [x] Studio: say why INFO opens and closes when drive, AF or metering changes (the push; the owner took it for a fault) (a toast on change and the selectors' titles)
-- [ ] Studio `--demo`: the Library tether switch shows off while the demo tether is on (demo `state()` has no `tether`)
+- [x] Studio `--demo`: the Library tether switch shows off while the demo tether is on (demo `state()` has no `tether`) (2026-11-29)
 - [x] Studio redesign: rename the tabs in `docs/kp-studio-plan.md` and `docs/kp-studio-api.md` (Gallery & Tether = Library, Studio = Capture, KP Body / Dev = Tools)
 
 ### KP Studio server (`studio/server`, Stage 2 of `docs/kp-studio-plan.md`)
@@ -261,7 +261,7 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] Studio naming: `{lens}` is the focal length (`35mm`); map the Pentax MakerNote LensType code (0x003F) to a lens name
 - [x] Studio XMP sidecars, color tags & notes: write standard `.xmp` sidecars (`xmp:Rating`, `xmp:Label` with 5 colors, Pick/Reject, `dc:description` note) alongside downloaded RAW/JPEG files so Capture One / Lightroom / Darktable read studio culling directly; add color-tag buttons (`6-9`/`0`), per-shot note box and combined filters (stars, color, pick, text) in Gallery
 - [x] Studio dual-destination backup / watch-folder (`SmartSave`, `smartsave.rs`, docs/kp-studio-api.md "Sessions"): optional secondary target directory in session settings where every downloaded capture is atomically copied in the background (e.g. external backup drive or Lightroom/Darktable watch folder)
-- [ ] SmartSave: persist the copy queue across Studio restarts (today it is in memory; re-set the target to re-queue)
+- [x] SmartSave: persist the copy queue across Studio restarts (today it is in memory; re-set the target to re-queue) (2026-11-29: requeued on start and session switch instead of a queue file)
 - [x] SmartSave: updated sidecars (`.json` annotations, later `.xmp`) replace their copy in the target atomically instead of getting a `-2` name (2026-11-28, with the Client viewer merge)
 - [x] Studio Tether Review ("flash-first") mode + Audio Cues: toggle "Auto-show newest shot" so any new capture (including physical shutter release without LV) immediately opens full-stage with QC overlays; Web Audio cues (toggleable) for shot captured, transfer/AF error, temp warn/stop, and job finished
 
@@ -302,7 +302,7 @@ checked before the write and read back after, as `./kp e2e mods` does from the h
 - [ ] Mark `movie_progressive` unsafe: off by default in MODS.INI and the menu's Mods tab, with a warning (it hangs 1080 recording on the KP); rework only after the encoder load is understood
 - [x] KP: `bitrate_factor_pct=150` alone (progressive off): 1080/59.94i records at 32.9 Mbit/s (IMGP4504, 3 s; stock ~21.8)
 - [ ] KP: a longer 1080 take with `bitrate_factor_pct=150` (a minute or more) to rule out the encoder falling behind at x1.5
-- [ ] Studio `--demo` writes its `[DEMO]` command echo into the real session's `ext/studio-session/<day>/camera.log` (a demo on 8741 and a KP Studio on 8732 shared it on 2026-11-29); the demo should keep its own log or none
+- [x] Studio `--demo` writes its `[DEMO]` command echo into the real session's `ext/studio-session/<day>/camera.log` (a demo on 8741 and a KP Studio on 8732 shared it on 2026-11-29); the demo should keep its own log or none (2026-11-29: camera.log only for USB, emu-camera.log for QEMU, nothing for the demo)
 - [x] KP (with the owner): sync the hardened loader of 2026-11-28 (`LOADER.BIN` 12228 B), power-cycle, check `PATCHER.LOG` ends with `TOTAL`, `kphb` lists LOADER/AGENT/MENU outside 0x48F00000..+0x4000, then GREEN+INFO and `./kp e2e` smoke (done 2026-11-29, smoke 6/6)
 - [ ] Loader: `loader_ram.bin` has 60 B left: `SYS_rcftb ... 0x4000` reads at most 0x3FD0 B and a longer file aborts the Script task at boot (build.py asserts it); to grow, drop the 4 KiB padding or load more than 0x4000
 - [ ] Loader: a `load_addr 0` (dyn_alloc) app's code block is freed after it ran, so a later pool block may run other code there (stale I-cache); keep it allocated or load it through `pool_block`
