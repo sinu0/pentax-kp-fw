@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
 """Zero-flash end-to-end acceptance test on 100% STOCK Pentax KP fw 1.31 (`unpacked/main.bin`) on QEMU.
 
-Proves that WITHOUT modifying the firmware image (only SCRIPT_EN_MODE is simulated as persisted, below):
+Proves that WITHOUT modifying the firmware image (SCRIPT_EN_MODE is enabled first by stock 00078380.581 + DEVELOP.MOD
+with the card door open, kept in the `-machine kp,flash=` sector store):
 booting stock `main.bin` with `C:\\script\\startup.ttl` + `C:\\KPHB\\LOADER.BIN` (svc #10, PL310 0xF81027BC) on the
 Cortex-A9 runs the RAM loader, a Stage 4 dump (`C:\\DUMP.REQ` = `4\\r\\n`) that restores `SYS_mm`, and the real
 `doom.kphb` + `DOOM1.WAD` (title screen > 100 colours), which exits on `ERASE`; stock `MENU` then opens Mode 74.
 Skips without a QEMU build, doom.kphb or DOOM1.WAD.
 
-The Python-emulator parts (enabling SCRIPT_EN_MODE through 00078380.581 + DEVELOP.MOD with the card door open, the
-byte-exact dump files, the patcher and hello.kphb on stock main.bin) were retired with that emulator (decision #38);
+The Python-emulator parts (the byte-exact dump files, the patcher and hello.kphb on stock main.bin) were retired with that emulator (decision #38);
 the patcher and homebrew have their own QEMU tests.
 
 Run as `.venv/bin/python -I tests/test_zeroflash.py`.
 """
-import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -33,18 +32,21 @@ def main():
         tmp = Path(td)
         # startup.ttl + svc #10 + PL310 0xF81027BC + loader_ram.bin + Doom on the QEMU Cortex-A9
         print("Verifying zero-flash startup.ttl + svc #10 + PL310 + Doom on QEMU Cortex-A9 ...", flush=True)
-        qroot = tmp / "qroot"
-        qroot.mkdir()
-        mb = bytearray((ROOT / "unpacked/main.bin").read_bytes())
-        # QEMU has no persistent CAMERA_MODE flash yet: simulate persisted SCRIPT_EN_MODE in FUN_40416dd4()
-        struct.pack_into("<2I", mb, 0x40416DD4 - 0x40000000, 0xE3A00001, 0xE12FFF1E)
-        (qroot / "main.bin").write_bytes(mb)
-        (qroot / "res").symlink_to((ROOT / "unpacked/res").resolve())
+        # SCRIPT_EN_MODE the way the owner enables it: stock 00078380.581 + DEVELOP.MOD (Key A), card door open at
+        # power-on; the firmware stores CAMERA_MODE (sector 0x1108) in the sector store kept for the next boot
+        flash = tmp / "flash.bin"
+        sd_en = tmp / "sd_en"
+        zeroflash_sd.prepare_sd(sd_en, "dump", enable_script_mode=True)
+        with Session(sdcard=sd_en, lens="kaf", args=["-machine", f"kp,flash={flash}"]) as q:
+            q.qom_set("/machine/kp-keys", "door-open", 1)   # set while the guest has only just started
+            assert q.wait(r"flash write: sector 0x1108", 10_000, stub=True), q.text()[-1500:]
+            q.run(500)
+        print("   ok  SCRIPT_EN_MODE stored by stock fw 1.31 (CAMERA_MODE sector 0x1108)", flush=True)
 
         sd_q = tmp / "sd_qemu"
         zeroflash_sd.prepare_sd(sd_q, "doom")
         (sd_q / "DUMP.REQ").write_text("4\r\n")
-        with Session(sdcard=sd_q, root=qroot, lens="kaf") as q:
+        with Session(sdcard=sd_q, lens="kaf", args=["-machine", f"kp,flash={flash}"]) as q:
             assert q.wait(r"\[KPHB\] zero-flash RAM loader active", 10_000), q.text()[-1500:]
             assert q.wait(r"\[KPHB\] Stage 4 dump done: b0=1 stm=1 low=1 rom=0", 10_000), q.text()[-1500:]
             assert q.wait(r"\[DOOM\] frame 3", 12_000), q.text()[-1500:]

@@ -191,7 +191,7 @@ Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry an
 - [ ] QEMU test for the service modes: Debug tab Mode 91 and modes 182..185 after DEBUG_MODE via 00078380.581 + DEVELOP.MOD (was test_soc_service_modes)
 - [ ] QEMU test for `B:\` storage: a byte of res/B/Mode.bin (128 bytes) and of res/B/LogData.bin reaches the firmware (was test_soc_storage)
 - [ ] QEMU test for timer32: periodic IRQ, one-shot underflow without interrupt, the busy-wait skip (was test_soc_timer32; qtest on kp-timer32)
-- [ ] test_zeroflash: enable SCRIPT_EN_MODE through DEVELOP.MOD and `-machine kp,flash=` instead of patching main.bin (was its Python step 1)
+- [x] test_zeroflash: enable SCRIPT_EN_MODE through DEVELOP.MOD and `-machine kp,flash=` instead of patching main.bin (was its Python step 1; done: stock main.bin, door open, CAMERA_MODE sector 0x1108; without that boot the loader does not run)
 - [ ] Find why `test_qemu_lvjpeg` fails about 1 run in 3 with the old and the new IPCU ("no frame without vendor mode", or the 0x1016 SetDevicePropValue answer), alone too
 
 ### Emulator as a test tool (plan 2026-11-26)
