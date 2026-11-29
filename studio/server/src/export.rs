@@ -161,16 +161,19 @@ fn numbered(name: &str, n: u32) -> String {
     }
 }
 
+/// The same file (hard link) or the same bytes.
+fn same(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |p: &Path| std::fs::metadata(p).map(|m| (m.dev(), m.ino())).ok();
+    id(a).is_some() && id(a) == id(b) || crate::smartsave::same_content(a, b).unwrap_or(false)
+}
+
 /// Puts `src` into `dir/name` (a hard link, else a copy); a taken name gets a suffix, unless it holds the same
 /// file or the same bytes (collected before: `None`). With `suffix` off (sidecars stay next to their image's name)
-/// other bytes there are replaced atomically: a rating changed after an earlier Collect reaches `Selects/`.
-fn place(src: &Path, dir: &Path, name: &str, suffix: bool) -> Result<Option<PathBuf>> {
+/// a taken name is left alone, unless `replace`: then other bytes there are replaced atomically (a rating changed
+/// after an earlier Collect reaches `Selects/`).
+fn place(src: &Path, dir: &Path, name: &str, suffix: bool, replace: bool) -> Result<Option<PathBuf>> {
     let io = |e: std::io::Error| Error::Refused(format!("{}: {e}", dir.join(name).display()));
-    let same = |a: &Path, b: &Path| {
-        use std::os::unix::fs::MetadataExt;
-        let id = |p: &Path| std::fs::metadata(p).map(|m| (m.dev(), m.ino())).ok();
-        id(a).is_some() && id(a) == id(b) || crate::smartsave::same_content(a, b).unwrap_or(false)
-    };
     for n in 1..1000 {
         let dst = dir.join(numbered(name, n));
         let taken = match std::fs::hard_link(src, &dst) {
@@ -188,7 +191,7 @@ fn place(src: &Path, dir: &Path, name: &str, suffix: bool) -> Result<Option<Path
                 Err(e) => return Err(io(e)),
             },
         };
-        if taken && same(src, &dst) {
+        if taken && (same(src, &dst) || !suffix && !replace) {
             return Ok(None);
         }
         if taken && !suffix {
@@ -410,8 +413,14 @@ fn work(ctl: &Ctl, kind: &str, req: &Req, session: &str, base: &Path, shots: &[S
                 let mut files = vec![(name.to_string(), true)];
                 files.extend(sidecars(&src).into_iter().map(|n| (n, false)));
                 let (mut out, mut err) = (None, None);
+                let mut own = false; // our image holds its own name in Selects (not `x-2`): its sidecars are ours
                 for (n, suffix) in files {
-                    match place(&src.with_file_name(&n), &dst, &n, suffix) {
+                    // only Studio's .json is refreshed: an .xmp there may carry another app's edits (Lightroom develop)
+                    let r = place(&src.with_file_name(&n), &dst, &n, suffix, own && n.ends_with(".json"));
+                    if suffix {
+                        own = same(&src, &dst.join(&n));
+                    }
+                    match r {
                         Ok(Some(p)) => {
                             let rel = rel_of(&p);
                             ctl.sessions.changed(session, &rel);
@@ -566,27 +575,29 @@ mod tests {
         assert_eq!(v, ["Captures/A/x.jpg"], "hidden, unsafe and symlinked files are skipped");
         assert_eq!(sidecars(&src.join("A/x.jpg")), ["x.jpg.json"]);
         let f = src.join("A/x.jpg");
-        assert_eq!(place(&f, &dst, "x.jpg", true).unwrap(), Some(dst.join("x.jpg")));
-        assert_eq!(place(&f, &dst, "x.jpg", true).unwrap(), None, "same file again: skipped");
+        assert_eq!(place(&f, &dst, "x.jpg", true, false).unwrap(), Some(dst.join("x.jpg")));
+        assert_eq!(place(&f, &dst, "x.jpg", true, false).unwrap(), None, "same file again: skipped");
         std::fs::write(dst.join("y.jpg"), b"other").unwrap();
         std::fs::write(src.join("y.jpg"), b"mine").unwrap();
-        assert_eq!(place(&src.join("y.jpg"), &dst, "y.jpg", true).unwrap(), Some(dst.join("y-2.jpg")));
+        assert_eq!(place(&src.join("y.jpg"), &dst, "y.jpg", true, false).unwrap(), Some(dst.join("y-2.jpg")));
         assert_eq!(std::fs::read(dst.join("y.jpg")).unwrap(), b"other");
         // same name and size, other bytes: another file; a copy with the same bytes: collected before
         std::fs::write(dst.join("z.jpg"), b"abcd").unwrap();
         std::fs::write(src.join("z.jpg"), b"wxyz").unwrap();
-        assert_eq!(place(&src.join("z.jpg"), &dst, "z.jpg", true).unwrap(), Some(dst.join("z-2.jpg")));
+        assert_eq!(place(&src.join("z.jpg"), &dst, "z.jpg", true, false).unwrap(), Some(dst.join("z-2.jpg")));
         std::fs::write(dst.join("w.jpg"), b"same").unwrap();
         std::fs::write(src.join("w.jpg"), b"same").unwrap();
-        assert_eq!(place(&src.join("w.jpg"), &dst, "w.jpg", true).unwrap(), None);
+        assert_eq!(place(&src.join("w.jpg"), &dst, "w.jpg", true, false).unwrap(), None);
         assert_eq!(std::fs::read(src.join("A/x.jpg")).unwrap(), b"one", "Captures untouched");
         // a sidecar keeps its name: the same bytes are skipped, newer bytes replace it (annotations rewrite by rename)
         let j = src.join("A/x.jpg.json");
-        assert_eq!(place(&j, &dst, "x.jpg.json", false).unwrap(), Some(dst.join("x.jpg.json")));
-        assert_eq!(place(&j, &dst, "x.jpg.json", false).unwrap(), None);
+        assert_eq!(place(&j, &dst, "x.jpg.json", false, true).unwrap(), Some(dst.join("x.jpg.json")));
+        assert_eq!(place(&j, &dst, "x.jpg.json", false, true).unwrap(), None);
         std::fs::write(src.join("A/.t"), br#"{"rating":4}"#).unwrap();
         std::fs::rename(src.join("A/.t"), &j).unwrap();
-        assert_eq!(place(&j, &dst, "x.jpg.json", false).unwrap(), Some(dst.join("x.jpg.json")));
+        assert_eq!(place(&j, &dst, "x.jpg.json", false, false).unwrap(), None, "not ours (or an .xmp): left alone");
+        assert_eq!(std::fs::read(dst.join("x.jpg.json")).unwrap(), b"{}");
+        assert_eq!(place(&j, &dst, "x.jpg.json", false, true).unwrap(), Some(dst.join("x.jpg.json")));
         assert_eq!(std::fs::read(dst.join("x.jpg.json")).unwrap(), br#"{"rating":4}"#);
         assert!(!dst.join(".x.jpg.json.part").exists());
         assert_eq!(reserve(&dst, "y.jpg").unwrap(), dst.join("y-3.jpg"));
