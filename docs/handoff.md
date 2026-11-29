@@ -16,7 +16,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 ## Next KP session (owner present), in this order
 
 1. emu-level1 as is (no card change): Studio shot from meter sleep (readiness poll), Camera Control after a change on the camera / a battery swap, AF/metering chips, the INFO toast, the camera's own shot in Recent.
-2. Branch `safe-mode` (sync the card from it): 3 boots, see its task line below. Lowest risk first: it only adds a mark file.
+2. Branch `safe-mode` (sync the card from it with `./kp usb sync`, all KPHB files as a set: an old AGENT/MENU never deletes the mark, so boots alternate mods / SAFE MODE): 3 boots, see its task line below. Lowest risk first: it only adds a mark file.
 3. Branch `retire-progressive`: PATCHER.LOG `retired, ignored`, menu without "Movie 1080p60", 1080i records.
 4. Branch `lv-af-shot`: Studio shots in LV with an AF lens (AF.S off focus, flat wall, MF switch, AF.C).
 5. Branch `ptp-pri-restore`: PTP priorities back to stock when the feed is idle (see its task line).

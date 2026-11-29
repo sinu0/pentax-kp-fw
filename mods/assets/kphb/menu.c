@@ -557,9 +557,13 @@ static void menu_session(int tab) {
 
 static void boot_mark_tick(void) {
     static uint32_t t0, done;
+    if (done) return;
     uint32_t gui = *(const volatile uint32_t *)(FW_GUI_FACTORY + 4u);
-    uint32_t mgr = gui ? *(const volatile uint32_t *)(gui + 0xACu) : 0u;
-    if (done || !mgr || ((uint32_t (*)(uint32_t))FW_GUI_ACTIVE_MODE)(mgr) == 0u) return;   /* no GUI mode yet */
+    if (gui < 0x40000000u || gui >= 0x80000000u) return;   /* no GuiApp in DRAM yet */
+    uint32_t mgr = *(const volatile uint32_t *)(gui + 0xACu);
+    if (mgr < 0x40000000u || mgr >= 0x80000000u) return;
+    uint32_t mode = ((uint32_t (*)(uint32_t))FW_GUI_ACTIVE_MODE)(mgr);
+    if (mode == 0u || mode == 0xFFFFFFFFu) return;   /* no GUI mode yet */
     uint32_t now = api->ticks_ms();
     if (!t0) t0 = now | 1u;
     if (now - t0 < 11000u) return;   /* 1 s after the agent's 10 s: not two deletes of one file at once */
