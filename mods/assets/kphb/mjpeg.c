@@ -59,6 +59,9 @@
 #define FW_CHG_PRI           0x40327060u  /* ER chg_pri(tskid 0 = self, pri) */
 #define FW_GET_PRI           0x40331F0Cu  /* ER get_pri(tskid 0 = self, short *pri) */
 
+#define FW_GET_MEMPOOL       0x4073D4E0u  /* MemoryPool *() (api->alloc's IMAGE pool is its index 0) */
+#define FW_MEMPOOL_REF       0x4073D92Cu  /* bool (mgr, idx, *free_total, *largest_block): ref_mpl */
+
 #define FW_GUI_FACTORY       0x4101FDE0u  /* *(+4) = GuiApp*, *(GuiApp+0xAC) = GuiModeManager* */
 #define FW_GUI_ACTIVE_MODE   0x406ED14Cu  /* uint32_t GuiModeManager::GetActiveModeId(mgr) */
 
@@ -157,7 +160,7 @@ static const uint32_t *g_jcs_listener = g_jcs_listener_vt;
 
 /* Buffers (Pool 0) */
 static uint8_t  *g_jpg_raw = (uint8_t *)0;
-static uint8_t  *g_jpg_buf = (uint8_t *)0;
+static uint8_t  *g_jpg_buf[2];          /* codec output, ping-pong: one is encoded while the other is stored */
 static uint8_t  *g_wbuf    = (uint8_t *)0;
 static uint32_t *g_idx_off = (uint32_t *)0;
 static uint32_t *g_idx_len = (uint32_t *)0;
@@ -433,10 +436,13 @@ static int get_lv_frame_src(lv_frame_src_t *out) {
     return 0;
 }
 
-/* --- Hardware 1-pass JPEG encode (JpegCodecService::EncodeProcess 0x40508AC4) --- */
-static uint32_t hw_jpeg_encode_crop(const lv_frame_src_t *src, uint32_t out_w, uint32_t out_h,
-                                    uint32_t target_bytes) {
-    if (!g_jpg_buf || !g_eflg_ok || out_w < 64u || out_h < 64u) return 0u;
+/* --- Hardware 1-pass JPEG encode (JpegCodecService::EncodeProcess 0x40508AC4) ---
+ * EncodeProcess takes the codec mutex, programs the codec and returns; the listener fires when the frame is done.
+ * hw_jpeg_submit / hw_jpeg_wait split the two so the caller works while the codec runs. */
+static uint32_t g_enc_to, g_enc_ovf, g_enc_bad;  /* failed encodes: no answer in 250 ms, too big/empty, no SOI */
+
+static uint32_t hw_jpeg_submit(const lv_frame_src_t *src, uint32_t out_w, uint32_t out_h, uint8_t *dst) {
+    if (!dst || !g_eflg_ok || out_w < 64u || out_h < 64u) return 0u;
     if (out_w > src->w) out_w = src->w;
     if (out_h > src->h) out_h = src->h;
     out_w &= ~15u;
@@ -460,7 +466,7 @@ static uint32_t hw_jpeg_encode_crop(const lv_frame_src_t *src, uint32_t out_w, u
     g_jcs_cfg[0] = ysa;
     g_jcs_cfg[1] = csa;
     g_jcs_cfg[2] = 0u;
-    g_jcs_cfg[3] = (uint32_t)g_jpg_buf;
+    g_jcs_cfg[3] = (uint32_t)dst;
     *(uint16_t *)(cfg + 0x10u) = (uint16_t)src->pitch;
     *(uint16_t *)(cfg + 0x12u) = (uint16_t)out_w;
     *(uint16_t *)(cfg + 0x14u) = (uint16_t)out_h;
@@ -477,20 +483,25 @@ static uint32_t hw_jpeg_encode_crop(const lv_frame_src_t *src, uint32_t out_w, u
     g_jcs_len  = 0u;
     ((uint32_t (*)(void *, uint32_t))FW_EFLG_CLEAR)(g_eflg, 1u);
     ((uint32_t (*)(uint32_t, const void *, void *))FW_JCS_ENCODE)(jcs, &g_jcs_listener, g_jcs_cfg);
+    return jcs;
+}
 
+/* Wait for the frame hw_jpeg_submit started; its JPEG byte count, or 0. */
+static uint32_t hw_jpeg_wait(uint32_t jcs, const uint8_t *dst, uint32_t target_bytes) {
     uint32_t ptn = 0u;
     ((uint32_t (*)(void *, uint32_t, uint32_t *, int))FW_EFLG_WAIT_OR)(g_eflg, 1u, &ptn, 250);
     ((void (*)(uint32_t))FW_JCS_FINISH)(jcs);
 
-    if (!g_jcs_done) return 0u;
+    if (!g_jcs_done) { g_enc_to++; return 0u; }
     uint32_t n = g_jcs_len;
     if (n == 0u || n > JPG_MAX_BYTES) {
+        g_enc_ovf++;
         g_jpg_q = (g_jpg_q > 260u) ? (g_jpg_q - 160u) : 100u;
         return 0u;
     }
-    cache_sync_range((uint32_t)g_jpg_buf, n);
+    cache_sync_range((uint32_t)dst, n);
     /* Verify SOI marker (0xFF 0xD8) */
-    if (n < 4u || g_jpg_buf[0] != 0xFFu || g_jpg_buf[1] != 0xD8u) return 0u;
+    if (n < 4u || dst[0] != 0xFFu || dst[1] != 0xD8u) { g_enc_bad++; return 0u; }
 
     /* Closed-loop adaptive Q for next frame (zero retries) */
     uint32_t hi = target_bytes + (target_bytes >> 3);
@@ -498,6 +509,12 @@ static uint32_t hw_jpeg_encode_crop(const lv_frame_src_t *src, uint32_t out_w, u
     if (n > hi && g_jpg_q > 180u) g_jpg_q -= 35u;
     else if (n < lo && g_jpg_q < 900u) g_jpg_q += 20u;
     return n;
+}
+
+static uint32_t hw_jpeg_encode_crop(const lv_frame_src_t *src, uint32_t out_w, uint32_t out_h,
+                                    uint32_t target_bytes) {
+    uint32_t jcs = hw_jpeg_submit(src, out_w, out_h, g_jpg_buf[0]);
+    return jcs ? hw_jpeg_wait(jcs, g_jpg_buf[0], target_bytes) : 0u;
 }
 
 /* --- OSD0 compact HUD --- */
@@ -808,6 +825,13 @@ static void run_hw_benchmark(void) {
     put_s(p, "MB/s");
 }
 
+/* IMAGE pool (api->alloc's): free bytes in total and the largest free block */
+static void pool_info(uint32_t *free_total, uint32_t *largest) {
+    *free_total = *largest = 0u;
+    uint32_t mgr = ((uint32_t (*)(void))FW_GET_MEMPOOL)();
+    if (mgr) ((int (*)(uint32_t, int, uint32_t *, uint32_t *))FW_MEMPOOL_REF)(mgr, 0, free_total, largest);
+}
+
 /* --- Card writer task fed by a ring of large blocks: capture never waits for the card --- */
 #define RING_BLKS  4u                  /* power of 2 */
 #define WR_STACK   0x2000u
@@ -879,6 +903,45 @@ static void ring_submit(uint32_t len) {
     g_ring_head++;
 }
 
+/* Clip being recorded: movi chunks go into the ring block at cur (0 = all blocks with the writer) */
+typedef struct {
+    uint8_t *cur;
+    uint32_t pos, movi_bytes, frames, max_frame, t_first, t_last, dropped;
+} rec_t;
+static rec_t g_rec;
+
+/* Append one JPEG (captured at t_cap ms) as a 00dc chunk. 0 = the clip is full, stop. */
+static int store_frame(const uint8_t *jpg, uint32_t n, uint32_t t_cap) {
+    rec_t *r = &g_rec;
+    uint32_t pad = n & 1u, chunk = 8u + n + pad;
+    if (r->frames >= MAX_FRAMES ||
+        AVI_HDR_SIZE + r->movi_bytes + chunk + (r->frames + 1u) * 16u + 8u >= MAX_AVI_BYTES) return 0;
+    if (r->cur && r->pos + chunk > g_blk_size) {  /* hand the full block to the writer */
+        ring_submit(r->pos);
+        r->cur = (uint8_t *)0;
+    }
+    if (!r->cur) {
+        if (g_ring_head - g_ring_tail >= RING_BLKS) { r->dropped++; return 1; }
+        r->cur = g_ring + (g_ring_head & (RING_BLKS - 1u)) * g_blk_size;
+        r->pos = 0u;
+    }
+    /* idx1 entry: offset from the "movi" FourCC at 0xFFC, so the first chunk is at +4 */
+    g_idx_off[r->frames] = 4u + r->movi_bytes;
+    g_idx_len[r->frames] = n;
+    uint8_t *d = r->cur + r->pos;
+    put_4cc(d, '0', '0', 'd', 'c');
+    put_le32(d + 4u, n);
+    mem_copy(d + 8u, jpg, n);
+    if (pad) d[8u + n] = 0u;
+    r->pos        += chunk;
+    r->movi_bytes += chunk;
+    if (n > r->max_frame) r->max_frame = n;
+    if (!r->frames) r->t_first = t_cap;
+    r->t_last = t_cap;
+    r->frames++;
+    return 1;
+}
+
 /* --- Main MJPEG AVI recording session --- */
 static void record_avi_session(void) {
     const mjpeg_preset_t *pr = &PRESETS[g_preset];
@@ -898,6 +961,8 @@ static void record_avi_session(void) {
     if (target_bytes < 16384u) target_bytes = 16384u;
     if (target_bytes > JPG_MAX_BYTES - 32768u) target_bytes = JPG_MAX_BYTES - 32768u;
 
+    uint32_t pool_free0 = 0u, pool_big0 = 0u;
+    pool_info(&pool_free0, &pool_big0);
     g_ring = (uint8_t *)0;
     for (uint32_t bs = udiv32(g_ring_mb << 20, RING_BLKS); !g_ring && bs >= 2u * JPG_MAX_BYTES; bs >>= 1) {
         g_ring = (uint8_t *)api->alloc(bs * RING_BLKS);
@@ -922,6 +987,9 @@ static void record_avi_session(void) {
 
     /* Write placeholder 4096-byte RIFF/AVI header */
     build_avi_header(g_avi_hdr, out_w, out_h, play_x1000, 0u, target_bytes, 0u, 0u);
+    g_ring_head = g_ring_tail = 0u;
+    g_wr_err = 0u;
+    g_wr_max_ms = 0u;
     if (!api->file_write(fh, g_avi_hdr, AVI_HDR_SIZE) || !writer_start(fh)) {
         api->file_close(fh);
         api->free(g_ring);
@@ -930,42 +998,51 @@ static void record_avi_session(void) {
     }
 
     g_jpg_q = 720u;
-    uint8_t *cur = g_ring;              /* block being filled (ring index g_ring_head), 0 = ring full */
-    uint32_t pos = 0u;
-    uint32_t dropped = 0u, missed = 0u; /* frames lost to a full ring / sensor frames never encoded */
-    uint32_t movi_bytes = 0u;
-    uint32_t frames = 0u;
-    uint32_t max_frame_sz = 0u;
-    uint32_t enc_ms_sum = 0u;
+    rec_t *r = &g_rec;
+    mem_zero(r, sizeof(*r));
+    r->cur = g_ring;
+    g_enc_to = g_enc_ovf = g_enc_bad = 0u;
+    uint32_t missed = 0u;               /* sensor frames that came and went between two encodes */
+    uint32_t enc_n = 0u, enc_ms_sum = 0u, enc_max = 0u, sub_ms_sum = 0u;
+    uint32_t pend_n = 0u, pend_t = 0u;  /* encoded frame waiting to be stored (in g_jpg_buf[pend_k]) */
+    uint32_t k = 0u, pend_k = 0u;
     uint32_t last_ring = 0xFFFFFFFFu;
     uint32_t last_vsync = 0xFFFFFFFFu;
     uint32_t t_start = api->ticks_ms();
     uint32_t t_hud = t_start;
-    uint32_t t_first = 0u, t_last = 0u; /* capture times of the first and last saved frame */
     uint32_t t_lv = t_start;
     uint32_t raw_was_down = 1u; /* wait for RAW release before allowing RAW stop */
     short pri0 = 20;
     ((int (*)(int, short *))FW_GET_PRI)(0, &pri0);
     ((int (*)(int, int))FW_CHG_PRI)(0, CAP_PRI);
 
+    {
+        uint32_t fac = ((uint32_t (*)(void))FW_LV_FACTORY)(), lvbm = fac ? *(const volatile uint32_t *)(fac + 0x1Cu) : 0u;
+        const volatile uint32_t *sl = (const volatile uint32_t *)(lvbm + 0x4Cu);
+        if (lvbm) api->printf("[MJPEG] buf 0x%08x+%u, LV slots 0x%08x 0x%08x 0x%08x 0x%08x (+%u)\n",
+                              (uint32_t)g_ring, g_blk_size * RING_BLKS, sl[0], sl[1], sl[2], sl[3],
+                              src.uv_base - src.y_base + src.pitch * (src.h >> 1));
+    }
     put_s(g_status, path + 14); /* "MJP_NNNN.AVI" */
     hud_draw(1, &src, 0u, 0u, 0u, 0u);
-    api->printf("[MJPEG] REC START %s %ux%u (src %ux%u) preset=%u (%s) target=%uKB\n",
-                path, out_w, out_h, src.w, src.h, g_preset, pr->name, target_bytes >> 10);
+    api->printf("[MJPEG] REC START %s %ux%u (src %ux%u) preset=%u (%s) target=%uKB ring=%ux%uKB pool free=%u max=%u\n",
+                path, out_w, out_h, src.w, src.h, g_preset, pr->name, target_bytes >> 10, RING_BLKS, g_blk_size >> 10, pool_free0, pool_big0);
 
-    while (!api->stop_requested() && frames < MAX_FRAMES && !g_wr_err) {
+    const char *why = "app";            /* why the clip ended (log) */
+    while (!api->stop_requested()) {
+        if (g_wr_err) { why = "card"; break; }
         /* Stop on fresh RAW press, on the shutter button, or when live view ends */
         uint32_t raw_down = api->key_is_down(KPHB_KEY_RAW);
         if (!raw_down) raw_was_down = 0u;
-        else if (!raw_was_down && frames >= 1u) break;
-        if (api->key_is_down(KPHB_KEY_SWS) || api->key_is_down(KPHB_KEY_SWR)) break;
+        else if (!raw_was_down && r->frames + pend_n >= 1u) { why = "raw"; break; }
+        if (api->key_is_down(KPHB_KEY_SWS) || api->key_is_down(KPHB_KEY_SWR)) { why = "shutter"; break; }
         uint32_t now0 = api->ticks_ms();
         if (now0 - t_lv >= 50u) {
-            if (!in_liveview()) break;
+            if (!in_liveview()) { why = "lv"; break; }
             t_lv = now0;
         }
 
-        if (!get_lv_frame_src(&src)) break;
+        if (!get_lv_frame_src(&src)) { why = "src"; break; }
         if (src.ring_idx == last_ring && src.vsync == last_vsync) {
             api->sleep_ms(1);
             continue;
@@ -978,62 +1055,50 @@ static void record_avi_session(void) {
         last_vsync = src.vsync;
 
         uint32_t te0 = api->ticks_ms();
-        uint32_t jlen = hw_jpeg_encode_crop(&src, out_w, out_h, target_bytes);
-        enc_ms_sum += (api->ticks_ms() - te0);
-        if (!jlen) continue;
+        uint32_t jcs = hw_jpeg_submit(&src, out_w, out_h, g_jpg_buf[k]);
+        sub_ms_sum += api->ticks_ms() - te0;  /* codec mutex wait + setup */
 
-        uint32_t pad = jlen & 1u;
-        uint32_t chunk_bytes = 8u + jlen + pad;
-        if (AVI_HDR_SIZE + movi_bytes + chunk_bytes + (frames + 1u) * 16u + 8u >= MAX_AVI_BYTES) {
-            break;
+        /* While the codec runs: store the previous frame and draw the HUD */
+        int full = 0;
+        if (pend_n) {
+            full = !store_frame(g_jpg_buf[pend_k], pend_n, pend_t);
+            pend_n = 0u;
         }
-
-        if (cur && pos + chunk_bytes > g_blk_size) {  /* hand the full block to the writer */
-            ring_submit(pos);
-            cur = (uint8_t *)0;
-        }
-        if (!cur) {
-            if (g_ring_head - g_ring_tail >= RING_BLKS) { dropped++; continue; }
-            cur = g_ring + (g_ring_head & (RING_BLKS - 1u)) * g_blk_size;
-            pos = 0u;
-        }
-
-        /* Record idx1 entry (offset relative to "movi" FourCC at 0xFFC -> first chunk is +4) */
-        g_idx_off[frames] = 4u + movi_bytes;
-        g_idx_len[frames] = jlen;
-
-        put_4cc(cur + pos, '0', '0', 'd', 'c');
-        put_le32(cur + pos + 4u, jlen);
-        mem_copy(cur + pos + 8u, g_jpg_buf, jlen);
-        if (pad) cur[pos + 8u + jlen] = 0u;
-        pos        += chunk_bytes;
-        movi_bytes += chunk_bytes;
-        if (jlen > max_frame_sz) max_frame_sz = jlen;
-        if (!frames) t_first = te0;
-        t_last = te0;
-        frames++;
-
-        if (g_max_frames && frames >= g_max_frames) break;
-
         uint32_t now = api->ticks_ms();
         if (now - t_hud >= 250u) {
             uint32_t dt = (now > t_start) ? (now - t_start) : 1u;
-            uint32_t fps_x10 = udiv32(frames * 10000u, dt);
-            uint32_t mbps_x10 = udiv32(udiv32(movi_bytes, 1024u) * 10u, dt);
-            uint32_t avg_enc = udiv32(enc_ms_sum, frames);
-            hud_draw(1, &src, frames, fps_x10, mbps_x10, avg_enc);
+            hud_draw(1, &src, r->frames, udiv32(r->frames * 10000u, dt),
+                     udiv32(udiv32(r->movi_bytes, 1024u) * 10u, dt), enc_n ? udiv32(enc_ms_sum, enc_n) : 0u);
             t_hud = now;
         }
+
+        uint32_t jlen = jcs ? hw_jpeg_wait(jcs, g_jpg_buf[k], target_bytes) : 0u;
+        uint32_t te = api->ticks_ms() - te0;
+        enc_n++;
+        enc_ms_sum += te;
+        if (te > enc_max) enc_max = te;
+        if (jlen) {
+            pend_n = jlen; pend_t = te0; pend_k = k;
+            k ^= 1u;
+        }
+        if (full) { why = "full"; break; }
+        if (g_max_frames && r->frames + (pend_n ? 1u : 0u) >= g_max_frames) { why = "max"; break; }
     }
+    if (pend_n && !store_frame(g_jpg_buf[pend_k], pend_n, pend_t)) why = "full";
+    uint32_t frames = r->frames, movi_bytes = r->movi_bytes, max_frame_sz = r->max_frame;
+    uint32_t t_first = r->t_first, t_last = r->t_last, dropped = r->dropped;
 
     ((int (*)(int, int))FW_CHG_PRI)(0, pri0);
     /* Hand over the last block and wait for the card */
-    if (cur && pos) ring_submit(pos);
+    if (r->cur && r->pos) ring_submit(r->pos);
     put_s(g_status, "Writing...");
     hud_draw(1, &src, frames, 0u, 0u, 0u);
     writer_stop();
     api->free(g_ring);
     g_ring = (uint8_t *)0;
+    uint32_t pool_free1 = 0u, pool_big1 = 0u;
+    pool_info(&pool_free1, &pool_big1);
+    api->printf("[MJPEG] buffer freed: pool free %u -> %u (max %u)\n", pool_free0, pool_free1, pool_big1);
 
     /* Append idx1 chunk (16 bytes per frame) */
     uint32_t idx1_bytes = frames * 16u;
@@ -1069,7 +1134,7 @@ static void record_avi_session(void) {
     api->file_close(fh);
 
     uint32_t mbps_x10 = udiv32(udiv32(movi_bytes, 1024u) * 10u, total_ms);
-    uint32_t avg_enc = frames ? udiv32(enc_ms_sum, frames) : 0u;
+    uint32_t avg_enc = enc_n ? udiv32(enc_ms_sum, enc_n) : 0u;
 
     char line[256];
     char *p = put_s(line, "[MJPEG] SAVED ");
@@ -1081,11 +1146,16 @@ static void record_avi_session(void) {
     p = put_s(p, "fps "); p = put_u(p, udiv32(mbps_x10, 10u)); p = put_s(p, ".");
     p = put_u(p, mbps_x10 - udiv32(mbps_x10, 10u) * 10u);
     p = put_s(p, "MB/s enc="); p = put_u(p, avg_enc);
-    p = put_s(p, "ms drop="); p = put_u(p, dropped);
+    p = put_s(p, "ms max="); p = put_u(p, enc_max);
+    p = put_s(p, " sub="); p = put_u(p, enc_n ? udiv32(sub_ms_sum, enc_n) : 0u);
+    p = put_s(p, " fail="); p = put_u(p, g_enc_to); p = put_s(p, "/"); p = put_u(p, g_enc_ovf);
+    p = put_s(p, "/"); p = put_u(p, g_enc_bad);
+    p = put_s(p, " drop="); p = put_u(p, dropped);
     p = put_s(p, " miss="); p = put_u(p, missed);
     p = put_s(p, " blk="); p = put_u(p, g_ring_head);
     p = put_s(p, " wmax="); p = put_u(p, g_wr_max_ms);
-    p = put_s(p, g_wr_err ? "ms WRITE ERROR\r\n" : "ms\r\n");
+    p = put_s(p, "ms stop="); p = put_s(p, why);
+    p = put_s(p, g_wr_err ? " WRITE ERROR\r\n" : "\r\n");
     log_append(line);
 
     p = put_s(g_status, "OK ");
@@ -1153,7 +1223,7 @@ void app_main(const kphb_api_t *a) {
     init_rw_alias();
 
     /* Allocate DMA & staging buffers from Pool 0 */
-    g_jpg_raw = (uint8_t *)api->alloc(JPG_MAX_BYTES + 64u);
+    g_jpg_raw = (uint8_t *)api->alloc(2u * JPG_MAX_BYTES + 64u);
     g_wbuf    = (uint8_t *)api->alloc(WRITE_BUF_SIZE);
     g_idx_off = (uint32_t *)api->alloc(MAX_FRAMES * 4u);
     g_idx_len = (uint32_t *)api->alloc(MAX_FRAMES * 4u);
@@ -1162,8 +1232,9 @@ void app_main(const kphb_api_t *a) {
         api->printf("[MJPEG] Pool 0 alloc failed\n");
         goto cleanup;
     }
-    g_jpg_buf = (uint8_t *)(((uint32_t)g_jpg_raw + 63u) & ~63u);
-    cache_sync_range((uint32_t)g_jpg_buf, JPG_MAX_BYTES);
+    g_jpg_buf[0] = (uint8_t *)(((uint32_t)g_jpg_raw + 63u) & ~63u);
+    g_jpg_buf[1] = g_jpg_buf[0] + JPG_MAX_BYTES;
+    cache_sync_range((uint32_t)g_jpg_buf[0], 2u * JPG_MAX_BYTES);
     mem_zero(g_osd_fb, OSD_W * OSD_H * 4u);
 
     mem_zero(g_eflg, sizeof(g_eflg));
