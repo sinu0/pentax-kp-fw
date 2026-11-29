@@ -231,7 +231,7 @@ export function createDemo({ onFrame, onEvent }) {
     }
     return thumbs.get(path);
   };
-  let tether = { on: false, auto_download: false };
+  let tether = { on: true, auto_download: false };
   function newShot() {
     const folder = folders[0], f = mkFile(folder, ++shots, "DNG", Math.abs(focus) / 60);
     gallery[folder].unshift(f);

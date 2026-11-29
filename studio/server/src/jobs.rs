@@ -178,7 +178,7 @@ impl Ctl {
             root,
             sessions,
             seen: Seen::default(),
-            tether: AtomicBool::new(false),
+            tether: AtomicBool::new(true), // the camera's own shots reach Recent; auto-download stays off
             auto_download: AtomicBool::new(false),
             jobs: Mutex::new(Vec::new()),
             cancel: Mutex::new(None),

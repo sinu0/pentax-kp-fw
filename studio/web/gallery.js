@@ -336,6 +336,9 @@ async function setTether(onv, auto) {
   if (await api("/api/tether", { on: onv, auto_download: auto })) Object.assign(tether, { on: onv, auto });
   showTether();
 }
+api("/api/state", undefined, { quiet: true }).then((s) => { // the server's tether (on by default), not a guess
+  if (s?.tether) { Object.assign(tether, { on: s.tether.on, auto: s.tether.auto_download }); showTether(); }
+});
 $("#g-tether").onchange = (e) => setTether(e.target.checked, tether.auto);
 for (const c of $$(".tether-auto")) c.onchange = (e) => setTether(e.target.checked || tether.on, e.target.checked);
 

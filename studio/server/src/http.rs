@@ -706,7 +706,7 @@ mod tests {
         assert!(req(addr, "POST", "/api/sync", "{}").await.1.contains(r#""updated":[]"#)); // the second time all is the same
         assert_eq!(req(addr, "POST", "/api/key", r#"{"key":"lv"}"#).await.0, 400); // not in the agent's table
         let st: Value = serde_json::from_str(&req(addr, "GET", "/api/state", "").await.1).unwrap();
-        assert!(st["focus_pos"].is_i64() && st["tether"]["on"] == false && st["job"].is_null(), "{st}");
+        assert!(st["focus_pos"].is_i64() && st["tether"]["on"] == true && st["job"].is_null(), "{st}");
         let (c, b) = req(addr, "GET", "/api/thumb?path=C:%5CDCIM%5C100PENTX%5CKP_LIVE_STATUS.PNG", "").await;
         assert!(c == 200 || !root.join("ext/kp_live_status.png").exists(), "{c} {b}");
         assert_eq!(req(addr, "POST", "/api/rate", r#"{"local":"session/../x","rating":3}"#).await.0, 400);
