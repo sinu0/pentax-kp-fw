@@ -152,7 +152,8 @@ class Session:
         machine = "kp" + (f",photo={self.photo}" if self.photo else "")
         cmd = [str(QEMU), "-M", machine, "-kernel", str(self.root / "main.bin"), "-display", "none", "-monitor", "none", *AUDIO,
                "-serial", "stdio", "-S", "-qmp", f"unix:{sock},server=on,wait=off", *accel, *card_args(self.sdcard, self.tmp.name), *self.args]
-        self.proc = spawn(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        # TMPDIR: kp-stub-files makes its kpemu-files-* dir there; a QEMU that is killed skips its own cleanup, this dir's goes
+        self.proc = spawn(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, "TMPDIR": self.tmp.name})
         self.lines, self.seen, self.carry = queue.Queue(), 0, ""
         threading.Thread(target=lambda: [self.lines.put(raw) for raw in self.proc.stdout], daemon=True).start()
         threading.Thread(target=lambda: [self.lines.put(b"qemu: " + raw) for raw in self.proc.stderr], daemon=True).start()
@@ -312,7 +313,7 @@ def run(argv):
         cmd = [str(QEMU), "-M", machine, "-kernel", str(firmware_root(opts.adjust, opts.root) / "main.bin"), "-display", display(opts.window), "-monitor", "none", *AUDIO,
                "-serial", "stdio", "-S", "-qmp", f"unix:{sock},server=on,wait=off",
                "-accel", "tcg,thread=single" if opts.single else "tcg,thread=multi", *card_args(opts.sdcard, tmp), *opts.qemu_arg]
-        proc = spawn(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc = spawn(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, "TMPDIR": tmp})
         lines = queue.Queue()
         threading.Thread(target=lambda: [lines.put(raw) for raw in proc.stdout] and lines.put(None), daemon=True).start()
         # QEMU's own messages and the stubs' log lines (kp_log) on stderr, apart so they never split a UART line
