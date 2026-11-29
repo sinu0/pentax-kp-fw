@@ -77,7 +77,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [x] kp-disp `shm_thread`: wait before reset can lose a wakeup when there is no VSYNC (review note; harmless with VSYNC) (checked 2026-11-29: no lost frame; a kick between the wait's return and the reset is dropped, but the compose runs after the reset and reads the newer registers, and a kick after the reset keeps the event set)
 - [x] Studio temperatures: `State.temps` / `temp_level` from the 7 thermistor AD codes (one 14-byte `KPHB_PEEK` every 2 s, `studio/server/src/temp.rs`), top-bar chip coloured by level with a popover, Temp on the status screen, demo temps that rise; Gallery Exif shows the per-shot CameraTemperature (MakerNote 0x0047)
 - [ ] KP check (owner, read-only): Studio's temperature chip against the camera's thermometer icon; are the AD codes 10-bit and do they change while idle (CC sampling, `docs/temperature.md`)
-- [ ] QEMU/Python emulator: answer the CC thermistor A/D (channels 0x12, 2, 3 with DPU mux, 4) from a QOM knob `temp-c` (default 25) so `--emu` shows temperatures; add it to `knob.rs` and the Emulator card (today the CC logs `Temperature AD-Code 0`, Studio shows n/a)
+- [x] QEMU/Python emulator: answer the CC thermistor A/D (channels 0x12, 2, 3 with DPU mux, 4) from a QOM knob `temp-c` (default 25) so `--emu` shows temperatures; add it to `knob.rs` and the Emulator card (today the CC logs `Temperature AD-Code 0`, Studio shows n/a)
 
 ## Tasks
 - [ ] Try the backport mods and apps on the real KP one at a time (start with Custom Image looks and crop; AF, SR and astro last)

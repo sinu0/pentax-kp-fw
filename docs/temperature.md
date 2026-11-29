@@ -115,6 +115,8 @@ CC-local temperatures: `FUN_400422f0` (CC, table + log in fixed point) and `FUN_
 
 CC sampling: `FUN_40042484` runs from capture/live-view sequences (callers 0x400226dc, 0x40023cd0, 0x40024ce4, 0x40025fb4, 0x40026784, 0x4004df20) and from pending-command code 0x17 in `FUN_400b24d8`. The debug command `CPU_tempad` (0x400d6234) logs "CIS Tremistor-AD". How often it runs when idle is not known.
 
+Emulator: both emulators hook the CC's one A/D conversion `FUN_40041ff8` (adc, channel, bits) and return the inverse of formulas A, B and C for one temperature: QOM `/machine temp-c` (degrees C, default 25, Studio `--emu` slider -10..70) in `qemu/hw/misc/kp-stub-level.c`, `--set temp_c=25` in `emu/soc/stubs/level.py`. Channel 3 takes formula B unless the DPU mux (`FUN_4002d778`) is 2 (formula A, id 5). So ids 0..5 read the knob within 1 °C; id 6 is a copy of id 2's code that Studio decodes with formula A, so it differs. Tests: `tests/test_qemu_temp.py`, `tests/test_soc_temp.py`.
+
 ## Thresholds and timings
 
 | What | Value | Where (word to patch) |

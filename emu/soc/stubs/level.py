@@ -9,6 +9,8 @@ Gravity knob: `--set level=X,Y,Z` (milli-g in the sensor's axes; default -707,-7
 at every sample, so changing `machine.board["level"]` tilts the camera at once. QOM twin: /machine level in
 qemu/hw/misc/kp-stub-level.c. docs/soc.md "CC inputs left".
 """
+import math
+
 from emu.soc.stubs.i2c import RETURN_1
 
 READ = 0x400B654C       # (this, reg, u8 *out) -> 1 ok
@@ -36,6 +38,7 @@ def registers(regs, board) -> bytearray:
 def install(machine):
     if len(machine.cpus) < 2:
         return
+    install_temp(machine)
     cc, regs = machine.cpus[1], bytearray(0x40)  # PULSE_SRC (0x22) stays 0: no tap event
 
     def read(cpu, n=1):
@@ -48,3 +51,29 @@ def install(machine):
     for addr, fn in ((READ, read), (READ_BURST, lambda cpu: read(cpu, cpu.arg(3))), (WRITE, write)):
         machine.write(addr, RETURN_1)
         cc.tap(addr, fn)
+
+
+# Thermistors (docs/temperature.md): the CC's A/D conversions answer the `temp_c` knob (degrees C, default 25) with the inverse
+# of the DC's formulas (studio/server/src/temp.rs `ad_to_c`); QOM twin: /machine temp-c in kp-stub-level.c.
+ADC_READ = 0x40041FF8  # (adc, channel, bits) -> code
+DPU_MUX = 0x4002D778   # (dpu, mux): the input mux of channel 3
+
+
+def temp_code(c, channel, mux=0) -> int:
+    """AD code (10 bit) of a thermistor at c degrees C: channel 4 formula C, channel 3 with mux 0/1 formula B, the rest A."""
+    k = c + 273.15
+    if channel == 4:
+        r = math.exp(4250 / k - 14.254)
+        x = 1024 * r / (0.2 + r)
+    elif channel == 3 and mux != 2:
+        x = 768 / (math.exp(4034 / k - 13.53) + 0.06912 + 0.75)
+    else:
+        r = math.exp(4100 / k - 13.751)
+        x = 1024 * r / (0.44118 + r)
+    return max(1, min(1023, round(x)))
+
+
+def install_temp(machine):
+    cc, mux = machine.cpus[1], [0]
+    cc.tap(DPU_MUX, lambda cpu: mux.__setitem__(0, cpu.arg(1) & 3))
+    cc.stub(ADC_READ, lambda cpu: temp_code(float(machine.board.get("temp_c", 25)), cpu.arg(1), mux[0]))
