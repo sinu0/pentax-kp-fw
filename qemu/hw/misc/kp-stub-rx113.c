@@ -5,6 +5,13 @@
  * switch after the handshake); IsSshsHigh says a message waits, and SSHS (external interrupt 17) is pulsed for it.
  * The switch block follows kp-keys (disp, light, gps buttons: kp_keys_rx113_switch); the other information
  * blocks stay at zero. shortcut: no `rx113_log`.
+ *
+ * Two repairs for a slow host (docs/qemu-plan.md, lost RX113 presses), both checked where the DC's SwitchService
+ * (BuildSwitchInfo) reads the CC's switch block, about every 80 ms: a pressed button stays down until the DC has read
+ * it down (its task can stay away for over a second of guest time, and a 200 ms press came and went unseen), and the
+ * switch message goes out again when the block still disagrees 100 ms after it was sent (the DC's single-slot
+ * CoreCommunicationService message or the IPCU mailbox was overwritten before the CC got the 0x2a00). shortcut: two
+ * presses within one unseen window merge into one.
  */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
@@ -14,6 +21,11 @@
 #define HANDSHAKE 0x4041B48C     /* CpuHandShakeService::HandShake(this) -> 0 ok, 1 timeout; result byte at this+0x2c */
 #define TRANSACT 0x40378CC8      /* CpuCommunication::Transact(this, Packet *request, Packet *answer) -> 0 ok */
 #define IS_SSHS_HIGH 0x4037922C  /* CpuCommunication::IsSshsHigh(this) */
+#define BUILD_SWITCH_INFO 0x403753FC  /* DC SwitchService::BuildSwitchInfo: reads the CC's switch block */
+#define BLOCK_RX (0x41300020 + 12) /* switch block byte 12 = RX113 switch byte 0 (the CC copies it there) */
+#define BUTTONS 0x64             /* disp, light, gps in switch byte 0, 0 = pressed */
+#define UNSEEN_MAX_MS 3000       /* a DC that never reads (SD Writer, power cut) gets the release after this */
+#define RESEND_MS 100            /* the switch message reaches the block in a few ms */
 #define SSHS_PIN 17        /* external interrupt 17, GIC 189 */
 #define SSHS_RETRY_MS 5
 #define HS_DTOC2_MS 2000         /* RX113: wait DSP_TO_CPU_2 low, then DSP_TO_CPU_1 high */
@@ -38,15 +50,21 @@ static struct {
     GQueue parts;   /* rest of the message being sent: GByteArray, command, index, data */
     bool timer_set;
     bool dtoc_late;  /* the 2 s wait for DSP_TO_CPU_2 is over */
+    uint8_t unseen;  /* buttons pressed that the DC has not read down yet: kept down */
+    uint8_t changed; /* buttons the switch message changed that the block does not show yet */
+    int64_t sent_ms; /* when the switch message last went out */
     enum { HANDSHAKE_WAIT, ACTIVE, SD_BOOT_HOLD } state;
     int64_t start_ms;
-    QEMUTimer *sshs, *dtoc;
+    QEMUTimer *sshs, *dtoc, *unseen_cap;
 } rx;
 
 static void schedule(int ms);
 
 static void send_msg(uint8_t cmd)
 {
+    if (cmd == CMD_SWITCH) {
+        rx.sent_ms = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
+    }
     GByteArray *m = g_byte_array_new();
 
     g_byte_array_append(m, &cmd, 1);
@@ -74,11 +92,45 @@ static void schedule(int ms)
 
 static void switch_changed(void *opaque)
 {
-    rx.info[CMD_SWITCH][0] = kp_keys_rx113_switch();
+    uint8_t now = kp_keys_rx113_switch(), pressed = rx.info[CMD_SWITCH][0] & ~now & BUTTONS;
+
+    if (pressed) {
+        rx.unseen |= pressed;
+        timer_mod(rx.unseen_cap, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + UNSEEN_MAX_MS);
+    }
+    now &= ~rx.unseen;
+    if (now == rx.info[CMD_SWITCH][0]) {
+        return;   /* a release that waits for the DC */
+    }
+    rx.changed |= (rx.info[CMD_SWITCH][0] ^ now) & BUTTONS;
+    rx.info[CMD_SWITCH][0] = now;
     if (rx.state == ACTIVE) {
         send_msg(CMD_SWITCH);
         schedule(1);
     }
+}
+
+static void unseen_expired(void *opaque)
+{
+    rx.unseen = 0;
+    switch_changed(NULL);
+}
+
+/* The DC reads the switch block: the buttons it finds down are seen (a release that waited goes out now); a change
+ * the block still lacks lost its message. Only our own changes: a CC record (the agent's hold) may differ for good. */
+static bool build_switch_info(ARMCPU *cpu, void *opaque)
+{
+    uint8_t block;
+
+    kp_read(cpu, BLOCK_RX, &block, 1);
+    rx.changed &= block ^ rx.info[CMD_SWITCH][0];
+    if (rx.unseen & ~block) {
+        rx.unseen &= block;
+        switch_changed(NULL);
+    } else if (rx.changed && rx.state == ACTIVE && qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) - rx.sent_ms > RESEND_MS) {
+        send_msg(CMD_SWITCH);
+    }
+    return false;
 }
 
 static void hs_error(void)
@@ -194,8 +246,10 @@ void kp_stub_rx113_init(void)
     rx.start_ms = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
     rx.sshs = timer_new_ms(QEMU_CLOCK_VIRTUAL, raise_sshs, NULL);
     rx.dtoc = timer_new_ms(QEMU_CLOCK_VIRTUAL, dtoc_timeout, NULL);
+    rx.unseen_cap = timer_new_ms(QEMU_CLOCK_VIRTUAL, unseen_expired, NULL);
     timer_mod(rx.dtoc, rx.start_ms + HS_DTOC2_MS);
     kp_hook(HANDSHAKE, KP_DC, handshake, NULL);
     kp_hook(TRANSACT, KP_DC, transact, NULL);
     kp_hook(IS_SSHS_HIGH, KP_DC, is_sshs_high, NULL);
+    kp_hook(BUILD_SWITCH_INFO, KP_DC, build_switch_info, NULL);
 }

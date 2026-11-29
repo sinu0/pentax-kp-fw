@@ -240,19 +240,6 @@ class Session:
             self.run(50)
         return False
 
-    def press_until(self, name, pattern, ms=1500, tries=3):
-        """Press `name` (200 ms) until a log line matching `pattern` comes within `ms` of guest time; the number of
-        presses. shortcut: for the RX113 buttons (disp, light, gps) only: QEMU still loses about 1 press in 100 of
-        them (was 1 in 15 before the IPCU send wait in kp-ipcu.c): the DC sends its 0x2a00 switch notice to the CC, but the
-        block byte 12 at 0x41300020 does not change (cause not found; docs/handoff.md), the CC's keys none."""
-        for n in range(1, tries + 1):
-            at = len(self.log)
-            self.press(name, 200)
-            if self.wait(pattern, ms, at):
-                return n
-            self.log.append(((time.monotonic() - self.t0) * 1000, f"qemu: test: {name} press {n} lost"))
-        raise AssertionError(f"{name}: {pattern!r} did not come after {tries} presses\n{self.text()[-1500:]}")
-
     def text(self):
         """The log without the CC's idle chatter (Temperature) and the files stub's reads."""
         return "\n".join(line for _, line in self.log if not re.search(r"Temperature|files: open [A-E]:", line))
