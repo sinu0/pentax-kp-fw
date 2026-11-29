@@ -129,3 +129,5 @@ Card: emu-level1 + `MJPEG.KPHB`, `MJPEG.INI` per step; clips checked with `ffpro
 | Sensor rate in that LV | `SelectSensorDriveMode` word patched (`mov r4, #0x11` at 0x406795CC) but the LV vsync counter (LiveViewService+0x7E8) ran at **59.8/s**: the patch does not change the still-LV sensor mode |
 
 Findings: the ~39 fps ceiling is the recording loop, not the encoder (8-9 ms/frame at 720p): synchronous `EncodeProcess`, SD writes in the same loop (stalls up to 86 ms) and 1 ms sleep polling. The Studio feed reaches 60 fps with asynchronous `JpegCodecPipeService` jobs (lv-jpeg.md). The AVI frame rate is the preset's target, not the measured capture rate.
+
+Memory for a RAM burst (KP, `shell SYS_mplt`, 2026-11-29): pool IMAGE on the status screen 698,984,448 B free, largest gettable block 423,733,248 B; in LV (GUI mode 12, FramingAdjustMode) 759,347,200 B free, largest gettable **316,292,096 B**. About 250 MB leaves margin: ~400 raw 848x480 NV12 frames (2 s at 200 fps) or ~2300 720p JPEG frames.
