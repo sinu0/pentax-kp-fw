@@ -275,14 +275,17 @@ impl Ctl {
             let _ = self.new_files().await?; // files from the camera's own button go to tether
         }
         // KP 2026-11-29: a shot sent while the meter sleeps (PowerHold off) only woke it, no release; wake it first
-        // with a short half press and wait for PH ON (the status tick reads the log; it stops once `shooting` is set)
-        if bulb.is_none() && hub.asleep.load(Relaxed) {
-            hub.run(|c| c.cmd(&["press sws 200".into()])).await?;
-            let end = Instant::now() + Duration::from_secs(3);
-            while hub.asleep.load(Relaxed) && Instant::now() < end {
+        // with the half press held, as a finger does, until PH ON shows in the log (the status tick reads it; it stops
+        // once `shooting` is set), then 500 ms; SHOT's own `hold sws` keeps it down and its end releases it
+        let asleep = bulb.is_none() && hub.asleep.load(Relaxed);
+        if asleep {
+            hub.run(|c| c.cmd(&["hold sws".into()])).await?;
+            let t = Instant::now();
+            while hub.asleep.load(Relaxed) && t.elapsed() < Duration::from_secs(3) {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            eprintln!("kp-studio: shot: meter asleep, {} after {} ms", if hub.asleep.load(Relaxed) { "no PH ON" } else { "PH ON" }, t.elapsed().as_millis());
+            tokio::time::sleep(Duration::from_millis(500)).await;
         }
         hub.shooting.store(true, Relaxed);
         let r = self.shot_keys(bulb).await;
@@ -301,6 +304,9 @@ impl Ctl {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        if found.is_empty() {
+            eprintln!("kp-studio: shot: no new file (meter was {})", if asleep { "asleep" } else { "awake" });
         }
         for (p, size) in &found {
             self.report(p, *size).await;

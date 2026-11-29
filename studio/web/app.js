@@ -152,8 +152,7 @@ function feedSend(msg) {
 }
 function sendFeedCtl() {
   const lvOpt = view.jpeg ? LV_JPEG : view.half ? LV_HALF : 0;
-  const inLv = S.state?.gui_mode === 3 || S.state?.gui_mode === 12; // the OSD choice; the picture follows lvPic
-  trackLv(S.state?.gui_mode);
+  const inLv = S.state?.gui_mode === 3 || S.state?.gui_mode === 12; // the OSD choice; the picture follows lvPic (setState, onFrame)
   const base = S.tab === "body" ? FEED_FLAGS.lvosd
     : view.layer === "hud" ? (inLv ? FEED_FLAGS.clean : FEED_FLAGS.lvosd)
     : FEED_FLAGS[view.layer];
