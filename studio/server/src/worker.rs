@@ -86,6 +86,10 @@ pub trait Cam: Send {
     fn exposure(&mut self) -> Result<Exposure> {
         Ok(Exposure::default())
     }
+    /// Firmware shutter-readiness flags (StateInformationService + ReleaseService), None where unavailable.
+    fn shot_readiness(&mut self) -> Result<Option<crate::exposure::ShotReadiness>> {
+        Ok(None)
+    }
     /// The 14 bytes of thermistor AD codes at crate::temp::AD_ADDR.
     fn temp_ad(&mut self) -> Result<Vec<u8>>;
 }
