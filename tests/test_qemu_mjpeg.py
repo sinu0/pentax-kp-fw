@@ -45,7 +45,15 @@ def read_u32(q: Session, addr: int) -> int:
     return int(m.group(1), 16)
 
 
-def verify_avi(path: Path, exp_w: int, exp_h: int, exp_frames: int, exp_fps: int) -> dict:
+def saved_fps(log: str, name: str) -> tuple[float, float]:
+    """(cap, play) fps from the clip's `[MJPEG] SAVED` line."""
+    m = re.search(rf"SAVED C:\\KPHB\\MJPEG\\{re.escape(name)} .* cap=([\d.]+)fps play=([\d.]+)fps", log)
+    assert m, f"no SAVED line for {name}"
+    return float(m.group(1)), float(m.group(2))
+
+
+def verify_avi(path: Path, exp_w: int, exp_h: int, exp_frames: int, exp_fps: float | None, log: str) -> dict:
+    """exp_fps None: a normal preset, whose AVI rate must be the measured capture rate (cap= in the log)."""
     assert path.exists(), f"missing AVI: {path}"
     size = path.stat().st_size
     assert size > 4096, f"AVI too small ({size} bytes): {path}"
@@ -65,7 +73,16 @@ def verify_avi(path: Path, exp_w: int, exp_h: int, exp_frames: int, exp_fps: int
     assert int(st["width"]) == exp_w, f"width {st['width']} != {exp_w}: {st}"
     assert int(st["height"]) == exp_h, f"height {st['height']} != {exp_h}: {st}"
     assert int(st["nb_frames"]) == exp_frames, f"nb_frames {st['nb_frames']} != {exp_frames}: {st}"
-    assert st["r_frame_rate"] == f"{exp_fps}/1", f"fps {st['r_frame_rate']} != {exp_fps}/1: {st}"
+    cap, play = saved_fps(log, path.name)
+    hdr = path.read_bytes()[:0x100]
+    mpf, scale, rate = (int.from_bytes(hdr[o:o + 4], "little") for o in (0x20, 0x80, 0x84))
+    want = cap if exp_fps is None else exp_fps
+    assert cap > 0, f"{path.name}: no measured capture fps in the log"
+    assert abs(play - want) < 0.011, f"{path.name}: play {play} != {want} (cap {cap})"
+    assert abs(rate / scale - want) < 0.011, f"{path.name}: strh rate/scale {rate}/{scale} != {want}"
+    assert abs(1e6 / mpf - want) < 0.05 * want, f"{path.name}: avih {mpf} us/frame != {want} fps"
+    num, den = (int(x) for x in st["r_frame_rate"].split("/"))
+    assert abs(num / den - want) < 0.011, f"ffprobe fps {st['r_frame_rate']} != {want}"
 
     # Full frame-by-frame decode check (zero errors/warnings)
     dec = subprocess.run(
@@ -139,11 +156,12 @@ def main():
             q.press("raw", 150)
             assert q.wait(r"\[MJPEG\] SAVED C:\\KPHB\\MJPEG\\MJP_0001\.AVI", 30_000, at), q.text()[-2500:]
             avi1 = sd / "KPHB/MJPEG/MJP_0001.AVI"
-            verify_avi(avi1, 2000, 1120, 3, 24)
-            print(f"  ok  MJP_0001.AVI (2K 24p Cinema): 2000x1120 @ 24fps, 3 frames, {avi1.stat().st_size} B")
+            st = verify_avi(avi1, 2000, 1120, 3, None, q.text())
+            print(f"  ok  MJP_0001.AVI (2K 24p Cinema): 2000x1120 @ measured {st['r_frame_rate']}, 3 frames, "
+                  f"{avi1.stat().st_size} B")
 
             # Helper to switch preset cleanly on status screen, enter LV, record & verify
-            def test_preset(steps: int, exp_word: int, seq: int, label: str, w: int, h: int, fps: int):
+            def test_preset(steps: int, exp_word: int, seq: int, label: str, w: int, h: int, fps: float | None):
                 q.hold("live", False)
                 assert q.wait(r"New Mode Id 1$", 10_000, len(q.log)), q.text()[-1500:]
                 q.run(500)
@@ -159,17 +177,17 @@ def main():
                 name = f"MJP_{seq:04d}.AVI"
                 assert q.wait(rf"\[MJPEG\] SAVED C:\\KPHB\\MJPEG\\{name}", 35_000, at_rec), q.text()[-2500:]
                 avi = sd / "KPHB/MJPEG" / name
-                verify_avi(avi, w, h, 3, fps)
-                print(f"  ok  {name} ({label}): {w}x{h} @ {fps}fps, 3 frames, {avi.stat().st_size} B")
+                st = verify_avi(avi, w, h, 3, fps, q.text())
+                print(f"  ok  {name} ({label}): {w}x{h} @ {st['r_frame_rate']}, 3 frames, {avi.stat().st_size} B")
 
             # 3. Preset 2: 2.5K Scope 1:1 unbinned (mode 0x09 -> 6000x1200 -> 2560x1088 @ 30p)
-            test_preset(2, 0xE3A04009, 2, "2.5K Scope 1:1", 2560, 1088, 30)
+            test_preset(2, 0xE3A04009, 2, "2.5K Scope 1:1", 2560, 1088, None)
 
             # 4. Preset 3: 3K 2x2 Bin (eDebugLV=6 -> mode 0x24 -> 3000x2000 -> 2992x1680 @ 8p, stock insn)
-            test_preset(1, 0xE3A04006, 3, "3K 2x2 Bin", 2992, 1680, 8)
+            test_preset(1, 0xE3A04006, 3, "3K 2x2 Bin", 2992, 1680, None)
 
             # 5. Preset 4: 1080p50 True (mode 0x10 -> 2000x1334 -> 1920x1088 @ 50p)
-            test_preset(1, 0xE3A04010, 4, "1080p50 True", 1920, 1088, 50)
+            test_preset(1, 0xE3A04010, 4, "1080p50 True", 1920, 1088, None)
 
             # 6. Preset 6: 720p100 Slow-Mo (mode 0x11 -> 2000x800 -> 1280x720 @ 24p slow-mo)
             test_preset(2, 0xE3A04011, 5, "720p100 Slow-Mo", 1280, 720, 24)

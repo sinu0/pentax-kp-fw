@@ -591,13 +591,30 @@ static void log_append(const char *msg) {
 }
 
 /* --- Standard RIFF/AVI (MJPG) header builder (4096 bytes) --- */
-static void build_avi_header(uint8_t *hdr, uint32_t w, uint32_t h, uint32_t play_fps,
+/* n intervals in dt ms -> fps * 1000 (no 64-bit division in this freestanding build) */
+static uint32_t fps_x1000(uint32_t n, uint32_t dt_ms) {
+    if (!dt_ms) return 0u;
+    uint32_t q = udiv32(n * 1000u, dt_ms);
+    return q * 1000u + udiv32((n * 1000u - q * dt_ms) * 1000u, dt_ms);
+}
+
+static char *put_fps(char *p, uint32_t fx1000) {
+    uint32_t c = udiv32(fx1000 + 5u, 10u); /* hundredths */
+    p = put_u(p, udiv32(c, 100u));
+    p = put_s(p, ".");
+    c -= udiv32(c, 100u) * 100u;
+    if (c < 10u) p = put_s(p, "0");
+    return put_u(p, c);
+}
+
+/* fps_x1000: playback rate (dwRate / dwScale = fps_x1000 / 1000) */
+static void build_avi_header(uint8_t *hdr, uint32_t w, uint32_t h, uint32_t fps_x1000,
                              uint32_t total_frames, uint32_t max_frame_bytes,
                              uint32_t movi_data_bytes, uint32_t idx1_bytes) {
     mem_zero(hdr, AVI_HDR_SIZE);
-    if (!play_fps) play_fps = 24u;
-    uint32_t us_per_frame = udiv32(1000000u, play_fps);
-    uint32_t max_bps = max_frame_bytes * play_fps;
+    if (fps_x1000 < 1000u) fps_x1000 = 24000u;
+    uint32_t us_per_frame = udiv32(1000000000u, fps_x1000);
+    uint32_t max_bps = udiv32(max_frame_bytes, 1000u) * fps_x1000;
     /* File layout:
      *   [0x000..0x00B] RIFF <riff_sz> "AVI "
      *   [0x00C..0x0FF] LIST <hdrl_sz> "hdrl" (avih + strl[strh + strf])
@@ -650,7 +667,7 @@ static void build_avi_header(uint8_t *hdr, uint32_t w, uint32_t h, uint32_t play
     put_le32(hdr + 0x78u, 0u);
     put_le32(hdr + 0x7Cu, 0u);
     put_le32(hdr + 0x80u, 1000u);       /* dwScale */
-    put_le32(hdr + 0x84u, play_fps * 1000u); /* dwRate */
+    put_le32(hdr + 0x84u, fps_x1000);   /* dwRate */
     put_le32(hdr + 0x88u, 0u);
     put_le32(hdr + 0x8Cu, total_frames);
     put_le32(hdr + 0x90u, max_frame_bytes);
@@ -811,12 +828,11 @@ static void record_avi_session(void) {
         return;
     }
 
-    uint32_t play_fps = pr->play_fps;
-    if (pr->is_slowmo && g_slowmo_fps) play_fps = g_slowmo_fps;
-    if (!play_fps) play_fps = udiv32(pr->cap_fps_x10 + 5u, 10u);
+    /* Target rate until the clip ends; then the measured one (slow-mo: slowmo_out_fps unless 0) */
+    uint32_t play_x1000 = (uint32_t)pr->play_fps * 1000u;
 
     /* Write placeholder 4096-byte RIFF/AVI header */
-    build_avi_header(g_avi_hdr, out_w, out_h, play_fps, 0u, target_bytes, 0u, 0u);
+    build_avi_header(g_avi_hdr, out_w, out_h, play_x1000, 0u, target_bytes, 0u, 0u);
     if (!api->file_write(fh, g_avi_hdr, AVI_HDR_SIZE)) {
         api->file_close(fh);
         put_s(g_status, "ERR: AVI header write failed");
@@ -833,6 +849,7 @@ static void record_avi_session(void) {
     uint32_t last_vsync = 0xFFFFFFFFu;
     uint32_t t_start = api->ticks_ms();
     uint32_t t_hud = t_start;
+    uint32_t t_first = 0u, t_last = 0u; /* capture times of the first and last saved frame */
     uint32_t raw_was_down = 1u; /* wait for RAW release before allowing RAW stop */
 
     put_s(g_status, path + 14); /* "MJP_NNNN.AVI" */
@@ -882,6 +899,8 @@ static void record_avi_session(void) {
         wpos       += chunk_bytes;
         movi_bytes += chunk_bytes;
         if (jlen > max_frame_sz) max_frame_sz = jlen;
+        if (!frames) t_first = te0;
+        t_last = te0;
         frames++;
 
         if (wpos >= WRITE_FLUSH_AT) {
@@ -933,12 +952,10 @@ static void record_avi_session(void) {
     /* Finalize RIFF/AVI header at offset 0 */
     uint32_t total_ms = api->ticks_ms() - t_start;
     if (!total_ms) total_ms = 1u;
-    uint32_t meas_fps_x10 = udiv32(frames * 10000u, total_ms);
-    if (pr->is_slowmo && g_slowmo_fps == 0u && frames >= 2u) {
-        play_fps = udiv32(meas_fps_x10 + 5u, 10u);
-        if (!play_fps) play_fps = 24u;
-    }
-    build_avi_header(g_avi_hdr, out_w, out_h, play_fps, frames, max_frame_sz, movi_bytes, idx1_bytes);
+    uint32_t cap_x1000 = (frames >= 2u) ? fps_x1000(frames - 1u, t_last - t_first) : 0u;
+    if (cap_x1000 >= 1000u && !(pr->is_slowmo && g_slowmo_fps)) play_x1000 = cap_x1000;
+    else if (pr->is_slowmo && g_slowmo_fps) play_x1000 = g_slowmo_fps * 1000u;
+    build_avi_header(g_avi_hdr, out_w, out_h, play_x1000, frames, max_frame_sz, movi_bytes, idx1_bytes);
     api->file_seek(fh, 0, KPHB_SEEK_SET);
     api->file_write(fh, g_avi_hdr, AVI_HDR_SIZE);
     api->file_close(fh);
@@ -951,9 +968,8 @@ static void record_avi_session(void) {
     p = put_s(p, path);
     p = put_s(p, " "); p = put_u(p, out_w); p = put_s(p, "x"); p = put_u(p, out_h);
     p = put_s(p, " f="); p = put_u(p, frames);
-    p = put_s(p, " cap="); p = put_u(p, udiv32(meas_fps_x10, 10u)); p = put_s(p, ".");
-    p = put_u(p, meas_fps_x10 - udiv32(meas_fps_x10, 10u) * 10u);
-    p = put_s(p, "fps play="); p = put_u(p, play_fps);
+    p = put_s(p, " cap="); p = put_fps(p, cap_x1000);
+    p = put_s(p, "fps play="); p = put_fps(p, play_x1000);
     p = put_s(p, "fps "); p = put_u(p, udiv32(mbps_x10, 10u)); p = put_s(p, ".");
     p = put_u(p, mbps_x10 - udiv32(mbps_x10, 10u) * 10u);
     p = put_s(p, "MB/s enc="); p = put_u(p, avg_enc); p = put_s(p, "ms\r\n");
@@ -962,8 +978,7 @@ static void record_avi_session(void) {
     p = put_s(g_status, "OK ");
     p = put_s(p, path + 14);
     p = put_s(p, " "); p = put_u(p, frames); p = put_s(p, "f ");
-    p = put_u(p, udiv32(meas_fps_x10, 10u)); p = put_s(p, ".");
-    p = put_u(p, meas_fps_x10 - udiv32(meas_fps_x10, 10u) * 10u);
+    p = put_fps(p, cap_x1000);
     put_s(p, "fps");
 
     /* Wait for RAW release before returning to idle */
