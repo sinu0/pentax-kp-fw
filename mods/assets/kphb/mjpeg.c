@@ -689,6 +689,7 @@ static void hud_text(uint32_t x, uint32_t y, const char *s, uint32_t c) {
 static void hud_draw(int recording, const lv_frame_src_t *src, uint32_t frames, uint32_t fps_x10,
                      uint32_t mbps_x10, uint32_t avg_enc_ms) {
     if (!g_osd_fb) return;
+    if (!in_liveview()) { osd0_hide(); return; }  /* lever left LV mid-clip: never draw over the status screen (KP) */
     const mjpeg_preset_t *pr = &PRESETS[g_preset];
     uint32_t bg  = recording ? 0xD0141450u : 0xB8101010u; /* AABBGGRR */
     uint32_t bdr = recording ? 0xFF3030FFu : 0xFF60C0FFu;
