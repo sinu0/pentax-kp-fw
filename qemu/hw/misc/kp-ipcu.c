@@ -21,6 +21,7 @@
 #include "qemu/main-loop.h"
 #include "qemu/timer.h"
 #include "system/tcg.h"
+#include "hw/core/cpu.h"
 
 #define TYPE_KP_IPCU "kp-ipcu"
 OBJECT_DECLARE_SIMPLE_TYPE(KpIpcuState, KP_IPCU)
@@ -31,7 +32,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(KpIpcuState, KP_IPCU)
 #define ACK 0x2000
 #define MB(off) (((off) - 0x100) >> 7)
 #define MBBASE(mb) (0x100 + 0x80 * (mb))
-#define SEND_WAIT_MS 5   /* a receiver that does not acknowledge within this long is parked */
+#define SEND_WAIT_MS 50   /* a receiver that does not acknowledge within this long is parked (acks took up to 14 ms) */
 
 struct KpIpcuState {
     SysBusDevice parent_obj;
@@ -40,6 +41,9 @@ struct KpIpcuState {
     bool lines[UNITS];
     uint32_t dst[MAILBOXES], mask[MAILBOXES], ack[MAILBOXES];
     QemuCond taken;   /* a receiver cleared its DST bit */
+    int8_t waits[2];      /* per vCPU (the DC, the CC): the mailbox it waits on in a SEND, else -1 */
+    bool unread[MAILBOXES];   /* a request the receiver has not taken yet */
+    uint64_t sends, overwrites, timeouts, mutual, wait_us;   /* QOM counters */
 };
 
 static uint32_t pending(KpIpcuState *s, int unit)
@@ -85,7 +89,10 @@ static void ipcu_claim(void *opaque, hwaddr off, uint64_t value)
 static void ipcu_store(void *opaque, hwaddr off, uint64_t value)
 {
     KpIpcuState *s = opaque;
+    int mb = MB(off);
 
+    s->overwrites += s->unread[mb];   /* the request is withdrawn (0) or replaced (1) before the receiver took it */
+    s->unread[mb] = (value & 1) && (s->dst[mb] & ~s->mask[mb]);
     s->regs.v[off] = value;
     update(s);
     /*
@@ -94,14 +101,32 @@ static void ipcu_store(void *opaque, hwaddr off, uint64_t value)
      * microseconds, a CC vCPU that the host delays by a millisecond lost the first message (an RX113 button press;
      * about 1 in 15). So the sender waits until the receiver has acknowledged.
      */
-    if ((value & 1) && qemu_tcg_mttcg_enabled()) {
-        int mb = MB(off);
-        bool wait = s->dst[mb] & ~s->mask[mb];
-        int64_t end = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + SEND_WAIT_MS;
+    if (value & 1) {
+        bool wait = s->unread[mb];
+        int me = current_cpu ? current_cpu->cpu_index : 0, theirs = s->waits[!me];
+        int64_t t0 = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), end;
 
-        while (wait && !s->ack[mb] && qemu_clock_get_ms(QEMU_CLOCK_REALTIME) < end) {
+        s->sends += wait;
+        if (!wait || !qemu_tcg_mttcg_enabled()) {
+            return;
+        }
+        /*
+         * A vCPU blocked here takes no interrupt, so a receiver that is itself waiting in a SEND (the other core; ours
+         * would be the acknowledge it waits for) never reads our mailbox: both would wait out the cap. Then the second
+         * sender does not wait. One whose acknowledge has come is only about to wake: not blocked.
+         */
+        if (theirs >= 0 && !s->ack[theirs]) {
+            s->mutual++;
+            return;
+        }
+        s->waits[me] = mb;
+        end = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + SEND_WAIT_MS;
+        while (!s->ack[mb] && qemu_clock_get_ms(QEMU_CLOCK_REALTIME) < end) {
             qemu_cond_timedwait_bql(&s->taken, 1);
         }
+        s->waits[me] = -1;
+        s->timeouts += !s->ack[mb];
+        s->wait_us += (qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - t0) / 1000;
     }
 }
 
@@ -123,6 +148,9 @@ static void ipcu_bits(void *opaque, hwaddr off, uint64_t value)
     if (state == &s->dst[mb] && !*state &&
         (s->regs.v[base + 0x04] & 7) && (s->regs.v[base + 0x08] & 1)) {
         s->ack[mb] = 1;  /* modes other than 0: the last receiver's clear acknowledges */
+    }
+    if (!s->dst[mb] || s->ack[mb]) {
+        s->unread[mb] = false;
     }
     update(s);
     qemu_cond_broadcast(&s->taken);
@@ -187,6 +215,12 @@ static void kp_ipcu_realize(DeviceState *dev, Error **errp)
     for (int u = 0; u < UNITS; u++) {
         sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq[u]);
     }
+    s->waits[0] = s->waits[1] = -1;
+    object_property_add_uint64_ptr(OBJECT(dev), "sends", &s->sends, OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(OBJECT(dev), "overwrites", &s->overwrites, OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(OBJECT(dev), "timeouts", &s->timeouts, OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(OBJECT(dev), "mutual", &s->mutual, OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(OBJECT(dev), "wait-us", &s->wait_us, OBJ_PROP_FLAG_READ);
 }
 
 static void kp_ipcu_class_init(ObjectClass *oc, const void *data)

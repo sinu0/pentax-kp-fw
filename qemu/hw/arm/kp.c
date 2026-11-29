@@ -319,7 +319,10 @@ static void kp_init(MachineState *machine)
     kp_wire(dev, 2 * 5, gic, 206);      /* debug UART: RX, TX */
     kp_wire(dev, 2 * 5 + 1, gic, 207);
 
-    dev = kp_map("kp-ipcu", 0xFFF50000);
+    dev = qdev_new("kp-ipcu");
+    object_property_add_child(qdev_get_machine(), "kp-ipcu", OBJECT(dev));   /* its counters, for tests */
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0xFFF50000);
     for (int u = 0; u < 16; u++) {
         kp_wire(dev, u, gic, 48 + u);
     }
