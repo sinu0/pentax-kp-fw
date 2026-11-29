@@ -33,6 +33,7 @@ One line per file in `docs/`. Each file's own header says what it covers and how
 - [af](af.md): Autofocus map for phase and contrast AF, with tunable parameters.
 - [af-loop-model](af-loop-model.md): Design and results of the QEMU model for the phase-AF loop.
 - [bitrate](bitrate.md): Movie bitrate tables, recording limits and the patch for them.
+- [movie-progressive](movie-progressive.md): Why `movie_progressive` hangs 1080p50/60 (encoder load doubled, overflow abort wedges); retire it.
 - [temperature](temperature.md): Temperature sensors, status levels and overheat shutdown logic.
 - [icons](icons.md): UI icon resource format, palette and how to replace an icon.
 - [gui-modes](gui-modes.md): GuiModeManager CreateMode table: mode ids, classes and groups.
