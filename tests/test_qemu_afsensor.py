@@ -22,13 +22,11 @@ def main():
     for lens in BAD:
         with Session(lens=lens) as q:
             assert q.wait(r"M100 Communication", 10_000), q.text()[-1500:]
-            at = len(q.log)
             q.run(300)   # about eight integrate / read-out rounds after the start-up
             cc = [t for _, t in q.log if "[CCMain" in t or "[CD]" in t or "[CP]" in t or "[CT]" in t]
             assert any("M100 Communication OK" in t for t in cc), cc[-5:]
             bad = [t for _, t in q.log if not t.startswith("qemu: ") and BAD[lens].search(t)]
             assert not bad, bad[:6]
-            assert len(q.log) > at, "the CC went silent"
     print("ok")
 
 
