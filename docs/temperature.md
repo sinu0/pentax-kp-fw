@@ -111,7 +111,7 @@ Equivalent AD codes of the limits (computed from the formulas, nearest integer):
 | card 57 / 60 / 68 / 72 °C (A) | 383 / 357 / 293 / 265 (or less) |
 | wifi 67 °C (C) | 474 (or less) |
 
-CC-local temperatures: `FUN_400422f0` (CC, table + log in fixed point) and `FUN_400422c8` (CC, `(AD-0x889)>>3`, clamp -128..127) fill `ThermistorAdService` +0x2a..+0x2f. They are not written to shared RAM by `FUN_40042484`. Their users were not traced. The CC string `m_pcThermistorAdService` is in `AfAccessor::Initialize` (0x40048790), so the CC probably uses them for AF temperature correction [G].
+CC-local temperatures: `FUN_400422f0` (CC, table + log in fixed point) and `FUN_400422c8` (CC, `(AD-0x889)>>3`, clamp -128..127) fill `ThermistorAdService` +0x2a..+0x2f. They are not written to shared RAM by `FUN_40042484`. `+0x2a` and `+0x2c` are Kelvin x 8, `+0x2e` / `+0x2f` signed °C. **AF uses +0x2a** (`AfAccessor`+0x98 = this service): `AfPredictor::SumDefocusCorrections` adds `FUN_40098358` = (T8 - 0x951) x an adjust-data coefficient per sign / 256, 0x951 = 25.0 °C (no term at 25 °C) [F]. AD code 0 (the emulators before the temp-c knob) reads as -39 °C and shifted AF.S by about +50 pulses (`docs/af-loop-model.md` 7, "Thermistor input"). Other readers: `FUN_4004df58` (+0x2c, `FUN_400a809c`), `FUN_40049358` (+0x2f) and the AF debug block `FUN_40049370` (+0x2e, +0x2f) [F, uses not traced].
 
 CC sampling: `FUN_40042484` runs from capture/live-view sequences (callers 0x400226dc, 0x40023cd0, 0x40024ce4, 0x40025fb4, 0x40026784, 0x4004df20) and from pending-command code 0x17 in `FUN_400b24d8`. The debug command `CPU_tempad` (0x400d6234) logs "CIS Tremistor-AD". How often it runs when idle is not known.
 
