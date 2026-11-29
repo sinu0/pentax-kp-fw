@@ -304,7 +304,74 @@ static int patch_fw_u32(uint32_t va, uint32_t expect_old, uint32_t newv) {
     return (*(const volatile uint32_t *)va == newv) ? 1 : 0;
 }
 
+static void log_append(const char *msg);
+
 /* --- Sensor drive mode control (100% reversible) --- */
+/* docs/mjpeg-video.md "Sensor drive modes in still LV": SetupLiveView picks still drive mode 6, which programs the
+ * SynchronousSignalDriver with sync entry 0xA (HD 758 clk x 1586 lines = 60 Hz). Modes 0x11/0x12 use the same sensor
+ * readout and Bayer window with entries 0xF/0x10 (540 x 1334 = 100 Hz, 540 x 888 = 150 Hz). Pointing entry 0xA at
+ * 0xF/0x10 gives 100/150 Hz in still LV by a heap data write: no .text patch, so no I-cache question. */
+#define SSD_SYNC_STILL 0x0Au
+static uint32_t g_ssd_slot = 0u;   /* &ssd->sync[0xA] while redirected */
+static uint32_t g_ssd_orig = 0u;   /* its stock pointer */
+static uint32_t g_ic_sled  = 0u;   /* I-cache eviction stubs (pool block, never freed) */
+
+static int ram_ptr(uint32_t p) { return p >= RAM_BASE && p < 0x80000000u && !(p & 3u); }
+
+static uint32_t lv_service(void) {
+    uint32_t fac = ((uint32_t (*)(void))FW_LV_FACTORY)();
+    return fac ? *(const volatile uint32_t *)(fac + 0x04u) : 0u;
+}
+
+/* LiveViewService+0xA38 FrontEndViewDriver, +0x10 FrontEndDriver, +0x14 SynchronousSignalDriver */
+static uint32_t sync_driver(void) {
+    uint32_t p = lv_service();
+    if (!ram_ptr(p)) return 0u;
+    p = *(const volatile uint32_t *)(p + 0xA38u);
+    if (!ram_ptr(p)) return 0u;
+    p = *(const volatile uint32_t *)(p + 0x10u);
+    if (!ram_ptr(p)) return 0u;
+    p = *(const volatile uint32_t *)(p + 0x14u);
+    return ram_ptr(p) ? p : 0u;
+}
+
+/* sync entry = u16 {hd_clocks, 100, div, vd_lines, half, alt} (FUN_409f92c4) */
+static int sync_entry_is(uint32_t e, uint32_t hd, uint32_t lines) {
+    return ram_ptr(e) && *(const volatile uint16_t *)e == hd && *(const volatile uint16_t *)(e + 6u) == lines;
+}
+
+static int redirect_still_sync(uint32_t src_id, uint32_t hd, uint32_t lines) {
+    uint32_t ssd = sync_driver();
+    if (!ssd) return 0;
+    uint32_t slot = ssd + 0x14u + SSD_SYNC_STILL * 4u;
+    uint32_t orig = *(const volatile uint32_t *)slot;
+    uint32_t src = *(const volatile uint32_t *)(ssd + 0x14u + src_id * 4u);
+    if (!sync_entry_is(orig, 0x2F6u, 0x632u) || !sync_entry_is(src, hd, lines)) return 0;
+    g_ssd_slot = slot;
+    g_ssd_orig = orig;
+    *(volatile uint32_t *)slot = src;
+    return 1;
+}
+
+/* The A9 L1 I-cache (32 KB, 4-way, 32 B lines, index VA[12:5]) is never invalidated for us (USR mode, no firmware
+ * SVC), so a patched .text word is only fetched if its line is not cached. Evict it: run 64 `bx lr` stubs at the same
+ * VA modulo 8 KB (random replacement leaves the old line with p = 0.75^64). */
+static void icache_evict(uint32_t va) {
+    if (!g_ic_sled) {
+        /* shortcut: the 520 KB block is never freed (code ran there), one per app start; fine for a test app */
+        uint32_t raw = (uint32_t)api->alloc(0x2000u * 65u);
+        if (!raw) return;
+        uint32_t base = ((raw + 0x1FFFu) & ~0x1FFFu) + (va & 0x1FE0u);
+        for (uint32_t i = 0u; i < 64u; i++) {
+            *(volatile uint32_t *)(base + i * 0x2000u) = 0xE12FFF1Eu; /* bx lr */
+            cache_sync_range(base + i * 0x2000u, 4u);
+        }
+        g_ic_sled = base;
+    }
+    for (uint32_t i = 0u; i < 64u; i++) ((void (*)(void))(g_ic_sled + i * 0x2000u))();
+    __asm__ volatile("dsb\n\tisb" : : : "memory");
+}
+
 static void restore_sensor_mode(void) {
     uint32_t fac = ((uint32_t (*)(void))FW_LV_FACTORY)();
     if (fac && g_debug_lv_armed) {
@@ -315,8 +382,13 @@ static void restore_sensor_mode(void) {
         }
         g_debug_lv_armed = 0u;
     }
+    if (g_ssd_slot) {
+        *(volatile uint32_t *)g_ssd_slot = g_ssd_orig;
+        g_ssd_slot = 0u;
+    }
     if (g_patched_sensor_word) {
         patch_fw_u32(FW_SELECT_SENSOR_MOV, g_patched_sensor_word, FW_SELECT_STOCK_WORD);
+        icache_evict(FW_SELECT_SENSOR_MOV);
         g_patched_sensor_word = 0u;
     }
 }
@@ -337,13 +409,44 @@ static void apply_preset_sensor_mode(uint32_t pid) {
                             (uint32_t)pr->debug_lv_idx, (uint32_t)pr->sensor_mode);
             }
         }
+    } else if (pr->sensor_mode == 0x11u || pr->sensor_mode == 0x12u) {
+        int hi = pr->sensor_mode == 0x12u;
+        if (redirect_still_sync(hi ? 0x10u : 0x0Fu, 0x21Cu, hi ? 0x378u : 0x536u))
+            api->printf("[MJPEG] sensor still sync 0xA -> 0x%x (%u Hz)\n", hi ? 0x10u : 0x0Fu, hi ? 150u : 100u);
+        else
+            api->printf("[MJPEG] sensor sync table not found\n");
     } else if (pr->sensor_mode != 0x06u) {
         uint32_t insn = 0xE3A04000u | (uint32_t)pr->sensor_mode; /* mov r4, #mode */
         if (patch_fw_u32(FW_SELECT_SENSOR_MOV, FW_SELECT_STOCK_WORD, insn)) {
+            icache_evict(FW_SELECT_SENSOR_MOV);
             g_patched_sensor_word = insn;
             api->printf("[MJPEG] sensor SelectSensorDriveMode -> 0x%x\n", (uint32_t)pr->sensor_mode);
         }
     }
+}
+
+/* One line per LV entry to MJPEG.LOG: what the sensor really runs (drive mode, sync entry, SG timing, VD rate). */
+static void sensor_diag(void) {
+    uint32_t lv = lv_service(), ssd = sync_driver();
+    if (!ram_ptr(lv) || !ssd) return;
+    uint32_t fevd = *(const volatile uint32_t *)(lv + 0xA38u);
+    uint32_t sg = *(const volatile uint32_t *)(ssd + 0x90u);
+    uint32_t t0 = api->ticks_ms(), v0 = *(const volatile uint16_t *)(lv + 0x7E8u);
+    api->sleep_ms(1000u);
+    uint32_t dt = api->ticks_ms() - t0, dv = (*(const volatile uint16_t *)(lv + 0x7E8u) - v0) & 0xFFFFu;
+    char line[200], *p = line;
+    p = put_s(p, "[MJPEG] sensor mode="); p = put_u(p, *(const volatile uint32_t *)(fevd + 0x20u));
+    p = put_s(p, " sync="); p = put_u(p, *(const volatile uint8_t *)(ssd + 0x80u));
+    if (ram_ptr(sg)) {
+        p = put_s(p, " hd="); p = put_u(p, *(const volatile uint16_t *)(sg + 0x64u) + 1u);
+        p = put_s(p, " vd="); p = put_u(p, *(const volatile uint16_t *)(sg + 0x6Au) + 1u);
+    }
+    p = put_s(p, " hs="); p = put_u(p, *(const volatile uint16_t *)(ssd + 0x94u));
+    p = put_s(p, " kind="); p = put_u(p, *(const volatile uint8_t *)(lv + 0x7DBu));
+    p = put_s(p, " zoom="); p = put_u(p, *(const volatile uint16_t *)(lv + 0x94B8u));
+    p = put_s(p, " vd/s*10="); p = put_u(p, dt ? udiv32(dv * 10000u, dt) : 0u);
+    p = put_s(p, "\r\n");
+    log_append(line);
 }
 
 /* --- Camera & LiveView inspection --- */
@@ -1047,9 +1150,11 @@ void app_main(const kphb_api_t *a) {
     uint32_t green_was = 0u, raw_was = 0u;
     uint32_t last_hud = 0u;
 
+    uint32_t lv_since = 0u;   /* ticks of LV entry, 0 = not in LV, 1 = diag done */
     while (!api->stop_requested()) {
         int lv = in_liveview();
         if (!lv) {
+            lv_since = 0u;
             if (osd_on) { osd0_hide(); osd_on = 0; }
             /* Allow GREEN alone on status screen to cycle preset before entering LV */
             uint32_t g_down = api->key_is_down(KPHB_KEY_GREEN) && !api->key_is_down(KPHB_KEY_INFO);
@@ -1063,6 +1168,9 @@ void app_main(const kphb_api_t *a) {
             api->sleep_ms(50);
             continue;
         }
+
+        if (!lv_since) lv_since = api->ticks_ms() | 2u;
+        else if (lv_since != 1u && api->ticks_ms() - lv_since >= 1500u) { sensor_diag(); lv_since = 1u; }
 
         lv_frame_src_t src;
         int has_src = get_lv_frame_src(&src);

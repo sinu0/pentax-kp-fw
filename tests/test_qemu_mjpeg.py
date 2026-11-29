@@ -143,7 +143,7 @@ def main():
             print(f"  ok  MJP_0001.AVI (2K 24p Cinema): 2000x1120 @ 24fps, 3 frames, {avi1.stat().st_size} B")
 
             # Helper to switch preset cleanly on status screen, enter LV, record & verify
-            def test_preset(steps: int, exp_word: int, seq: int, label: str, w: int, h: int, fps: int):
+            def test_preset(steps: int, exp_word: int, seq: int, label: str, w: int, h: int, fps: int, diag: str = ""):
                 q.hold("live", False)
                 assert q.wait(r"New Mode Id 1$", 10_000, len(q.log)), q.text()[-1500:]
                 q.run(500)
@@ -154,6 +154,9 @@ def main():
                 q.hold("live")
                 assert q.wait(r"New Mode Id 3$", 25_000, at_lv), q.text()[-2000:]
                 q.run(800)
+                if diag:  # sensor_diag() line ~1.5 s after LV entry: what the sensor really runs
+                    assert q.wait(diag, 8000, at_lv), q.text()[-2000:]
+                    print(f"  ok  {label}: sensor diag matches {diag!r}")
                 at_rec = len(q.log)
                 q.press("raw", 150)
                 name = f"MJP_{seq:04d}.AVI"
@@ -171,11 +174,11 @@ def main():
             # 5. Preset 4: 1080p50 True (mode 0x10 -> 2000x1334 -> 1920x1088 @ 50p)
             test_preset(1, 0xE3A04010, 4, "1080p50 True", 1920, 1088, 50)
 
-            # 6. Preset 6: 720p100 Slow-Mo (mode 0x11 -> 2000x800 -> 1280x720 @ 24p slow-mo)
-            test_preset(2, 0xE3A04011, 5, "720p100 Slow-Mo", 1280, 720, 24)
+            # 6. Preset 6: 720p100 Slow-Mo (stock mode 6, sync entry 0xA -> 0xF: 540 x 1334 = 100 Hz, no .text patch)
+            test_preset(2, 0xE3A04006, 5, "720p100 Slow-Mo", 1280, 720, 24, r"sensor mode=6 sync=10 hd=540 vd=1334 ")
 
             # 7. Preset 8: 480p200 Slow-Mo (mode 0x13 -> 2000x572 -> 848x480 @ 24p slow-mo)
-            test_preset(2, 0xE3A04013, 6, "480p200 Slow-Mo", 848, 480, 24)
+            test_preset(2, 0xE3A04013, 6, "480p200 Slow-Mo", 848, 480, 24, r"sensor mode=19 sync=17 hd=540 vd=666 ")
 
             # 8. Exit LV, switch to Preset 10 (HW Bench, stock mode 0x06), run benchmark
             q.hold("live", False)
