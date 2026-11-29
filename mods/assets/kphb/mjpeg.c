@@ -487,6 +487,24 @@ static void sensor_diag(uint32_t t0, uint32_t v0) {
     p = put_s(p, " vd/s*10="); p = put_u(p, dt ? udiv32(dv * 10000u, dt) : 0u);
     p = put_s(p, "\r\n");
     log_append(line);
+    /* LV AE as sent to the sensor (docs/mjpeg-video.md "Why still LV tops out at 50/s"): SVR >= 1 = integration over
+     * several VDs, the sensor then drops VDs. FEVD+0x18/0x1A SVR/SHR; LVA = *(lv+0xAA4): +0x69B0 gain, +0x69B4 time us,
+     * +0x69B8 SVR, +0x69BC SHR, +0x6810 max us, +0x6814..0x681C flicker, +0x6848 / +0x6968 VD us */
+    static const uint16_t lva_off[] = { 0x69B0u, 0x69B4u, 0x69B8u, 0x69BCu, 0x6810u, 0x6814u, 0x6818u, 0x681Cu,
+                                        0x6848u, 0x6968u };
+    uint32_t lva = *(const volatile uint32_t *)(lv + 0xAA4u);
+    p = put_s(line, "[MJPEG] lvae svr=");
+    if (ram_ptr(fevd)) {
+        p = put_u(p, *(const volatile uint16_t *)(fevd + 0x18u));
+        p = put_s(p, " shr="); p = put_u(p, *(const volatile uint16_t *)(fevd + 0x1Au));
+    }
+    if (ram_ptr(lva))
+        for (uint32_t i = 0u; i < sizeof lva_off / sizeof lva_off[0]; i++) {
+            p = put_s(p, i ? "," : " lva=");
+            p = put_u(p, *(const volatile uint32_t *)(lva + lva_off[i]));
+        }
+    p = put_s(p, "\r\n");
+    log_append(line);
 }
 
 /* --- Camera & LiveView inspection --- */

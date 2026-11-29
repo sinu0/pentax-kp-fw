@@ -217,6 +217,16 @@ Tags: [code] fw 1.31 disassembly/decompilation, [QEMU] gdb breakpoints and memor
 - Confidence: SG programmed to 100 Hz on the KP 75%; sensor and LV pipeline running steadily at 100 Hz 50% (unknown: ColorProcess/display at 100 VD/s, "Frame Drop by Process"); recording 100 distinct fps also needs the faster record loop (the loop tops out at ~39 fps today).
 - `sensor_diag`: 2.5 s after each LV entry (vsync sampled at 1.5 s, no sleep in the main loop: an earlier 1 s sleep there swallowed key presses), one line in `MJPEG.LOG`: `[MJPEG] sensor mode=<FEVD+0x20> sync=<ssd+0x80> hd=<SG+0x64+1> vd=<SG+0x6A+1> hs=<ssd+0x94> kind=<lv+0x7DB> zoom=<lv+0x94B8> vd/s*10=<lv+0x7E8 over 1 s>`.
 
+### Why still LV tops out at 50/s (2026-11-30, static analysis + web, not yet checked on the KP)
+
+- [KP] With the redirect the SG runs 540x1334 (100 Hz) or 540x890 (150 Hz), but `lv+0x7E8` counts 50/s in both: every 2nd / 3rd VD. M mode 1/400 s, ISO 3200.
+- [code] `lv+0x7E8` counts the **MPI input** VD interrupt (0x20040030/2C, REG_MPI_VHDINTFLG/ENB per `CImageInterruptDriver::Dump` `FUN_405f1c00`), not the SG (REG_SGVHDINT* at 0x20040074/78): frames really arrive from the sensor at 50/s.
+- [code] Lead hypothesis (~70%): LV AE integrates over several VDs. LV sensor exposure never takes the M shutter directly; the LV AE program `FUN_409b3c94` (`FUN_409b378c` exposure, `FUN_409b315c` SVR = (t-1)/VD_us) writes LVA (`*(lv+0xAA4)`) +0x69B0 gain, +0x69B4 time us, +0x69B8 SVR, +0x69BC SHR, applied by `FUN_4069cf80` -> `FUN_4069b750` -> FEVD vfunc 5 `FUN_409d03c4` (FEVD+0x18 SVR, +0x1A SHR) -> `ImageSensorDriver::SetSVR/SetSHR`. `SetupAeConfig` 0x4069BA28 allows VD x 6 for mode 6. SVR >= 1 makes a Sony sensor drop XVS pulses [web: IMX322 datasheet, same SVR/SHR names]. 50/s fits an LV exposure of 13.3-16.7 ms (e.g. 2 x 1/120 s anti-flicker [G]). The factory high-speed CAF path (`FUN_4069cc5c`) sends SVR 0, SHR 2 and stretches VD via `ssd+0x94` instead.
+- [code] Modes 6, 0x11, 0x12 share cycle field 9 / readout 4 and the same `ImageSensorDriver::SetupRegister` table: stock 0x11 sends no extra sensor registers (readout floor at a 540-clock line still possible, ~20%).
+- [code, 70%] Correction: modes 0x10..0x16 are not dead: `LiveViewServiceAeAfAwb::GetSensorDriveMode` 0x406976D0 returns them from LVA+0x58C and `FUN_4069cc5c` writes FEVD+0x24 (contrast AF); only `SelectSensorDriveMode` never returns them.
+- `sensor_diag` now adds `[MJPEG] lvae svr=<FEVD+0x18> shr=<FEVD+0x1A> lva=<+0x69B0,+0x69B4,+0x69B8,+0x69BC,+0x6810,+0x6814,+0x6818,+0x681C,+0x6848,+0x6968>` (QEMU: `svr=0 shr=4 lva=8544,9992,0,4,59994,50040,9999,5,9999,4992`).
+- Next KP run (E1, logging only): stock and 100 Hz preset, each at ISO 3200 1/400 s and at ISO 100 in bright light 1/2000 s. Lead hypothesis: the 100 Hz run shows svr=1 and time ~13-17 ms; bright ISO 100 gives svr=0 and ~100/s. E2 (only if E1 points there, needs the owner): force a short LV exposure through the debug object `FUN_40725b30()` (D+4 on; LV_INTEG_TIME D+0x17 = 1, D+0x9C = 4000 us); D+4 enables the other debug flags too, log them first.
+
 ### KP test (owner present, one LV entry per step, bright light, M mode 1/250 s or shorter)
 
 1. Preset 5 (stock, no write): expect `mode=6 sync=10 hd=758 vd=1586 ... vd/s*10=~600`. Confirms the pointer chain and the counter.

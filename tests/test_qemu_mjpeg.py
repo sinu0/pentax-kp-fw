@@ -260,6 +260,9 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
     assert "JPEG 1920x800:" in log_text, log_text
     assert "SD write:" in log_text, log_text
     print("  ok  HW Bench logged JPEG timings and SD write speed to MJPEG.LOG")
+    lvae = re.search(r"\[MJPEG\] lvae svr=\d+ shr=\d+ lva=(\d+,){9}\d+", log_text)  # the LV AE line after each sensor line
+    assert lvae, log_text[-1500:]
+    print(f"  ok  {lvae.group(0)}")
 
     # 6. Exit LV and stop [MJPEG Video] cleanly; verify stock instruction restored
     q.hold("live", False)
@@ -340,6 +343,7 @@ def run_ring_burst_steps(q: Session, sd: Path, clip: Path) -> None:
 
     # The lever mid-burst (KP: the LCD-plane fallback source, "vsync" = ms tick, kept a junk clip going at ~500 fps
     # until the block was full): the clip ends on LV or on the source change, with sane frame counts
+    q.run(1000)  # let clip 9's half press settle: a RAW press while it does is swallowed (failed once)
     at_rec = len(q.log)
     q.press("raw", 150)
     assert q.wait(r"REC START .* burst=1x", 5000, at_rec), q.text()[-2500:]
