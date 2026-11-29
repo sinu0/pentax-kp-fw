@@ -98,7 +98,12 @@ static double temp_code(unsigned channel)
 
 static bool adc_read(ARMCPU *cpu, void *opaque)
 {
-    return kp_return(cpu, MAX(1, MIN(1023, (int)lround(temp_code(kp_arg(cpu, 1))))));
+    unsigned ch = kp_arg(cpu, 1);
+
+    if (ch != 0x12 && ch != 2 && ch != 3 && ch != 4) {
+        return false;   /* not a thermistor (0x14, battery detect, ...): the firmware's own conversion runs, as before */
+    }
+    return kp_return(cpu, MAX(1, MIN(1023, (int)lround(temp_code(ch)))));
 }
 
 static bool mux_tap(ARMCPU *cpu, void *opaque)

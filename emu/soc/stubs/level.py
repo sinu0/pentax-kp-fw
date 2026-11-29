@@ -76,4 +76,6 @@ def temp_code(c, channel, mux=0) -> int:
 def install_temp(machine):
     cc, mux = machine.cpus[1], [0]
     cc.tap(DPU_MUX, lambda cpu: mux.__setitem__(0, cpu.arg(1) & 3))
-    cc.stub(ADC_READ, lambda cpu: temp_code(float(machine.board.get("temp_c", 25)), cpu.arg(1), mux[0]))
+    # only the thermistor channels; the others (0x14, battery detect) read 0 as the unmodelled A/D gave before
+    cc.stub(ADC_READ, lambda cpu: temp_code(float(machine.board.get("temp_c", 25)), cpu.arg(1), mux[0])
+            if cpu.arg(1) in (0x12, 2, 3, 4) else 0)
