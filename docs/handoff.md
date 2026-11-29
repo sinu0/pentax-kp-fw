@@ -22,6 +22,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - All memory pools: stock `shell SYS_mplt` through the agent (no new op).
 - QEMU temp dirs no longer leak when a QEMU is killed.
 - QEMU and the Python emulator answer the CC thermistors from a `temp-c` knob (Studio `--emu` slider); only the thermistor channels, battery detect untouched.
+- Lost RX113 presses fixed in the QEMU stub (press held until the DC reads it, lost switch change resent; `press_until` gone). Full suite after that merge: **97/97**.
 - `./kp test --no-turbo` at the end: 93/97; the 4 were test bugs, all fixed and rerun green: the KPHB menu tests matched an older `[MENU] open` line and released GREEN+INFO early (9 tests fixed), `test_qemu_log_ring` relied on the CC's `AD-Code 0` error spam; `test_qemu_lvjpeg` passes alone (load).
 
 ## Done 2026-11-28 (unattended run)
