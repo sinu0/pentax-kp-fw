@@ -10,7 +10,9 @@
  * QOM, /machine/kp-af: target (pulses, writable), pos (read only), rmax (pulses/s at full duty, writable),
  * depth (pulses of defocus that halve the contrast-AF values, writable), range (end stops at 100000 +- range,
  * writable; [G] 4000, the lens travel is not known), target-speed (pulses/s, signed: the subject moves, `target` follows
- * every 1 ms of guest time; 0 stops it), trace (1: log every PWM call), poke (write only: addr << 32 | word into guest memory).
+ * every 1 ms of guest time; 0 stops it), backlash (pulses of play between motor and lens, writable; 40 = the CC's own
+ * reversal term for lens=kaf), trace (1: log every PWM call), poke (write only: addr << 32 | word into guest memory).
+ * `pos` is the lens (the focus the sensors see); the pulses (encoder, timer 2, UDC) count the motor.
  */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
@@ -65,6 +67,8 @@ static int32_t target_speed;   /* pulses/s: a moving subject in guest time (AF-C
 static QEMUTimer *subject_timer;
 static int64_t subject_ns;
 static double subject_frac;
+static uint32_t backlash = 40; /* pulses of play, see pulse_cb */
+static int lash = 20;          /* motor - lens, 0 .. backlash: at power-on the play side is not known, so the middle */
 
 static void udc_update(void)
 {
@@ -147,11 +151,17 @@ static void arm(void)
 
 static void pulse_cb(void *opaque)
 {
-    if (kp_af.pos + dir < ORIGIN - kp_af.range || kp_af.pos + dir > ORIGIN + kp_af.range) {
+    /* Play between the motor (its encoder makes the pulses) and the focus group: after a reversal the first `backlash`
+     * pulses only take up the play, pos stays. lash = motor - lens position, 0 .. backlash (backlash: in contact on the +
+     * side). The CC adds its own estimate to every reversal drive (decision 1, AfPulse+0xf8: 40 with lens=kaf). */
+    int moved = lash + dir < 0 || lash + dir > (int)backlash ? dir : 0;
+
+    if (kp_af.pos + moved < ORIGIN - kp_af.range || kp_af.pos + moved > ORIGIN + kp_af.range) {
         arm();   /* the end stop: the motor stalls, no pulse */
         return;
     }
-    kp_af.pos += dir;
+    kp_af.pos += moved;
+    lash += dir - moved;
     udc_count(dir);
     kp_timer32_count(1);
     qemu_irq_pulse(kp_ext_irq(EXIU_PIN));
@@ -317,6 +327,7 @@ void kp_stub_afmotor_init(void)
     object_property_add_uint32_ptr(obj, "depth", &kp_af.depth, OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "range", &kp_af.range, OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "trace", &trace, OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint32_ptr(obj, "backlash", &backlash, OBJ_PROP_FLAG_READWRITE);
     object_property_add(obj, "poke", "uint64", NULL, poke_set, NULL, NULL);
     object_property_add(obj, "target-speed", "int32", speed_get, speed_set, NULL, NULL);
     subject_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, subject_cb, NULL);
