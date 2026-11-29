@@ -71,9 +71,14 @@ $("#cam-save").addEventListener("click", async () => {
     $("#cam-presets").value = n;
   }
 });
-// first read once the camera answers
+// read once the camera answers, again after a reconnect (battery swap) and when the camera comes back to the status
+// screen from its own menu, control panel or live view (a change made there); not during our own change (busy)
+let lastMode = null;
 on("state", (s) => {
-  if (s.connected && !loaded && !busy) {
+  if (!s.connected) loaded = false;
+  const back = s.gui_mode === 1 && lastMode !== null && ![1, 0, 4, 7, 259].includes(lastMode); // not after a shot (capture, review, wait)
+  lastMode = s.gui_mode ?? lastMode;
+  if (s.connected && (!loaded || back) && !busy) {
     loaded = true; // refresh() clears it when the read fails, so the next state retries
     refresh();
   }
