@@ -193,7 +193,7 @@ static bool dyn_cycle(ARMCPU *cpu, void *opaque)
     uint64_t mask = kp_r32(cpu, G_ALG + 0x88) | (uint64_t)kp_r32(cpu, G_ALG + 0x8C) << 32;
     for (int b = 0; b < 64 && mask >> b; b++) {
         uint8_t st = 0xFF;   /* counted as not measured when the read fails */
-        uint32_t ent = kp_r32(cpu, acc + 0x24 + 4 * b);
+        uint32_t ent = ram(acc) ? kp_r32(cpu, acc + 0x24 + 4 * b) : 0;
 
         if (ram(ent)) {
             kp_read(cpu, ent + 0xCC, &st, 1);
@@ -231,7 +231,8 @@ static bool blk_result(ARMCPU *cpu, void *opaque)
 static bool dec_info(ARMCPU *cpu, void *opaque)
 {
     if (enabled) {
-        uint32_t e = kp_r32(cpu, kp_r32(cpu, kp_arg(cpu, 0) + 0x58) + 0x178);
+        uint32_t ctl = kp_arg(cpu, 0), acc = ram(ctl) ? kp_r32(cpu, ctl + 0x58) : 0;
+        uint32_t e = ram(acc) ? kp_r32(cpu, acc + 0x178) : 0;
         uint8_t sel = 0xFF;
         uint16_t d = 0;
 
