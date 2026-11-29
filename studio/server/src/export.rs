@@ -162,7 +162,8 @@ fn numbered(name: &str, n: u32) -> String {
 }
 
 /// Puts `src` into `dir/name` (a hard link, else a copy); a taken name gets a suffix, unless it holds the same
-/// file or the same bytes (collected before: `None`) or `suffix` is off (sidecars stay next to their image's name).
+/// file or the same bytes (collected before: `None`). With `suffix` off (sidecars stay next to their image's name)
+/// other bytes there are replaced atomically: a rating changed after an earlier Collect reaches `Selects/`.
 fn place(src: &Path, dir: &Path, name: &str, suffix: bool) -> Result<Option<PathBuf>> {
     let io = |e: std::io::Error| Error::Refused(format!("{}: {e}", dir.join(name).display()));
     let same = |a: &Path, b: &Path| {
@@ -187,8 +188,15 @@ fn place(src: &Path, dir: &Path, name: &str, suffix: bool) -> Result<Option<Path
                 Err(e) => return Err(io(e)),
             },
         };
-        if taken && (!suffix || same(src, &dst)) {
+        if taken && same(src, &dst) {
             return Ok(None);
+        }
+        if taken && !suffix {
+            let part = dir.join(format!(".{name}.part"));
+            let _ = std::fs::remove_file(&part);
+            std::fs::hard_link(src, &part).or_else(|_| std::fs::copy(src, &part).map(|_| ())).map_err(io)?;
+            std::fs::rename(&part, &dst).map_err(io)?;
+            return Ok(Some(dst));
         }
     }
     Err(Error::Refused(format!("too many files named {name}")))
@@ -572,6 +580,15 @@ mod tests {
         std::fs::write(src.join("w.jpg"), b"same").unwrap();
         assert_eq!(place(&src.join("w.jpg"), &dst, "w.jpg", true).unwrap(), None);
         assert_eq!(std::fs::read(src.join("A/x.jpg")).unwrap(), b"one", "Captures untouched");
+        // a sidecar keeps its name: the same bytes are skipped, newer bytes replace it (annotations rewrite by rename)
+        let j = src.join("A/x.jpg.json");
+        assert_eq!(place(&j, &dst, "x.jpg.json", false).unwrap(), Some(dst.join("x.jpg.json")));
+        assert_eq!(place(&j, &dst, "x.jpg.json", false).unwrap(), None);
+        std::fs::write(src.join("A/.t"), br#"{"rating":4}"#).unwrap();
+        std::fs::rename(src.join("A/.t"), &j).unwrap();
+        assert_eq!(place(&j, &dst, "x.jpg.json", false).unwrap(), Some(dst.join("x.jpg.json")));
+        assert_eq!(std::fs::read(dst.join("x.jpg.json")).unwrap(), br#"{"rating":4}"#);
+        assert!(!dst.join(".x.jpg.json.part").exists());
         assert_eq!(reserve(&dst, "y.jpg").unwrap(), dst.join("y-3.jpg"));
         let _ = std::fs::remove_dir_all(&d);
     }
