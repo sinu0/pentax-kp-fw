@@ -372,6 +372,8 @@ def c_crash():
 BOOT_ONLY = {"usb_normal": "changes what the camera offers on USB: live it would cut Studio's link; boot-tested in QEMU",
              "debug_banner": "the status screen keeps the label it built at boot: turned off live on the KP, the "
                              "'DebugMode' box did not come back after an INFO panel and a MENU round trip (2026-11-27)"}
+# Mods that harm the camera when tried: never turned on by this tool (docs/handoff.md, owner A/B on the KP).
+UNSAFE = {"movie_progressive": "hangs 1080 recording on the KP (Index Of Bank ERROR, FAIL STOP, battery pull; 2026-11-29)"}
 MOD_LOOK = {
     "bitrate_factor_pct": "Record 10 s of movie: the MOV should be about 1.5x the stock size for the same scene.",
     "no_25min_limit": "Not checkable quickly (a recording past 25 min); patches only.",
@@ -545,20 +547,23 @@ def mod_probe(key):
 
 def mod_case(key, line, patches):
     def run():
+        if key in UNSAFE:
+            raise Skip("unsafe: " + UNSAFE[key])
         if key in BOOT_ONLY:
             raise Skip(BOOT_ONLY[key])
         was = mod_state(patches)
+        boot = "on from boot (MODS.INI): no off -> on contrast in this case; " if was == "on" else ""
         mod_set(patches, True)
         try:
             print(f"    {line}: {len(patches)} words on in RAM, live" + (" (already on from boot)" if was == "on" else ""))
             if key in MOD_SHOT:
-                return f"{len(patches)} words; {mod_shots(key, patches)}"
+                return f"{boot}{len(patches)} words; {mod_shots(key, patches)}"
             if key in MOD_PROBE:
-                return f"{len(patches)} words; {mod_probe(key)}"
+                return f"{boot}{len(patches)} words; {mod_probe(key)}"
             print(f"    Look: {MOD_LOOK.get(key, 'no visible check known')}")
             seen = ask("Is the effect there?", can_skip=True)
             need(seen is not False, "the words are on in RAM, but the effect is not there")
-            return f"{len(patches)} words" + ("" if seen else ", effect not checked")
+            return f"{boot}{len(patches)} words" + ("" if seen else ", effect not checked")
         finally:
             mod_set(patches, was == "on")
     return run
