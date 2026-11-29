@@ -292,7 +292,7 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] Try the `/client` viewer on a real iPad over the LAN (PIN form, Safari WebSocket, 1:1 scroll)
 - [x] Studio Selects collection, Proof Export & Contact Sheet (2026-11-28, Export card in Automation, docs/kp-studio-api.md "Export"): one-click Collect Selects (copy/hardlink Pick or `>= N★` to `Selects/`), batch Proof JPEG export to `Output/` (long edge, quality, optional filename/EXIF caption or watermark), and printable HTML/PNG Contact Sheet with ratings, color tags and client notes
 - [x] Studio Export: refresh sidecars in `Selects/` when a rating changes after Collect (2026-11-29: Collect again replaces a sidecar with other bytes atomically)
-- [ ] Studio Export: full-size proofs from RAW (the develop is half size, ~3000 px on the KP)
+- [x] Studio Export: full-size proofs from RAW (the develop is half size, ~3000 px on the KP) (2026-11-29: proofs over a 3008 px long edge develop the RAW at full size)
 - [x] Studio XMP: a RAW+JPEG pair shares one `<stem>.xmp`, so an annotation on one file shows on the other; decide per-pair semantics (one record for the pair, as Lightroom does) and make the .json side agree (2026-11-29: one record per pair; set() writes the twins' .json too; test `raw_jpeg_pair_is_one_record`)
 - [x] Studio optional pro add-ons (2026-11-28): backdrop-evenness EV grid (key J), Scan SKU (key Q, USB scanner or BarcodeDetector), self-timer 2/5/10 s, `POST /api/trigger`, `--v4l2 /dev/videoN` (docs/kp-studio-api.md)
   - [ ] Check `--v4l2` live: no v4l2loopback device here (video0-3 are a real webcam); owner runs `sudo modprobe v4l2loopback devices=1 video_nr=10 exclusive_caps=1`, then `./kp studio --demo --v4l2 /dev/video10` and opens it in OBS

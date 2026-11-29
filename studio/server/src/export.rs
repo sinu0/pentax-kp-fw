@@ -261,13 +261,17 @@ fn run(bin: &str, args: Vec<OsString>) -> Result<()> {
     if r.status.success() { Ok(()) } else { Err(Error::Refused(format!("{bin} failed: {}", String::from_utf8_lossy(&r.stderr).trim()))) }
 }
 
-/// A JPEG of `src` (a RAW goes through dcraw_emu, half size like /api/raw.jpg) written to `out`.
+/// A JPEG of `src` written to `out`; a RAW goes through dcraw_emu, at half size (as /api/raw.jpg, ~3000 px on the KP)
+/// when that covers `long_edge`, else full size (slower, ~6000 px).
+/// The long edge of a half-size develop of a KP RAW (6016 / 2).
+const HALF_EDGE: u32 = 3008;
+
 fn render(src: &Path, out: &Path, long_edge: u32, quality: u8, caption: &str, watermark: &str) -> Result<()> {
     static N: AtomicU32 = AtomicU32::new(0);
     let raw = matches!(ext(&src.to_string_lossy()).as_str(), "pef" | "dng");
     let ppm = std::env::temp_dir().join(format!("kp-export-{}-{}.ppm", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let input = if raw {
-        run("dcraw_emu", dcraw_args(src, &ppm, None))?;
+        run("dcraw_emu", dcraw_args(src, &ppm, None, long_edge <= HALF_EDGE))?;
         ppm.as_path()
     } else {
         src

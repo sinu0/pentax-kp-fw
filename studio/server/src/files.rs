@@ -326,7 +326,7 @@ pub async fn raw_jpg(hub: &Hub, root: &Path, sess: &Sessions, path: &str, wb: Op
     };
     let (s, o, p) = (src.clone(), tmp.clone(), ppm.clone());
     let res = tokio::task::spawn_blocking(move || {
-        let r = run("dcraw_emu", dcraw_args(&s, &p, wb))?;
+        let r = run("dcraw_emu", dcraw_args(&s, &p, wb, true))?;
         if !r.status.success() {
             return Err(Error::Refused(format!("dcraw_emu failed: {}", String::from_utf8_lossy(&r.stderr).trim())));
         }
@@ -355,9 +355,9 @@ fn unique_tmp(out: &Path, ext: &str) -> PathBuf {
 /// The developed-RAW cache: a half-size JPEG is ~1-2 MB.
 const RAW_CACHE_MAX: u64 = 256 << 20;
 
-/// dcraw_emu arguments: half size (-h), camera white balance (-w) or custom multipliers (-r r g b g), sRGB (-o 1), PPM into `ppm` (-Z).
-pub(crate) fn dcraw_args(src: &Path, ppm: &Path, wb: Option<[f32; 3]>) -> Vec<std::ffi::OsString> {
-    let mut a: Vec<std::ffi::OsString> = vec!["-h".into()];
+/// dcraw_emu arguments: half size (-h) when `half`, camera white balance (-w) or custom multipliers (-r r g b g), sRGB (-o 1), PPM into `ppm` (-Z).
+pub(crate) fn dcraw_args(src: &Path, ppm: &Path, wb: Option<[f32; 3]>, half: bool) -> Vec<std::ffi::OsString> {
+    let mut a: Vec<std::ffi::OsString> = if half { vec!["-h".into()] } else { vec![] };
     match wb {
         Some([r, g, b]) => a.extend(["-r".into(), r.to_string().into(), g.to_string().into(), b.to_string().into(), g.to_string().into()]),
         None => a.push("-w".into()),
@@ -592,10 +592,12 @@ mod tests {
     #[test]
     fn raw_args_and_cache_path() {
         let strs = |a: Vec<std::ffi::OsString>| a.iter().map(|x| x.to_str().unwrap().to_string()).collect::<Vec<_>>();
-        let a = dcraw_args(Path::new("/s/a.PEF"), Path::new("/c/x.ppm"), None);
+        let a = dcraw_args(Path::new("/s/a.PEF"), Path::new("/c/x.ppm"), None, true);
         assert_eq!(strs(a), ["-h", "-w", "-o", "1", "-Z", "/c/x.ppm", "/s/a.PEF"]);
-        let a = dcraw_args(Path::new("/s/a.PEF"), Path::new("/c/x.ppm"), Some([2.0, 1.0, 1.5]));
+        let a = dcraw_args(Path::new("/s/a.PEF"), Path::new("/c/x.ppm"), Some([2.0, 1.0, 1.5]), true);
         assert_eq!(strs(a), ["-h", "-r", "2", "1", "1.5", "1", "-o", "1", "-Z", "/c/x.ppm", "/s/a.PEF"]);
+        let a = dcraw_args(Path::new("/s/a.PEF"), Path::new("/c/x.ppm"), None, false); // full size for big proofs
+        assert_eq!(strs(a), ["-w", "-o", "1", "-Z", "/c/x.ppm", "/s/a.PEF"]);
         let r = Path::new("/r");
         assert_eq!(raw_cache_path(r, "C:\\DCIM\\100_0101\\A.PEF", None), raw_cache_path(r, "c:/DCIM/100_0101/A.PEF", None));
         assert_ne!(raw_cache_path(r, "C:\\DCIM\\A.PEF", None), raw_cache_path(r, "C:\\DCIM\\B.PEF", None));
