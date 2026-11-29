@@ -179,12 +179,11 @@ static const uint32_t analyze_ret[] = { 0x4008E1C4, 0x40091E98, 0x40093998, 0x40
 
 static bool dyn_cycle(ARMCPU *cpu, void *opaque)
 {
-    uint32_t n[7] = { 0 }, acc = kp_r32(cpu, G_ALG + 0x50);
-    uint64_t mask = kp_r32(cpu, G_ALG + 0x88) | (uint64_t)kp_r32(cpu, G_ALG + 0x8C) << 32;
-
-    if (!enabled) {
+    if (!enabled) {   /* nothing read unless the AF log is on */
         return false;
     }
+    uint32_t n[7] = { 0 }, acc = kp_r32(cpu, G_ALG + 0x50);
+    uint64_t mask = kp_r32(cpu, G_ALG + 0x88) | (uint64_t)kp_r32(cpu, G_ALG + 0x8C) << 32;
     for (int b = 0; b < 64 && mask >> b; b++) {
         uint8_t st;
 
