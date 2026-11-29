@@ -337,25 +337,27 @@ Run the same scenario with the speed parameters of 5.1 changed at run time throu
 |---|---|---|
 | shift unit of the correlation (`FUN_4008002c` argument) | about 256 per sample (s = +8: 2086, s = -8: -2030, s = 0: 17..19) | run |
 | defocus per sample of shift | about 115 units of 1/256 mm (+8: 920, -8: -860; blocks 0x35/0x36 type 3 halve M = 232) | run |
-| `shift-gain` | 60 / 10000 sample per pulse = 0.006 (1 pulse = 256 / K = 0.711 units, K = 360 pulses/mm) | measured: +400 pulses read back as defocus 294 (275..301 by block), 413 pulses driven |
+| `shift-gain` | 60 / 10000 sample per pulse = 0.006 (1 pulse = 256 / K = 0.711 units, K = 360 pulses/mm) | measured: +400 pulses read back as defocus 294 (275..301 by block), 413 pulses driven (2026-11-25, at the old -39 °C thermistor reading: see "Thermistor input" below) |
 | scene | 4000 +- about 2000 counts, 5-tap smoothed pseudo-random edges (LCG seed 12345), B = scene shifted by (target - pos) x gain with linear interpolation | stub |
 | `R_max` (`rmax`) | 3000 pulses/s at full duty; pulse rate = duty x R_max, duty = on / (on + off) of the PWM call (`FUN_4005e874`, `e7b0`, `e744`) or 1 for the full-power presets | assumption; the firmware's 30 ms stall limit is not hit, level 3 (duty 0.2) still gives 600 pulses/s |
 | ADEND timing | rise 0.2 ms, fall 0.8 ms after the edge was taken (unchanged) | stub |
 | time scale | `-icount shift=0`: one guest instruction = 1 ns | QEMU; the real CC clock is not known, so times scale with that |
 
-**Profile** (`tests/test_qemu_af.py`, `-icount shift=0,sleep=off`, guest ms from the half press, +-1 ms because the press time is the guest ms counter; `table.py`-style run, lens at rest at the start of each row, targets in pulses from the lens position):
+**Thermistor input (2026-11-29).** The AF.S end point depends on the CC's thermistor. `AfPredictor::SumDefocusCorrections` (0x40098568) adds the temperature term `FUN_40098358`: (T8 - 0x951) x an adjust-data coefficient (one per sign) / 256, with T8 = `ThermistorAdService`+0x2a (Kelvin x 8, channel 3 with DPU mux 0, converted by `FUN_400422f0`). 0x951 = 298.1 K = **25.0 °C is the reference: no term at 25 °C**. Until e10ba9a (the `temp-c` knob, docs/temperature.md) the A/D read 0, the CC logged "Temperature AD-Code 0" and computed -39 °C (T8 1873), so every block got a cold term of +33..+39 units (about +50 pulses): that is what put +400 at +10 after one drive in the 2026-11-25 tables (bisect: ca08369 +11 / 1 drive, e10ba9a -55 / 4 drives; nothing else changed). At the knob's default 25 °C the term is 0 and the other terms (lens and adjust data, -9..-21 units per block) move the firmware's in-focus point before the stub's zero: +400 lands at -2 after the first drive, then the firmware hunts (-49, +12, -55) and confirms after 4 drives. With `temp-c` set before boot, +400 / +1500 end at +4 / -7 (-10 °C), -51 / -11 (0 °C), -55 / -19 (25 °C), -63 / -33 (50 °C). The 25 °C result is the faithful one (a KP at room temperature reads about 25 °C; the CC's own conversion of the knob's codes gives exactly 25.0, -10.0, 50.0 °C), so it is kept. The sensor stub has no offset of its own, so `target` is the sensor's zero, not the firmware's focus point; whether the hunting is real or comes from the model (no inertia, ideal sensor) is not known.
+
+**Profile** (2026-11-29, `temp-c` 25; `-icount shift=0,sleep=off`, guest ms from the half press, +-1 ms because the press time is the guest ms counter; one session per row, lens at rest, targets in pulses from the lens position, `test_qemu_af.half_press`):
 
 | target | final error | key seen (`pass`) | first correlation | drive start | drive end | confirm measurement | focus OK | drives |
 |---|---|---|---|---|---|---|---|---|
-| 0 | 0 | 5.4 | 1.1 | - | - | 1.1 | 8.6 | 0 |
-| +100 | -42 | 5.6 | 1.2 | 5.6 | 234.5 | 243.1 | 244.8 | 4 |
-| +400 | +10 | 5.6 | 1.5 | 5.6 | 184.5 | 193.4 | 198.6 | 1 |
-| +800 | +6 | 5.8 | 1.4 | 5.8 | 341.5 | 351.0 | 357.4 | 1 |
-| +1500 | +10 | 13.6 | 1.8 | 13.6 | 606.2 | 607.6 | 614.9 | 2 |
-| +3000 | +10 | 6.6 | 0.9 | 6.6 | 1098.1 | 1100.4 | 1107.6 | 2 |
-| -800 | +17 | 5.6 | 0.9 | 5.6 | 335.5 | 345.2 | 351.9 | 1 |
+| 0 | 0 | 3.9 | - | - | - | - | 7.7 | 0 |
+| +100 | -54 | 1.1 | 2.0 | 6.1 | 221.1 | 223.5 | 225.2 | 4 |
+| +400 | -55 | 1.2 | 2.2 | 1.3 | 333.0 | 335.4 | 337.1 | 4 |
+| +800 | -15 | 4.0 | 5.0 | 4.0 | 331.9 | 341.4 | 346.5 | 1 |
+| +1500 | -19 | 6.8 | 1.9 | 6.8 | 567.2 | 577.5 | 582.7 | 1 |
+| +3000 | -17 | 5.3 | 1.4 | 5.3 | 1066.2 | 1076.2 | 1081.2 | 1 |
+| -800 | -12 | 3.0 | 4.0 | 3.0 | 358.1 | 359.8 | 368.6 | 2 |
 
-(first integration is 0.2 to 7 ms: the idle measurement is already running, so "first correlation" is the measurement before the pass takes over.) Reading: **the drive is 95 % of the time** (about 0.4 ms per pulse at the start rate and 1.7 ms per pulse in the last 20 pulses): +400 pulses take 180 ms, +3000 take 1.09 s. A short move is expensive (+100: 4 drives, 245 ms: the 20-pulse minimum drive and the slow tail, the correction drives repeat). The tail (drive end to focus OK: 6 to 15 ms) is one measurement cycle plus the decision; the half press itself costs 5 ms.
+(first integration is 0.2 to 7 ms: the idle measurement is already running, so "first correlation" is the measurement before the pass takes over.) Reading: **the drive is 95 % of the time** (about 0.4 ms per pulse at the start rate and 1.7 ms per pulse in the last 20 pulses): +800 pulses take 330 ms, +3000 take 1.07 s. Short moves hunt (+100 and +400: 4 drives, 225 and 337 ms; the first +400 drive alone ends at 175 ms on target, the three correction drives cost the rest). The tail (drive end to focus OK: 2 to 11 ms) is one measurement cycle plus the decision; the half press itself costs 1 to 7 ms.
 
 **The 112 ms gap is not a half-press wait.** In the Python run it was the start-up of the AF task (first pass at 1268.4, nothing until 1380): the half press at 1200 fell into the boot of the CC and the gap was read as a reaction to it. On QEMU the half press reaches the pass in 1 to 5 ms (above). What the gap really was is not reproduced: at start-up QEMU shows one 35 ms hole (the first integration at 176.6 ms waits for the ADEND falling edge that the sensor stub loses because the firmware has not unmasked INT1 yet: `AF_SENSOR_READ_ERROR`, `FUN_400a301c` times out after 31 ms). The DC side is slow instead: the DC notices a half press only at its switch scan (`SwitchService::BuildSwitchInfo` every 85..130 ms: 39, 165, 291, 421, 546 ms ...), then does `DoSwitch` and a DPU command (0x7C00, set/clear port 5 bit 1, reply 6.5 ms later; with it the status LCD goes dark); that latency, up to 125 ms, is probably what the user sees as "AF is slow to react" on the LCD but it does not delay AF.
 
@@ -365,34 +367,34 @@ Run the same scenario with the speed parameters of 5.1 changed at run time throu
 
 ## 8. Parameter sweep (`tools/af_sweep.py`, QEMU `-icount`)
 
-Method: after boot (1.7 s guest) one image word of the CC is written through `/machine/kp-af` `poke` (never `main.bin`; the words are the ones a `MODS.INI` `patch32` would change, the tool checks the old value against the image), then a half press with the lens at rest and the target 0, +100, +400, +800, +1500, +3000, -800 pulses away. **One session per target**: a half press leaves AF state behind (a second press in the same session took 1142 ms for +1500 instead of 604). Each cell: guest ms from the half press to focus OK, number of drives, final error in pulses. The table is the output of `tools/af_sweep.py` (run to run identical: icount).
+Method: after boot (1.7 s guest) one image word of the CC is written through `/machine/kp-af` `poke` (never `main.bin`; the words are the ones a `MODS.INI` `patch32` would change, the tool checks the old value against the image), then a half press with the lens at rest and the target 0, +100, +400, +800, +1500, +3000, -800 pulses away. **One session per target**: a half press leaves AF state behind (a second press in the same session took 1142 ms for +1500 instead of 604). Each cell: guest ms from the half press to focus OK, number of drives, final error in pulses. The table is the output of `tools/af_sweep.py` of 2026-11-29 at `temp-c` 25 (run to run identical: icount; the 2026-11-25 table ran at the -39 °C of the A/D-code-0 bug, section 7).
 
 **Where the time goes (the sweep's first finding).** The move is **not** at the level-1 duty. A drive starts at **full power** (`FUN_4005e46c`/`e498`, level 0) and only when the pulses still to go fall below `AfMotor+0x80` does level 1 (duty 0.67) begin. `+0x80` comes from the **stop-distance table at 0x40103a3a** (`FUN_4006ee18`; row = (target pulses - 1) / 100, two shorts per row, one per direction): 100 for targets up to 100 pulses, 200 up to 500, 300 above. So +1500 pulses = 1200 pulses at full duty (400 ms), 280 at 0.67 (144 ms), then the 20-pulse tail at 0.33 and 0.20 (29 ms) and the brake. The table is therefore the "start braking" distance, the level 1 PWM only shapes the last 300 pulses. (Sections 2.3 and 5.1 first called the table the brake time; they now say the same as this section.) Not present on the AF.S path with the test lens: backlash (`kind` 5 drives never start: only kinds 0 and 1 occur, the KAF test ROM has no backlash) and the stall timeout; the integration-time ceiling is not modelled (the sensor stub's integration is fixed; the whole measurement is 6 to 9 ms of the 70 to 1100 ms).
 
 | change (words, ARM instructions of the CC image) | 0 | +100 | +400 | +800 | +1500 | +3000 | -800 |
 |---|---|---|---|---|---|---|---|
-| base (stock) | 8.6 ms, 0d, +0 | 243.1 ms, 4d, -42 | 199.1 ms, 1d, +11 | 355.6 ms, 1d, +5 | 603.7 ms, 2d, +10 | 1110.2 ms, 2d, +10 | 349.4 ms, 1d, +17 |
-| L1-off100: level 1 PWM off 500 -> 100 us (duty 0.67 -> 0.91) | 8.6 ms, 0d, +0 | 73.0 ms, 1d, +12 | 180.6 ms, 1d, +11 | 335.4 ms, 2d, +9 | 571.6 ms, 2d, +7 | 1074.0 ms, 2d, +8 | 325.3 ms, 2d, +18 |
-| L2-off500: level 2 off 1000 -> 500 (0.33 -> 0.50) | 8.6 ms, 0d, +0 | 222.3 ms, 4d, -42 | 193.6 ms, 1d, +11 | 350.4 ms, 1d, +5 | 596.9 ms, 2d, +9 | 1102.2 ms, 2d, +10 | 344.4 ms, 1d, +17 |
-| L3-off1000: level 3 off 2000 -> 1000 (0.20 -> 0.33) | 8.6 ms, 0d, +0 | 234.3 ms, 4d, -42 | 196.6 ms, 1d, +11 | 352.5 ms, 1d, +5 | 601.7 ms, 2d, +10 | 1103.2 ms, 2d, +10 | 347.4 ms, 1d, +17 |
-| L23: L2 and L3 together | 5.6 ms, 0d, +0 | 203.0 ms, 4d, -42 | 187.8 ms, 1d, +8 | 347.4 ms, 1d, +5 | 579.5 ms, 1d, +5 | 1097.1 ms, 2d, +10 | 341.4 ms, 1d, +17 |
-| T12: level 1 -> 2 at 12 pulses instead of 20 | 8.6 ms, 0d, +0 | 228.0 ms, 4d, -42 | 190.6 ms, 1d, +11 | 348.4 ms, 1d, +5 | 602.7 ms, 2d, +10 | 1104.2 ms, 2d, +10 | 343.4 ms, 1d, +17 |
-| T8: level 1 -> 2 at 8 pulses | 8.6 ms, 0d, +0 | 220.0 ms, 4d, -42 | 189.6 ms, 1d, +11 | 347.4 ms, 1d, +5 | 600.7 ms, 2d, +10 | 1103.2 ms, 2d, +10 | 343.4 ms, 1d, +17 |
-| T12-2: thresholds 20, 4 -> 12, 2 | 8.6 ms, 0d, +0 | 224.0 ms, 4d, -43 | 193.6 ms, 1d, +12 | 350.4 ms, 1d, +6 | 584.6 ms, 1d, +5 | 1102.2 ms, 2d, +11 | 344.4 ms, 1d, +16 |
-| slice-half: level 2 / 3 / brake supervision slices 1000 / 2000 / 2000 -> 500 / 1000 / 1000 us | 8.6 ms, 0d, +0 | 243.1 ms, 4d, -42 | 197.6 ms, 1d, +11 | 355.6 ms, 1d, +5 | 586.6 ms, 1d, +5 | 1110.2 ms, 2d, +10 | 349.4 ms, 1d, +17 |
-| brake-half: reverse-brake times (0x4d, 0xa5, 0xcd, 0x7d) halved | 8.6 ms, 0d, +0 | 243.1 ms, 4d, -42 | 199.1 ms, 1d, +11 | 355.6 ms, 1d, +5 | 604.2 ms, 2d, +9 | 1110.2 ms, 2d, +10 | 350.4 ms, 1d, +18 |
-| tbl-x0.67: stop-distance table x 2/3 (300 -> 200 pulses) | 7.6 ms, 0d, +0 | 238.4 ms, 4d, -42 | 191.6 ms, 1d, +12 | 358.5 ms, 2d, +9 | 591.6 ms, 2d, +7 | 1094.1 ms, 2d, +8 | 348.4 ms, 2d, +18 |
-| tbl-x0.5: table x 1/2 (300 -> 150) | 8.6 ms, 0d, +0 | 76.1 ms, 1d, +12 | 182.0 ms, 1d, +11 | 348.4 ms, 2d, +8 | 580.6 ms, 2d, +7 | 1083.1 ms, 2d, +7 | 337.5 ms, 2d, +18 |
-| best = L1-off100 + L2 + L3 + T12 | 8.6 ms, 0d, +0 | 62.0 ms, 1d, +12 | 170.5 ms, 1d, +11 | 321.3 ms, 2d, +9 | 554.4 ms, 2d, +7 | 1055.9 ms, 2d, +8 | 311.2 ms, 2d, +18 |
-| L1-off100 + table x 2/3 | 8.6 ms, 0d, +0 | 212.2 ms, 4d, -42 | 178.6 ms, 1d, +10 | 332.3 ms, 2d, +8 | 567.8 ms, 2d, +8 | 1069.0 ms, 2d, +7 | 323.3 ms, 2d, +17 |
-| L1-off100 + table x 1/2 | 8.6 ms, 0d, +0 | 214.3 ms, 4d, -42 | 175.6 ms, 1d, +11 | 329.3 ms, 2d, +8 | 564.5 ms, 2d, +8 | 1067.0 ms, 2d, +8 | 321.3 ms, 2d, +18 |
+| base (stock) | 6.7 ms, 0d, +0 | 223.3 ms, 4d, -54 | 338.1 ms, 4d, -55 | 346.5 ms, 1d, -15 | 581.7 ms, 1d, -19 | 1081.2 ms, 1d, -17 | 368.6 ms, 2d, -12 |
+| L1-off100: level 1 PWM off 500 -> 100 us (duty 0.67 -> 0.91) | 8.7 ms, 0d, +0 | 196.4 ms, 4d, -55 | 306.4 ms, 4d, -55 | 318.4 ms, 2d, -19 | 559.5 ms, 2d, -19 | 1059.0 ms, 2d, -19 | 330.4 ms, 2d, -9 |
+| L2-off500: level 2 off 1000 -> 500 (0.33 -> 0.50) | 7.7 ms, 0d, +0 | 201.2 ms, 4d, -54 | 318.7 ms, 4d, -55 | 344.5 ms, 1d, -16 | 576.6 ms, 1d, -19 | 1071.1 ms, 1d, -20 | 362.4 ms, 2d, -12 |
+| L3-off1000: level 3 off 2000 -> 1000 (0.20 -> 0.33) | 8.7 ms, 0d, +0 | 219.0 ms, 4d, -54 | 334.0 ms, 4d, -55 | 343.5 ms, 1d, -15 | 579.6 ms, 1d, -19 | 1074.1 ms, 1d, -20 | 355.6 ms, 1d, -7 |
+| L23: L2 and L3 together | 5.7 ms, 0d, +0 | 197.4 ms, 4d, -54 | 312.7 ms, 4d, -55 | 342.5 ms, 1d, -16 | 574.9 ms, 1d, -19 | 1073.1 ms, 1d, -17 | 349.5 ms, 1d, -7 |
+| T12: level 1 -> 2 at 12 pulses instead of 20 | 9.7 ms, 0d, +0 | 209.5 ms, 4d, -54 | 324.3 ms, 4d, -55 | 341.5 ms, 1d, -15 | 578.6 ms, 1d, -19 | 1077.0 ms, 1d, -17 | 364.6 ms, 2d, -12 |
+| T8: level 1 -> 2 at 8 pulses | 7.7 ms, 0d, +0 | 199.1 ms, 4d, -54 | 316.4 ms, 4d, -55 | 340.5 ms, 1d, -15 | 575.6 ms, 1d, -19 | 1071.1 ms, 1d, -20 | 362.4 ms, 2d, -12 |
+| T12-2: thresholds 20, 4 -> 12, 2 | 5.7 ms, 0d, +0 | 201.4 ms, 4d, -56 | 316.4 ms, 4d, -56 | 342.5 ms, 1d, -14 | 575.6 ms, 1d, -18 | 1073.1 ms, 1d, -19 | 351.8 ms, 1d, -8 |
+| slice-half: level 2 / 3 / brake supervision slices 1000 / 2000 / 2000 -> 500 / 1000 / 1000 us | 5.7 ms, 0d, +0 | 224.3 ms, 4d, -54 | 338.1 ms, 4d, -55 | 349.5 ms, 1d, -16 | 581.7 ms, 1d, -19 | 1077.1 ms, 1d, -20 | 370.6 ms, 2d, -12 |
+| brake-half: reverse-brake times (0x4d, 0xa5, 0xcd, 0x7d) halved | 5.7 ms, 0d, +0 | 224.2 ms, 4d, -54 | 339.1 ms, 4d, -55 | 346.5 ms, 1d, -15 | 581.7 ms, 1d, -19 | 1076.1 ms, 1d, -18 | 367.6 ms, 2d, -12 |
+| tbl-x0.67: stop-distance table x 2/3 (300 -> 200 pulses) | 5.7 ms, 0d, +0 | 221.1 ms, 4d, -55 | 325.9 ms, 4d, -55 | 341.5 ms, 2d, -19 | 579.7 ms, 2d, -19 | 1078.1 ms, 2d, -19 | 356.6 ms, 2d, -10 |
+| tbl-x0.5: table x 1/2 (300 -> 150) | 8.7 ms, 0d, +0 | 213.4 ms, 4d, -55 | 320.2 ms, 4d, -55 | 334.4 ms, 2d, -19 | 569.6 ms, 2d, -20 | 1070.1 ms, 2d, -19 | 344.5 ms, 2d, -10 |
+| best = L1-off100 + L2 + L3 + T12 | 6.7 ms, 0d, +0 | 162.8 ms, 4d, -56 | 261.6 ms, 4d, -55 | 308.3 ms, 2d, -19 | 546.5 ms, 2d, -19 | 1044.0 ms, 2d, -19 | 319.4 ms, 2d, -9 |
+| L1-off100 + table x 2/3 | 9.7 ms, 0d, +0 | 197.9 ms, 4d, -54 | 304.3 ms, 4d, -55 | 316.3 ms, 2d, -19 | 550.5 ms, 2d, -20 | 1054.0 ms, 2d, -19 | 330.4 ms, 2d, -9 |
+| L1-off100 + table x 1/2 | 7.7 ms, 0d, +0 | 196.0 ms, 4d, -55 | 303.8 ms, 4d, -55 | 314.3 ms, 2d, -19 | 553.5 ms, 2d, -19 | 1051.0 ms, 2d, -20 | 326.4 ms, 2d, -9 |
 
 **Reading.**
-- All gains are small, **2 to 14 %**, because 90 % of a long move is already at full duty. The sweep cannot beat the model's `R_max` (3000 pulses/s); +3000 pulses already runs at 2700 pulses/s on average. A faster AF.S on the camera is bounded by the real motor, not by these parameters.
-- **L1-off100 is the largest single lever** (-9 % at +400 / +800 / -800, -5 % at +1500, -3 % at +3000) and `best` (L1 + L2 + L3 + T12) adds a little (-14 % at +400, -10 % at +800, -8 % at +1500, -5 % at +3000).
-- **+100 pulses is chaotic, not a gain.** With the stock firmware it makes 4 drives (ping-pong around the target with 14 to 30 pulse overshoots) and ends 42 pulses off; every change that happens to land the first drive differently ends in one drive (62 to 76 ms) or in 4 (220 to 243 ms). Treat it as noise of the AF decision for tiny defocus, not as a speed result.
-- The drive counts +1500 1 vs 2 (T12-2, slice-half) is the same effect: whether the first drive arrives inside the in-focus width.
-- Final errors do not get worse (+5 to +18 pulses; in-focus width 12..26 units is 17..36 pulses at K = 360).
+- All gains are small, **up to 13 %** on the moves that end in one or two drives (+800 .. +3000, -800), because 90 % of a long move is already at full duty. The sweep cannot beat the model's `R_max` (3000 pulses/s); +3000 pulses already runs at 2800 pulses/s on average. A faster AF.S on the camera is bounded by the real motor, not by these parameters.
+- **L1-off100 is the largest single lever** (-8 % at +800, -10 % at -800, -4 % at +1500, -2 % at +3000; it adds a short second drive at +800 .. +3000) and `best` (L1 + L2 + L3 + T12) adds a little (-11 % at +800, -13 % at -800, -6 % at +1500, -3 % at +3000).
+- **+100 and +400 pulses hunt in every row** (4 drives, -54 .. -56 pulses: the first drive lands on the stub's zero, the in-focus point at 25 °C is before it, section 7), so their times (163 .. 339 ms) measure the faster correction drives, not a better first move; `best` saves 23 % at +400 that way. Treat them as model-dependent.
+- Drive counts 1 vs 2 at +800 .. +3000 follow whether the first drive stops inside the in-focus width (L1-off100 and the table changes add a short correction drive there).
+- Final errors do not get worse (-7 to -20 pulses on one- and two-drive moves; in-focus width 12..26 units is 17..36 pulses at K = 360; the 2026-11-25 table showed +5 to +18 because of the -39 °C reading, section 7).
 - brake-half and the supervision slices only change the pauses; they show no gain except where they shift the drive count, and **their effect on a real motor cannot be judged here**.
 
 **What depends on the model's assumptions.** (1) Speed = duty x `R_max`, linear: a real DC motor on a screw drive has friction, a load-dependent top speed and a duty at which it saturates; the gain of L1-off100 is only as big as the motor still gains speed between duty 0.67 and 0.91. (2) **No inertia, no overshoot after the stop**: the model stops the lens exactly where the firmware stops the PWM, so every braking change (table, brake times, slices, thresholds T) looks free. A real motor with a gear train coasts; the table (300 pulses of slow zone) and the reverse-brake pulses exist for that. The model cannot say where overshoot starts; **tbl-x0.67 / x0.5 and brake-half are not recommended without a measurement.** (3) No clutch slip, no end stops, no backlash.
@@ -409,11 +411,11 @@ Method: after boot (1.7 s guest) one image word of the CC is written through `/m
 
 **Recommendation** (apply with the MODS.INI patcher, `patch32=0xADDR,0xOLD,0xNEW`; ARM instruction words of the CC image in the CC's function `FUN_4006e95c`, address and old word verified against `unpacked/main.bin` by the tool):
 
-1. `patch32=0x4006E97C,0xE30051F4,0xE3005064` : level 1 PWM off 500 -> 100 us (duty 0.67 -> 0.91). Best gain, lowest risk. About -9 % AF.S time on 400 to 800 pulse moves, -5 % on 1500.
-2. `patch32=0x4006E9B4,0xE30053E8,0xE30051F4` and `patch32=0x4006EA04,0xE30057D0,0xE30053E8` : level 2 off 1000 -> 500 and level 3 off 2000 -> 1000 (0.33 -> 0.50 and 0.20 -> 0.33). Together -2 to 4 % alone (the +1500 move saves a whole correction drive); low risk because the landing is still slower than level 1.
+1. `patch32=0x4006E97C,0xE30051F4,0xE3005064` : level 1 PWM off 500 -> 100 us (duty 0.67 -> 0.91). Best gain, lowest risk. About -8 to -10 % AF.S time on 800-pulse moves, -4 % on 1500 (2026-11-29).
+2. `patch32=0x4006E9B4,0xE30053E8,0xE30051F4` and `patch32=0x4006EA04,0xE30057D0,0xE30053E8` : level 2 off 1000 -> 500 and level 3 off 2000 -> 1000 (0.33 -> 0.50 and 0.20 -> 0.33). Together -1 % at +800 .. +3000 and -5 % at -800 (the -800 move saves its correction drive); low risk because the landing is still slower than level 1.
 3. `patch32=0x4006E3F8,0xE3500010,0xE3500008` : slow down at 12 pulses instead of 20. Gain 1 to 4 % (alone), moderate risk; **skip unless the real camera shows no overshoot with 1 and 2**.
 
-`best` (1 + both of 2 + 3) is -14 % at +400 and -5 % at +3000 in the model; with 1 and 2 only the gain is about 1 % smaller (`L1-off100` + `L23` were not run as a pair).
+`best` (1 + both of 2 + 3) is -11 % at +800 and -3 % at +3000 in the model (2026-11-29); with 1 and 2 only the gain is about 1 % smaller (`L1-off100` + `L23` were not run as a pair).
 
 **Check on the real camera first.**
 - That the patched words take effect at all: the CC core runs from the image in DRAM and has its own instruction cache; `docs/stage4-stage6.md` says USR code has no `ICIALLU`. A patch applied after the AF code ran may sit behind a cached copy. Read the PWM `on / off` through the debug UART or the `trace` of the AF debug (`FUN_4005e7b0` arguments) or time one move.
