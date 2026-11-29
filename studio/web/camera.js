@@ -42,7 +42,13 @@ async function change(path, body) {
   return j;
 }
 
-for (const [field] of CAM_FIELDS) $(`#cam-${field}`).addEventListener("change", (e) => e.target.value && change("/api/camera", changeBody(field, e.target.value)));
+// Metering, AF and drive reach the CC only through the camera's control panel: say so before the LCD blinks (owner took it for a fault).
+const PUSHED = ["metering", "af", "drive"];
+for (const [field] of CAM_FIELDS) $(`#cam-${field}`).addEventListener("change", (e) => {
+  if (!e.target.value) return;
+  if (PUSHED.includes(field)) toast("The camera opens and closes INFO once to take this setting", "ok", "cam-push");
+  change("/api/camera", changeBody(field, e.target.value));
+});
 $("#cam-refresh").addEventListener("click", refresh);
 // Exposure card EV -/+: the next EV comp value of this card's selector, the same camera call as choosing it there.
 for (const [id, d] of [["#ev-minus", -1], ["#ev-plus", 1]]) $(id).addEventListener("click", () => {

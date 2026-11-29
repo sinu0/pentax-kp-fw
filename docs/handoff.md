@@ -219,7 +219,7 @@ Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0
 - [ ] KP check (owner): Studio shot from meter sleep with the readiness poll, OVF with an AF lens (focus priority) and MF, and from LV; note `shot:` lines in `ext/studio-kp.log`
 - [x] KP check 2026-11-29: ISO in Sv, EV large -> 0, status screen 100 % OSD cache hit (no LV transfer), the camera's own shot in Recent (the shot from meter sleep stays open above)
 - [x] KP: `./kp e2e smoke` after the 2026-11-29 card sync: 6/6 (TOTAL ok=44 err=0, AGENT 0x729C0000, MENU 0x729A0000; exposure read-out confirmed by the owner)
-- [ ] Studio: say why INFO opens and closes when drive, AF or metering changes (the push; the owner took it for a fault)
+- [x] Studio: say why INFO opens and closes when drive, AF or metering changes (the push; the owner took it for a fault) (a toast on change and the selectors' titles)
 - [ ] Studio `--demo`: the Library tether switch shows off while the demo tether is on (demo `state()` has no `tether`)
 - [x] Studio redesign: rename the tabs in `docs/kp-studio-plan.md` and `docs/kp-studio-api.md` (Gallery & Tether = Library, Studio = Capture, KP Body / Dev = Tools)
 
