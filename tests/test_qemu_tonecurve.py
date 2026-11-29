@@ -44,9 +44,10 @@ def main():
             q.qom_set("/machine/kp-framesrc", "source", str(clip))
 
             def toggle():
+                seen = len(q.log)  # only a [MENU] open after these holds counts (an older one is in the log)
                 q.hold("green")
                 q.hold("info")
-                assert q.wait(r"\[MENU\] open", 3000, len(q.log) - 50), q.text()[-1500:]
+                assert q.wait(r"\[MENU\] open", 3000, seen), q.text()[-1500:]
                 q.hold("green", False)
                 q.hold("info", False)
                 q.run(400)
