@@ -1,0 +1,50 @@
+// node --test studio/web/*.test.mjs
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseAvi, isVideo } from "./avi.js";
+
+const le = (n) => [n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >>> 24) & 255];
+const tag = (s) => [...s].map((c) => c.charCodeAt(0));
+const chunk = (id, data) => [...tag(id), ...le(data.length), ...data, ...(data.length & 1 ? [0] : [])];
+const list = (type, data, size = 4 + data.length) => [...tag("LIST"), ...le(size), ...tag(type), ...data];
+
+// the recorder's layout: hdrl (avih, strl/strh), JUNK, movi with odd-sized frames, idx1
+function avi({ frames, rate = 60000, scale = 1000, moviSize, idx = true }) {
+  const avih = new Array(56).fill(0);
+  avih.splice(0, 4, ...le(Math.round(1e9 / rate)));
+  avih.splice(32, 8, ...le(640), ...le(368));
+  const strh = new Array(56).fill(0);
+  strh.splice(0, 4, ...tag("vids"));
+  strh.splice(20, 8, ...le(scale), ...le(rate));
+  const hdrl = list("hdrl", [...chunk("avih", avih), ...list("strl", chunk("strh", strh))]);
+  const movi = list("movi", frames.flatMap((f) => chunk("00dc", f)), moviSize);
+  const body = [...tag("AVI "), ...hdrl, ...chunk("JUNK", new Array(30).fill(0)), ...movi, ...(idx ? chunk("idx1", new Array(16 * frames.length).fill(0)) : [])];
+  return new Uint8Array([...tag("RIFF"), ...le(body.length), ...body]).buffer;
+}
+const F = [[0xff, 0xd8, 1, 0xff, 0xd9], [0xff, 0xd8, 0xff, 0xd9], [0xff, 0xd8, 2, 3, 0xff, 0xd9]]; // 5, 4 and 6 bytes
+
+test("parseAvi: fps, size and frame chunks (odd lengths padded)", () => {
+  const b = avi({ frames: F });
+  const a = parseAvi(b);
+  assert.equal(a.fps, 60);
+  assert.deepEqual([a.w, a.h, a.frames.length], [640, 368, 3]);
+  const u8 = new Uint8Array(b);
+  assert.deepEqual(a.frames.map((f) => [...u8.subarray(f.o, f.o + f.n)]), F);
+});
+
+test("parseAvi: no idx1 and movi size 0 (a clip cut short) still gives the frames; fractional fps", () => {
+  const a = parseAvi(avi({ frames: F, moviSize: 0, idx: false, rate: 29970 }));
+  assert.equal(a.frames.length, 3);
+  assert.ok(Math.abs(a.fps - 29.97) < 1e-9);
+});
+
+test("parseAvi: refuses other files and files without frames; a half chunk is dropped", () => {
+  assert.throws(() => parseAvi(new Uint8Array(40).buffer), /not an AVI/);
+  assert.throws(() => parseAvi(avi({ frames: [] })), /no video frames/);
+  const b = avi({ frames: F, idx: false });
+  assert.equal(parseAvi(b.slice(0, b.byteLength - 3)).frames.length, 2);
+});
+
+test("isVideo", () => {
+  assert.deepEqual(["MJP_0001.AVI", "a.mov", "IMGP1.JPG", "a.avi.jpg"].map(isVideo), [true, true, false, false]);
+});
