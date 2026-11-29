@@ -25,7 +25,7 @@ Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry an
 
 ## Night run 2026-11-29 (owner away, camera unplugged)
 
-- Day 2026-11-29 (owner back): Python level-2 emulator retired (decision #38, shared pieces in `emu/kp/`), IPCU mutual SEND wait fixed, an outside review of the night's work: 4 QEMU, 5 Studio, 3 lv-af-shot, 2 ptp-pri, 3 safe-mode findings fixed or documented; `test_qemu_lvtrack` pressed one MENU too many (lost before the RX113 fix).
+- Day 2026-11-29 (owner back): Python level-2 emulator retired (decision #38, shared pieces in `emu/kp/`), IPCU mutual SEND wait fixed, an outside review of the night's work: 4 QEMU, 5 Studio, 3 lv-af-shot, 2 ptp-pri, 3 safe-mode findings fixed or documented; `test_qemu_lvtrack` pressed one MENU too many (lost before the RX113 fix). Then: QEMU tests for B: storage, service modes, timer32, AF-sensor start-up; test_zeroflash on 100% stock main.bin; lvjpeg race fixed; the CC's AF control wait flag set in SoC order (no AF_PWM_OFF_ERROR under host load). Full suite at the end: **84/84** (-j 3).
 
 - Full suite 94/95 at the start (`test_qemu_afhv` was stale since the accelerometer model; fixed). Studio tests after all changes: `test_studio_emu`, `test_qemu_shutter`, `test_qemu_ptp_capture`, unit 77/77, web 76/76.
 - Studio: AF/metering from settings 0xa0/0xda (read every 2 s while LV streams); INFO-blink toast; Camera Control re-reads after a reconnect or the camera's own menu; camera.log only for a real camera; SmartSave requeue after restart (same-size images skipped); re-Collect refreshes only our own .json sidecar; RAW+JPEG pair = one annotation record; playback = OSD only.
