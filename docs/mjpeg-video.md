@@ -234,6 +234,13 @@ Tags: [code] fw 1.31 disassembly/decompilation, [QEMU] gdb breakpoints and memor
 - [code, 85%] Still lever LV uses recipe type 0 (+0x440 = 1, `FUN_406748D0`); `SetupDevelopmentDestinationCh0` 0x409C7708 forces the start bank to 0 then, and `SetupResizeProcessConfig` 0x409C8030 (~0x409C8130) feeds the LCD resize from slot 0 (`FUN_409CD7B0(lvbm, 0)`). So in still LV the full-size frame is always in slot 0; the app's `(ridx + 2) & 3` hit slot 0 one time in four. Movie LV (+0x440 = 0) uses the recipe's own slot (recipe+0x58); the movie clips looked right with the old guess, so movie LV keeps it.
 - Fix: still LV (`lv+0x7DB` = 0) reads slot 0; a new frame is a change of `lv+0x7E8` only. Slot 0 is rewritten every frame while the codec reads it [G: at most a tear, no pink]. Self-check: `pink=` in the SAVED line (5 Y words all 0xFF, lines invalidated first) and once per LV entry `[MJPEG] yw ctl=<0x20061204> bank=<0x20061210> a=<0x20061240..4C> slots=<lvbm+0x4C..58>` (expect the bank addresses = slots, start bank 0).
 
+### KP result: real 100 fps, no pink frames (owner, 2026-11-30) `[KP]`
+
+- Slot-0 fix: `MJP_0045` 1920x800 60.01 fps, `MJP_0046` 1280x720 **99.47 fps**, `MJP_0047` 50.07 fps, all `pink=0`; every sampled frame is a real picture and no decoded frame equals the previous one (framemd5); at 100 fps the light bulb's flicker changes frame to frame. Owner: "100 Hz is slow motion". `yw` line: Ch0 bank addresses = lvbm slots, start bank bits 4-5 = 0; bits 6-7 of 0x20061210 vary 0..3 per sample (meaning not settled).
+- The LV AE decides the rate, as predicted: every 100 Hz LV entry logs either `svr=0` with `vd/s*10` ~1000 or `svr=1` with ~500 (150 Hz: `svr=2`, ~500); svr=1 at ISO 3200 1/400 s in the dim room, svr=0 in brighter light. M-mode shutter and ISO do not set the LV exposure.
+- Movie LV (`kind=1`, mode 3) never showed pink frames with the old slot guess either.
+- Next: cap the LV exposure to one frame at 100/150 Hz (E2 in "Why still LV tops out at 50/s", debug object, owner's word needed), then 150/200 Hz.
+
 ### KP test (owner present, one LV entry per step, bright light, M mode 1/250 s or shorter)
 
 1. Preset 5 (stock, no write): expect `mode=6 sync=10 hd=758 vd=1586 ... vd/s*10=~600`. Confirms the pointer chain and the counter.
