@@ -18,12 +18,14 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 1. emu-level1 as is (no card change): Studio shot from meter sleep (readiness poll), Camera Control after a change on the camera / a battery swap, AF/metering chips, the INFO toast, the camera's own shot in Recent.
 2. Branch `safe-mode` (sync the card from it): 3 boots, see its task line below. Lowest risk first: it only adds a mark file.
 3. `movie_progressive` retired (merged): PATCHER.LOG `retired, ignored`, menu without "Movie 1080p60", 1080i records.
-4. Branch `lv-af-shot`: Studio shots in LV with an AF lens (AF.S off focus, flat wall, MF switch, AF.C).
-5. Branch `ptp-pri-restore`: PTP priorities back to stock when the feed is idle (see its task line).
+4. Branch `lv-af-shot`: Studio shots in LV with an AF lens (AF.S off focus, flat wall, MF switch, AF.C); also a first shot right after entering LV (waits at most 3 s, `LV_AF_FRESH`: a longer search there gets the full press early) and a shot from meter sleep in LV.
+5. Branch `ptp-pri-restore`: PTP priorities back to stock when the feed is idle and when the USB session ends (see its task line).
 6. MJPEG video (`mjpeg.kphb`, merged on the owner's word): its HW Bench preset first, then `docs/mjpeg-video.md`'s plan.
-Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry), which movie_progressive retirement to keep, the AF-C mods.
+Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry and its 10 s window: options a/b/c), which movie_progressive retirement to keep, the AF-C mods.
 
 ## Night run 2026-11-29 (owner away, camera unplugged)
+
+- Day 2026-11-29 (owner back): Python level-2 emulator retired (decision #38, shared pieces in `emu/kp/`), IPCU mutual SEND wait fixed, an outside review of the night's work: 4 QEMU, 5 Studio, 3 lv-af-shot, 2 ptp-pri, 3 safe-mode findings fixed or documented; `test_qemu_lvtrack` pressed one MENU too many (lost before the RX113 fix).
 
 - Full suite 94/95 at the start (`test_qemu_afhv` was stale since the accelerometer model; fixed). Studio tests after all changes: `test_studio_emu`, `test_qemu_shutter`, `test_qemu_ptp_capture`, unit 77/77, web 76/76.
 - Studio: AF/metering from settings 0xa0/0xda (read every 2 s while LV streams); INFO-blink toast; Camera Control re-reads after a reconnect or the camera's own menu; camera.log only for a real camera; SmartSave requeue after restart (same-size images skipped); re-Collect refreshes only our own .json sidecar; RAW+JPEG pair = one annotation record; playback = OSD only.
@@ -190,6 +192,7 @@ Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry), 
 - [ ] QEMU test for `B:\` storage: a byte of res/B/Mode.bin (128 bytes) and of res/B/LogData.bin reaches the firmware (was test_soc_storage)
 - [ ] QEMU test for timer32: periodic IRQ, one-shot underflow without interrupt, the busy-wait skip (was test_soc_timer32; qtest on kp-timer32)
 - [ ] test_zeroflash: enable SCRIPT_EN_MODE through DEVELOP.MOD and `-machine kp,flash=` instead of patching main.bin (was its Python step 1)
+- [ ] Find why `test_qemu_lvjpeg` fails about 1 run in 3 with the old and the new IPCU ("no frame without vendor mode", or the 0x1016 SetDevicePropValue answer), alone too
 
 ### Emulator as a test tool (plan 2026-11-26)
 
