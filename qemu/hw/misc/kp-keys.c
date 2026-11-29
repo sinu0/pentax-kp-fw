@@ -282,11 +282,11 @@ static void prop_set(Object *obj, Visitor *v, const char *name, void *opaque, Er
         }
         if (!strncmp(str, "kaf:", 4)) {
             uint8_t rom[46] = {};
-            unsigned n;
+            unsigned k;
 
-            for (n = 0; n < sizeof(rom) && sscanf(str + 4 + 2 * n, "%2hhx", &rom[n]) == 1; n++) {
+            for (k = 0; k < sizeof(rom) && sscanf(str + 4 + 2 * k, "%2hhx", &rom[k]) == 1; k++) {
             }
-            if ((n != 19 && n != 46) || str[4 + 2 * n]) {
+            if ((k != 19 && k != 46) || str[4 + 2 * k]) {
                 error_setg(errp, "lens '%s': kaf: takes 38 or 92 hex digits", str);
             } else {
                 memcpy(kp_keys_kaf_rom, rom, sizeof(rom));
