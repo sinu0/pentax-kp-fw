@@ -49,6 +49,8 @@ def main():
             q.qom_set("/machine", "temp-c", c)
             q.run(1500)
             check(c, codes(q))
+        bad = q.qmp.call("qom-set", path="/machine", property="temp-c", value=-300)   # -273.15 would divide by zero
+        assert "desc" in bad and q.qom_get("/machine", "temp-c") == 60.5, (bad, q.qom_get("/machine", "temp-c"))
     print("ok")
 
 

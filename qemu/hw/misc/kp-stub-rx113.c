@@ -106,7 +106,6 @@ static void switch_changed(void *opaque)
     rx.info[CMD_SWITCH][0] = now;
     if (rx.state == ACTIVE) {
         send_msg(CMD_SWITCH);
-        schedule(1);
     }
 }
 
@@ -127,8 +126,8 @@ static bool build_switch_info(ARMCPU *cpu, void *opaque)
     if (rx.unseen & ~block) {
         rx.unseen &= block;
         switch_changed(NULL);
-    } else if (rx.changed && rx.state == ACTIVE && !rx.queue.length && qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) - rx.sent_ms > RESEND_MS) {
-        /* only when nothing is still queued: a slow DC would otherwise pile up copies */
+    } else if (rx.changed && rx.state == ACTIVE && !rx.queue.length && !rx.parts.length && qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) - rx.sent_ms > RESEND_MS) {
+        /* only when nothing is still queued or half sent: a slow DC would otherwise pile up copies */
         send_msg(CMD_SWITCH);
     }
     return false;

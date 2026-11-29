@@ -112,14 +112,28 @@ static bool mux_tap(ARMCPU *cpu, void *opaque)
     return false;
 }
 
-static void temp_visit(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+static void temp_get(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
 {
     visit_type_number(v, name, &temp_c, errp);
 }
 
+static void temp_set(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    double c;
+
+    if (!visit_type_number(v, name, &c, errp)) {
+        return;
+    }
+    if (!(c >= -40 && c <= 125)) {   /* the thermistor range; also NaN and -273.15 (division by zero in temp_code) */
+        error_setg(errp, "temp-c %g outside -40..125", c);
+        return;
+    }
+    temp_c = c;
+}
+
 void kp_stub_level_init(void)
 {
-    object_property_add(qdev_get_machine(), "temp-c", "number", temp_visit, temp_visit, NULL, NULL);
+    object_property_add(qdev_get_machine(), "temp-c", "number", temp_get, temp_set, NULL, NULL);
     kp_hook(ADC_READ, KP_CC, adc_read, NULL);
     kp_hook(DPU_MUX, KP_CC, mux_tap, NULL);
     object_property_add_str(qdev_get_machine(), "level", level_get, level_set);
