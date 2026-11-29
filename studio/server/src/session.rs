@@ -138,11 +138,14 @@ impl Sessions {
             let cur = self.cur.lock().unwrap();
             (cur.0.clone(), cur.1.files.clone(), PathBuf::from(&cur.1.backup))
         };
+        if root.as_os_str().is_empty() {
+            return; // SmartSave off: nothing to copy
+        }
         let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
         for rel in files.values() {
             // shortcut: an image of the same size on the target counts as copied (a byte compare of a whole session on
             // every start is GBs); a same-size different file there would be missed, names are session-unique
-            if root.as_os_str().is_empty() || size(&root.join(rel)).is_none_or(|n| Some(n) != size(&self.dir.join(&name).join(rel))) {
+            if size(&root.join(rel)).is_none_or(|n| Some(n) != size(&self.dir.join(&name).join(rel))) {
                 self.changed(&name, rel);
             }
             self.changed(&name, &format!("{rel}.json")); // its annotations sidecars; SmartSave skips a missing one
