@@ -360,8 +360,12 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
     uint32_t mh = 0;
     int guarded = KPHB_HAS(api, shared) && api->shared &&
                   (file_exists(api, "C:\\KPHB\\AGENT.KPHB") || file_exists(api, "C:\\KPHB\\MENU.KPHB"));
-    if (guarded && file_exists(api, BOOT_MARK)) {
-        api->file_delete(BOOT_MARK);   /* one boot without mods, then the next one tries them again */
+    int mark = guarded && file_exists(api, BOOT_MARK);
+    if (mark && !api->file_delete(BOOT_MARK)) {
+        /* a mark nobody can delete (card locked) would keep every boot safe: apply the mods instead */
+        log_str(&lb, "SAFE MODE skipped: C:\\KPHB\\BOOTING cannot be deleted (card locked?); mods on\r\n");
+        api->printf("[PATCHER] SAFE MODE skipped: C:\\KPHB\\BOOTING cannot be deleted; mods on\n");
+    } else if (mark) {   /* one boot without mods, then the next one tries them again */
         log_str(&lb, "SAFE MODE: previous boot did not finish (C:\\KPHB\\BOOTING found); mods off\r\n");
         api->printf("[PATCHER] SAFE MODE: previous boot did not finish (C:\\KPHB\\BOOTING found); mods off\n");
         /* "SAFE MODE" in the status screen's debug banner (the words debug_banner= writes) */
