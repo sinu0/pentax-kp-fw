@@ -33,6 +33,7 @@
  *   slowmo_out_fps=0|24|30 (AVI playback fps for slow-mo presets 6..9; default 24)
  *   max_frames=N           (auto-stop after N frames; 0 = manual stop)
  *   override_sensor=1|0    (apply preset sensor drive mode on next LV entry; default 1)
+ *   burst_s=0..60          (slow-mo presets 6..9: record N s into RAM, then write the AVI; 0 = stream; default 3)
  *   ring_mb=8..256         (RAM between the capture and the card writer task, 4 blocks; default 32)
  */
 #include <stdint.h>
@@ -174,6 +175,7 @@ static uint32_t g_slowmo_fps    = 24u;
 static uint32_t g_max_frames    = 0u;
 static uint32_t g_override_sens = 1u;
 static uint32_t g_ring_mb       = 32u;
+static uint32_t g_burst_s       = 3u;     /* slow-mo presets: seconds into RAM, then to the card; 0 = stream */
 
 /* Last status line for OSD0 */
 static char g_status[64];
@@ -825,6 +827,9 @@ static void run_hw_benchmark(void) {
     put_s(p, "MB/s");
 }
 
+#define POOL_MARGIN (64u * 1024u * 1024u)  /* IMAGE pool left free by a burst (a still capture takes ~57 MB) */
+#define BURST_MIN   (8u * 1024u * 1024u)
+
 /* IMAGE pool (api->alloc's): free bytes in total and the largest free block */
 static void pool_info(uint32_t *free_total, uint32_t *largest) {
     *free_total = *largest = 0u;
@@ -907,6 +912,7 @@ static void ring_submit(uint32_t len) {
 typedef struct {
     uint8_t *cur;
     uint32_t pos, movi_bytes, frames, max_frame, t_first, t_last, dropped;
+    uint32_t burst;  /* 1: one block (g_ring, g_blk_size) filled in RAM, no writer; full = stop */
 } rec_t;
 static rec_t g_rec;
 
@@ -917,6 +923,7 @@ static int store_frame(const uint8_t *jpg, uint32_t n, uint32_t t_cap) {
     if (r->frames >= MAX_FRAMES ||
         AVI_HDR_SIZE + r->movi_bytes + chunk + (r->frames + 1u) * 16u + 8u >= MAX_AVI_BYTES) return 0;
     if (r->cur && r->pos + chunk > g_blk_size) {  /* hand the full block to the writer */
+        if (r->burst) return 0;
         ring_submit(r->pos);
         r->cur = (uint8_t *)0;
     }
@@ -961,16 +968,34 @@ static void record_avi_session(void) {
     if (target_bytes < 16384u) target_bytes = 16384u;
     if (target_bytes > JPG_MAX_BYTES - 32768u) target_bytes = JPG_MAX_BYTES - 32768u;
 
+    uint32_t burst = (pr->is_slowmo && g_burst_s) ? 1u : 0u;
     uint32_t pool_free0 = 0u, pool_big0 = 0u;
     pool_info(&pool_free0, &pool_big0);
     g_ring = (uint8_t *)0;
-    for (uint32_t bs = udiv32(g_ring_mb << 20, RING_BLKS); !g_ring && bs >= 2u * JPG_MAX_BYTES; bs >>= 1) {
-        g_ring = (uint8_t *)api->alloc(bs * RING_BLKS);
-        g_blk_size = bs;
-    }
-    if (!g_ring) {
-        put_s(g_status, "ERR: no RAM for the ring");
-        return;
+    if (burst) {
+        /* One RAM block for burst_s seconds at the preset's rate with 50% size headroom, at most the pool's
+         * largest free block minus POOL_MARGIN (left for the camera's own shots) */
+        uint32_t want = g_burst_s * udiv32(pr->cap_fps_x10, 10u) * (target_bytes + (target_bytes >> 1) + 16u);
+        uint32_t room = pool_big0 > POOL_MARGIN ? pool_big0 - POOL_MARGIN : 0u;  /* free >= largest: >= margin stays */
+        if (want > room) want = room;
+        want &= ~0xFFFFu;
+        if (want >= BURST_MIN) g_ring = (uint8_t *)api->alloc(want);
+        g_blk_size = want;
+        if (!g_ring) {
+            char *p = put_s(g_status, "BURST: no RAM, pool max ");
+            p = put_u(p, pool_big0 >> 20);
+            put_s(p, " MB");
+            return;
+        }
+    } else {
+        for (uint32_t bs = udiv32(g_ring_mb << 20, RING_BLKS); !g_ring && bs >= 2u * JPG_MAX_BYTES; bs >>= 1) {
+            g_ring = (uint8_t *)api->alloc(bs * RING_BLKS);
+            g_blk_size = bs;
+        }
+        if (!g_ring) {
+            put_s(g_status, "ERR: no RAM for the ring");
+            return;
+        }
     }
 
     char path[48];
@@ -990,7 +1015,7 @@ static void record_avi_session(void) {
     g_ring_head = g_ring_tail = 0u;
     g_wr_err = 0u;
     g_wr_max_ms = 0u;
-    if (!api->file_write(fh, g_avi_hdr, AVI_HDR_SIZE) || !writer_start(fh)) {
+    if (!api->file_write(fh, g_avi_hdr, AVI_HDR_SIZE) || (!burst && !writer_start(fh))) {
         api->file_close(fh);
         api->free(g_ring);
         put_s(g_status, "ERR: AVI header / writer task");
@@ -1001,6 +1026,7 @@ static void record_avi_session(void) {
     rec_t *r = &g_rec;
     mem_zero(r, sizeof(*r));
     r->cur = g_ring;
+    r->burst = burst;
     g_enc_to = g_enc_ovf = g_enc_bad = 0u;
     uint32_t missed = 0u;               /* sensor frames that came and went between two encodes */
     uint32_t enc_n = 0u, enc_ms_sum = 0u, enc_max = 0u, sub_ms_sum = 0u;
@@ -1020,13 +1046,14 @@ static void record_avi_session(void) {
         uint32_t fac = ((uint32_t (*)(void))FW_LV_FACTORY)(), lvbm = fac ? *(const volatile uint32_t *)(fac + 0x1Cu) : 0u;
         const volatile uint32_t *sl = (const volatile uint32_t *)(lvbm + 0x4Cu);
         if (lvbm) api->printf("[MJPEG] buf 0x%08x+%u, LV slots 0x%08x 0x%08x 0x%08x 0x%08x (+%u)\n",
-                              (uint32_t)g_ring, g_blk_size * RING_BLKS, sl[0], sl[1], sl[2], sl[3],
+                              (uint32_t)g_ring, burst ? g_blk_size : g_blk_size * RING_BLKS, sl[0], sl[1], sl[2], sl[3],
                               src.uv_base - src.y_base + src.pitch * (src.h >> 1));
     }
     put_s(g_status, path + 14); /* "MJP_NNNN.AVI" */
     hud_draw(1, &src, 0u, 0u, 0u, 0u);
-    api->printf("[MJPEG] REC START %s %ux%u (src %ux%u) preset=%u (%s) target=%uKB ring=%ux%uKB pool free=%u max=%u\n",
-                path, out_w, out_h, src.w, src.h, g_preset, pr->name, target_bytes >> 10, RING_BLKS, g_blk_size >> 10, pool_free0, pool_big0);
+    api->printf("[MJPEG] REC START %s %ux%u (src %ux%u) preset=%u (%s) target=%uKB %s=%ux%uKB pool free=%u max=%u\n",
+                path, out_w, out_h, src.w, src.h, g_preset, pr->name, target_bytes >> 10, burst ? "burst" : "ring",
+                burst ? 1u : RING_BLKS, g_blk_size >> 10, pool_free0, pool_big0);
 
     const char *why = "app";            /* why the clip ended (log) */
     while (!api->stop_requested()) {
@@ -1041,6 +1068,7 @@ static void record_avi_session(void) {
             if (!in_liveview()) { why = "lv"; break; }
             t_lv = now0;
         }
+        if (burst && r->frames && now0 - r->t_first >= g_burst_s * 1000u) { why = "time"; break; }
 
         if (!get_lv_frame_src(&src)) { why = "src"; break; }
         if (src.ring_idx == last_ring && src.vsync == last_vsync) {
@@ -1089,16 +1117,38 @@ static void record_avi_session(void) {
     uint32_t t_first = r->t_first, t_last = r->t_last, dropped = r->dropped;
 
     ((int (*)(int, int))FW_CHG_PRI)(0, pri0);
-    /* Hand over the last block and wait for the card */
-    if (r->cur && r->pos) ring_submit(r->pos);
-    put_s(g_status, "Writing...");
-    hud_draw(1, &src, frames, 0u, 0u, 0u);
-    writer_stop();
+    if (burst) {
+        /* RAM -> card in 4 MB pieces, with the progress on the HUD */
+        for (uint32_t off = 0u; off < r->pos && !g_wr_err;) {
+            uint32_t n = r->pos - off;
+            if (n > (4u << 20)) n = 4u << 20;
+            char *p = put_s(g_status, "BURST -> card ");
+            p = put_u(p, udiv32(udiv32(off, 1024u) * 100u, udiv32(r->pos, 1024u) + 1u));
+            put_s(p, "%");
+            hud_draw(1, &src, frames, 0u, 0u, 0u);
+            uint32_t t0 = api->ticks_ms();
+            if (!api->file_write(fh, g_ring + off, n)) g_wr_err = 1u;
+            if (api->ticks_ms() - t0 > g_wr_max_ms) g_wr_max_ms = api->ticks_ms() - t0;
+            off += n;
+        }
+    } else {
+        /* Hand over the last block and wait for the card */
+        if (r->cur && r->pos) ring_submit(r->pos);
+        put_s(g_status, "Writing...");
+        hud_draw(1, &src, frames, 0u, 0u, 0u);
+        writer_stop();
+    }
     api->free(g_ring);
     g_ring = (uint8_t *)0;
     uint32_t pool_free1 = 0u, pool_big1 = 0u;
     pool_info(&pool_free1, &pool_big1);
-    api->printf("[MJPEG] buffer freed: pool free %u -> %u (max %u)\n", pool_free0, pool_free1, pool_big1);
+    {
+        char m[96];
+        char *q = put_s(m, "[MJPEG] buffer freed: pool free ");
+        q = put_u(q, pool_free0); q = put_s(q, " -> "); q = put_u(q, pool_free1);
+        q = put_s(q, " (max "); q = put_u(q, pool_big1); put_s(q, ")\r\n");
+        log_append(m);
+    }
 
     /* Append idx1 chunk (16 bytes per frame) */
     uint32_t idx1_bytes = frames * 16u;
@@ -1152,7 +1202,7 @@ static void record_avi_session(void) {
     p = put_s(p, "/"); p = put_u(p, g_enc_bad);
     p = put_s(p, " drop="); p = put_u(p, dropped);
     p = put_s(p, " miss="); p = put_u(p, missed);
-    p = put_s(p, " blk="); p = put_u(p, g_ring_head);
+    p = put_s(p, burst ? " burst" : " blk="); if (!burst) p = put_u(p, g_ring_head);
     p = put_s(p, " wmax="); p = put_u(p, g_wr_max_ms);
     p = put_s(p, "ms stop="); p = put_s(p, why);
     p = put_s(p, g_wr_err ? " WRITE ERROR\r\n" : "\r\n");
@@ -1204,6 +1254,9 @@ static void load_config(void) {
                     if (v == 0u || v == 24u || v == 25u || v == 30u) g_slowmo_fps = v;
                 } else if (str_eq(p, "max_frames")) {
                     g_max_frames = parse_u32(val);
+                } else if (str_eq(p, "burst_s")) {
+                    uint32_t v = parse_u32(val);
+                    if (v <= 60u) g_burst_s = v;
                 } else if (str_eq(p, "ring_mb")) {
                     uint32_t v = parse_u32(val);
                     if (v >= 8u && v <= 256u) g_ring_mb = v;

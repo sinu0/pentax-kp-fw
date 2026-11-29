@@ -136,7 +136,7 @@ def main():
                 finally:
                     dump.write_text(q.text())
 
-    print("qemu mjpeg ok: 2K 24p, 720p100 slow-mo, 480p200 slow-mo, HW bench, clean restore, writer ring")
+    print("qemu mjpeg ok: 2K 24p, 720p100 slow-mo, 480p200 slow-mo, HW bench, clean restore, writer ring, RAM burst")
 
 
 def toggle_app(q: Session) -> None:
@@ -281,7 +281,7 @@ def run_ring_burst_steps(q: Session, sd: Path, clip: Path) -> None:
 
     # 7. Preset 5 (1080p60, stock LV mode), a clip longer than the ring (ring_mb=8: 4 x 2 MB):
     #    the writer task drains 2 MB blocks while the capture goes on
-    (sd / "KPHB/MJPEG.INI").write_text("preset=5\r\nmax_frames=400\r\nring_mb=8\r\n", newline="")
+    (sd / "KPHB/MJPEG.INI").write_text("preset=5\r\nmax_frames=400\r\nring_mb=8\r\nburst_s=2\r\n", newline="")
     at = len(q.log)
     toggle_app(q)
     assert q.wait(r"\[MJPEG\] started preset=5", 5000, at), q.text()[-1500:]
@@ -300,6 +300,40 @@ def run_ring_burst_steps(q: Session, sd: Path, clip: Path) -> None:
     assert int(re.search(r" blk=(\d+)", saved_line(q.text(), avi.name)).group(1)) > 4, "ring did not wrap"
     print(f"  ok  MJP_0007.AVI (1080p60, writer task): 400 frames @ {st['r_frame_rate']}, "
           f"{avi.stat().st_size} B, {saved_line(q.text(), avi.name).split(' drop=')[1]}")
+
+    # 8. RAM burst (Preset 9, 360p200 slow-mo, burst_s=2) in the same live view (GREEN x4: 5 -> 9; the source
+    #    stays 2000x800): frames into an IMAGE pool block, then to the card; the block is freed (pool free total
+    #    back to its value before the clip)
+    for _ in range(4):
+        at_p = len(q.log)
+        q.press("green", 150)
+        assert q.wait(r"\[MJPEG\] preset -> ", 3000, at_p), q.text()[-1500:]
+        q.run(200)
+    assert q.wait(r"\[MJPEG\] preset -> 9 ", 1000, at_p), q.text()[-1500:]
+    q.run(500)
+
+    def burst_clip(seq: int, how: str, why: str, stop=None):
+        at_rec = len(q.log)
+        q.press("raw", 150)
+        assert q.wait(r"REC START .* burst=1x", 5000, at_rec), q.text()[-2500:]
+        if stop:
+            q.run(700)
+            stop()
+        name = f"MJP_{seq:04d}.AVI"
+        assert q.wait(rf"\[MJPEG\] SAVED C:\\KPHB\\MJPEG\\{name}", 60_000, at_rec), q.text()[-2500:]
+        freed = q.wait(r"\[MJPEG\] buffer freed: pool free (\d+) -> (\d+)", 5000, at_rec)
+        assert freed, q.text()[-1500:]
+        before, after = (int(x) for x in re.search(r"pool free (\d+) -> (\d+)", freed).groups())
+        assert before == after, f"{name}: pool free {before} -> {after}: burst buffer not freed"
+        avi = sd / "KPHB/MJPEG" / name
+        line = saved_line(q.text(), name)
+        assert " burst" in line and f" stop={why}" in line, line
+        st = verify_avi(avi, 640, 368, None, 24, q.text())
+        print(f"  ok  {name} (burst, {how}): 640x368 {st['nb_frames']} frames @ 24 fps, {line.split(' f=')[1][:22]}, "
+              f"pool free {after} restored")
+
+    burst_clip(8, "stops after burst_s=2", "time")
+    burst_clip(9, "shutter half press mid-burst", "shutter", lambda: q.press("sws", 150))
 
     q.hold("live", False)
     assert q.wait(r"New Mode Id 1$", 10_000, len(q.log)), q.text()[-1500:]
