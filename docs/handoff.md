@@ -24,6 +24,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - QEMU and the Python emulator answer the CC thermistors from a `temp-c` knob (Studio `--emu` slider); only the thermistor channels, battery detect untouched.
 - Viewfinder AF-C runs and tracks in QEMU (branch `qemu-afc`, `tests/test_qemu_afc.py`, `docs/af-loop-model.md` 9); `docs/af-loop-model.md` sections 5..8, dropped by mistake in c03c4ac, are back.
 - Lost RX113 presses fixed in the QEMU stub (press held until the DC reads it, lost switch change resent; `press_until` gone). Full suite after that merge: **97/97**.
+- Viewfinder AF-C in QEMU (merged qemu-afc): tracks a moving subject (`/machine/kp-af target-speed`), AF hold Off/Low/High measured; both planned AF-C mods checkable by a runtime poke (commands in the AF-C tasks). Full suite after that: **98/98**.
 - `./kp test --no-turbo` at the end: 93/97; the 4 were test bugs, all fixed and rerun green: the KPHB menu tests matched an older `[MENU] open` line and released GREEN+INFO early (9 tests fixed), `test_qemu_log_ring` relied on the CC's `AD-Code 0` error spam; `test_qemu_lvjpeg` passes alone (load).
 
 ## Done 2026-11-28 (unattended run)
