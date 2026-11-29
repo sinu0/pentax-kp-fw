@@ -1,0 +1,117 @@
+# Hardware MJPEG Video Recorder (`mjpeg.kphb`)
+
+RAM-only KPHB background app (`bg=1`, slot `0x49C00000`) that records standard RIFF/AVI (`MJPG` + `idx1`) video using the stock M-7M hardware JPEG encoder (`JpegCodecService::EncodeProcess`, `0x40508AC4`) directly on the full-resolution `ColorProcess` NV12 ring buffer — bypassing the stock H.264 codec's Level-4.1 macroblock ceiling (`docs/movie-progressive.md`).
+
+Evidence tags: `[code]` = static disassembly/decompilation of fw 1.31 `main.bin`; `[QEMU]` = verified in QEMU; `[KP]` = verified on real hardware (none yet — see KP test plan below).
+
+## Why MJPEG instead of H.264
+
+The Pentax KP's H.264 encoder is capped at Level 4.0/4.1 (~245.8k macroblocks/s = `1920×1088 @ 30p` or `1280×720 @ 60p`) and has no stock `1080p50/60`, `2K+`, or `>60 fps` encoding path (`docs/movie-progressive.md`). By contrast:
+
+- The IMX271 sensor + Milbeaut M-7M front-end already ship with **factory-calibrated** sensor drive modes up to **6000×1200 @ 30 Hz**, **3000×2000 @ 7.5 Hz**, **2000×1334 @ 50 Hz**, and **2000×800 / 2000×572 @ 100 / 150 / 200 Hz** `[code]`.
+- `LiveViewBufferManager` (`0x4054CD7C`, `FUN_4054d118`) already writes full-resolution NV12 frames into a 4-slot ring buffer in RAM (`6080×1334×2` bytes per slot by default; `6096×4144×2` when `eDebugLiveViewMode` is enabled) `[code]`.
+- `JpegCodecService::EncodeProcess` (`0x40508AC4`) encodes arbitrary MCU16-aligned NV12 rectangles (`pitch >= w`, up to 24 MP) in hardware with zero CPU pixel copy and zero resize overhead `[code]`.
+
+## Factory IMX271 LiveView Sensor Drive Modes `[code]`
+
+Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBayerParameter` (`FUN_40958a20`), `FUN_409cfcb8`, and `SynchronousSignalDriver` (`FUN_409f92c4`, exact `hd_alt` clock `49,090 kHz`):
+
+| Mode ID | Bayer Table | Active NV12 (`w × h`, pitch) | Sync ID | Exact Sensor FPS | Notes |
+|---|---|---|---|---|---|
+| `0x01` | 0 | `2000 × 1126` (`0x800`) | 5 | **23.99 fps** | Factory 24p Movie sensor readout |
+| `0x06` | 10 | `2000 × 800` (`0x800`) | 10 | **59.98 fps** | Stock Still LiveView (zero `.text` patch) |
+| `0x07` | 2 | `2000 × 1334` (`0x800`) | 12 | **29.97 fps** | 3:2 Open Gate readout |
+| `0x09` | 4 | `6000 × 1200` (`0x17C0`) | 13 | **30.00 fps** | 1:1 unbinned full-width strip (AF-zoom mode) |
+| `0x10` | 2 | `2000 × 1334` (`0x800`) | 14 | **50.00 fps** | True `>1080`-line progressive readout at 50 Hz (stock `1080i60` mode `0x03` only reads `2000×600`) |
+| `0x11` | 10 | `2000 × 800` (`0x800`) | 15 | **100.00 fps** | Factory high-speed CAF 100 Hz readout |
+| `0x12` | 10 | `2000 × 800` (`0x800`) | 16 | **150.22 fps** | Factory high-speed CAF 150 Hz readout |
+| `0x13` | 11 | `2000 × 572` (`0x800`) | 17 | **200.30 fps** | Factory high-speed CAF 200 Hz readout |
+| `0x24` | 13 | `3000 × 2000` (`0xBE0`) | 25 | **7.49 fps** | 2×2 binned 6 MP readout via `eDebugLiveViewMode = 6` (pure RAM data write) |
+
+## Pipeline Architecture `[code]` `[QEMU]`
+
+1. **Frame source discovery (`get_lv_frame_src`):**
+   - Calls `LiveViewServiceFactory` (`FUN_4054c470`, `0x4054C470`):
+     - `lv = *(fac + 0x04)` (`LiveViewService`; VSYNC counter at `lv + 0x7E8`)
+     - `lvbm = *(fac + 0x1C)` (`LiveViewBufferManager`; 4 YCC slot bases at `lvbm + 0x4C + slot*4`, UV plane offset at `*(lvbm + 0x108)`)
+     - `bset = *(fac + 0x20)` (`CaptureBayerParameterSetting`; active `CaptureBayerParameter*` at `*(bset + 0x17E4)`, `w/h/pitch` at `+6/+8/+10`)
+   - Reads completed slot `(ridx + 2) & 3` where `ridx = *(uint32_t *)0x410037DC` (`AllocRecipeBuffer(2)`). Falls back to `LCD_MAIN` (`720×480`) only if `ColorProcess` buffers are unavailable.
+2. **Reversible sensor mode switching:**
+   - **Zero-patch (`0x06`):** uses stock Still LV directly.
+   - **Pure data write (`eDebugLV = 6` -> `0x24`):** writes `*(u32*)(*(fac + 0x14) + 0x10) = 6` and `*(u8*)(*(fac + 0x14) + 0x0F) = 1`; cleared on preset change / exit.
+   - **1-word RAM patch (`0x01, 0x07, 0x09, 0x10, 0x11, 0x12, 0x13`):** patches `SelectSensorDriveMode` (`0x406795CC`, stock `mov r4, #6` = `0xE3A04006`) via the uncached RW DRAM alias to `0xE3A04000 | mode`, and restores `0xE3A04006` on exit.
+3. **1-pass HW JPEG encode + closed-loop adaptive Q:**
+   - Center-crops MCU16-aligned `(out_w, out_h)` directly via `(ysa, csa, pitch)` — zero resize, zero CPU pixel copy.
+   - Calls `JpegCodecService::EncodeProcess` (`0x40508AC4`) with `eCacheFlush = 2` (skip full L1 `svc #10`; uses range cache sync + PL310 clean/inv only on the encoded bitstream).
+   - Adjusts `g_jpg_q` (`180..900`) between frames based on previous frame size vs target KB — zero retries per frame.
+4. **RIFF/AVI (`MJPG` + `idx1`) writer:**
+   - Stages chunks into a 2 MiB Pool-0 buffer (`WRITE_FLUSH_AT = 512 KiB`) for large sequential SD writes; 4096-byte aligned AVI header (`0x1000` start of `00dc` chunks); appends `idx1` keyframe index and back-patches the RIFF/AVI header at offset 0 on stop.
+   - Caps at `3.95 GiB` (FAT32 safe) and `16,384` frames per clip. Output: `C:\KPHB\MJPEG\MJP_NNNN.AVI`.
+
+## Presets (0..10)
+
+| # | Name | Sensor Mode | Source (`w×h`) | Output (`w×h`) | Target Capture | AVI Playback FPS | Target Size/Frame |
+|---|---|---|---|---|---|---|---|
+| 0 | `2K 24p Cinema` | `0x01` | `2000×1126` | `2000×1120` | 24.0 fps | 24 fps | ~320 KB (~7.7 MB/s) |
+| 1 | `2K 3:2 30p OpenGate` | `0x07` | `2000×1334` | `2000×1328` | 30.0 fps | 30 fps | ~300 KB (~9.0 MB/s) |
+| 2 | `2.5K Scope 1:1 30p` | `0x09` | `6000×1200` | `2560×1088` | 30.0 fps | 30 fps | ~360 KB (~10.8 MB/s) |
+| 3 | `3K 2x2 Bin 7.5p` | `0x24` (`eDebugLV=6`) | `3000×2000` | `2992×1680` | 7.5 fps | 8 fps | ~450 KB (~3.4 MB/s) |
+| 4 | `1080p50 True` | `0x10` | `2000×1334` | `1920×1088` | 50.0 fps | 50 fps | ~220 KB (~11.0 MB/s) |
+| 5 | `1080p60 Scope (stock)` | `0x06` (zero patch) | `2000×800` | `1920×800` | 60.0 fps | 60 fps | ~180 KB (~10.8 MB/s) |
+| 6 | `720p100 Slow-Mo` | `0x11` | `2000×800` | `1280×720` | 100.0 fps | 24 fps (4.2× slow) | ~110 KB (~11.0 MB/s) |
+| 7 | `540p150 Slow-Mo` | `0x12` | `2000×800` | `960×544` | 150.2 fps | 24 fps (6.3× slow) | ~75 KB (~11.3 MB/s) |
+| 8 | `480p200 Slow-Mo` | `0x13` | `2000×572` | `848×480` | 200.3 fps | 24 fps (8.3× slow) | ~55 KB (~11.0 MB/s) |
+| 9 | `360p200 Slow-Mo` | `0x13` | `2000×572` | `640×368` | 200.3 fps | 24 fps (8.3× slow) | ~38 KB (~7.6 MB/s) |
+| 10 | `HW Bench (JPEG+SD)` | `0x06` (zero patch) | active LV | all `<= src` | bench | — | logs to `MJPEG.LOG` |
+
+> **Real-world FPS note:** Actual sustained capture FPS on the KP is bounded by `min(sensor_fps, 1000 / hw_jpeg_ms, sd_MB_s / target_MB_per_frame)`. Run **Preset 10 (`HW Bench`)** first on the real KP to measure both hardware bottlenecks before tuning `quality_pct`.
+
+## Controls & Configuration
+
+- **Launch:** Open KPHB Launcher (`GREEN+INFO`), select **MJPEG Video** (`bg=1`), close menu (`MENU`).
+- **`GREEN` (alone):** Cycle preset `0..10` (on status screen before entering LV, or inside LV followed by re-entering LV so the sensor re-initializes in the new drive mode).
+- **`RAW/Fx` (in Live View):** Start / stop recording (`MJP_NNNN.AVI`) or run `HW Bench`.
+- **Stop app:** Toggle **MJPEG Video** off in Launcher — automatically restores `0x406795CC` to stock `0xE3A04006` and clears `eDebugLiveViewMode`.
+- **Optional config `C:\KPHB\MJPEG.INI`:**
+  ```ini
+  preset=0            # 0..9 or bench (default 0)
+  quality_pct=100     # 50..150 scaling of target KB/frame (default 100)
+  slowmo_out_fps=24   # 0=measured capture fps, 24, 25, or 30 (default 24)
+  max_frames=0        # 0=unlimited up to 16384/3.95 GiB
+  override_sensor=1   # 1=enable sensor mode switching, 0=keep stock LV mode 0x06
+  ```
+- **Logs:** `C:\KPHB\MJPEG.LOG` records every saved clip (dimensions, frames, measured capture fps, playback fps, MB/s, avg HW JPEG ms) and full `HW Bench` tables.
+
+## QEMU Verification `[QEMU]`
+
+Automated end-to-end test: `tests/test_qemu_mjpeg.py` (passes cleanly with zero firmware asserts and zero `ffmpeg` decode errors):
+
+| Clip / Step | Sensor Mode | Verified Output (`ffprobe` + `ffmpeg -v error`) |
+|---|---|---|
+| `MJP_0001.AVI` (`2K 24p Cinema`) | `0x01` (`2000×1126`) | `mjpeg`, `2000×1120`, `24/1 fps`, 3 frames, 311 KB |
+| `MJP_0002.AVI` (`2.5K Scope 1:1`) | `0x09` (`6000×1200`) | `mjpeg`, `2560×1088`, `30/1 fps`, 3 frames, 266 KB |
+| `MJP_0003.AVI` (`3K 2x2 Bin`) | `0x24` (`eDebugLV=6`, `3000×2000`) | `mjpeg`, `2992×1680`, `8/1 fps`, 3 frames, 503 KB |
+| `MJP_0004.AVI` (`1080p50 True`) | `0x10` (`2000×1334`) | `mjpeg`, `1920×1088`, `50/1 fps`, 3 frames, 132 KB |
+| `MJP_0005.AVI` (`720p100 Slow-Mo`) | `0x11` (`2000×800`) | `mjpeg`, `1280×720`, `24/1 fps`, 3 frames, 632 KB |
+| `MJP_0006.AVI` (`480p200 Slow-Mo`) | `0x13` (`2000×572`) | `mjpeg`, `848×480`, `24/1 fps`, 3 frames |
+| `HW Bench` (Preset 10) | `0x06` (`2000×800`) | Wrote `[MJPEG BENCH]`, `JPEG 640x368..1920x800`, and `SD write:` to `MJPEG.LOG` |
+| Clean stop | restored | `0x406795CC == 0xE3A04006` (stock restored) |
+
+Regression tests also verified: `tests/test_kphb_build.py` and `tests/test_qemu_launcher.py` (17 apps in `APPS.INI`).
+
+## KP Hardware Test Plan (for Owner)
+
+All tests are RAM-only (zero NAND writes). Start from the safest zero-patch step and inspect `C:\KPHB\MJPEG.LOG`:
+
+1. **Step 1 — Hardware Benchmark (`HW Bench`, zero `.text` patch):**
+   - Put `preset=bench` in `C:\KPHB\MJPEG.INI` (optional) or cycle to Preset 10 (`HW Bench`).
+   - Start **MJPEG Video** from Launcher, enter Still Live View, press `RAW/Fx`.
+   - Read `C:\KPHB\MJPEG.LOG`: note real HW JPEG `ms/f` at `640×368..1920×800` and sequential SD `MB/s` + `max stall ms`. This gives the exact hardware FPS ceiling of your KP + SD card.
+2. **Step 2 — Zero-patch recording (`1080p60 Scope`, Preset 5):**
+   - Uses stock LV mode `0x06` (`2000×800 @ 60 Hz`), zero `.text` patch. Record a 5 s clip with `RAW/Fx`, play `MJP_0001.AVI` on PC, check sustained `cap=` FPS in `MJPEG.LOG`.
+3. **Step 3 — Pure-RAM high-res (`3K 2x2 Bin`, Preset 3):**
+   - Uses `eDebugLiveViewMode = 6` (pure RAM data write, zero `.text` patch, zero I-cache risk). Verify `SRC:3000x2000` on HUD and `2992×1680` AVI playback.
+4. **Step 4 — Sensor-mode presets (`2K 24p`, `1080p50 True`, `720p100`, `540p150`, `480p200`):**
+   - **Important L1 I-cache tip:** On a fresh cold boot, start **MJPEG Video** and select the desired preset (or set `preset=0` / `6` / `8` in `MJPEG.INI`) **before entering Live View for the first time**. That way `SelectSensorDriveMode` (`0x406795CC`) is patched before the CPU caches the stock instruction in L1 I-cache.
+   - Enter Live View, confirm `SRC:` on the OSD0 HUD (`2000×1126` for `2K 24p`, `2000×1334` for `1080p50`, `2000×800` for `720p100`/`540p150`, `2000×572` for `480p200`/`360p200`), record a 3–5 s clip, and check `MJPEG.LOG` + `ffprobe`.
+   - For high-speed presets (`100/150/200 fps`), use Manual exposure (`M` mode) with shutter speed `>= 1/200s` (or `>= 1/400s` at 200 fps) so exposure time doesn't cap sensor frame rate!

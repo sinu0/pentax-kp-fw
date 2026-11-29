@@ -1,0 +1,1116 @@
+/*
+ * MJPEG Hardware Video Recorder & Slow-Motion / High-Res Engine (Pentax KP fw 1.31).
+ *
+ * Background KPHB app (bg=1), started/stopped from the Launcher Apps tab ("MJPEG Video").
+ * Uses the stock M-7M hardware JPEG encoder (JpegCodecService::EncodeProcess 0x40508AC4,
+ * 1-pass adaptive Q) on the full-resolution ColorProcess NV12 ring buffer in
+ * LiveViewBufferManager (0x410543E8 -> +0x18 LV -> +0xA4C LVBM -> +0x4C[0..3]),
+ * bypassing the Level-4.1 (~245k MB/s, 1080p30) RB H.264 encoder ceiling.
+ *
+ * Writes standard playable RIFF/AVI (MJPG + idx1) clips to C:\KPHB\MJPEG\MJP_NNNN.AVI
+ * and telemetry / benchmark results to C:\KPHB\MJPEG.LOG. Zero NAND writes.
+ *
+ * 10 factory-calibrated IMX271 sensor presets + built-in HW JPEG & SD benchmark:
+ *   0: 2K 24p Cinema      (2000x1120 @ 23.98p, sensor 0x01)
+ *   1: 2K 3:2 OpenGate    (2000x1328 @ 29.97p, sensor 0x07)
+ *   2: 2.5K Scope 1:1     (2560x1088 @ 30.00p, sensor 0x09 6000x1200 unbinned)
+ *   3: 3K 2x2 Bin         (2992x1680 @  7.49p, eDebugLV=6 -> 0x24 3000x2000)
+ *   4: 1080p50 True Full  (1920x1088 @ 50.00p, sensor 0x10 2000x1334 @ 50Hz)
+ *   5: 1080p60 Scope      (1920x800  @ 59.98p, sensor 0x06 stock LV 60Hz, zero .text patch)
+ *   6: 720p100 Slow-Mo    (1280x720  @ 100.0p, sensor 0x11 CAF 100Hz -> 24p 4.2x)
+ *   7: 540p150 Slow-Mo    (960x544   @ 150.2p, sensor 0x12 CAF 150Hz -> 24p 6.3x)
+ *   8: 480p200 Slow-Mo    (848x480   @ 200.3p, sensor 0x13 CAF 200Hz -> 24p 8.3x)
+ *   9: 360p200 Slow-Mo    (640x368   @ 200.3p, sensor 0x13 CAF 200Hz -> 24p 8.3x)
+ *  10: HW Bench           (measures real HW JPEG ms/frame & SD MB/s on KP)
+ *
+ * Controls in Live View (Mode 3):
+ *   - GREEN (alone): cycle preset (re-enter LV for a new sensor drive mode)
+ *   - RAW / Fx1:     start / stop MJPEG AVI recording (or run HW Bench)
+ *
+ * Optional C:\KPHB\MJPEG.INI:
+ *   preset=0..10           (or preset=bench)
+ *   quality_pct=50..150    (scales target KB/frame, default 100)
+ *   slowmo_out_fps=0|24|30 (AVI playback fps for slow-mo presets 6..9; default 24)
+ *   max_frames=N           (auto-stop after N frames; 0 = manual stop)
+ *   override_sensor=1|0    (apply preset sensor drive mode on next LV entry; default 1)
+ */
+#include <stdint.h>
+#include "kphb_api.h"
+#include "font8x16.h"
+
+/* --- Firmware 1.31 verified addresses --- */
+#define FW_LV_FACTORY        0x4054C470u  /* LiveViewServiceFactory* (): +0x14 LVState*, +0x18 LVService* */
+#define FW_LVBM_RING_IDX     0x410037DCu  /* AllocRecipeBuffer(2) active ring index (0..3) */
+#define FW_SELECT_SENSOR_MOV 0x406795CCu  /* SelectSensorDriveMode: mov r4, #6 (0xE3A04006) */
+#define FW_SELECT_STOCK_WORD 0xE3A04006u
+
+#define FW_GET_BACKEND_PIPE  0x403F1800u  /* GetBackendPipeline() -> *(+0x18) = JpegCodecPipeService* */
+#define FW_JCS_ENCODE        0x40508AC4u  /* JpegCodecService::EncodeProcess(jcs, listener, cfg) */
+#define FW_JCS_FINISH        0x405092D8u  /* JpegCodecService finish + mutex unlock */
+#define FW_EFLG_CREATE       0x40740E74u  /* int EventFlag::Create_2(eflg, init_ptn) */
+#define FW_EFLG_SET          0x40741084u  /* bool EventFlag::Set(eflg, set_ptn) */
+#define FW_EFLG_CLEAR        0x407410ECu  /* bool EventFlag::Clear(eflg, clr_ptn) */
+#define FW_EFLG_WAIT_OR      0x40741154u  /* bool EventFlag::WaitOr_2(eflg, ptn, out, tmo_ms) */
+
+#define FW_GUI_FACTORY       0x4101FDE0u  /* *(+4) = GuiApp*, *(GuiApp+0xAC) = GuiModeManager* */
+#define FW_GUI_ACTIVE_MODE   0x406ED14Cu  /* uint32_t GuiModeManager::GetActiveModeId(mgr) */
+
+#define FW_PL310_BASE        0xF8102000u
+#define FW_PL310_CLEAN_INV   0x403124A0u
+#define RAM_BASE             0x40000000u
+#define RAM_RO_END           0x41000000u
+#define RAM_RW_MMU_VA        0xB0000000u
+#define RAM_RW_FALLBACK      0xC0000000u
+
+/* LCD MMIO (same as lvtrack.c / agent.c) */
+#define LCD_MAIN  0x200C4000u
+#define LCD_OSD0  0x200C6000u
+#define R(a)      (*(volatile uint32_t *)(a))
+#define TRG       0x100u
+#define IDT       0x200u
+#define TISIZE    0x204u
+#define M_ISIZE   0x204u
+#define M_YSA0    0x210u
+#define M_CSA0    0x220u
+#define M_YHGA    0x240u
+#define O_ISIZE0  0x400u
+#define O_SA0     0x440u
+#define O_HGA0    0x4C0u
+#define O_AREN    0x540u
+
+#define OSD_W     720u
+#define OSD_H     480u
+#define HUD_X     12u
+#define HUD_Y     12u
+#define HUD_W     460u
+#define HUD_H     74u
+
+/* Memory budgets (allocated from 946 MB Pool 0) */
+#define JPG_MAX_BYTES   (1024u * 1024u)       /* 1 MiB DMA buffer for single JPEG frame */
+#define WRITE_BUF_SIZE  (2u * 1024u * 1024u)  /* 2 MiB sequential SD staging buffer */
+#define WRITE_FLUSH_AT  (1536u * 1024u)       /* flush when >= 1.5 MiB buffered */
+#define AVI_HDR_SIZE    4096u                 /* sector-aligned RIFF/AVI header */
+#define MAX_FRAMES      36000u                /* up to 36k frames per AVI clip */
+#define MAX_AVI_BYTES   0xEC000000u           /* ~3.68 GiB safe ceiling under FAT32 4 GiB */
+
+/* --- Preset table (all factory-calibrated Pentax KP IMX271 sensor drive modes) --- */
+typedef struct {
+    const char *name;
+    uint16_t    out_w;
+    uint16_t    out_h;
+    uint16_t    cap_fps_x10;   /* capture fps * 10 (e.g. 240, 300, 500, 600, 1000, 1500, 2000) */
+    uint16_t    play_fps;      /* default AVI header fps (24 for slow-mo, else native) */
+    uint16_t    target_kb;     /* target JPEG size per frame in KiB */
+    uint8_t     sensor_mode;   /* SelectSensorDriveMode value (0x01..0x24) */
+    uint8_t     use_debug_lv;  /* 1 = use LiveViewState eDebugLiveViewMode (pure RAM data write) */
+    uint8_t     debug_lv_idx;  /* LiveViewState+0x10 value when use_debug_lv == 1 */
+    uint8_t     is_slowmo;     /* 1 = respects slowmo_out_fps */
+} mjpeg_preset_t;
+
+#define PRESET_BENCH 10u
+#define N_PRESETS    11u
+
+static const mjpeg_preset_t PRESETS[N_PRESETS] = {
+    /*  0 */ { "2K 24p Cinema",    2000u, 1120u,  240u, 24u, 320u, 0x01u, 0u,  0u, 0u },
+    /*  1 */ { "2K 3:2 OpenGate",  2000u, 1328u,  300u, 30u, 320u, 0x07u, 0u,  0u, 0u },
+    /*  2 */ { "2.5K Scope 1:1",   2560u, 1088u,  300u, 30u, 360u, 0x09u, 0u,  0u, 0u },
+    /*  3 */ { "3K 2x2 Bin 7.5p",  2992u, 1680u,   75u,  8u, 450u, 0x24u, 1u,  6u, 0u },
+    /*  4 */ { "1080p50 True",     1920u, 1088u,  500u, 50u, 220u, 0x10u, 0u,  0u, 0u },
+    /*  5 */ { "1080p60 Scope",    1920u,  800u,  600u, 60u, 180u, 0x06u, 0u,  0u, 0u },
+    /*  6 */ { "720p100 SloMo",    1280u,  720u, 1000u, 24u, 110u, 0x11u, 0u,  0u, 1u },
+    /*  7 */ { "540p150 SloMo",     960u,  544u, 1500u, 24u,  75u, 0x12u, 0u,  0u, 1u },
+    /*  8 */ { "480p200 SloMo",     848u,  480u, 2000u, 24u,  55u, 0x13u, 0u,  0u, 1u },
+    /*  9 */ { "360p200 SloMo",     640u,  368u, 2000u, 24u,  38u, 0x13u, 0u,  0u, 1u },
+    /* 10 */ { "HW Bench",            0u,    0u,    0u,  0u,   0u, 0x06u, 0u,  0u, 0u },
+};
+
+/* --- Globals --- */
+static const kphb_api_t *api;
+static uint32_t g_rw_base = RAM_RW_FALLBACK;
+static uint32_t g_patched_sensor_word = 0u; /* non-zero if 0x406795CC currently patched */
+static uint8_t  g_debug_lv_armed = 0u;
+
+/* HW JPEG encoder state */
+static uint32_t g_eflg[4];
+static int      g_eflg_ok = 0;
+static volatile uint32_t g_jcs_done = 0u;
+static volatile uint32_t g_jcs_len  = 0u;
+static uint32_t g_jcs_cfg[11];
+static uint32_t g_jpg_q = 720u;
+
+static uint32_t jcs_on_done(void *self, uint32_t msg_id, uint32_t arg) {
+    (void)self;
+    g_jcs_len = (msg_id == 0x00E00001u) ? arg : 0u;
+    g_jcs_done = 1u;
+    if (g_eflg_ok) ((uint32_t (*)(void *, uint32_t))FW_EFLG_SET)(g_eflg, 1u);
+    return 0u;
+}
+
+static const uint32_t g_jcs_listener_vt[4] = { 0u, 0u, (uint32_t)jcs_on_done, 0u };
+static const uint32_t *g_jcs_listener = g_jcs_listener_vt;
+
+/* Buffers (Pool 0) */
+static uint8_t  *g_jpg_raw = (uint8_t *)0;
+static uint8_t  *g_jpg_buf = (uint8_t *)0;
+static uint8_t  *g_wbuf    = (uint8_t *)0;
+static uint32_t *g_idx_off = (uint32_t *)0;
+static uint32_t *g_idx_len = (uint32_t *)0;
+static uint32_t *g_osd_fb  = (uint32_t *)0;
+static uint8_t   g_avi_hdr[AVI_HDR_SIZE];
+
+/* Configuration */
+static uint32_t g_preset        = 0u;
+static uint32_t g_quality_pct   = 100u;
+static uint32_t g_slowmo_fps    = 24u;
+static uint32_t g_max_frames    = 0u;
+static uint32_t g_override_sens = 1u;
+
+/* Last status line for OSD0 */
+static char g_status[64];
+
+/* --- Minimal freestanding helpers --- */
+static void mem_zero(void *dst, uint32_t n) {
+    uint8_t *p = (uint8_t *)dst;
+    while (n--) *p++ = 0u;
+}
+
+static void mem_copy(void *dst, const void *src, uint32_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    while (n--) *d++ = *s++;
+}
+
+static uint32_t udiv32(uint32_t n, uint32_t d) {
+    if (!d) return 0u;
+    uint32_t q = 0u, r = 0u;
+    for (int i = 31; i >= 0; i--) {
+        r = (r << 1) | ((n >> i) & 1u);
+        if (r >= d) { r -= d; q |= 1u << i; }
+    }
+    return q;
+}
+
+static uint32_t str_len(const char *s) {
+    uint32_t n = 0u;
+    while (s[n]) n++;
+    return n;
+}
+
+static int str_eq(const char *a, const char *b) {
+    while (*a && *b && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+
+static char *put_s(char *p, const char *s) {
+    while (*s) *p++ = *s++;
+    *p = 0;
+    return p;
+}
+
+static char *put_u(char *p, uint32_t v) {
+    char tmp[12];
+    int n = 0;
+    if (v == 0u) tmp[n++] = '0';
+    while (v > 0u) {
+        uint32_t q = udiv32(v, 10u);
+        tmp[n++] = (char)('0' + (v - q * 10u));
+        v = q;
+    }
+    while (n > 0) *p++ = tmp[--n];
+    *p = 0;
+    return p;
+}
+
+static char *put_u4(char *p, uint32_t v) {
+    for (int i = 3; i >= 0; i--) {
+        uint32_t d = 1u;
+        for (int j = 0; j < i; j++) d *= 10u;
+        uint32_t dig = udiv32(v, d);
+        v -= dig * d;
+        *p++ = (char)('0' + (dig % 10u));
+    }
+    *p = 0;
+    return p;
+}
+
+static uint32_t parse_u32(const char *s) {
+    uint32_t v = 0u;
+    while (*s == ' ' || *s == '\t') s++;
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10u + (uint32_t)(*s - '0');
+        s++;
+    }
+    return v;
+}
+
+static void put_le16(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+}
+
+static void put_le32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static void put_4cc(uint8_t *p, char a, char b, char c, char d) {
+    p[0] = (uint8_t)a; p[1] = (uint8_t)b; p[2] = (uint8_t)c; p[3] = (uint8_t)d;
+}
+
+/* --- Cache maintenance & RW DRAM alias (matching agent.c / patcher.c) --- */
+static void cache_sync_range(uint32_t addr, uint32_t len) {
+    register uint32_t r0 __asm__("r0") = addr;
+    register uint32_t r1 __asm__("r1") = len;
+    __asm__ volatile("svc #13" : "+r"(r0), "+r"(r1) : : "r2", "r3", "ip", "lr", "memory", "cc");
+    if (*(const volatile uint32_t *)(FW_PL310_BASE + 0x000u) != 0u) {
+        volatile uint32_t *clean_inv_pa = (volatile uint32_t *)(FW_PL310_BASE + 0x7F0u);
+        volatile uint32_t *cache_sync   = (volatile uint32_t *)(FW_PL310_BASE + 0x730u);
+        uint32_t p = addr & ~31u;
+        uint32_t end = (addr + len + 31u) & ~31u;
+        for (; p < end; p += 32u) *clean_inv_pa = p;
+        *cache_sync = 0u;
+        __asm__ volatile("dsb" : : : "memory");
+    }
+}
+
+static void init_rw_alias(void) {
+    g_rw_base = RAM_RW_FALLBACK;
+    if (*(const volatile uint32_t *)(FW_PL310_BASE + 0x000u) == 0u) return;
+    uint32_t ttbr = api->mmu_l1_table;
+    if (!ttbr) return;
+    volatile uint32_t *l1 = (volatile uint32_t *)ttbr;
+    for (uint32_t mb = 0u; mb < 16u; mb++) {
+        uint32_t idx = (RAM_RW_MMU_VA >> 20) + mb;
+        l1[idx] = (RAM_BASE + (mb << 20)) | 0x00000C02u; /* Section, AP=3, CB=0 */
+    }
+    cache_sync_range(ttbr + ((RAM_RW_MMU_VA >> 20) * 4u), 64u);
+    g_rw_base = RAM_RW_MMU_VA;
+}
+
+static int patch_fw_u32(uint32_t va, uint32_t expect_old, uint32_t newv) {
+    if (va < RAM_BASE || va >= RAM_RO_END || (va & 3u)) return 0;
+    uint32_t cur = *(const volatile uint32_t *)va;
+    if (cur == newv) return 1;
+    if (expect_old && cur != expect_old) return 0;
+    volatile uint32_t *rw = (volatile uint32_t *)(g_rw_base + (va - RAM_BASE));
+    *rw = newv;
+    __asm__ volatile("dsb" : : : "memory");
+    cache_sync_range(va, 4u);
+    if (*(const volatile uint32_t *)(FW_PL310_BASE + 0x000u) != 0u) {
+        ((void (*)(void))FW_PL310_CLEAN_INV)();
+    }
+    return (*(const volatile uint32_t *)va == newv) ? 1 : 0;
+}
+
+/* --- Sensor drive mode control (100% reversible) --- */
+static void restore_sensor_mode(void) {
+    uint32_t fac = ((uint32_t (*)(void))FW_LV_FACTORY)();
+    if (fac && g_debug_lv_armed) {
+        uint32_t lvs = *(const volatile uint32_t *)(fac + 0x14u);
+        if (lvs) {
+            *(volatile uint8_t *)(lvs + 0x0Fu) = 0u;
+            *(volatile uint32_t *)(lvs + 0x10u) = 0u;
+        }
+        g_debug_lv_armed = 0u;
+    }
+    if (g_patched_sensor_word) {
+        patch_fw_u32(FW_SELECT_SENSOR_MOV, g_patched_sensor_word, FW_SELECT_STOCK_WORD);
+        g_patched_sensor_word = 0u;
+    }
+}
+
+static void apply_preset_sensor_mode(uint32_t pid) {
+    restore_sensor_mode();
+    if (!g_override_sens || pid >= PRESET_BENCH) return;
+    const mjpeg_preset_t *pr = &PRESETS[pid];
+    if (pr->use_debug_lv) {
+        uint32_t fac = ((uint32_t (*)(void))FW_LV_FACTORY)();
+        if (fac) {
+            uint32_t lvs = *(const volatile uint32_t *)(fac + 0x14u);
+            if (lvs) {
+                *(volatile uint32_t *)(lvs + 0x10u) = (uint32_t)pr->debug_lv_idx;
+                *(volatile uint8_t *)(lvs + 0x0Fu)  = 1u;
+                g_debug_lv_armed = 1u;
+                api->printf("[MJPEG] sensor eDebugLV=%u (mode 0x%x)\n",
+                            (uint32_t)pr->debug_lv_idx, (uint32_t)pr->sensor_mode);
+            }
+        }
+    } else if (pr->sensor_mode != 0x06u) {
+        uint32_t insn = 0xE3A04000u | (uint32_t)pr->sensor_mode; /* mov r4, #mode */
+        if (patch_fw_u32(FW_SELECT_SENSOR_MOV, FW_SELECT_STOCK_WORD, insn)) {
+            g_patched_sensor_word = insn;
+            api->printf("[MJPEG] sensor SelectSensorDriveMode -> 0x%x\n", (uint32_t)pr->sensor_mode);
+        }
+    }
+}
+
+/* --- Camera & LiveView inspection --- */
+static uint32_t get_gui_mode(void) {
+    uint32_t app = *(const volatile uint32_t *)(FW_GUI_FACTORY + 4u);
+    if (!app) return 0u;
+    uint32_t mgr = *(const volatile uint32_t *)(app + 0xACu);
+    if (!mgr) return 0u;
+    return ((uint32_t (*)(uint32_t))FW_GUI_ACTIVE_MODE)(mgr);
+}
+
+static int in_liveview(void) {
+    uint32_t m = get_gui_mode();
+    if (m) return m == 3u;
+    return (R(LCD_MAIN + TRG) & 3u) == 3u && R(LCD_MAIN + IDT) == 4u;
+}
+
+typedef struct {
+    uint32_t y_base;
+    uint32_t uv_base;
+    uint32_t w;
+    uint32_t h;
+    uint32_t pitch;
+    uint32_t ring_idx;
+    uint32_t vsync;
+    uint8_t  is_fullres;
+} lv_frame_src_t;
+
+static int get_lv_frame_src(lv_frame_src_t *out) {
+    mem_zero(out, sizeof(*out));
+    uint32_t fac = ((uint32_t (*)(void))FW_LV_FACTORY)();
+    if (fac) {
+        uint32_t lv   = *(const volatile uint32_t *)(fac + 0x04u); /* m_pcLiveViewService */
+        uint32_t lvbm = *(const volatile uint32_t *)(fac + 0x1Cu); /* m_pcLiveViewBufferManager */
+        uint32_t bset = *(const volatile uint32_t *)(fac + 0x20u); /* m_pcCaptureBayerParameterSetting */
+        if (lv >= RAM_BASE && lv < 0x80000000u &&
+            lvbm >= RAM_BASE && lvbm < 0x80000000u &&
+            bset >= RAM_BASE && bset < 0x80000000u) {
+            uint32_t bayer = *(const volatile uint32_t *)(bset + 0x17E4u);
+            if (bayer >= RAM_BASE && bayer < 0x80000000u) {
+                uint32_t sw = *(const volatile uint16_t *)(bayer + 6u);
+                uint32_t sh = *(const volatile uint16_t *)(bayer + 8u);
+                uint32_t sp = *(const volatile uint16_t *)(bayer + 10u);
+                uint32_t uv_off = *(const volatile uint32_t *)(lvbm + 0x108u);
+                uint32_t ridx = *(const volatile uint32_t *)FW_LVBM_RING_IDX & 3u;
+                uint32_t slot = (ridx + 2u) & 3u; /* 2 slots behind active write = completed */
+                uint32_t yb = *(const volatile uint32_t *)(lvbm + 0x4Cu + slot * 4u);
+                if (yb >= RAM_BASE && yb < 0x80000000u &&
+                    sw >= 160u && sw <= 6096u && sh >= 120u && sh <= 4144u &&
+                    sp >= sw && sp <= 8192u && uv_off >= sp * sh) {
+                    out->y_base     = yb;
+                    out->uv_base    = yb + uv_off;
+                    out->w          = sw;
+                    out->h          = sh;
+                    out->pitch      = sp;
+                    out->ring_idx   = ridx;
+                    out->vsync      = *(const volatile uint16_t *)(lv + 0x7E8u);
+                    out->is_fullres = 1u;
+                    return 1;
+                }
+            }
+        }
+    }
+    /* Fallback: LCD_MAIN NV12 display plane (720x480) */
+    uint32_t isz = R(LCD_MAIN + M_ISIZE);
+    uint32_t w = isz & 0xFFFFu, h = isz >> 16;
+    uint32_t ysa = R(LCD_MAIN + M_YSA0), csa = R(LCD_MAIN + M_CSA0), p = R(LCD_MAIN + M_YHGA);
+    if ((R(LCD_MAIN + TRG) & 3u) == 3u && R(LCD_MAIN + IDT) == 4u &&
+        ysa >= RAM_BASE && csa >= RAM_BASE && w >= 160u && h >= 120u && p >= w) {
+        out->y_base     = ysa;
+        out->uv_base    = csa;
+        out->w          = w;
+        out->h          = h;
+        out->pitch      = p;
+        out->ring_idx   = *(const volatile uint32_t *)FW_LVBM_RING_IDX & 3u;
+        out->vsync      = api->ticks_ms();
+        out->is_fullres = 0u;
+        return 1;
+    }
+    return 0;
+}
+
+/* --- Hardware 1-pass JPEG encode (JpegCodecService::EncodeProcess 0x40508AC4) --- */
+static uint32_t hw_jpeg_encode_crop(const lv_frame_src_t *src, uint32_t out_w, uint32_t out_h,
+                                    uint32_t target_bytes) {
+    if (!g_jpg_buf || !g_eflg_ok || out_w < 64u || out_h < 64u) return 0u;
+    if (out_w > src->w) out_w = src->w;
+    if (out_h > src->h) out_h = src->h;
+    out_w &= ~15u;
+    out_h &= ~15u;
+    if (out_w < 64u || out_h < 64u) return 0u;
+
+    uint32_t x0 = ((src->w - out_w) >> 1) & ~15u;
+    uint32_t y0 = ((src->h - out_h) >> 1) & ~1u;
+    uint32_t ysa = src->y_base + y0 * src->pitch + x0;
+    uint32_t csa = src->uv_base + (y0 >> 1) * src->pitch + x0;
+
+    uint32_t bp = ((uint32_t (*)(void))FW_GET_BACKEND_PIPE)();
+    if (!bp) return 0u;
+    uint32_t pipe = *(const volatile uint32_t *)(bp + 0x18u);
+    if (!pipe) return 0u;
+    uint32_t jcs = *(const volatile uint32_t *)(pipe + 0x54u);
+    if (!jcs) return 0u;
+
+    uint8_t *cfg = (uint8_t *)g_jcs_cfg;
+    mem_zero(g_jcs_cfg, sizeof(g_jcs_cfg));
+    g_jcs_cfg[0] = ysa;
+    g_jcs_cfg[1] = csa;
+    g_jcs_cfg[2] = 0u;
+    g_jcs_cfg[3] = (uint32_t)g_jpg_buf;
+    *(uint16_t *)(cfg + 0x10u) = (uint16_t)src->pitch;
+    *(uint16_t *)(cfg + 0x12u) = (uint16_t)out_w;
+    *(uint16_t *)(cfg + 0x14u) = (uint16_t)out_h;
+    *(uint16_t *)(cfg + 0x16u) = 4u;
+    g_jcs_cfg[6] = JPG_MAX_BYTES;
+    g_jcs_cfg[8] = g_jpg_q;
+    cfg[0x24u] = 0u;    /* full resolution (no 1/2 downscale) */
+    cfg[0x25u] = 0u;
+    cfg[0x26u] = 2u;    /* 4:2:0 NV12 */
+    cfg[0x27u] = 0u;
+    cfg[0x28u] = 2u;    /* eCacheFlush = 2: skip full L1 svc #10 */
+
+    g_jcs_done = 0u;
+    g_jcs_len  = 0u;
+    ((uint32_t (*)(void *, uint32_t))FW_EFLG_CLEAR)(g_eflg, 1u);
+    ((uint32_t (*)(uint32_t, const void *, void *))FW_JCS_ENCODE)(jcs, &g_jcs_listener, g_jcs_cfg);
+
+    uint32_t ptn = 0u;
+    ((uint32_t (*)(void *, uint32_t, uint32_t *, int))FW_EFLG_WAIT_OR)(g_eflg, 1u, &ptn, 250);
+    ((void (*)(uint32_t))FW_JCS_FINISH)(jcs);
+
+    if (!g_jcs_done) return 0u;
+    uint32_t n = g_jcs_len;
+    if (n == 0u || n > JPG_MAX_BYTES) {
+        g_jpg_q = (g_jpg_q > 260u) ? (g_jpg_q - 160u) : 100u;
+        return 0u;
+    }
+    cache_sync_range((uint32_t)g_jpg_buf, n);
+    /* Verify SOI marker (0xFF 0xD8) */
+    if (n < 4u || g_jpg_buf[0] != 0xFFu || g_jpg_buf[1] != 0xD8u) return 0u;
+
+    /* Closed-loop adaptive Q for next frame (zero retries) */
+    uint32_t hi = target_bytes + (target_bytes >> 3);
+    uint32_t lo = (target_bytes > (target_bytes >> 3)) ? (target_bytes - (target_bytes >> 3)) : 4096u;
+    if (n > hi && g_jpg_q > 180u) g_jpg_q -= 35u;
+    else if (n < lo && g_jpg_q < 900u) g_jpg_q += 20u;
+    return n;
+}
+
+/* --- OSD0 compact HUD --- */
+static void osd0_show(void) {
+    if (!g_osd_fb) return;
+    R(LCD_OSD0 + IDT)      = 0u;
+    R(LCD_OSD0 + TISIZE)   = (OSD_H << 16) | OSD_W;
+    R(LCD_OSD0 + O_ISIZE0) = (OSD_H << 16) | OSD_W;
+    R(LCD_OSD0 + O_HGA0)   = OSD_W * 4u;
+    R(LCD_OSD0 + O_SA0)    = (uint32_t)g_osd_fb;
+    R(LCD_OSD0 + O_AREN)   = 1u;
+    R(LCD_OSD0 + TRG)      = 1u;
+}
+
+static void osd0_hide(void) {
+    R(LCD_OSD0 + O_AREN) = 0u;
+    R(LCD_OSD0 + TRG)    = 1u;
+}
+
+static void hud_box(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t c) {
+    if (!g_osd_fb) return;
+    for (uint32_t j = y; j < y + h && j < OSD_H; j++)
+        for (uint32_t i = x; i < x + w && i < OSD_W; i++)
+            g_osd_fb[j * OSD_W + i] = c;
+}
+
+static void hud_text(uint32_t x, uint32_t y, const char *s, uint32_t c) {
+    if (!g_osd_fb) return;
+    for (; *s && x + 8u <= OSD_W; s++, x += 8u) {
+        unsigned ch = (unsigned char)*s;
+        if (ch < 32u || ch > 126u) ch = '?';
+        const unsigned char *g = g_font8x16[ch - 32u];
+        for (uint32_t r = 0u; r < 16u; r++)
+            for (uint32_t b = 0u; b < 8u; b++)
+                if (g[r] & (0x80u >> b)) g_osd_fb[(y + r) * OSD_W + (x + b)] = c;
+    }
+}
+
+static void hud_draw(int recording, const lv_frame_src_t *src, uint32_t frames, uint32_t fps_x10,
+                     uint32_t mbps_x10, uint32_t avg_enc_ms) {
+    if (!g_osd_fb) return;
+    const mjpeg_preset_t *pr = &PRESETS[g_preset];
+    uint32_t bg  = recording ? 0xD0141450u : 0xB8101010u; /* AABBGGRR */
+    uint32_t bdr = recording ? 0xFF3030FFu : 0xFF60C0FFu;
+    hud_box(HUD_X, HUD_Y, HUD_W, HUD_H, bg);
+    hud_box(HUD_X, HUD_Y, HUD_W, 2u, bdr);
+    hud_box(HUD_X, HUD_Y + HUD_H - 2u, HUD_W, 2u, bdr);
+
+    char line[64];
+    char *p = put_s(line, recording ? "REC MJPEG [" : "MJPEG [");
+    p = put_u(p, g_preset);
+    p = put_s(p, "] ");
+    p = put_s(p, pr->name);
+    hud_text(HUD_X + 10u, HUD_Y + 8u, line, recording ? 0xFF5050FFu : 0xFFFFFFFFu);
+
+    p = line;
+    if (recording) {
+        p = put_s(p, "F:");
+        p = put_u(p, frames);
+        p = put_s(p, " ");
+        p = put_u(p, udiv32(fps_x10, 10u));
+        p = put_s(p, ".");
+        p = put_u(p, fps_x10 - udiv32(fps_x10, 10u) * 10u);
+        p = put_s(p, "fps ");
+        p = put_u(p, udiv32(mbps_x10, 10u));
+        p = put_s(p, ".");
+        p = put_u(p, mbps_x10 - udiv32(mbps_x10, 10u) * 10u);
+        p = put_s(p, "MB/s enc:");
+        p = put_u(p, avg_enc_ms);
+        p = put_s(p, "ms");
+    } else if (src && src->w) {
+        p = put_s(p, "SRC:");
+        p = put_u(p, src->w);
+        p = put_s(p, "x");
+        p = put_u(p, src->h);
+        p = put_s(p, src->is_fullres ? " RAW=REC GREEN=MODE" : " (LCD) RAW=REC");
+    } else {
+        p = put_s(p, "RAW=REC  GREEN=NEXT PRESET");
+    }
+    hud_text(HUD_X + 10u, HUD_Y + 28u, line, 0xFFE0E0E0u);
+
+    if (g_status[0]) {
+        hud_text(HUD_X + 10u, HUD_Y + 48u, g_status, 0xFF80FF80u);
+    }
+    api->dcache_clean(g_osd_fb + HUD_Y * OSD_W, HUD_H * OSD_W * 4u);
+    osd0_show();
+}
+
+/* --- Log helper (appends line to C:\KPHB\MJPEG.LOG) --- */
+static void log_append(const char *msg) {
+    uint32_t h = 0u;
+    if (api->file_open("C:\\KPHB\\MJPEG.LOG", KPHB_O_APPEND, &h) ||
+        api->file_open("C:\\KPHB\\MJPEG.LOG", KPHB_O_CREATE, &h)) {
+        api->file_write(h, msg, str_len(msg));
+        api->file_close(h);
+    }
+    api->printf("%s", msg);
+}
+
+/* --- Standard RIFF/AVI (MJPG) header builder (4096 bytes) --- */
+static void build_avi_header(uint8_t *hdr, uint32_t w, uint32_t h, uint32_t play_fps,
+                             uint32_t total_frames, uint32_t max_frame_bytes,
+                             uint32_t movi_data_bytes, uint32_t idx1_bytes) {
+    mem_zero(hdr, AVI_HDR_SIZE);
+    if (!play_fps) play_fps = 24u;
+    uint32_t us_per_frame = udiv32(1000000u, play_fps);
+    uint32_t max_bps = max_frame_bytes * play_fps;
+    /* File layout:
+     *   [0x000..0x00B] RIFF <riff_sz> "AVI "
+     *   [0x00C..0x0FF] LIST <hdrl_sz> "hdrl" (avih + strl[strh + strf])
+     *   [0x100..0xFF3] JUNK <junk_sz> ...
+     *   [0xFF4..0xFFF] LIST <movi_sz> "movi"  -> frame chunks start at 0x1000!
+     *   [0x1000..    ] "00dc" chunks (movi_data_bytes)
+     *   [end         ] "idx1" <idx1_bytes> ...
+     */
+    uint32_t movi_list_sz = 4u + movi_data_bytes;
+    uint32_t riff_sz = (AVI_HDR_SIZE - 8u) + movi_data_bytes + (idx1_bytes ? (8u + idx1_bytes) : 0u);
+
+    /* RIFF header */
+    put_4cc(hdr + 0x00u, 'R', 'I', 'F', 'F');
+    put_le32(hdr + 0x04u, riff_sz);
+    put_4cc(hdr + 0x08u, 'A', 'V', 'I', ' ');
+
+    /* LIST hdrl (0x0C .. 0xDB -> size = 0xC8 = 200 bytes including "hdrl") */
+    /* avih: 8 + 56 = 64 B (0x18..0x57)
+     * LIST strl: 12 + strh(64) + strf(48) = 124 B (0x58..0xD3)
+     * hdrl total after LIST+size: 4 + 64 + 124 = 192 B (0x14..0xD3) */
+    put_4cc(hdr + 0x0Cu, 'L', 'I', 'S', 'T');
+    put_le32(hdr + 0x10u, 192u);
+    put_4cc(hdr + 0x14u, 'h', 'd', 'r', 'l');
+
+    /* avih (0x18, 56 bytes payload) */
+    put_4cc(hdr + 0x18u, 'a', 'v', 'i', 'h');
+    put_le32(hdr + 0x1Cu, 56u);
+    put_le32(hdr + 0x20u, us_per_frame);
+    put_le32(hdr + 0x24u, max_bps);
+    put_le32(hdr + 0x28u, 0u);
+    put_le32(hdr + 0x2Cu, 0x00000010u); /* AVIF_HASINDEX */
+    put_le32(hdr + 0x30u, total_frames);
+    put_le32(hdr + 0x34u, 0u);
+    put_le32(hdr + 0x38u, 1u);          /* dwStreams = 1 (video) */
+    put_le32(hdr + 0x3Cu, max_frame_bytes);
+    put_le32(hdr + 0x40u, w);
+    put_le32(hdr + 0x44u, h);
+
+    /* LIST strl (0x58, size = 4 + 64 + 48 = 116) */
+    put_4cc(hdr + 0x58u, 'L', 'I', 'S', 'T');
+    put_le32(hdr + 0x5Cu, 116u);
+    put_4cc(hdr + 0x60u, 's', 't', 'r', 'l');
+
+    /* strh (0x64, 56 bytes payload) */
+    put_4cc(hdr + 0x64u, 's', 't', 'r', 'h');
+    put_le32(hdr + 0x68u, 56u);
+    put_4cc(hdr + 0x6Cu, 'v', 'i', 'd', 's');
+    put_4cc(hdr + 0x70u, 'M', 'J', 'P', 'G');
+    put_le32(hdr + 0x74u, 0u);
+    put_le32(hdr + 0x78u, 0u);
+    put_le32(hdr + 0x7Cu, 0u);
+    put_le32(hdr + 0x80u, 1000u);       /* dwScale */
+    put_le32(hdr + 0x84u, play_fps * 1000u); /* dwRate */
+    put_le32(hdr + 0x88u, 0u);
+    put_le32(hdr + 0x8Cu, total_frames);
+    put_le32(hdr + 0x90u, max_frame_bytes);
+    put_le32(hdr + 0x94u, 0xFFFFFFFFu); /* default quality */
+    put_le32(hdr + 0x98u, 0u);
+    put_le16(hdr + 0x9Cu, 0u);
+    put_le16(hdr + 0x9Eu, 0u);
+    put_le16(hdr + 0xA0u, (uint16_t)w);
+    put_le16(hdr + 0xA2u, (uint16_t)h);
+
+    /* strf (0xA4, 40 bytes BITMAPINFOHEADER) */
+    put_4cc(hdr + 0xA4u, 's', 't', 'r', 'f');
+    put_le32(hdr + 0xA8u, 40u);
+    put_le32(hdr + 0xACu, 40u);         /* biSize */
+    put_le32(hdr + 0xB0u, w);
+    put_le32(hdr + 0xB4u, h);
+    put_le16(hdr + 0xB8u, 1u);          /* biPlanes */
+    put_le16(hdr + 0xBAu, 24u);         /* biBitCount */
+    put_4cc(hdr + 0xBCu, 'M', 'J', 'P', 'G');
+    put_le32(hdr + 0xC0u, w * h * 3u);  /* biSizeImage */
+
+    /* JUNK chunk from 0xD4 to 0xFF3 -> total bytes = 0xFF4 - 0xD4 = 0xF20 (payload = 0xF18 = 3864) */
+    put_4cc(hdr + 0xD4u, 'J', 'U', 'N', 'K');
+    put_le32(hdr + 0xD8u, 0x0FF4u - 0x00DCu);
+
+    /* LIST movi header at 0xFF4..0xFFF */
+    put_4cc(hdr + 0xFF4u, 'L', 'I', 'S', 'T');
+    put_le32(hdr + 0xFF8u, movi_list_sz);
+    put_4cc(hdr + 0xFFCu, 'm', 'o', 'v', 'i');
+}
+
+static void next_avi_path(char *dst) {
+    api->file_mkdir("C:\\KPHB\\MJPEG");
+    for (uint32_t seq = 1u; seq < 9999u; seq++) {
+        char *p = put_s(dst, "C:\\KPHB\\MJPEG\\MJP_");
+        p = put_u4(p, seq);
+        put_s(p, ".AVI");
+        uint32_t h = 0u;
+        if (!api->file_open(dst, KPHB_O_RDONLY, &h)) return;
+        api->file_close(h);
+    }
+    put_s(dst, "C:\\KPHB\\MJPEG\\MJP_9999.AVI");
+}
+
+/* --- Built-in Hardware JPEG & SD Write Benchmark --- */
+static void run_hw_benchmark(void) {
+    static const struct { uint16_t w, h, kb; } CASES[] = {
+        {  640u,  368u,  38u },
+        {  848u,  480u,  55u },
+        {  960u,  544u,  75u },
+        { 1280u,  720u, 110u },
+        { 1920u,  800u, 180u },
+        { 1920u, 1088u, 220u },
+        { 2000u, 1120u, 320u },
+        { 2560u, 1088u, 360u },
+        { 2992u, 1680u, 450u },
+    };
+    lv_frame_src_t src;
+    if (!get_lv_frame_src(&src)) {
+        put_s(g_status, "BENCH: enter Live View first");
+        return;
+    }
+
+    char line[160];
+    char *p = put_s(line, "[MJPEG BENCH] src=");
+    p = put_u(p, src.w); p = put_s(p, "x"); p = put_u(p, src.h);
+    p = put_s(p, " pitch="); p = put_u(p, src.pitch);
+    p = put_s(p, src.is_fullres ? " (ColorProcess)\r\n" : " (LCD_MAIN)\r\n");
+    log_append(line);
+
+    uint32_t best_w = 0u, best_h = 0u, best_ms10 = 0u;
+    for (uint32_t c = 0u; c < sizeof(CASES) / sizeof(CASES[0]); c++) {
+        if (CASES[c].w > src.w || CASES[c].h > src.h) continue;
+        g_jpg_q = 720u;
+        uint32_t t0 = api->ticks_ms();
+        uint32_t ok = 0u, bytes_sum = 0u;
+        for (uint32_t i = 0u; i < 6u; i++) {
+            uint32_t n = hw_jpeg_encode_crop(&src, CASES[c].w, CASES[c].h, (uint32_t)CASES[c].kb * 1024u);
+            if (n) { ok++; bytes_sum += n; }
+        }
+        uint32_t dt = api->ticks_ms() - t0;
+        if (!ok) continue;
+        uint32_t ms10 = udiv32(dt * 10u, ok);
+        uint32_t avg_kb = udiv32(bytes_sum, ok * 1024u);
+        uint32_t max_fps = dt ? udiv32(ok * 1000u, dt) : 999u;
+        best_w = CASES[c].w; best_h = CASES[c].h; best_ms10 = ms10;
+
+        p = put_s(line, "  JPEG ");
+        p = put_u(p, CASES[c].w); p = put_s(p, "x"); p = put_u(p, CASES[c].h);
+        p = put_s(p, ": ");
+        p = put_u(p, udiv32(ms10, 10u)); p = put_s(p, "."); p = put_u(p, ms10 - udiv32(ms10, 10u) * 10u);
+        p = put_s(p, " ms/f (max "); p = put_u(p, max_fps);
+        p = put_s(p, " fps), "); p = put_u(p, avg_kb); p = put_s(p, " KB\r\n");
+        log_append(line);
+    }
+
+    /* Sequential SD write benchmark: 8 MiB in 512 KiB chunks */
+    api->file_mkdir("C:\\KPHB\\MJPEG");
+    const char *tmp = "C:\\KPHB\\MJPEG\\BENCH.TMP";
+    api->file_delete(tmp);
+    uint32_t h = 0u, sd_mbps_x10 = 0u, max_stall = 0u;
+    if (g_wbuf && api->file_open(tmp, KPHB_O_CREATE, &h)) {
+        uint32_t chunk = 512u * 1024u;
+        uint32_t total = 0u;
+        uint32_t t0 = api->ticks_ms();
+        for (uint32_t i = 0u; i < 16u; i++) {
+            uint32_t ct0 = api->ticks_ms();
+            if (!api->file_write(h, g_wbuf, chunk)) break;
+            uint32_t cdt = api->ticks_ms() - ct0;
+            if (cdt > max_stall) max_stall = cdt;
+            total += chunk;
+        }
+        api->file_close(h);
+        uint32_t dt = api->ticks_ms() - t0;
+        api->file_delete(tmp);
+        if (dt > 0u) sd_mbps_x10 = udiv32(udiv32(total, 1024u) * 10u, dt); /* KB/ms ~= MB/s */
+        p = put_s(line, "  SD write: ");
+        p = put_u(p, udiv32(sd_mbps_x10, 10u)); p = put_s(p, ".");
+        p = put_u(p, sd_mbps_x10 - udiv32(sd_mbps_x10, 10u) * 10u);
+        p = put_s(p, " MB/s ("); p = put_u(p, udiv32(total, 1024u * 1024u));
+        p = put_s(p, " MB in "); p = put_u(p, dt);
+        p = put_s(p, " ms, max stall "); p = put_u(p, max_stall); p = put_s(p, " ms)\r\n");
+        log_append(line);
+    }
+
+    p = put_s(g_status, "BENCH ");
+    p = put_u(p, best_w); p = put_s(p, "x"); p = put_u(p, best_h);
+    p = put_s(p, " "); p = put_u(p, udiv32(best_ms10, 10u)); p = put_s(p, "ms SD:");
+    p = put_u(p, udiv32(sd_mbps_x10, 10u)); p = put_s(p, ".");
+    p = put_u(p, sd_mbps_x10 - udiv32(sd_mbps_x10, 10u) * 10u);
+    put_s(p, "MB/s");
+}
+
+/* --- Main MJPEG AVI recording session --- */
+static void record_avi_session(void) {
+    const mjpeg_preset_t *pr = &PRESETS[g_preset];
+    lv_frame_src_t src;
+    if (!get_lv_frame_src(&src)) {
+        put_s(g_status, "ERR: no LV frame buffer");
+        return;
+    }
+
+    uint32_t out_w = (pr->out_w <= src.w ? pr->out_w : src.w) & ~15u;
+    uint32_t out_h = (pr->out_h <= src.h ? pr->out_h : src.h) & ~15u;
+    if (out_w < 64u || out_h < 64u) {
+        put_s(g_status, "ERR: invalid dimensions");
+        return;
+    }
+    uint32_t target_bytes = udiv32((uint32_t)pr->target_kb * 1024u * g_quality_pct, 100u);
+    if (target_bytes < 16384u) target_bytes = 16384u;
+    if (target_bytes > JPG_MAX_BYTES - 32768u) target_bytes = JPG_MAX_BYTES - 32768u;
+
+    char path[48];
+    next_avi_path(path);
+    uint32_t fh = 0u;
+    if (!api->file_open(path, KPHB_O_CREATE, &fh)) {
+        put_s(g_status, "ERR: cannot create AVI");
+        return;
+    }
+
+    uint32_t play_fps = pr->play_fps;
+    if (pr->is_slowmo && g_slowmo_fps) play_fps = g_slowmo_fps;
+    if (!play_fps) play_fps = udiv32(pr->cap_fps_x10 + 5u, 10u);
+
+    /* Write placeholder 4096-byte RIFF/AVI header */
+    build_avi_header(g_avi_hdr, out_w, out_h, play_fps, 0u, target_bytes, 0u, 0u);
+    if (!api->file_write(fh, g_avi_hdr, AVI_HDR_SIZE)) {
+        api->file_close(fh);
+        put_s(g_status, "ERR: AVI header write failed");
+        return;
+    }
+
+    g_jpg_q = 720u;
+    uint32_t wpos = 0u;
+    uint32_t movi_bytes = 0u;
+    uint32_t frames = 0u;
+    uint32_t max_frame_sz = 0u;
+    uint32_t enc_ms_sum = 0u;
+    uint32_t last_ring = 0xFFFFFFFFu;
+    uint32_t last_vsync = 0xFFFFFFFFu;
+    uint32_t t_start = api->ticks_ms();
+    uint32_t t_hud = t_start;
+    uint32_t raw_was_down = 1u; /* wait for RAW release before allowing RAW stop */
+
+    put_s(g_status, path + 14); /* "MJP_NNNN.AVI" */
+    hud_draw(1, &src, 0u, 0u, 0u, 0u);
+    api->printf("[MJPEG] REC START %s %ux%u (src %ux%u) preset=%u (%s) target=%uKB\n",
+                path, out_w, out_h, src.w, src.h, g_preset, pr->name, target_bytes >> 10);
+
+    while (!api->stop_requested() && in_liveview() && frames < MAX_FRAMES) {
+        /* Stop on fresh RAW press */
+        uint32_t raw_down = api->key_is_down(KPHB_KEY_RAW);
+        if (!raw_down) raw_was_down = 0u;
+        else if (!raw_was_down && frames >= 1u) break;
+
+        if (!get_lv_frame_src(&src)) break;
+        if (src.ring_idx == last_ring && src.vsync == last_vsync) {
+            api->sleep_ms(1);
+            continue;
+        }
+        last_ring  = src.ring_idx;
+        last_vsync = src.vsync;
+
+        uint32_t te0 = api->ticks_ms();
+        uint32_t jlen = hw_jpeg_encode_crop(&src, out_w, out_h, target_bytes);
+        enc_ms_sum += (api->ticks_ms() - te0);
+        if (!jlen) continue;
+
+        uint32_t pad = jlen & 1u;
+        uint32_t chunk_bytes = 8u + jlen + pad;
+        if (AVI_HDR_SIZE + movi_bytes + chunk_bytes + (frames + 1u) * 16u + 8u >= MAX_AVI_BYTES) {
+            break;
+        }
+
+        /* Flush staging buffer before adding chunk if needed */
+        if (wpos + chunk_bytes > WRITE_BUF_SIZE) {
+            if (!api->file_write(fh, g_wbuf, wpos)) break;
+            wpos = 0u;
+        }
+
+        /* Record idx1 entry (offset relative to "movi" FourCC at 0xFFC -> first chunk is +4) */
+        g_idx_off[frames] = 4u + movi_bytes;
+        g_idx_len[frames] = jlen;
+
+        put_4cc(g_wbuf + wpos, '0', '0', 'd', 'c');
+        put_le32(g_wbuf + wpos + 4u, jlen);
+        mem_copy(g_wbuf + wpos + 8u, g_jpg_buf, jlen);
+        if (pad) g_wbuf[wpos + 8u + jlen] = 0u;
+        wpos       += chunk_bytes;
+        movi_bytes += chunk_bytes;
+        if (jlen > max_frame_sz) max_frame_sz = jlen;
+        frames++;
+
+        if (wpos >= WRITE_FLUSH_AT) {
+            if (!api->file_write(fh, g_wbuf, wpos)) break;
+            wpos = 0u;
+        }
+
+        if (g_max_frames && frames >= g_max_frames) break;
+
+        uint32_t now = api->ticks_ms();
+        if (now - t_hud >= 250u) {
+            uint32_t dt = (now > t_start) ? (now - t_start) : 1u;
+            uint32_t fps_x10 = udiv32(frames * 10000u, dt);
+            uint32_t mbps_x10 = udiv32(udiv32(movi_bytes, 1024u) * 10u, dt);
+            uint32_t avg_enc = udiv32(enc_ms_sum, frames);
+            hud_draw(1, &src, frames, fps_x10, mbps_x10, avg_enc);
+            t_hud = now;
+        }
+    }
+
+    /* Flush remaining movi data */
+    if (wpos > 0u) {
+        api->file_write(fh, g_wbuf, wpos);
+        wpos = 0u;
+    }
+
+    /* Append idx1 chunk (16 bytes per frame) */
+    uint32_t idx1_bytes = frames * 16u;
+    if (frames > 0u) {
+        uint8_t idx_hdr[8];
+        put_4cc(idx_hdr, 'i', 'd', 'x', '1');
+        put_le32(idx_hdr + 4u, idx1_bytes);
+        api->file_write(fh, idx_hdr, 8u);
+        uint32_t ipos = 0u;
+        for (uint32_t i = 0u; i < frames; i++) {
+            if (ipos + 16u > WRITE_BUF_SIZE) {
+                api->file_write(fh, g_wbuf, ipos);
+                ipos = 0u;
+            }
+            put_4cc(g_wbuf + ipos + 0u, '0', '0', 'd', 'c');
+            put_le32(g_wbuf + ipos + 4u, 0x00000010u); /* AVIIF_KEYFRAME */
+            put_le32(g_wbuf + ipos + 8u, g_idx_off[i]);
+            put_le32(g_wbuf + ipos + 12u, g_idx_len[i]);
+            ipos += 16u;
+        }
+        if (ipos > 0u) api->file_write(fh, g_wbuf, ipos);
+    }
+
+    /* Finalize RIFF/AVI header at offset 0 */
+    uint32_t total_ms = api->ticks_ms() - t_start;
+    if (!total_ms) total_ms = 1u;
+    uint32_t meas_fps_x10 = udiv32(frames * 10000u, total_ms);
+    if (pr->is_slowmo && g_slowmo_fps == 0u && frames >= 2u) {
+        play_fps = udiv32(meas_fps_x10 + 5u, 10u);
+        if (!play_fps) play_fps = 24u;
+    }
+    build_avi_header(g_avi_hdr, out_w, out_h, play_fps, frames, max_frame_sz, movi_bytes, idx1_bytes);
+    api->file_seek(fh, 0, KPHB_SEEK_SET);
+    api->file_write(fh, g_avi_hdr, AVI_HDR_SIZE);
+    api->file_close(fh);
+
+    uint32_t mbps_x10 = udiv32(udiv32(movi_bytes, 1024u) * 10u, total_ms);
+    uint32_t avg_enc = frames ? udiv32(enc_ms_sum, frames) : 0u;
+
+    char line[160];
+    char *p = put_s(line, "[MJPEG] SAVED ");
+    p = put_s(p, path);
+    p = put_s(p, " "); p = put_u(p, out_w); p = put_s(p, "x"); p = put_u(p, out_h);
+    p = put_s(p, " f="); p = put_u(p, frames);
+    p = put_s(p, " cap="); p = put_u(p, udiv32(meas_fps_x10, 10u)); p = put_s(p, ".");
+    p = put_u(p, meas_fps_x10 - udiv32(meas_fps_x10, 10u) * 10u);
+    p = put_s(p, "fps play="); p = put_u(p, play_fps);
+    p = put_s(p, "fps "); p = put_u(p, udiv32(mbps_x10, 10u)); p = put_s(p, ".");
+    p = put_u(p, mbps_x10 - udiv32(mbps_x10, 10u) * 10u);
+    p = put_s(p, "MB/s enc="); p = put_u(p, avg_enc); p = put_s(p, "ms\r\n");
+    log_append(line);
+
+    p = put_s(g_status, "OK ");
+    p = put_s(p, path + 14);
+    p = put_s(p, " "); p = put_u(p, frames); p = put_s(p, "f ");
+    p = put_u(p, udiv32(meas_fps_x10, 10u)); p = put_s(p, ".");
+    p = put_u(p, meas_fps_x10 - udiv32(meas_fps_x10, 10u) * 10u);
+    put_s(p, "fps");
+
+    /* Wait for RAW release before returning to idle */
+    while (api->key_is_down(KPHB_KEY_RAW) && !api->stop_requested()) api->sleep_ms(20);
+}
+
+/* --- Load optional C:\KPHB\MJPEG.INI --- */
+static void load_config(void) {
+    static char buf[512];
+    uint32_t h = 0u, sz = 0u;
+    if (!api->file_open("C:\\KPHB\\MJPEG.INI", KPHB_O_RDONLY, &h)) return;
+    if (!api->file_size(h, &sz) || sz == 0u || sz >= sizeof(buf)) { api->file_close(h); return; }
+    if (!api->file_read(h, buf, sz)) sz = 0u;
+    api->file_close(h);
+    buf[sz] = 0;
+
+    for (char *p = buf; *p;) {
+        char *end = p;
+        while (*end && *end != '\n' && *end != '\r') end++;
+        char save = *end;
+        *end = 0;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p && *p != '#') {
+            char *eq = p;
+            while (*eq && *eq != '=') eq++;
+            if (*eq == '=') {
+                *eq = 0;
+                char *val = eq + 1;
+                if (str_eq(p, "preset")) {
+                    if (str_eq(val, "bench")) g_preset = PRESET_BENCH;
+                    else {
+                        uint32_t v = parse_u32(val);
+                        if (v < N_PRESETS) g_preset = v;
+                    }
+                } else if (str_eq(p, "quality_pct")) {
+                    uint32_t v = parse_u32(val);
+                    if (v >= 50u && v <= 150u) g_quality_pct = v;
+                } else if (str_eq(p, "slowmo_out_fps")) {
+                    uint32_t v = parse_u32(val);
+                    if (v == 0u || v == 24u || v == 25u || v == 30u) g_slowmo_fps = v;
+                } else if (str_eq(p, "max_frames")) {
+                    g_max_frames = parse_u32(val);
+                } else if (str_eq(p, "override_sensor")) {
+                    g_override_sens = parse_u32(val) ? 1u : 0u;
+                }
+            }
+        }
+        p = save ? end + 1 : end;
+    }
+}
+
+void app_main(const kphb_api_t *a) {
+    api = a;
+    g_status[0] = 0;
+    load_config();
+    init_rw_alias();
+
+    /* Allocate DMA & staging buffers from Pool 0 */
+    g_jpg_raw = (uint8_t *)api->alloc(JPG_MAX_BYTES + 64u);
+    g_wbuf    = (uint8_t *)api->alloc(WRITE_BUF_SIZE);
+    g_idx_off = (uint32_t *)api->alloc(MAX_FRAMES * 4u);
+    g_idx_len = (uint32_t *)api->alloc(MAX_FRAMES * 4u);
+    g_osd_fb  = (uint32_t *)api->alloc(OSD_W * OSD_H * 4u);
+    if (!g_jpg_raw || !g_wbuf || !g_idx_off || !g_idx_len || !g_osd_fb) {
+        api->printf("[MJPEG] Pool 0 alloc failed\n");
+        goto cleanup;
+    }
+    g_jpg_buf = (uint8_t *)(((uint32_t)g_jpg_raw + 63u) & ~63u);
+    cache_sync_range((uint32_t)g_jpg_buf, JPG_MAX_BYTES);
+    mem_zero(g_osd_fb, OSD_W * OSD_H * 4u);
+
+    mem_zero(g_eflg, sizeof(g_eflg));
+    g_eflg[2] = (uint32_t)"KphbMjp";
+    if (((int (*)(void *, uint32_t))FW_EFLG_CREATE)(g_eflg, 0u) > 0) g_eflg_ok = 1;
+
+    apply_preset_sensor_mode(g_preset);
+    api->printf("[MJPEG] started preset=%u (%s) q=%u%% slowmo=%u max_f=%u sens_ovr=%u\n",
+                g_preset, PRESETS[g_preset].name, g_quality_pct, g_slowmo_fps, g_max_frames, g_override_sens);
+
+    int osd_on = 0;
+    uint32_t green_was = 0u, raw_was = 0u;
+    uint32_t last_hud = 0u;
+
+    while (!api->stop_requested()) {
+        int lv = in_liveview();
+        if (!lv) {
+            if (osd_on) { osd0_hide(); osd_on = 0; }
+            /* Allow GREEN alone on status screen to cycle preset before entering LV */
+            uint32_t g_down = api->key_is_down(KPHB_KEY_GREEN) && !api->key_is_down(KPHB_KEY_INFO);
+            if (g_down && !green_was) {
+                g_preset = (g_preset + 1u) % N_PRESETS;
+                apply_preset_sensor_mode(g_preset);
+                api->printf("[MJPEG] preset -> %u (%s)\n", g_preset, PRESETS[g_preset].name);
+            }
+            green_was = g_down;
+            raw_was = api->key_is_down(KPHB_KEY_RAW);
+            api->sleep_ms(50);
+            continue;
+        }
+
+        lv_frame_src_t src;
+        int has_src = get_lv_frame_src(&src);
+
+        uint32_t g_down = api->key_is_down(KPHB_KEY_GREEN) && !api->key_is_down(KPHB_KEY_INFO);
+        if (g_down && !green_was) {
+            g_preset = (g_preset + 1u) % N_PRESETS;
+            apply_preset_sensor_mode(g_preset);
+            api->printf("[MJPEG] preset -> %u (%s)\n", g_preset, PRESETS[g_preset].name);
+            put_s(g_status, "Re-enter LV for sensor mode");
+            hud_draw(0, has_src ? &src : (lv_frame_src_t *)0, 0u, 0u, 0u, 0u);
+            osd_on = 1;
+            last_hud = api->ticks_ms();
+        }
+        green_was = g_down;
+
+        uint32_t r_down = api->key_is_down(KPHB_KEY_RAW) && !api->key_is_down(KPHB_KEY_GREEN);
+        if (r_down && !raw_was) {
+            if (g_preset == PRESET_BENCH) {
+                put_s(g_status, "Running HW Bench...");
+                hud_draw(1, has_src ? &src : (lv_frame_src_t *)0, 0u, 0u, 0u, 0u);
+                run_hw_benchmark();
+            } else {
+                record_avi_session();
+            }
+            get_lv_frame_src(&src);
+            hud_draw(0, &src, 0u, 0u, 0u, 0u);
+            osd_on = 1;
+            last_hud = api->ticks_ms();
+        }
+        raw_was = r_down;
+
+        uint32_t now = api->ticks_ms();
+        if (!osd_on || (now - last_hud >= 500u)) {
+            hud_draw(0, has_src ? &src : (lv_frame_src_t *)0, 0u, 0u, 0u, 0u);
+            osd_on = 1;
+            last_hud = now;
+        }
+        api->sleep_ms(20);
+    }
+
+cleanup:
+    osd0_hide();
+    restore_sensor_mode();
+    if (g_osd_fb)  api->free(g_osd_fb);
+    if (g_idx_len) api->free(g_idx_len);
+    if (g_idx_off) api->free(g_idx_off);
+    if (g_wbuf)    api->free(g_wbuf);
+    if (g_jpg_raw) api->free(g_jpg_raw);
+    api->printf("[MJPEG] stopped\n");
+}
