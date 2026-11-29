@@ -29,8 +29,68 @@ const READY_TIMEOUT_AWAKE: Duration = Duration::from_millis(2000);
 const LV_AF_TIMEOUT: Duration = Duration::from_millis(8000);
 /// The half press resets the result to 0 within ~220 ms (QEMU); no 0 by then means no search to wait for.
 const LV_AF_NO_SEARCH: Duration = Duration::from_millis(600);
+/// The same wait when the result read before the half press was already 0 (no AF since live view started).
+const LV_AF_FRESH: Duration = Duration::from_millis(3000);
 /// The shortest half press before the full press, as in `SHOT` (AF and metering start on it).
 const HALF_PRESS_MIN: Duration = Duration::from_millis(400);
+
+/// What one poll of ContrastAfService+0x154 means while a half press waits for the LV contrast-AF result.
+#[derive(Debug, PartialEq)]
+enum AfPoll {
+    Wait,
+    /// 1 in focus, 2 not in focus
+    Done(u8),
+    /// no search seen in time
+    NoSearch,
+}
+
+/// `fresh`: the result read before the half press was 0 (no AF ran since live view started), so a 0 now is not
+/// proof of a search; `searching` is set only by a 0 that is evidence of one.
+fn af_poll(caf: Option<u8>, fresh: bool, searching: &mut bool, el: Duration) -> AfPoll {
+    match caf {
+        Some(0) if !fresh => *searching = true,
+        Some(v) if v != 0 && (*searching || fresh) && el >= HALF_PRESS_MIN => return AfPoll::Done(v),
+        _ => {}
+    }
+    // a fresh 0 stays ambiguous: allow a search a few seconds before giving up (MF-like back-button AF)
+    let limit = if fresh { LV_AF_FRESH } else { LV_AF_NO_SEARCH };
+    if !*searching && el >= limit { AfPoll::NoSearch } else { AfPoll::Wait }
+}
+
+/// With `sws` held in live view: wait for the contrast-AF result. `before` is the result read before the half press
+/// (None: unknown, a 0 then counts as a search). A USB error ends the shot.
+async fn lv_af_wait(hub: &Hub, before: Option<Option<u8>>) -> Result<()> {
+    // +0x154 keeps the last result until the half press resets it to 0: wait for the 0, then the result
+    let fresh = before == Some(Some(0));
+    let (t, mut searching, mut result) = (Instant::now(), false, None);
+    while t.elapsed() < LV_AF_TIMEOUT {
+        let caf = match hub.run(|c| c.shot_readiness()).await {
+            Ok(r) => r.and_then(|c| c.caf_result),
+            Err(e @ Error::Usb(_)) => return Err(e),
+            Err(_) => None, // a failed peek counts as "nothing seen": the no-search cutoff still applies
+        };
+        match af_poll(caf, fresh, &mut searching, t.elapsed()) {
+            AfPoll::Done(v) => {
+                result = Some(v);
+                break;
+            }
+            AfPoll::NoSearch => break,
+            AfPoll::Wait => {}
+        }
+        tokio::time::sleep(READY_POLL).await;
+    }
+    eprintln!(
+        "kp-studio: shot: live-view AF {} after {} ms",
+        match result {
+            Some(1) => "in focus",
+            Some(_) => "out of focus (focus priority may drop the shot)",
+            None if searching => "timeout",
+            None => "no search seen",
+        },
+        t.elapsed().as_millis(),
+    );
+    Ok(())
+}
 
 /// Card files seen so far (path), so a shot or tether reports each new file once.
 #[derive(Default)]
@@ -305,34 +365,7 @@ impl Ctl {
                     }
                     hub.run(|c| c.cmd(&["hold sws".into()])).await?;
                     sws_held = true;
-                    // +0x154 keeps the last result until the half press resets it to 0: wait for the 0, then the result
-                    let (t, mut searching, mut result) = (Instant::now(), false, None);
-                    while t.elapsed() < LV_AF_TIMEOUT {
-                        // a failed peek counts as "nothing seen": the no-search cutoff below still applies
-                        let caf = hub.run(|c| c.shot_readiness()).await.ok().flatten().and_then(|c| c.caf_result);
-                        match caf {
-                            Some(0) => searching = true,
-                            Some(v) if searching && t.elapsed() >= HALF_PRESS_MIN => {
-                                result = Some(v);
-                                break;
-                            }
-                            // no search started (AF.C keeps its result, a search shorter than a poll, or no readiness
-                            // read): do not hold the full LV_AF_TIMEOUT
-                            _ if !searching && t.elapsed() >= LV_AF_NO_SEARCH => break,
-                            _ => {}
-                        }
-                        tokio::time::sleep(READY_POLL).await;
-                    }
-                    eprintln!(
-                        "kp-studio: shot: live-view AF {} after {} ms",
-                        match result {
-                            Some(1) => "in focus",
-                            Some(_) => "out of focus (focus priority may drop the shot)",
-                            None if searching => "timeout",
-                            None => "no search seen",
-                        },
-                        t.elapsed().as_millis(),
-                    );
+                    lv_af_wait(hub, Some(r0.caf_result)).await?;
                     return self.shot_keys(bulb, true).await;
                 }
                 // OVF/status screen (awake or asleep), or meter asleep / ReleaseService busy:
@@ -366,6 +399,10 @@ impl Ctl {
                         last.lv_af as u8,
                         last.rel_ok() as u8,
                     );
+                }
+                // the meter was asleep or ReleaseService busy in LV: the half press has started the search, wait for it too
+                if last.lv_af && last.cc_inhibit && last.caf_result.is_some() {
+                    lv_af_wait(hub, None).await?;
                 }
                 self.shot_keys(bulb, true).await
             }
@@ -723,6 +760,26 @@ mod tests {
         usb.allow_shoot.store(true, Relaxed);
         assert!(usb.shoot_allowed().is_ok());
         assert!(ctl("emu").shoot_allowed().is_ok() && ctl("demo").shoot_allowed().is_ok());
+    }
+
+    #[test]
+    fn af_poll_decisions() {
+        let (ms, mut s) = (Duration::from_millis, false);
+        // stale result, then the reset 0, then the new result
+        assert_eq!(af_poll(Some(1), false, &mut s, ms(100)), AfPoll::Wait);
+        assert_eq!(af_poll(Some(0), false, &mut s, ms(200)), AfPoll::Wait);
+        assert_eq!(af_poll(Some(2), false, &mut s, ms(300)), AfPoll::Wait); // before the minimum half press
+        assert_eq!(af_poll(Some(2), false, &mut s, ms(500)), AfPoll::Done(2));
+        // never a 0 (AF.C): gives up after LV_AF_NO_SEARCH
+        let mut s = false;
+        assert_eq!(af_poll(Some(1), false, &mut s, ms(500)), AfPoll::Wait);
+        assert_eq!(af_poll(Some(1), false, &mut s, ms(600)), AfPoll::NoSearch);
+        // fresh 0 (no AF since LV start): 0 is no proof, the 600 ms guard does not cut a search, 3 s does
+        let mut s = false;
+        assert_eq!(af_poll(Some(0), true, &mut s, ms(700)), AfPoll::Wait);
+        assert!(!s);
+        assert_eq!(af_poll(Some(1), true, &mut s, ms(900)), AfPoll::Done(1));
+        assert_eq!(af_poll(Some(0), true, &mut s, ms(3000)), AfPoll::NoSearch);
     }
 
     #[test]
