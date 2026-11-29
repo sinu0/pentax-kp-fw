@@ -200,7 +200,12 @@ Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry an
 - [ ] MJPEG: write the measured capture fps into the AVI header, not the preset's target (KP clips play 2.4-4.8x slow; docs/mjpeg-video.md "First KP test")
 - [ ] MJPEG: recording loop like the Studio feed: asynchronous `JpegCodecPipeService` jobs, SD writes in their own task with a frame ring (stalls up to 86 ms), wait on the frame instead of 1 ms polling; goal 60 fps at 720p
 - [ ] MJPEG: find why some clips encode at 75-89 ms/frame (4-6 fps) while others take 8-9 ms
-- [ ] MJPEG: find where still LV picks the sensor drive mode (the 0x406795CC patch leaves the LV vsync at 59.8/s) and why eDebugLiveViewMode=6 does not give 3000x2000 on the KP
+- [x] MJPEG: find where still LV picks the sensor drive mode (the 0x406795CC patch leaves the LV vsync at 59.8/s) and why eDebugLiveViewMode=6 does not give 3000x2000 on the KP: only SelectSensorDriveMode, 0x406795CC is the still default, the code path works in QEMU; the KP misses are not explained (I-cache or another LV path, [G]); branch `lv-sensor-modes`, docs/mjpeg-video.md "Sensor drive modes in still LV"
+- [ ] KP (owner): run the 5 steps of mjpeg-video.md "Sensor drive modes in still LV" with the `lv-sensor-modes` MJPEG.KPHB and copy the `[MJPEG] sensor` lines of MJPEG.LOG into that doc
+- [ ] Review and merge `lv-sensor-modes` (100/150 Hz by sync-table redirect, I-cache eviction after the word patch, `sensor_diag`); merge with the mjpeg-fast changes to mjpeg.c
+- [ ] If the KP diag shows `hd=540 vd=1334` but `vd/s*10` stays ~600: trace how the SG shadow (`ssd+0x90`, `FUN_409fceac`/`FUN_409fbc84`) reaches the hardware
+- [ ] Find who sets `ssd+0x94` (SSD vfunc +0x34, the VD scale of sync 0xE..0x11) and compare with the KP's value
+- [ ] If 100 Hz runs on the KP: check LV for "Frame Drop by Process" and whether AE lengthens the VD (`FUN_409fa27c`) at shutter times over 10 ms
 
 ### Emulator as a test tool (plan 2026-11-26)
 

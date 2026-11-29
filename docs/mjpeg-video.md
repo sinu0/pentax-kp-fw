@@ -16,16 +16,16 @@ The Pentax KP's H.264 encoder is capped at Level 4.0/4.1 (~245.8k macroblocks/s 
 
 Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBayerParameter` (`FUN_40958a20`), `FUN_409cfcb8`, and `SynchronousSignalDriver` (`FUN_409f92c4`, exact `hd_alt` clock `49,090 kHz`):
 
-| Mode ID | Bayer Table | Active NV12 (`w × h`, pitch) | Sync ID | Exact Sensor FPS | Notes |
+| Mode ID | Bayer Table (`GetCaptureBayerParameterNumber`) | Active NV12 (`w × h`, pitch) | Sync ID | Exact Sensor FPS | Notes |
 |---|---|---|---|---|---|
-| `0x01` | 0 | `2000 × 1126` (`0x800`) | 5 | **23.99 fps** | Factory 24p Movie sensor readout |
-| `0x06` | 10 | `2000 × 800` (`0x800`) | 10 | **59.98 fps** | Stock Still LiveView (zero `.text` patch) |
-| `0x07` | 2 | `2000 × 1334` (`0x800`) | 12 | **29.97 fps** | 3:2 Open Gate readout |
-| `0x09` | 4 | `6000 × 1200` (`0x17C0`) | 13 | **30.00 fps** | 1:1 unbinned full-width strip (AF-zoom mode) |
-| `0x10` | 2 | `2000 × 1334` (`0x800`) | 14 | **50.00 fps** | True `>1080`-line progressive readout at 50 Hz (stock `1080i60` mode `0x03` only reads `2000×600`) |
-| `0x11` | 10 | `2000 × 800` (`0x800`) | 15 | **100.00 fps** | Factory high-speed CAF 100 Hz readout |
-| `0x12` | 10 | `2000 × 800` (`0x800`) | 16 | **150.22 fps** | Factory high-speed CAF 150 Hz readout |
-| `0x13` | 11 | `2000 × 572` (`0x800`) | 17 | **200.30 fps** | Factory high-speed CAF 200 Hz readout |
+| `0x01` | 10 | `2000 × 1126` (`0x800`) | 5 | **23.99 fps** | Factory 24p Movie sensor readout |
+| `0x06` | 4 | `2000 × 800` (`0x800`) | 10 | **59.98 fps** | Stock Still LiveView (zero `.text` patch) |
+| `0x07` | 9 | `2000 × 1334` (`0x800`) | 12 | **29.97 fps** | 3:2 Open Gate readout |
+| `0x09` | 0 | `6000 × 1200` (`0x17C0`) | 13 | **30.00 fps** | 1:1 unbinned full-width strip (AF-zoom mode) |
+| `0x10` | 9 | `2000 × 1334` (`0x800`) | 14 | **50.00 fps** | True `>1080`-line progressive readout at 50 Hz (stock `1080i60` mode `0x03` only reads `2000×600`) |
+| `0x11` | 4 | `2000 × 800` (`0x800`) | 15 | **100.00 fps** | Factory high-speed CAF 100 Hz readout |
+| `0x12` | 4 | `2000 × 800` (`0x800`) | 16 | **150.22 fps** | Factory high-speed CAF 150 Hz readout |
+| `0x13` | 6 | `2000 × 572` (`0x800`) | 17 | **200.30 fps** | Factory high-speed CAF 200 Hz readout |
 | `0x24` | 13 | `3000 × 2000` (`0xBE0`) | 25 | **7.49 fps** | 2×2 binned 6 MP readout via `eDebugLiveViewMode = 6` (pure RAM data write) |
 
 ## Pipeline Architecture `[code]` `[QEMU]`
@@ -39,7 +39,8 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
 2. **Reversible sensor mode switching:**
    - **Zero-patch (`0x06`):** uses stock Still LV directly.
    - **Pure data write (`eDebugLV = 6` -> `0x24`):** writes `*(u32*)(*(fac + 0x14) + 0x10) = 6` and `*(u8*)(*(fac + 0x14) + 0x0F) = 1`; cleared on preset change / exit.
-   - **1-word RAM patch (`0x01, 0x07, 0x09, 0x10, 0x11, 0x12, 0x13`):** patches `SelectSensorDriveMode` (`0x406795CC`, stock `mov r4, #6` = `0xE3A04006`) via the uncached RW DRAM alias to `0xE3A04000 | mode`, and restores `0xE3A04006` on exit.
+   - **Sync-table redirect (`0x11`, `0x12`, branch `lv-sensor-modes`):** keeps stock mode 6 and points SynchronousSignalDriver sync entry 0xA at entry 0xF/0x10 (100/150 Hz), a heap data write; see "Sensor drive modes in still LV".
+   - **1-word RAM patch (`0x01, 0x07, 0x09, 0x10, 0x13`):** patches `SelectSensorDriveMode` (`0x406795CC`, stock `mov r4, #6` = `0xE3A04006`) via the uncached RW DRAM alias to `0xE3A04000 | mode`, then evicts the line from the L1 I-cache (64 `bx lr` stubs at the same VA mod 8 KB), and restores `0xE3A04006` on exit.
 3. **1-pass HW JPEG encode + closed-loop adaptive Q:**
    - Center-crops MCU16-aligned `(out_w, out_h)` directly via `(ysa, csa, pitch)` — zero resize, zero CPU pixel copy.
    - Calls `JpegCodecService::EncodeProcess` (`0x40508AC4`) with `eCacheFlush = 2` (skip full L1 `svc #10`; uses range cache sync + PL310 clean/inv only on the encoded bitstream).
@@ -131,3 +132,45 @@ Card: emu-level1 + `MJPEG.KPHB`, `MJPEG.INI` per step; clips checked with `ffpro
 Findings: the ~39 fps ceiling is the recording loop, not the encoder (8-9 ms/frame at 720p): synchronous `EncodeProcess`, SD writes in the same loop (stalls up to 86 ms) and 1 ms sleep polling. The Studio feed reaches 60 fps with asynchronous `JpegCodecPipeService` jobs (lv-jpeg.md). The AVI frame rate is the preset's target, not the measured capture rate.
 
 Memory for a RAM burst (KP, `shell SYS_mplt`, 2026-11-29): pool IMAGE on the status screen 698,984,448 B free, largest gettable block 423,733,248 B; in LV (GUI mode 12, FramingAdjustMode) 759,347,200 B free, largest gettable **316,292,096 B**. About 250 MB leaves margin: ~400 raw 848x480 NV12 frames (2 s at 200 fps) or ~2300 720p JPEG frames.
+
+## Sensor drive modes in still LV (2026-11-29, branch `lv-sensor-modes`)
+
+Tags: [code] fw 1.31 disassembly/decompilation, [QEMU] gdb breakpoints and memory reads on the QEMU `kp` machine (no I-cache, VSYNC stub fixed at 30 Hz), [G] guess.
+
+### 1. Who picks the drive mode
+
+- [code] Only `LiveViewService::SelectSensorDriveMode(lv, movie, zoom, r3)` 0x406795C0 computes a mode; no other code writes one. Its 7 call sites: `SetupLiveView` 0x4067B708 (`movie = lv+0x959C`, zoom 0x100), `FUN_40679814` 0x406798B0/0x406799E4 (LV re-select on flags `lv+0x7D4` bit 0/1, zoom 0x100), `FUN_4067a274` 0x4067A3D8 (zoom `lv+0x94B8`, set by magnify `FUN_4067c540`), `FUN_4067a4c8`/`FUN_4067a628` (zoom `*(lv+0xA80)+0x3428)+8`), `FUN_4067ab78` 0x4067AD90 (recipe +0x442/+0x450). The result goes to FrontEndViewDriver (`lv+0xA38`) +0x24 (next) / +0x20 (current).
+- [code] Still LV at zoom 1x (`zoom <= 0x100`, movie 0): `lv+0x7DB` (StartLiveView kind; 0 still, 1 movie, 2/3 with request bit 0x80000/0x100000) = 2 or 3 gives 0xB; else eDebugLiveViewMode on (below) gives 0x18..0x24; else the default `r4 = 6` set at **0x406795CC**. So 0x406795CC **is** the still-LV path (and the only default). Zoom 1x-8x gives 7/8/0xC/0xD, >= 8x gives 9/10/0xE/0xF, movie gives 1..5. Modes 0x10..0x17 are never returned: the high-speed modes are dead code on the KP (no AF-C gating either, they are simply unused).
+- [code] The mode reaches the sensor only through `LVS::fn_40673c10` (SLVS-EC training) -> `FUN_409d02d8` -> `FUN_409d0290`: `FUN_409cff94` sets the sensor readout from `GetCycleFieldUniversal(mode)`, and `FUN_409cfcb8(mode)` (GetSyncSignal) gives the sync id that `FUN_409fafe8` programs into the SG (`SynchronousSignalDriver` = `*(*(lv+0xA38)+0x10)+0x14`; its PWM register driver `m_PPUControlPwmRegDriver` at +0x90: HD period-1 at +0x64, VD lines at +0x6A). That happens in `SetupLiveView` and in `FUN_40676bac`/`FUN_40678474` (mode change while LV runs). `FUN_4067ab78` can change +0x24 and the Bayer window without reprogramming the sensor.
+- [QEMU] Still LV entry calls SelectSensorDriveMode once (from SetupLiveView, `lr` 0x4067B70C, kind 0, zoom 0x100) and never before it at boot; stock: mode 6, sync 0xA, SG HD 758 x VD 1586, Bayer table 4 = 2000x800. With `mov r4,#0x11` written before LV: mode 0x11, sync 0xF, HD 540 x VD 1334 (100 Hz). With 0x13: sync 0x11, HD 540 x VD 666, Bayer 6 = 2000x572. So in the logic the patch works.
+- [code] `lv+0x7E8` is incremented by `FUN_406710d0` on interrupt 0x80000001, the ImageInterruptDriver enable bit 0 at 0x2004002C (mask 0x1111), which the QEMU stub models as the sensor VSYNC (GIC 65); it is reset only in SetupLiveView. So it counts sensor (SG) VD, not the display [code, 75%].
+- Why the KP stayed at 59.8/s: not settled. The patched word did land in DRAM (read back). The likely cause is a stale L1 I-cache line (USR mode cannot invalidate; QEMU has no I-cache, and its boot never runs the function before LV, so it would need an earlier LV in that power cycle or a prefetch) [G]. The KP's "still LV source 2000x1334" in the 3K run is Bayer table 9 or 2, i.e. modes 7/0xC/0x10/0x22 or 0x14/0x19, not 6 or 0x24: most likely a magnified LV (zoom > 1x gives mode 7, 2000x1334 at 30 Hz) or a later re-select [G]. The new `sensor_diag` line answers both on the next run.
+
+### 2. What the high-speed modes need
+
+- [code] Sync table (`FUN_409f92c4`, entry k at `ssd+0x14+4k` -> u16 {HD clocks, 100, div, VD lines, half, alt}): 0xA = 758 x 1586 (mode 6, 59.98 Hz); 0xF = 540 x 1334 (100.0 Hz), 0x10 = 540 x 888 (150.2 Hz), 0x11 = 540 x 666 (200.3 Hz), 0xE = 540 x 2668 (50 Hz). Same SG clock, so the rates follow from HD x VD.
+- [code] Modes 0x11 and 0x12 have the **same** sensor readout (`GetCycleFieldUniversal` 9 -> readout 4) and Bayer window (table 4, 2000x800) as mode 6; only the sync entry differs. Mode 0x13 uses readout 5 and table 6 (2000x572), needed because 800 lines do not fit a 666-line frame.
+- [code] For sync ids 0xE..0x11 the VD count is scaled by `ssd+0x94`/1024 (vfunc +0x30; 1024 in QEMU), also in `GetAnySycSignalVSyncTimeUs`. AE and the display delay read the timings through the same SSD (`FEVD+0x14` = the same object [QEMU]) by sync id, so a redirected entry is seen consistently.
+- [code] The VD can be lengthened at run time (`FUN_409fa27c`: div x n lines, [G] AE for long shutter times) and is toggled by +-1 line (`FUN_409fa2b4`, +0x98/+0x9A; [G] display phase lock). So shutter times longer than the frame (10 ms at 100 Hz) will lower the rate: use M mode, 1/250 s or shorter.
+- No DC/CC handshake depends on the drive mode in this path [code: none found; CC traffic in LV is AF/aperture].
+
+### 3. eDebugLiveViewMode
+
+- [code] LiveViewState (`lv+0xA7C` = `factory+0x14`): +0xF on/off, +0x10 index (0..12 -> 0x21,0x19,0x1B,0x1D,0x1F,0x22,**0x24**,0x1A,0x1C,0x1E,0x23,0x18,0x20; > 15 logs "Error eDebugLiveViewMode Max"). Set by the LiveViewDebugService shell command `m` (`FUN_4098d54c`, "Fixed Sensor Mode %d %d"); cleared only by the constructor. Adjust bit 0x34 (`FUN_40728cc0`) forces it on with the index from adjust +0xCC.
+- [code] It is read on every SelectSensorDriveMode call (still, zoom 1x, kind 0/1), by the LV buffer setup `FUN_4054d118` (6096x4144 buffers; index 6 picks buffer ids 0x10/0x11), and it disables the normal display update in `FUN_40671aa8`. It takes effect at the next SetupLiveView, so it must be written before LV entry. [QEMU] 3K preset gives mode 0x24, 3000x2000.
+- The KP result (2000x1334) is not explained by the code path; see the diag line.
+
+### 4. Minimal RAM-only 100 Hz (prototype in `mjpeg.c`)
+
+- **Redirect sync entry 0xA to 0xF**: `ssd = *(*(*(*(0x4054C470())+4)+0xA38)+0x10)+0x14)` (QEMU: 0x4306E6DC); `*(ssd+0x3C) = *(ssd+0x50)` (150 Hz: `*(ssd+0x50+4)` = entry 0x10). Checked before the write: entry 0xA is {758, .., 1586}, the source {540, .., 1334/888}. Restored on preset change and exit. A heap write, no .text, no I-cache. Mode stays 6, so readout, window, AE switches and mode-6 checks are stock; the SG gets exactly what stock mode 0x11 would program (except the `ssd+0x94` scale, 1024 in QEMU). [QEMU] diag `mode=6 sync=10 hd=540 vd=1334`; test_qemu_mjpeg green.
+- 200 Hz needs mode 0x13 (other readout): still the 0x406795CC word patch, now followed by an I-cache eviction. [QEMU] `mode=19 sync=17 hd=540 vd=666`.
+- Confidence: SG programmed to 100 Hz on the KP 75%; sensor and LV pipeline running steadily at 100 Hz 50% (unknown: ColorProcess/display at 100 VD/s, "Frame Drop by Process"); recording 100 distinct fps also needs the faster record loop (the loop tops out at ~39 fps today).
+- `sensor_diag`: 1.5 s after each LV entry, one line in `MJPEG.LOG`: `[MJPEG] sensor mode=<FEVD+0x20> sync=<ssd+0x80> hd=<SG+0x64+1> vd=<SG+0x6A+1> hs=<ssd+0x94> kind=<lv+0x7DB> zoom=<lv+0x94B8> vd/s*10=<lv+0x7E8 over 1 s>`.
+
+### KP test (owner present, one LV entry per step, bright light, M mode 1/250 s or shorter)
+
+1. Preset 5 (stock, no write): expect `mode=6 sync=10 hd=758 vd=1586 ... vd/s*10=~600`. Confirms the pointer chain and the counter.
+2. Cold boot, `preset=6`, start the app on the status screen, enter still LV once: expect `hd=540 vd=1334 vd/s*10=~1000`. Watch the LCD (stutter or hang is acceptable); record 3 s.
+3. Same with `preset=7` (150 Hz): `vd=888`, ~1502.
+4. `preset=8` (200 Hz, word patch + eviction): `mode=19 sync=17 vd=666`, ~2003. `mode=6` here means the patch still was not fetched.
+5. `preset=3` (3K): `mode=36 sync=25`; any other mode with `zoom` or `kind` not 256/0 names the path that overrode it.
