@@ -517,6 +517,7 @@ static void usb_task(uint32_t exinf) {
     ((void (*)(uint32_t, int))FW_EXTCOM_STOP_FIN)(exinf, 0);
     fswrite_close_leftover();
     api->printf("[AGENT] USB PTP session ended\n");
+    g_ptp_tid = 0;   /* the session's PTP task is gone: its id may be reused, feed_idle_tick must not change it */
     g_usb_state = 0;
     ((void (*)(void))FW_EXT_TSK)();
 }
