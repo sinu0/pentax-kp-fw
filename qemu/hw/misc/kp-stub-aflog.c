@@ -198,6 +198,58 @@ static bool dyn_cycle(ARMCPU *cpu, void *opaque)
     return false;
 }
 
+/* Per-block results (env KP_AF_BLK with log 1, ~5000 lines per guest second): block_op(this, block) names the block,
+ * CheckDefocusResult(AfPredictor) sees the correlation's shift +0x64 (256 per sample), the shift plus
+ * SumDefocusCorrections +0x62 and the defocus AfDefocus+0x1c (1/256 mm); `lens` is the model's target - pos (pulses). */
+static uint32_t cur_block;
+static bool blk_in(ARMCPU *cpu, void *opaque) { cur_block = kp_arg(cpu, 1); return false; }
+
+static bool blk_result(ARMCPU *cpu, void *opaque)
+{
+    uint32_t p = kp_arg(cpu, 0);
+    int16_t raw, sum;
+
+    if (enabled == 1 && getenv("KP_AF_BLK")) {
+        kp_read(cpu, p + 0x64, &raw, 2);
+        kp_read(cpu, p + 0x62, &sum, 2);
+        kp_log("af: %lld ns blk %u shift %d corrected %d defocus %d lens %d\n", (long long)kp_now_ns(), cur_block, raw, sum,
+               (int)kp_r32(cpu, kp_r32(cpu, p + 0x18) + 0x1c), (int)(kp_af.target - kp_af.pos));
+    }
+    return false;
+}
+
+/* FUN_400582e4(af_control, code): the decision with the selected block (byte +0xc8 of the accessor's block-0x55 entry
+ * *(acc+0x178)) and its |defocus| (+0xb8, the value the drive is computed from). */
+static bool dec_info(ARMCPU *cpu, void *opaque)
+{
+    if (enabled) {
+        uint32_t e = kp_r32(cpu, kp_r32(cpu, kp_arg(cpu, 0) + 0x58) + 0x178);
+        uint8_t sel;
+        uint16_t d;
+
+        kp_read(cpu, e + 0xC8, &sel, 1);
+        kp_read(cpu, e + 0xB8, &d, 2);
+        kp_log("af: %lld ns dec code %x block %u defocus %u lens %d\n", (long long)kp_now_ns(), kp_arg(cpu, 1), sel, d,
+               (int)(kp_af.target - kp_af.pos));
+    }
+    return false;
+}
+
+/* FUN_4006efcc(motor, kind): kind 0 plain, 1 reversal; AfPulse (motor+0x2c) +0x32 pulses from the defocus, +0xf8 the
+ * backlash that kind 1 adds (FUN_4007895c). */
+static bool drv_info(ARMCPU *cpu, void *opaque)
+{
+    if (enabled) {
+        uint32_t c = kp_r32(cpu, kp_arg(cpu, 0) + 0x2C);
+        int16_t p, x;
+
+        kp_read(cpu, c + 0x32, &p, 2);
+        kp_read(cpu, c + 0xF8, &x, 2);
+        kp_log("af: %lld ns drv kind %u pulses %d backlash %d\n", (long long)kp_now_ns(), kp_arg(cpu, 1), p, x);
+    }
+    return false;
+}
+
 static Point *new_point(const char *name, unsigned level)
 {
     Point *p = g_new(Point, 1);
@@ -225,6 +277,10 @@ void kp_stub_aflog_init(void)
     kp_hook(0x40020398, KP_CC, cmd_dump, NULL);
     kp_hook(0x4008002C, KP_CC, shift_in, NULL);
     kp_hook(0x40097E18, KP_CC, check_defocus, NULL);
+    kp_hook(0x4008EFC4, KP_CC, blk_in, NULL);
+    kp_hook(0x40097E18, KP_CC, blk_result, NULL);
+    kp_hook(0x400582E4, KP_CC, dec_info, NULL);
+    kp_hook(0x4006EFCC, KP_CC, drv_info, NULL);
     for (int i = 0; i < ARRAY_SIZE(analyze_ret); i++) {
         kp_hook(analyze_ret[i], KP_CC, dyn_cycle, NULL);
     }

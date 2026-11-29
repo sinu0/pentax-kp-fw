@@ -1,7 +1,7 @@
 """Q7: AF.S on the QEMU `kp` machine with the lens model (docs/af-loop-model.md): with lens=kaf a shutter half press makes the
 firmware's own AF chain measure, drive the body motor and report focus OK, for two lens targets. Run with -icount (deterministic guest
 time) and the timing log of the AF points (/machine/kp-af `log` 1: kp-stub-aflog.c). Prints the profile table; the test asserts focus OK
-and the final lens position within 60 pulses (about 40 defocus units, the in-focus width is 12..26 units plus the measurement spread).
+and the final lens position within 30 pulses (the in-focus width is 12..26 units = 17..36 pulses) after at most 2 drives (no hunting).
 Run: .venv/bin/python -I tests/test_qemu_af.py. Skips without a QEMU build."""
 import os
 import re
@@ -17,7 +17,7 @@ from emu.targets.qemu import QEMU, Session  # noqa: E402
 _TMP = tempfile.TemporaryDirectory()  # removed at exit
 
 AF = "/machine/kp-af"
-TOLERANCE = 60   # pulses
+TOLERANCE = 30   # pulses
 POINTS = re.compile(r"af: (\d+) ns (pass|integrate|algorithm|decide_ok|decision|drive_start|drive_stop) ?(.*)")
 
 
@@ -89,6 +89,8 @@ def main():
             print(f"target +{delta} pulses: final error {error:+d} pulses, " + ", ".join(f"{k} {v}" for k, v in points.items()))
             assert points["focus OK"] is not None, f"no focus OK for target +{delta}: {points}"
             assert abs(error) <= TOLERANCE, f"lens {error:+d} pulses off the target +{delta}"
+            # without the lens play the CC's reversal drives overshoot by its backlash term (40) and hunt: 4 drives
+            assert points["drives"] <= 2, f"{points['drives']} drives for +{delta} (hunting)"
     lcd_half_press()
     print("ok")
 
