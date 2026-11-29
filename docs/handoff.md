@@ -13,6 +13,15 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - **Known emulator issues:** RX113 buttons lose ~1 press in 100 (`press_until`); the Log-task Data Abort is a firmware log-ring race worked around in `kp.c`.
 - **Owner's priority:** emulation, understanding the firmware and better tools; no new firmware mods until the owner says so (decision #23).
 
+## Night run 2026-11-29 (owner away, camera unplugged)
+
+- Full suite 94/95 at the start (`test_qemu_afhv` was stale since the accelerometer model; fixed). Studio tests after all changes: `test_studio_emu`, `test_qemu_shutter`, `test_qemu_ptp_capture`, unit 77/77, web 76/76.
+- Studio: AF/metering from settings 0xa0/0xda (read every 2 s while LV streams); INFO-blink toast; Camera Control re-reads after a reconnect or the camera's own menu; camera.log only for a real camera; SmartSave requeue after restart (same-size images skipped); re-Collect refreshes only our own .json sidecar; RAW+JPEG pair = one annotation record; playback = OSD only.
+- An independent review of the day's Studio changes found 9 issues, all fixed (shots run as their own task so a dropped request cannot leave the half press held; 400 ms minimum half press with the readiness wait; Lightroom-edited .xmp in Selects left alone; ...).
+- `movie_progressive`: cause found (`docs/movie-progressive.md`); retired on branch `retire-progressive` (KP check below); `./kp e2e mods` skips it on emu-level1.
+- All memory pools: stock `shell SYS_mplt` through the agent (no new op).
+- QEMU temp dirs no longer leak when a QEMU is killed.
+
 ## Done 2026-11-28 (unattended run)
 - [x] Port the AF sensor PH ON->OFF reset to the Python emulator (`emu/soc/stubs/afsensor.py`: SP low at 0x400CE010; pending ADEND edges not cancelled); test_soc_afsensor, lens_dials, liveview pass
 - [x] test_qemu_agent and test_qemu_mods run under icount (failed in the full suite under MTTCG on a busy host; 28 CPU hogs reproduced mods; 3 loaded runs of both pass)
