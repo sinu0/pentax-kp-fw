@@ -403,7 +403,7 @@ What the CC waits for, and how each wait is met:
 
 | Wait | Code | Signal | Model |
 |---|---|---|---|
-| PWM off before start-up | `AfSensor::WaitAfCpControl` 0x4009966c, up to 1 ms | RAM flag set elsewhere; the loop reads elapsed time on TMR6 | none needed once two TMR reads never return the same count (`timer32.py`): the elapsed helper 0x40048e6c takes equal counts as a full wrap, so the wait timed out at once (`AF_PWM_OFF_ERROR`) |
+| PWM off before start-up | `AfSensor::WaitAfCpControl` 0x4009966c, up to 1000 ms | the DC's answer to command 0xa0/0x0f: CoreComInstructionService +0x31, cleared by the CC's IPCU interrupt; the loop reads elapsed time on TMR6 | none needed once two TMR reads never return the same count (`timer32.py`): the elapsed helper 0x40048e6c takes equal counts as a full wrap, so the wait timed out at once (`AF_PWM_OFF_ERROR`) |
 | sensor present | pull-up check 0x4005e118 | SP, P17 bit 2, must read 0 with the pull-up on | SP held low |
 | command link | `FUN_4009b2e8` | commands `FE 01/00` (TINT) and `FD 01/00` (SP) over USIO ch3, read back on TINT (P5 bit 4) and SP | the tap on `AfSensorSio` (and its TimeLimit / NoLatch variants) decodes register / value (bytes inverted) and sets the pin to bit 0 |
 | integration end | `FUN_400a2ab4` starts, `FUN_400a301c` waits ~31 ms for `+0x81` to clear | ADEND (P0 bit 4) on INT1 = EXIU ch 28, GIC 216: `OnInterrupt` takes the rising edge (EXIU LEVEL/EDGE bit 28 set) and re-arms for the falling one, which ends the integration | ADEND rises 0.2 ms after the start; 0.8 ms after the rising edge was taken it falls (each edge one INT1 pulse). Two pulses in one slice would merge into one delivery, so the fall waits for the tap on `OnInterrupt` |
