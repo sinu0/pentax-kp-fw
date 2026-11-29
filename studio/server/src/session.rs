@@ -126,7 +126,23 @@ impl Sessions {
             .filter(|n| session_name(n).is_ok() && dir.join(n).join("session.json").is_file())
             .unwrap_or_else(|| crate::ptp::local_time()[..10].to_string());
         let meta = Self::load(&dir, &name);
-        Sessions { dir, cur: Mutex::new((name, meta)), dl: tokio::sync::Mutex::new(()), smart: crate::smartsave::SmartSave::start() }
+        let s = Sessions { dir, cur: Mutex::new((name, meta)), dl: tokio::sync::Mutex::new(()), smart: crate::smartsave::SmartSave::start() };
+        s.requeue(); // the queue lives in memory: after a restart the files still missing on the target are found again
+        s
+    }
+
+    /// Queue every file of the current session (and its sidecars) for its SmartSave target, if it has one; files
+    /// already there with the same content are done jobs (`copy_atomic`).
+    fn requeue(&self) {
+        let (name, files) = {
+            let cur = self.cur.lock().unwrap();
+            (cur.0.clone(), cur.1.files.clone())
+        };
+        for rel in files.values() {
+            self.changed(&name, rel);
+            self.changed(&name, &format!("{rel}.json")); // its annotations sidecars; SmartSave skips a missing one
+            self.changed(&name, &crate::xmp::rel_for(rel));
+        }
     }
 
     fn load(dir: &Path, name: &str) -> Meta {
@@ -180,6 +196,7 @@ impl Sessions {
         let meta = Self::load(&self.dir, name);
         self.save(name, &meta)?;
         *self.cur.lock().unwrap() = (name.into(), meta);
+        self.requeue();
         Ok(self.info())
     }
 
@@ -212,13 +229,8 @@ impl Sessions {
         meta.backup = t;
         self.save(&cur.0, &meta)?;
         cur.1 = meta;
-        let (name, files) = (cur.0.clone(), cur.1.files.clone());
         drop(cur);
-        for rel in files.values() {
-            self.changed(&name, rel);
-            self.changed(&name, &format!("{rel}.json")); // its annotations sidecars; SmartSave skips a missing one
-            self.changed(&name, &crate::xmp::rel_for(rel));
-        }
+        self.requeue(); // the files so far too (a drive plugged in later still gets them)
         Ok(self.info())
     }
 
@@ -361,6 +373,31 @@ mod tests {
         for bad in ["session/A", "session/../x", "session/A/../../x", "session/A//x", "session/A/.x", "x/A/b", "session//etc/passwd", "session/A/b\\..\\c"] {
             assert!(s.path(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn smartsave_queue_found_again_after_a_restart() {
+        let (d, t) = (tmp("ss-src"), tmp("ss-dst"));
+        let s = Sessions::open(d.clone());
+        s.create("Shoot1").unwrap();
+        let (_, f) = s.target("C:\\DCIM\\100PENTX\\IMGP0001.PEF", None).unwrap();
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, b"raw").unwrap();
+        // the target was set while its drive was away: nothing copied, then Studio stops
+        let gone = t.join("drive");
+        s.set_backup(gone.to_str().unwrap()).unwrap();
+        std::fs::remove_dir_all(&gone).unwrap();
+        drop(s);
+        std::fs::create_dir_all(&gone).unwrap(); // the drive is back before the next start
+        let s2 = Sessions::open(d.clone());
+        let want = gone.join(f.strip_prefix(d.join("Shoot1")).unwrap());
+        for _ in 0..100 {
+            if want.is_file() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(std::fs::read(&want).unwrap(), b"raw", "{}", s2.info());
     }
 
     #[test]
