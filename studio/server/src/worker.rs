@@ -491,7 +491,7 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
                 (cache, flags_seen, last_lv) = ([None, None], flags, None);
             }
             // live view or movie: from GUI 3 / 12 until the status screen (1) or a menu (74..90); popups in LV stay in
-            in_lv = match st.gui_mode { Some(3 | 12) => true, Some(1 | 74..=90) => false, _ => in_lv };
+            in_lv = match st.gui_mode { Some(3 | 12) => true, Some(1 | 74..=90 | 190 | 191) => false, _ => in_lv }; // playback: OSD alone, however it was entered
             let reuse = !in_lv && flags & 1 != 0 && last_lv.as_ref().is_some_and(|l| l.0.elapsed() < Duration::from_secs(1));
             let t0 = Instant::now();
             hub.enter();

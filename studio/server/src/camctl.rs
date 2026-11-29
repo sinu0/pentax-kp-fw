@@ -152,7 +152,8 @@ pub fn plan(raw: &Raw, want: &Values) -> std::result::Result<Plan, String> {
     if let Some(iso) = &want.iso {
         let sv = raw.get(&SV_MODE) == Some(&1);
         if iso == "AUTO" && sv {
-            return Err("iso: Sv has no ISO AUTO".into());
+            // Sv has no ISO AUTO: an undo snapshot or preset from P/Av leaves Sv's ISO as it is instead of failing
+            // (a failed undo is pushed back and would stay stuck); the panel does not offer AUTO in Sv
         } else if iso == "AUTO" {
             w.push((ISO_AUTO, 1));
         } else {
@@ -465,7 +466,7 @@ mod tests {
         sv.extend([(SV_MODE, 1), (ISO_SV, 72)]);
         assert_eq!(decode(&sv).iso.as_deref(), Some("3200"));
         assert_eq!(plan(&sv, &v(r#"{"iso":"400"}"#)).unwrap().writes, vec![(ISO_SV, 48)]);
-        assert!(plan(&sv, &v(r#"{"iso":"AUTO"}"#)).is_err());
+        assert_eq!(plan(&sv, &v(r#"{"iso":"AUTO","wb":"Cloudy"}"#)).unwrap().writes, vec![(WB, 3)]); // AUTO skipped in Sv
         assert!(serde_json::from_str::<Values>(r#"{"shutter":"1/125"}"#).is_err());
         // every write is in the verified list
         let all = plan(&r, &v(r#"{"iso":"100","wb":"Color K1","kelvin":3000,"format":"PEF","metering":"Center","af":"AF.A","drive":"Timer 12s"}"#)).unwrap();

@@ -30,8 +30,9 @@ const FEED_TABS = ["studio", "body"]; // tabs that show the live view; the feed 
 // Studio live view: default to Studio HUD + HW JPEG (60 FPS clean LV in Mode 3, native OSD auto-enabled in Menu/Playback).
 const view = S.view = { layer: "hud", half: false, jpeg: true, level: true, peak: false, peakThr: 0.45, peakColor: [0.133, 0.773, 0.369], onion: 0.5, zebra: false, falseColor: false, wave: false, flip: false, refMode: 0, split: 0.5, zoom: 1, center: [0.5, 0.5] };
 let feed = null, renderer = null, lastHudInLv = null, lvNow = false, lvPic = false;
-// Live view or movie on the LCD: from GUI 3 / 12 until the status screen (1) or a menu (74..90), so popups in LV keep the picture.
-const trackLv = (m) => (lvPic = m === 3 || m === 12 ? true : m === 1 || (m >= 74 && m <= 90) ? false : lvPic);
+// Live view or movie on the LCD: from GUI 3 / 12 until the status screen (1), a menu (74..90) or playback (190, 191), so
+// popups in LV and the instant review after a shot (4) keep the picture.
+const trackLv = (m) => (lvPic = m === 3 || m === 12 ? true : m === 1 || (m >= 74 && m <= 90) || m === 190 || m === 191 ? false : lvPic); // playback: OSD alone, however entered
 // HUD is live view only: outside LV (status screen, menu, playback) Studio shows the camera OSD and goes back to HUD in LV.
 const shown = () => (view.layer === "hud" && !lvNow ? { ...view, layer: "osd" } : view);
 // Outside LV the camera's own screen shows by default; HUD (1) pressed there toggles Studio's status panel over it.
@@ -45,9 +46,12 @@ function markLayer() {
 
 // ---- top bar ----
 const fmt = (x, digits, unit) => (x == null ? "—" : `${x.toFixed(digits)}${unit}`);
-let filmFilled = false;
-function fillFilm() { // the newest folder fills the filmstrip; retried on every (re)connect until it worked
+let filmFilled = false, filmAsking = false;
+function fillFilm() { // the newest folder fills the filmstrip; retried on state events until it worked, one call at a time
+  if (filmAsking) return;
+  filmAsking = true;
   api("/api/gallery", undefined, { quiet: true }).then((g) => {
+    filmAsking = false;
     if (!g || filmFilled) return;
     filmFilled = true;
     const recent = g.files.slice(0, 30).reverse();

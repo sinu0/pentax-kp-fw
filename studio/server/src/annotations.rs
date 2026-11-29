@@ -104,7 +104,20 @@ pub fn get(sess: &Sessions, local: &str) -> Result<Value> {
 pub fn set(sess: &Sessions, local: &str, patch: &Value, from: &str) -> Result<Value> {
     let (side, s, rel) = sidecar(sess, local)?;
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let old = stored(sess, local)?.unwrap_or_default();
+    let mut old = stored(sess, local)?.unwrap_or_default();
+    // a twin's own comments (a pair annotated apart before, from an older session or the client) join the one record
+    for twin in twins(&side) {
+        let theirs = std::fs::read(&twin).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        for c in theirs.as_ref().and_then(|v| v["comments"].as_array()).into_iter().flatten() {
+            let mine = old["comments"].as_array().is_some_and(|a| a.contains(c));
+            if !mine {
+                if !old["comments"].is_array() {
+                    old["comments"] = json!([]);
+                }
+                old["comments"].as_array_mut().unwrap().push(c.clone());
+            }
+        }
+    }
     let new = merge(&old, patch, from, &crate::ptp::local_time())?;
     let xmp = crate::xmp::path_for(&side.with_extension("")); // side is `X.DNG.json`
     let xmp_ok = crate::xmp::write(&xmp, &new).inspect_err(|e| eprintln!("annotations: {}: {e}", xmp.display())).is_ok(); // the .json holds the record anyway
@@ -220,6 +233,14 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!((a["rating"].as_u64(), a["color"].as_str(), a["comments"].as_array().map(Vec::len)), (Some(4), Some("red"), Some(1)));
         assert!(!d.join("S/Captures/xy.JPG.json").exists(), "another stem is not a twin");
+        // a twin annotated apart before (no shared record yet) keeps its comments when the pair joins
+        for f in ["z.DNG", "z.JPG"] {
+            std::fs::write(d.join("S/Captures").join(f), b"f").unwrap();
+        }
+        std::fs::write(d.join("S/Captures/z.JPG.json"), json!({"comments": [{"text": "old jpg", "from": "client", "at": "t"}]}).to_string()).unwrap();
+        let v = set(&s, "session/S/Captures/z.DNG", &json!({"rating": 2}), "studio").unwrap();
+        assert_eq!(v["comments"][0]["text"], "old jpg");
+        assert_eq!(get(&s, "session/S/Captures/z.JPG").unwrap(), v);
         let _ = std::fs::remove_dir_all(&d);
     }
 
