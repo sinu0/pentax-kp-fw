@@ -28,6 +28,11 @@ def main():
         at = len(q.log)
         q.qom_set("/machine", "cc-log-stall", 100)
         q.run(2000)
+        # the idle firmware logs little now that the CC's thermistors answer (its "AD-Code 0" errors were the traffic):
+        # MENU in and out makes both cores log after the stall
+        for _ in range(2):
+            q.press("menu", 120)
+            q.run(1500)
         tail = q.log[at:]
         assert any("cc-log-stall" in line for _, line in tail), "the CC wrote no log entry in 2 s"
         text = "\n".join(line for _, line in tail)
