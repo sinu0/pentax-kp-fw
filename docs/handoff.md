@@ -121,7 +121,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - [ ] Write AF-C mods (motion threshold W+10, AF hold High 2000 ms): needs the owner (decision #23); the QEMU check of each is below
   - W+10: `.venv/bin/python -I tests/test_qemu_afc.py --poke 40085404:e283500f:e283500a` (`docs/af.md` patch 1): "smallest step with most blocks moving" goes 55 -> 50 pulses (+50: 4 % -> 100 %); the ramps must stay inside the stock limits (mean <= 80, max <= 250 pulses; measured 31.5 / 39.0 and 177 / 186). On the KP: the burst test of `docs/af.md`.
   - High 2000 ms: `--poke 40085114:030014b0:030017d0` (patch 2): level 3 waits ~2019 ms before the first drive (stock ~1215, field 2000), levels 0 and 1 unchanged (~10, ~415 ms).
-- [ ] Re-run `tools/af_sweep.py` and the AF.S profile table: `docs/af-loop-model.md` 7 and 8 are stale (test_qemu_af +400 now ends -55 after 4 drives, at main too; the table says +10 after 1)
+- [ ] Re-run `tools/af_sweep.py` and the AF.S profile table: `docs/af-loop-model.md` 7 and 8 are stale (test_qemu_af +400 now ends -55 after 4 drives, at main too; the table says +10 after 1) (2026-11-30: not the temp-c hook: the CC's A/D callers during AF.S use channels 1 and 6, which pass through; ch 0x12/2/3/4 are only the thermistor service at 0x40042484..)
 - [ ] QEMU AF-C: a subject in one block (per-block shift in `kp-stub-afsensor.c`) to exercise the block selection and the hold to another block
 - [ ] Find the per-block factor that puts the AF-C motion flip at ~37 units (1.6 x the threshold 23, `docs/af-loop-model.md` 9)
 - [ ] KP (owner): measure the body AF motor speed (pulses/s at full duty) to set `rmax`; it sets the overshoot of the AF-C moving-object drive in QEMU
