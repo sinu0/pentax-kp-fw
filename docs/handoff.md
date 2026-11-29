@@ -19,7 +19,8 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 2. Branch `safe-mode` (sync the card from it): 3 boots, see its task line below. Lowest risk first: it only adds a mark file.
 3. Branch `retire-progressive`: PATCHER.LOG `retired, ignored`, menu without "Movie 1080p60", 1080i records.
 4. Branch `lv-af-shot`: Studio shots in LV with an AF lens (AF.S off focus, flat wall, MF switch, AF.C).
-5. Branch `mjpeg-video` (Gemini; a new mod, decision #23): its HW Bench preset first, then its plan.
+5. Branch `ptp-pri-restore`: PTP priorities back to stock when the feed is idle (see its task line).
+6. Branch `mjpeg-video` (Gemini; a new mod, decision #23): its HW Bench preset first, then its plan.
 Between card syncs: `./kp e2e smoke`. Decisions waiting: #38 (Python emulator), #39 (safe mode retry), which movie_progressive retirement to keep, the AF-C mods.
 
 ## Night run 2026-11-29 (owner away, camera unplugged)
@@ -194,7 +195,8 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [x] Agent: JPEG live-view op (store on, `camctl_setcammode 6`, read `FUN_409ec18c`/`FUN_409ec1a0`, release `FUN_409ec1b4`), then measure FPS and frame size on the KP (on hold: in QEMU mode 14 turns the LCD's LV layer off and ignores MENU/INFO, so the camera is not usable meanwhile) (superseded 2026-11-26: the agent encodes LV with JpegCodecPipeService in lever LV, ~60 fps / 28 KB on the KP, `docs/lv-jpeg.md`)
 - [x] KP: `./kp usb bench-feed --flags 0x1` and `--flags 0x1 --half` in live view, and with 0xf; record FPS and ms/frame in `docs/usb-live.md` (superseded: HW JPEG LV is the default, 60 fps measured on the KP 2026-11-29)
 - [x] Studio: make `LV ½` the default on USB if the KP numbers show it faster (superseded: HW JPEG is the default)
-- [ ] Decide whether to put ExtTransferSvc/ExtOprationSvc back to 22/18 when the feed stops (now 15 until power-off; stock PTP downloads then also run above the GUI)
+- [x] Decide whether to put ExtTransferSvc/ExtOprationSvc back to 22/18 when the feed stops (now 15 until power-off; stock PTP downloads then also run above the GUI) (2026-11-30: yes, after 3 s without a frame; branch `ptp-pri-restore`, test_qemu_agent_diag/agent/studio_emu pass)
+- [ ] KP (owner): branch `ptp-pri-restore`: Studio feed on, then switch to Library (feed paused): after 3 s `[AGENT] feed idle: PTP tasks back to stock priorities` in camera.log; a large RAW download then leaves the camera's own menu responsive; back to Capture: the feed reaches 60 fps again
 - [ ] KP: watch for back-LCD stutter or GUI lag while Studio streams with the boosted PTP tasks
 - [ ] Research: an agent encode job through the LV JPEG queue (`FUN_4067145c(lvs, 4, ...)`) with its own reply object, encoding the LCD's LV plane; first check how it shares the codec with a still capture
 - [ ] KP: check whether the GUI comes back after vendor mode off without `camctl_setcammode 0` (in QEMU it stays in mode 0)
