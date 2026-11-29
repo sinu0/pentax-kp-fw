@@ -1,5 +1,5 @@
 """Safe mode (QEMU, docs/mods.md "Safe mode"): a launcher card with PATCHER.KPHB and MODS.INI.
-Boot 1: the patcher applies the mod and creates C:\\KPHB\\BOOTING; the agent deletes it 10 s after the GUI has a
+Boot 1: the patcher applies the mod and creates C:\\KPHB\\BOOTING; the agent deletes it 5 s after the GUI has a
 mode. Boot 2, with a BOOTING mark left over: no mod word patched, the SAFE MODE line in PATCHER.LOG, "SAFE MODE" in
 the debug banner, and the mark deleted (not created again). Boot 3, without AGENT.KPHB: the mods are back and the
 menu deletes the mark.
@@ -39,7 +39,7 @@ def card(base):
 
 
 def mods_boot(sd, root, clearer):
-    """A boot that applies the mod: the mark exists from the patcher until `clearer` deletes it ~10 s after GUI."""
+    """A boot that applies the mod: the mark exists from the patcher until `clearer` deletes it ~5 s after GUI."""
     mark = sd / "KPHB/BOOTING"
     with Session(sdcard=sd, root=root, lens="kaf", mode="icount") as q:
         assert q.wait(r"\[PATCHER\] done: ok=2 err=0", 15_000), q.text()[-1500:]
@@ -47,10 +47,10 @@ def mods_boot(sd, root, clearer):
         assert word(q, ZEBRA) == struct.unpack("<I", movw(2, 235, AL))[0]
         assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
         t_gui = q.guest_ms()
-        q.run(5000)
+        q.run(3000)
         assert mark.exists(), "mark deleted before the stable point"
         assert q.wait(rf"\[{clearer}\] stable start: C:\\KPHB\\BOOTING deleted", 15_000), q.text()[-1500:]
-        assert q.guest_ms() - t_gui >= 9000, q.guest_ms() - t_gui
+        assert q.guest_ms() - t_gui >= 4500, q.guest_ms() - t_gui
         assert not mark.exists(), "mark still there after the stable point"
     assert SAFE_LINE not in (sd / "KPHB/PATCHER.LOG").read_text()
     print(f"  ok  mods on, BOOTING created, deleted by {clearer} after the stable point")

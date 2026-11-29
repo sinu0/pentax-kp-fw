@@ -115,11 +115,11 @@ Read this before flashing.
 The flashed mods above have no safe mode. The runtime mods that `patcher.kphb` applies at boot from `C:\KPHB\MODS.INI` (launcher card, `./kp card --mode launcher --mods`) have one: a camera whose mods hang it at boot starts without them at the next power-on, with no PC.
 
 - **Mark.** The patcher creates the empty file `C:\KPHB\BOOTING` after it reads `MODS.INI` and before it patches anything.
-- **Stable start.** `AGENT.KPHB` and `MENU.KPHB` (whichever runs; both try) delete the mark 10 s after the GUI first has a mode (259 or 1, the status screen; 2 or 3 with the lever in LV or movie), as long as the agent caught no fault in that time. A caught fault keeps the mark, so a mod that faults at boot is off at the next boot.
+- **Stable start.** `AGENT.KPHB` and `MENU.KPHB` (whichever runs; both try) delete the mark 5 s after the GUI first has a mode (the menu 6 s) (259 or 1, the status screen; 2 or 3 with the lever in LV or movie), as long as the agent caught no fault in that time. A caught fault keeps the mark, and one caught later (the blue screen) writes it again and says so (`[CRASH] mods off at the next start`), so a mod that faults is off at the next boot and back on at the one after.
 - **Mark found at boot.** The previous boot did not reach the stable start. The patcher applies no `MODS.INI` line, writes `SAFE MODE: previous boot did not finish (C:\KPHB\BOOTING found); mods off` to `PATCHER.LOG` and the UART, puts `SAFE MODE` in the status screen's debug banner, and deletes the mark. The boot after that tries the mods again (decision #39). To turn off a mod that hangs every boot, use one of those safe boots: menu (GREEN+INFO), Mods tab, Save.
 - **When it is off.** No mark is written without `MODS.INI` (the loader does not start the patcher), with the flash loader (`api->shared` is 0), or with neither `AGENT.KPHB` nor `MENU.KPHB` on the card (nothing would clear it).
-- **Costs.** Switching the camera off, or pulling the battery, within ~10 s of the status screen makes the next boot a safe one (once). Per boot: one empty file created and one deleted in `C:\KPHB`; firmware files are never touched.
-- **Not covered.** A hang caused by the agent, the menu or an app (they still load in safe mode), and a hang that comes later than 10 s after the GUI is up.
+- **Costs.** Switching the camera off, or pulling the battery, within ~5 s of the status screen makes the next boot a safe one (once). Per boot: one empty file created and one deleted in `C:\KPHB`; firmware files are never touched.
+- **Not covered.** A hang caused by the agent, the menu or an app (they still load in safe mode), and a hang without a caught fault that comes later than 5 s after the GUI is up.
 
 Test: `tests/test_qemu_safe_mode.py` (three boots: mark made and cleared by the agent; leftover mark -> safe mode; no agent -> cleared by the menu).
 

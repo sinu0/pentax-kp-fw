@@ -566,7 +566,7 @@ static void boot_mark_tick(void) {
     if (mode == 0u || mode == 0xFFFFFFFFu) return;   /* no GUI mode yet */
     uint32_t now = api->ticks_ms();
     if (!t0) t0 = now | 1u;
-    if (now - t0 < 11000u) return;   /* 1 s after the agent's 10 s: not two deletes of one file at once */
+    if (now - t0 < 6000u) return;   /* 1 s after the agent's 5 s: not two deletes of one file at once */
     done = 1;
     if (KPHB_HAS(api, shared) && api->shared && api->shared[KPHB_SH_CRASH_SEQ]) return;
     if (api->file_delete("C:\\KPHB\\BOOTING")) api->printf("[MENU] stable start: C:\\KPHB\\BOOTING deleted\n");
