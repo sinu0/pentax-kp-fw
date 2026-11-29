@@ -372,8 +372,6 @@ def c_crash():
 BOOT_ONLY = {"usb_normal": "changes what the camera offers on USB: live it would cut Studio's link; boot-tested in QEMU",
              "debug_banner": "the status screen keeps the label it built at boot: turned off live on the KP, the "
                              "'DebugMode' box did not come back after an INFO panel and a MENU round trip (2026-11-27)"}
-# Mods that harm the camera when tried: never turned on by this tool (docs/handoff.md, owner A/B on the KP).
-UNSAFE = {"movie_progressive": "hangs 1080 recording on the KP (Index Of Bank ERROR, FAIL STOP, battery pull; 2026-11-29)"}
 MOD_LOOK = {
     "bitrate_factor_pct": "Record 10 s of movie: the MOV should be about 1.5x the stock size for the same scene.",
     "no_25min_limit": "Not checkable quickly (a recording past 25 min); patches only.",
@@ -389,7 +387,6 @@ MOD_LOOK = {
     "custom_image_radiant": "Custom Image Radiant: the look is KF's Satobi (warmer, softer than stock Radiant).",
     "custom_image_mono": "Custom Image Muted: pictures come out monochrome (Hard).",
     "crop_43_mode": "Crop menu: the 4:3 entry gives a 1.7x crop.",
-    "movie_progressive": "Movie 1080 60: the file is 1080p60 (progressive), not 1080i.",
     "debug_banner": "Status screen: the red 'DebugMode' box is gone, a '.' sits in the bottom-right corner.",
 }
 def media(path, *entries):
@@ -480,12 +477,6 @@ def c_mods_setup():
     return MODS_SETUP
 
 
-def p_progressive(f):
-    m = media(f, "width", "height", "field_order", "r_frame_rate")
-    need(m.get("field_order") == "progressive", f"field order {m.get('field_order')} ({m.get('r_frame_rate')})")
-    return f"{m.get('width')}x{m.get('height')} {m.get('r_frame_rate')} progressive"
-
-
 def p_bitrate(f):
     m = media(f, "width", "height", "r_frame_rate")
     mbit = int(m.get("bit_rate") or 0) / 1e6
@@ -495,8 +486,6 @@ def p_bitrate(f):
 
 # Mods whose effect a program measures from a movie the owner records: (what to do, file extension, check).
 MOD_PROBE = {
-    "movie_progressive": ("Movie 1920x1080 60i/50i setting; record about 10 s (lever to movie by hand, then back).",
-                          ".MOV", p_progressive),
     "bitrate_factor_pct": ("Movie 1080 at the best quality (3 stars), a detailed scene; record about 10 s "
                            "(lever to movie by hand, then back).", ".MOV", p_bitrate),
 }
@@ -547,8 +536,6 @@ def mod_probe(key):
 
 def mod_case(key, line, patches):
     def run():
-        if key in UNSAFE:
-            raise Skip("unsafe: " + UNSAFE[key])
         if key in BOOT_ONLY:
             raise Skip(BOOT_ONLY[key])
         was = mod_state(patches)

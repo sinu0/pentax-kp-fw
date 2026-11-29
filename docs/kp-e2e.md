@@ -23,7 +23,7 @@ Results go to `ext/e2e/<date>-<time>.md`; the camera log is kept by Studio in `e
 | shoot | shot from the status screen, 3 from LV (MF), 1 from LV with AF | sets MF/AF |
 | launcher | KPHB menu, its tabs, the Crash tab | opens and closes the menu |
 | catcher | `crashtest`: blue screen, the camera runs on, `CRASH.TXT` | reads the LCD (last: it parks a test task) |
-| mods | per mod of the menu's Mods tab (default value): its words turned on live in RAM with the agent's `poke32` (each checked to hold stock first, read back after, put back at the end of the case; no MODS.INI, no power cycle), then the effect: measured from a file the owner makes with the camera's own controls for `custom_image_mono` (JPEG saturation ~0), `crop_43_mode` (3520x2352), `movie_progressive` (field order progressive), `bitrate_factor_pct` (> 22 Mbit/s, stock top tier 21; the file is kept in `ext/e2e/mods/`), by eye for the rest | makes the file or looks |
+| mods | per mod of the menu's Mods tab (default value): its words turned on live in RAM with the agent's `poke32` (each checked to hold stock first, read back after, put back at the end of the case; no MODS.INI, no power cycle), then the effect: measured from a file the owner makes with the camera's own controls for `custom_image_mono` (JPEG saturation ~0), `crop_43_mode` (3520x2352), `bitrate_factor_pct` (> 22 Mbit/s, stock top tier 21; the file is kept in `ext/e2e/mods/`), by eye for the rest | makes the file or looks |
 
 The feed and shoot cases share one live view block (entered once, ended by the HUD case or the end of the run): each
 entry works the mirror and the shutter.
