@@ -34,7 +34,9 @@ def main():
         assert len(list(sd.rglob("*.JPG"))) == 1, q.text()[-1500:]
         with Session(sdcard=sd, lens="kaf") as q:   # 2. playback, then the rear dial
             boot(q)
-            q.press_until("disp", r"New Mode Id 190$")
+            at = len(q.log)
+            q.press("disp", 200)
+            assert q.wait(r"New Mode Id 190$", 5000, at), q.text()[-1500:]
             q.run(1500)
             frames = []   # (mode, LCD pixels, colours)
 
@@ -59,7 +61,9 @@ def main():
             assert len({frames[0][1], frames[1][1], frames[2][1]}) == 3, "zoom steps did not change the picture"
             assert frames[3][1] == frames[1][1], "back to the first zoom step shows another picture"
             assert frames[4][1] == frames[0][1], "leaving the zoom does not restore the picture"
-            q.press_until("disp", r"New Mode Id 1$")   # the GUI still answers: leaves playback
+            at = len(q.log)
+            q.press("disp", 200)
+            assert q.wait(r"New Mode Id 1$", 5000, at), q.text()[-1500:]   # the GUI still answers: leaves playback
     print("qemu playback zoom ok")
 
 

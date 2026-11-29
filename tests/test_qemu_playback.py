@@ -36,7 +36,9 @@ def playback(mode, tmp):
     assert len(jpgs) == 1, (jpgs, q.text()[-1500:])
     with Session(sdcard=sd, mode=mode) as q:   # 2. boot with that card and press Playback
         boot(q)
-        presses = q.press_until("disp", r"New Mode Id 190$")
+        at = len(q.log)
+        q.press("disp", 200)
+        assert q.wait(r"New Mode Id 190$", 5_000, at), q.text()[-1500:]
         assert q.wait(r"resized 864x576 \(4:2:2\) -> 720x480 \(4:2:0\)", 5_000, stub=True), q.text()[-1500:]   # the decode is done
         q.run(300)   # the frame reaches the screen
         text = q.text()
@@ -44,7 +46,7 @@ def playback(mode, tmp):
     assert "IsSuccessDecodeJpeg" not in text, "JPEG decode failed in playback"
     assert "resized 6016x4000 (4:2:2)" in text, "full-res playback decode did not run"
     assert (w, h) == (720, 480) and colours > 5000, (w, h, colours)
-    return jpgs[0].name, colours, presses
+    return jpgs[0].name, colours
 
 
 def main():
@@ -54,8 +56,8 @@ def main():
     runs = int(os.environ.get("QEMU_PLAYBACK_RUNS", 2))
     for mode in ["mttcg"] * runs + ["icount"]:
         with tempfile.TemporaryDirectory() as tmp:
-            name, colours, presses = playback(mode, tmp)
-        print(f"{mode}: mode 190 displayed {name} ({colours} colours){'' if presses == 1 else f', after {presses} disp presses'}")
+            name, colours = playback(mode, tmp)
+        print(f"{mode}: mode 190 displayed {name} ({colours} colours)")
     print(f"qemu playback ok: {runs} MTTCG runs and 1 icount run")
 
 
