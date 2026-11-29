@@ -50,6 +50,7 @@ One line per file in `docs/`. Each file's own header says what it covers and how
 ## Mods and KPHB apps
 
 - [mods](mods.md): How mods are written, built, checked and turned into update files.
+- [mjpeg-video](mjpeg-video.md): Hardware MJPEG AVI video recorder (`mjpeg.kphb`): 2K/2.5K/3K, true 1080p50/60, 100/150/200 fps slow-mo, HW benchmark.
 - [launcher-menu-plan](launcher-menu-plan.md): Plan for the KPHB homebrew launcher menu, SD layout and roadmap.
 - [stage4-stage6](stage4-stage6.md): Read-only dump mod and homebrew loader stages, with verified facts.
 - [firmware-backport-analysis](firmware-backport-analysis.md): Newer Pentax firmware compared, and which features could be backported.

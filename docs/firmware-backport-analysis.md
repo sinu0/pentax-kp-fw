@@ -174,5 +174,6 @@ All mods and apps below live in `.worktrees/fw-backport` (`fw-backport` branch),
 | 18 | **Astrophoto Image Processing** (`astroproc.kphb`) | `0x49900000` (interactive) | K-3 III v2.20 / K-1 II v2.51 (`DigitalFilterAstroEffect`) | QEMU 6-stage sky/clarity/star/cast/fringe/vignette (`test_qemu_astroproc.py`) |
 | 19 | **Live View Subject Tracker** (`lvtrack.kphb`) | `0x49A00000` (`bg=1` LV overlay) | Tier 2.5 — 24×24 integer SAD template tracker (~16 fps on OSD0) | QEMU moving checkerboard target `(360,240)->(495,170)` (`test_qemu_lvtrack.py`) |
 | 20 | **Auto Focus Stacking** (`focstack.kphb`) | `0x49B00000` (`bg=1` controller) | Tier 2.5 — automated shutter + `MicromotionFocus` bracketing + auto-zero | QEMU real multi-shot DCIM captures + focus steps (`test_qemu_focstack.py`) |
+| 21 | **Hardware MJPEG Video** (`mjpeg.kphb`) | `0x49C00000` (`bg=1` LV recorder) | Custom — full-res `ColorProcess` NV12 + M-7M HW JPEG -> RIFF/AVI (`2K/2.5K/3K`, `1080p50/60`, `100/150/200 fps` slow-mo, HW bench; `docs/mjpeg-video.md`) | QEMU 6 sensor mode families + HW bench + `ffprobe`/`ffmpeg` decode (`test_qemu_mjpeg.py`) |
 
 - **2021–2025 Lens Table Audit**: Verified binary-identical `caf_tbl1`/`caf_tbl2`/`wobble` tables between KP v1.31 and KF v1.33 (Dec 2025); post-2017 pulse-lens default CAF speeds are already tunable via `movie_af_speed` / `lv_af_speed` (Section 3.4).
