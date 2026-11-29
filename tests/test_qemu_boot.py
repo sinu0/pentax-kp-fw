@@ -1,6 +1,7 @@
-"""Q1: the QEMU `kp` machine boots main.bin to `RootFactory is started` with the Python emulator's UART lines (skips without a QEMU build).
+"""Q1: the QEMU `kp` machine boots main.bin to `RootFactory is started` with the reference UART lines (skips without a QEMU build).
 
-The Python run (`soc run --cores 2 --ms 1500 --set uart=-`) is the reference. Both logs are compared up to the DC's
+The reference, tests/data/qemu_boot_ref.json, is what the retired Python emulator printed (`soc run --cores 2 --ms 1500
+--set uart=-`, decision #38), normalised as `streams` below. Both logs are compared up to the DC's
 `RootFactory is started`, with ANSI colours and tick numbers ignored:
 - each kind of line comes in the same order: the DC's `[D?]` lines, the CC's `[C?]` lines, the lines without a
   tag (`INIT_DPU.`, the `====` around an assertion: all the CC's in this boot), and the CC's `[CT]` lines, which it
@@ -14,6 +15,7 @@ MTTCG runs 10 times (to catch races between the cores), --single once, --single 
 QEMU_BOOT_RUNS=N changes the 10.
 """
 import difflib
+import json
 import os
 import re
 import subprocess
@@ -47,12 +49,6 @@ def streams(text, ct_after=False):
     return out
 
 
-def python_uart():
-    out = subprocess.run([*KPEMU, "soc", "run", "--cores", "2", "--ms", "1500", "--set", "uart=-"],
-                         capture_output=True, text=True, timeout=300).stdout
-    return "\n".join(l.split("uart: ", 1)[1] for l in out.splitlines() if "uart: " in l)
-
-
 def qemu_uart(*mode):
     out = subprocess.run([*KPEMU, "qemu", "run", "--ms", "8000", "--until", END, "--after", "200", *mode],
                          capture_output=True, text=True, timeout=60).stdout
@@ -65,7 +61,7 @@ def main():
     if not QEMU.exists():
         print("skip")
         return
-    ref = streams(python_uart())
+    ref = json.loads((ROOT / "tests/data/qemu_boot_ref.json").read_text())
     assert len(ref["D"]) > 40 and ref["C"], ref
     runs = [()] * int(os.environ.get("QEMU_BOOT_RUNS", 10)) + [("--single",), ("--single", *ICOUNT)]
     for i, mode in enumerate(runs):
@@ -74,7 +70,7 @@ def main():
         assert not acc, f"run {i}: the CC accelerometer stub did not answer (kp-stub-level.c): {acc[:2]}"
         got["CT"] = got["CT"][:len(ref["CT"])]
         for key in ref:
-            diff = "\n".join(difflib.unified_diff(ref[key], got[key], "python", "qemu", lineterm="", n=1))
+            diff = "\n".join(difflib.unified_diff(ref[key], got[key], "reference", "qemu", lineterm="", n=1))
             assert got[key] == ref[key], f"run {i} {' '.join(mode) or 'mttcg'}, {key} lines:\n{diff}"
     print(f"ok: {len(runs)} runs, {sum(map(len, ref.values()))} lines")
 
