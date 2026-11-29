@@ -30,6 +30,21 @@ fn sidecar(sess: &Sessions, local: &str) -> Result<(PathBuf, String, String)> {
     Ok((f.with_file_name(format!("{}.json", f.file_name().unwrap().to_string_lossy())), s.into(), format!("{rel}.json")))
 }
 
+/// The `.json` sidecar paths of the other files with the same stem next to `side` (`X.DNG.json` -> `X.JPG.json`).
+fn twins(side: &std::path::Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(name)) = (side.parent(), side.file_name().and_then(|n| n.to_str())) else { return vec![] };
+    let file = name.trim_end_matches(".json");
+    let stem = file.rsplit_once('.').map_or(file, |x| x.0);
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n != file && n.rsplit_once('.').is_some_and(|(st, ext)| st == stem && !matches!(ext.to_ascii_lowercase().as_str(), "json" | "xmp" | "tmp")))
+        .map(|n| dir.join(format!("{n}.json")))
+        .collect()
+}
+
 /// Every field present, with its default: `{"rating": 0..5, "pick": true|false|null, "color": "red"|..|null, "note": "", "comments": [...]}`.
 fn normalize(v: &Value) -> Value {
     let color = v["color"].as_str().filter(|c| COLORS.contains(c));
@@ -93,11 +108,20 @@ pub fn set(sess: &Sessions, local: &str, patch: &Value, from: &str) -> Result<Va
     let new = merge(&old, patch, from, &crate::ptp::local_time())?;
     let xmp = crate::xmp::path_for(&side.with_extension("")); // side is `X.DNG.json`
     let xmp_ok = crate::xmp::write(&xmp, &new).inspect_err(|e| eprintln!("annotations: {}: {e}", xmp.display())).is_ok(); // the .json holds the record anyway
-    let tmp = side.with_extension("json.tmp");
     let io = |e: std::io::Error| Error::Refused(format!("cannot write {}: {e}", side.display()));
-    std::fs::write(&tmp, new.to_string()).map_err(io)?;
-    std::fs::rename(&tmp, &side).map_err(io)?; // atomic: a reader never sees half a file
+    let write = |side: &PathBuf| {
+        let tmp = side.with_extension("json.tmp");
+        std::fs::write(&tmp, new.to_string()).and_then(|_| std::fs::rename(&tmp, side)) // atomic: a reader never sees half a file
+    };
+    write(&side).map_err(io)?;
     sess.changed(&s, &rel);
+    // a RAW+JPEG pair shares `<stem>.xmp`, so it is one record (as in Lightroom): its twins' .json say the same
+    for twin in twins(&side) {
+        match write(&twin) {
+            Ok(()) => sess.changed(&s, &format!("{}/{}", rel.rsplit_once('/').map_or("", |x| x.0), twin.file_name().unwrap().to_string_lossy())),
+            Err(e) => eprintln!("annotations: {}: {e}", twin.display()),
+        }
+    }
     if xmp_ok {
         sess.changed(&s, &crate::xmp::rel_for(rel.trim_end_matches(".json")));
     }
@@ -176,6 +200,27 @@ mod tests {
         assert_eq!(overlay(&ours, &own), normalize(&ours));
         // a label Studio does not know keeps the old colour
         assert_eq!(overlay(&ours, &json!({"color": "orange", "description": ""}))["color"], "red");
+    }
+
+    #[test]
+    fn raw_jpeg_pair_is_one_record() {
+        let d = std::env::temp_dir().join(format!("kp-ann-pair-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let s = Sessions::open(d.clone());
+        s.create("S").unwrap();
+        std::fs::create_dir_all(d.join("S/Captures")).unwrap();
+        for f in ["x.DNG", "x.JPG", "xy.JPG"] {
+            std::fs::write(d.join("S/Captures").join(f), b"f").unwrap();
+        }
+        let (raw, jpg) = ("session/S/Captures/x.DNG", "session/S/Captures/x.JPG");
+        set(&s, raw, &json!({"rating": 4, "comment": "on raw"}), "studio").unwrap();
+        assert_eq!(get(&s, jpg).unwrap(), get(&s, raw).unwrap());
+        set(&s, jpg, &json!({"color": "red"}), "client").unwrap();
+        let (a, b) = (get(&s, raw).unwrap(), get(&s, jpg).unwrap());
+        assert_eq!(a, b);
+        assert_eq!((a["rating"].as_u64(), a["color"].as_str(), a["comments"].as_array().map(Vec::len)), (Some(4), Some("red"), Some(1)));
+        assert!(!d.join("S/Captures/xy.JPG.json").exists(), "another stem is not a twin");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
