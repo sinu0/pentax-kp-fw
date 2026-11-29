@@ -662,7 +662,9 @@ static void osd0_show(void) {
     R(LCD_OSD0 + TRG)      = 1u;
 }
 
+/* Only while OSD0 still shows our buffer: outside LV the firmware's own screens use OSD0 (KP: black status screen) */
 static void osd0_hide(void) {
+    if (!g_osd_fb || R(LCD_OSD0 + O_SA0) != (uint32_t)g_osd_fb) return;
     R(LCD_OSD0 + O_AREN) = 0u;
     R(LCD_OSD0 + TRG)    = 1u;
 }
