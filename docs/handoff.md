@@ -213,6 +213,11 @@ Plain ES modules, no build step. `python3 studio/preview.py` then http://127.0.0
 - [x] Studio redesign iteration 3 (review fixes): two-way sidebar toggle, popovers placed by real size, keys open the tool's card, live view fills the height with the filmstrip below, notes in (i) popovers, tidy Library info
 - [x] Studio redesign approved by the owner on the demo (2026-11-29), merged into emu-level1
 - [ ] Studio redesign: owner check on the real KP feed (Studio on 8732, owner present)
+- [x] KP session 2026-11-29: card synced (LOADER.BIN, AGENT, PATCHER updated, read back); Recent refills on reconnect (5a37f73); EV retries the dial (0b1430b, the KP dropped 2 clicks); ISO in Sv is setting 0x2e (cd877d6, found by a settings diff on the KP); LV picture only in live view and movie, raw LV at most 1/s elsewhere (cc93c82, 9cce97e: status screen moved ~20 MB/s); tether on by default (806530c); wake the meter before a shot (93d5fe3: a shot sent while PH was off only woke it)
+- [ ] KP check: Studio shot after the meter went to sleep (93d5fe3), ISO in Sv, EV large -> 0, MB/s on the status screen, the camera's own shot in Recent
+- [ ] KP: run `./kp e2e smoke` after the 2026-11-29 card sync (PATCHER.LOG ends with TOTAL, kphb slots)
+- [ ] Studio: say why INFO opens and closes when drive, AF or metering changes (the push; the owner took it for a fault)
+- [ ] Studio `--demo`: the Library tether switch shows off while the demo tether is on (demo `state()` has no `tether`)
 - [x] Studio redesign: rename the tabs in `docs/kp-studio-plan.md` and `docs/kp-studio-api.md` (Gallery & Tether = Library, Studio = Capture, KP Body / Dev = Tools)
 
 ### KP Studio server (`studio/server`, Stage 2 of `docs/kp-studio-plan.md`)
