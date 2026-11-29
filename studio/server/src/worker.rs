@@ -447,7 +447,13 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
                         st.temp_level = st.temps.as_deref().and_then(crate::temp::overall);
                         // the LV trailer has no AF mode / metering (decode_packed): read the two settings here
                         if streaming_exp {
-                            if let (Ok(a), Ok(m)) = (cam.setting_get(0xa0), cam.setting_get(0xda)) {
+                            let (a, m) = (cam.setting_get(0xa0), cam.setting_get(0xda));
+                            for r in [&a, &m] {
+                                if let Err(e @ Error::Usb(_)) = r {
+                                    return Err(e.clone());
+                                }
+                            }
+                            if let (Ok(a), Ok(m)) = (a, m) {
                                 let mut x = hub.exposure.lock().unwrap();
                                 (x.af_mode, x.metering) = (crate::exposure::af_mode(a).map(Into::into), crate::exposure::metering(m).map(Into::into));
                             }

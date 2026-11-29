@@ -100,6 +100,17 @@ pub fn get(sess: &Sessions, local: &str) -> Result<Value> {
     Ok(stored(sess, local)?.unwrap_or_else(|| normalize(&Value::Null)))
 }
 
+/// `old` with the rating, pick, colour and note of a twin's record where `old` has none (a pair annotated apart before).
+fn adopt(old: &Value, twin: &Value) -> Value {
+    let (mut o, t) = (normalize(old), normalize(twin));
+    for k in ["rating", "pick", "color", "note"] {
+        if o[k] == normalize(&Value::Null)[k] {
+            o[k] = t[k].clone();
+        }
+    }
+    o
+}
+
 /// Applies `patch` (see `merge`) and returns the stored result.
 pub fn set(sess: &Sessions, local: &str, patch: &Value, from: &str) -> Result<Value> {
     let (side, s, rel) = sidecar(sess, local)?;
@@ -108,6 +119,9 @@ pub fn set(sess: &Sessions, local: &str, patch: &Value, from: &str) -> Result<Va
     // a twin's own comments (a pair annotated apart before, from an older session or the client) join the one record
     for twin in twins(&side) {
         let theirs = std::fs::read(&twin).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        if let Some(t) = &theirs {
+            old = adopt(&old, t);
+        }
         for c in theirs.as_ref().and_then(|v| v["comments"].as_array()).into_iter().flatten() {
             let mine = old["comments"].as_array().is_some_and(|a| a.contains(c));
             if !mine {
@@ -183,6 +197,12 @@ pub fn merge(old: &Value, patch: &Value, from: &str, at: &str) -> Result<Value> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adopt_twin_fields() {
+        let o = adopt(&json!({"rating": 2}), &json!({"rating": 5, "color": "red", "note": "n", "pick": true}));
+        assert_eq!((o["rating"].as_u64(), o["color"].as_str(), o["note"].as_str(), o["pick"].as_bool()), (Some(2), Some("red"), Some("n"), Some(true)));
+    }
 
     #[test]
     fn merge_rules() {

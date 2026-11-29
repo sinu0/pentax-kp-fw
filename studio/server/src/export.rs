@@ -263,8 +263,9 @@ fn run(bin: &str, args: Vec<OsString>) -> Result<()> {
 
 /// A JPEG of `src` written to `out`; a RAW goes through dcraw_emu, at half size (as /api/raw.jpg, ~3000 px on the KP)
 /// when that covers `long_edge`, else full size (slower, ~6000 px).
-/// The long edge of a half-size develop of a KP RAW (6016 / 2).
-const HALF_EDGE: u32 = 3008;
+/// The long edge a half-size develop of a KP RAW surely reaches: 6016 / 2 = 3008, a cropped RAW gives less (~3000),
+/// so a request above this takes the full-size develop.
+const HALF_EDGE: u32 = 3000;
 
 fn render(src: &Path, out: &Path, long_edge: u32, quality: u8, caption: &str, watermark: &str) -> Result<()> {
     static N: AtomicU32 = AtomicU32::new(0);

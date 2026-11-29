@@ -449,7 +449,8 @@ pub async fn download(hub: &Hub, sess: &Sessions, path: &str) -> Result<String> 
         return Ok(l);
     }
     let data = read_all(hub, path).await?;
-    let (local, file) = sess.target(path, exif_summary(&data[..data.len().min(HEAD)]).as_ref())?;
+    // exiftool's lens table may load here (blocking): keep it off the async worker
+    let (local, file) = tokio::task::block_in_place(|| sess.target(path, exif_summary(&data[..data.len().min(HEAD)]).as_ref()))?;
     let io = |e: std::io::Error| Error::Refused(format!("cannot write {}: {e}", file.display()));
     std::fs::create_dir_all(file.parent().unwrap()).map_err(io)?;
     let part = file.with_file_name(format!("{}.part", file.file_name().unwrap().to_string_lossy()));

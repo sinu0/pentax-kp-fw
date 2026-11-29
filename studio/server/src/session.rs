@@ -138,11 +138,14 @@ impl Sessions {
             let cur = self.cur.lock().unwrap();
             (cur.0.clone(), cur.1.files.clone(), PathBuf::from(&cur.1.backup))
         };
+        if root.as_os_str().is_empty() {
+            return; // SmartSave off: nothing to copy
+        }
         let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
         for rel in files.values() {
             // shortcut: an image of the same size on the target counts as copied (a byte compare of a whole session on
             // every start is GBs); a same-size different file there would be missed, names are session-unique
-            if root.as_os_str().is_empty() || size(&root.join(rel)).is_none_or(|n| Some(n) != size(&self.dir.join(&name).join(rel))) {
+            if size(&root.join(rel)).is_none_or(|n| Some(n) != size(&self.dir.join(&name).join(rel))) {
                 self.changed(&name, rel);
             }
             self.changed(&name, &format!("{rel}.json")); // its annotations sidecars; SmartSave skips a missing one
@@ -303,8 +306,15 @@ impl Sessions {
         let base = key.rsplit('\\').next().unwrap_or("");
         safe_name(base)?;
         let (orig, ext) = base.rsplit_once('.').map(|(s, e)| (s, format!(".{e}"))).unwrap_or((base, String::new()));
-        // before the lock: the first call reads exiftool's lens table (~0.4 s), which must not hold up the session
-        let lens_named = exif.and_then(|e| e["lens_type"].as_str()).and_then(crate::files::lens_name);
+        // before the lock: the first call reads exiftool's lens table (~0.4 s), which must not hold up the session;
+        // only for a new stem (no entry, no twin) of a template that asks for {lens}
+        let need_lens = {
+            let cur = self.cur.lock().unwrap();
+            let (t, files) = (&cur.1.template, &cur.1.files);
+            let twin = key.rsplit_once('.').map(|k| format!("{}.", k.0));
+            t.contains("{lens}") && !files.contains_key(&key) && !files.keys().any(|k| twin.as_ref().is_some_and(|t| k.starts_with(t.as_str()) && !k[t.len()..].contains('\\')))
+        };
+        let lens_named = exif.and_then(|e| e["lens_type"].as_str()).filter(|_| need_lens).and_then(crate::files::lens_name);
         let mut cur = self.cur.lock().unwrap();
         let name = cur.0.clone();
         let mut m = cur.1.clone();
