@@ -338,8 +338,20 @@ def run_ring_burst_steps(q: Session, sd: Path, clip: Path) -> None:
     burst_clip(8, "stops after burst_s=2", "time")
     burst_clip(9, "shutter half press mid-burst", "shutter", lambda: q.press("sws", 150))
 
+    # The lever mid-burst (KP: the LCD-plane fallback source, "vsync" = ms tick, kept a junk clip going at ~500 fps
+    # until the block was full): the clip ends on LV or on the source change, with sane frame counts
+    at_rec = len(q.log)
+    q.press("raw", 150)
+    assert q.wait(r"REC START .* burst=1x", 5000, at_rec), q.text()[-2500:]
+    q.run(700)
     q.hold("live", False)
-    assert q.wait(r"New Mode Id 1$", 10_000, len(q.log)), q.text()[-1500:]
+    assert q.wait(r"\[MJPEG\] SAVED C:\\KPHB\\MJPEG\\MJP_0010\.AVI", 60_000, at_rec), q.text()[-2500:]
+    line = saved_line(q.text(), "MJP_0010.AVI")
+    frames = int(re.search(r" f=(\d+)", line)[1])
+    assert re.search(r" stop=(lv|src)\b", line) and 0 < frames < 200, line
+    verify_avi(sd / "KPHB/MJPEG/MJP_0010.AVI", 640, 368, None, 24, q.text())
+    print(f"  ok  MJP_0010.AVI (burst, lever leaves LV): {frames} frames, {line.split(' stop=')[1]}")
+    assert q.wait(r"New Mode Id 1$", 10_000, at_rec), q.text()[-1500:]
     q.run(500)
     at = len(q.log)
     toggle_app(q)

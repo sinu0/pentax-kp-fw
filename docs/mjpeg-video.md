@@ -143,7 +143,7 @@ Card: `MJPEG.KPHB` from `mjpeg-fast`; read `C:\KPHB\MJPEG.LOG` after each step.
 1. Preset 5 (1080p60 Scope, stock LV mode, no patch), `burst_s` irrelevant: record 10 s. Expect `drop=0`, `cap=` near 59.8 if `enc=` < 16 ms, `wmax=` (card stalls) no longer lowering `cap=`; the clip plays at real speed. Note `enc/max/sub/fail/miss`.
 2. Preset 6 (720p100), `burst_s=0` (streaming): 10 s. Compare `cap=` with the first test's 26-39 fps; if `enc=` is again 75-89 ms, the new `fail=`, `sub=` and `max=` show which cause it is.
 3. Preset 6 with the default `burst_s=3`: HUD `BURST -> card N%` after 3 s, `stop=time`, `buffer freed: pool free A -> A`; then take a still photo (memory is back).
-4. Burst abort: start a burst and half-press the shutter (`stop=shutter`), and once by leaving live view with the lever (`stop=lv`): both AVIs play.
+4. Burst abort: start a burst and half-press the shutter (`stop=shutter`), and once by leaving live view with the lever (`stop=lv` or `stop=src`: the source falls back to the LCD plane before the GUI mode changes; before the fix it kept encoding that plane at ~500 fps until `stop=full` and starved the GUI, KP 2026-11-29): both AVIs play.
 5. Big burst: `burst_s=60` on preset 6: the block is clamped to the largest free block minus 64 MB (~250 MB in LV), the clip ends `stop=full`; then a still photo.
 6. `ring_mb=8` on preset 1 or 2 (big frames) to see `drop=` counting when the card cannot keep up.
 

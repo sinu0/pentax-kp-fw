@@ -1168,6 +1168,7 @@ static void record_avi_session(void) {
     uint32_t k = 0u, pend_k = 0u;
     uint32_t last_ring = 0xFFFFFFFFu;
     uint32_t last_vsync = 0xFFFFFFFFu;
+    const uint32_t full0 = src.is_fullres;  /* the source kind the clip started on */
     uint32_t t_start = api->ticks_ms();
     uint32_t t_hud = t_start;
     uint32_t t_lv = t_start;
@@ -1204,14 +1205,16 @@ static void record_avi_session(void) {
         }
         if (burst && r->frames && now0 - r->t_first >= g_burst_s * 1000u) { why = "time"; break; }
 
-        if (!get_lv_frame_src(&src)) { why = "src"; break; }
+        /* KP: after the lever ends LV the source falls back to the LCD plane, whose "vsync" is the ms tick; at prio 10
+         * that encoded junk at ~500 fps and starved the GUI until the burst was full */
+        if (!get_lv_frame_src(&src) || src.is_fullres != full0 || src.w < out_w || src.h < out_h) { why = "src"; break; }
         if (src.ring_idx == last_ring && src.vsync == last_vsync) {
             api->sleep_ms(1);
             continue;
         }
         if (src.is_fullres && last_vsync != 0xFFFFFFFFu) {
             uint32_t d = (src.vsync - last_vsync) & 0xFFFFu;
-            if (d > 1u) missed += d - 1u;
+            if (d > 1u && d < 0x8000u) missed += d - 1u;  /* a backward step is a counter reset, not 65k frames */
         }
         last_ring  = src.ring_idx;
         last_vsync = src.vsync;
