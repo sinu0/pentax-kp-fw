@@ -21,6 +21,11 @@
 #define INTEGRATE 0x400A2AB4     /* FUN_400a2ab4(this, mode): starts an integration */
 #define ON_INTERRUPT 0x400A20AC  /* AfSensorReadout::OnInterrupt(this, 216) */
 #define WAIT_AD_END 0x400A250C   /* AfSensorReadout::WaitAdEnd(this, ch) */
+/* FUN_400b56e0(CoreComInstructionService r4, on): sends the DC command 0xa0/0x0f, then sets r4 +0x31 (awaiting the answer),
+ * which AfSensor::WaitAfCpControl 0x4009966c polls for up to 1000 ms on TMR6; the CC's IPCU interrupt (FUN_400af680, mailbox 6,
+ * FUN_400aeec0 -> FUN_400b574c) clears it when the DC's answer comes. */
+#define AFCP_SEND 0x400B5730     /* bl to the send */
+#define AFCP_SET 0x400B5738      /* strb r0(1), [r4, #0x31] */
 #define PH_OFF 0x400CE010        /* FUN_400cdff4 past its check, just before `PH ON->OFF`: the CC cuts the sensor supply */
 /* GPIO PDR offset and bit */
 #define SP 0x44, 0x04
@@ -140,6 +145,30 @@ static bool ph_off(ARMCPU *cpu, void *opaque)
     return false;
 }
 
+/*
+ * On the SoC the set follows the send by a few instructions and the DC answers after 0.3..3 ms, so the answer always finds
+ * the flag set. A vCPU the host delays between the two (in the IPCU SEND wait or descheduled, seen at load 25+ with 24 cores)
+ * takes the answer first, sets the flag after it and times out (AF_PWM_OFF_ERROR, AfSensor.cpp:360). So the flag is set before
+ * the send, and the set after it is skipped when the answer already cleared it: the SoC's order, whatever the host does.
+ */
+static bool afcp_send(ARMCPU *cpu, void *opaque)
+{
+    kp_w8(cpu, cpu->env.regs[4] + 0x31, 1);
+    return false;
+}
+
+static bool afcp_set(ARMCPU *cpu, void *opaque)
+{
+    uint8_t awaiting;
+
+    kp_read(cpu, cpu->env.regs[4] + 0x31, &awaiting, 1);
+    if (awaiting) {
+        return false;
+    }
+    kp_log("afsensor: the DC's 0xa0/0x0f answer came before the CC set its wait flag (host delay)\n");
+    return kp_jump(cpu, AFCP_SET + 4);
+}
+
 void kp_stub_afsensor_init(void)
 {
     rise = timer_new_ns(QEMU_CLOCK_VIRTUAL, rise_cb, NULL);
@@ -173,4 +202,6 @@ void kp_stub_afsensor_init(void)
     kp_hook(ON_INTERRUPT, KP_CC, on_interrupt, NULL);
     kp_hook(WAIT_AD_END, KP_CC, wait_ad_end, NULL);
     kp_hook(PH_OFF, KP_CC, ph_off, NULL);
+    kp_hook(AFCP_SEND, KP_CC, afcp_send, NULL);
+    kp_hook(AFCP_SET, KP_CC, afcp_set, NULL);
 }

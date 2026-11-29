@@ -32,7 +32,7 @@ How the run data below was made (Python emulator, level 1, default 100 MIPS, so 
 |---|---|---|---|
 | 1249.4 | CC sees the half press | `FUN_400799d4`, `FUN_40054d7c` | [F] 49 ms after the key script: CC key scan and debounce |
 | 1250.0 | AF data set up | `AfOperationAccessor::SetPlaneHeight` 0x40051064, `FUN_4004f6c4` | |
-| 1250.2 | sensor start | `AfSensor::WaitAfCpControl` 0x4009966c (<= 1 ms), `FUN_40099888`/`FUN_4009972c` | PPU DAC set (`AfPPUDriver::SetPPUDacData` 0x40076b54, 141 calls) |
+| 1250.2 | sensor start | `AfSensor::WaitAfCpControl` 0x4009966c (<= 1000 ms), `FUN_40099888`/`FUN_4009972c` | PPU DAC set (`AfPPUDriver::SetPPUDacData` 0x40076b54, 141 calls) |
 | 1252.8 | M100 link test | `FUN_4009b2e8` (SP/TINT read-back), `AfSensorCommunicationBase::AfSensorSio` 0x4009bbd4 (2228 calls in the run) | modelled today (`kp-stub-afsensor.c`) |
 | 1264.6 | AF task loop starts | `FUN_400207b8`; `AfCoreComAccessor::ReadSettings` | |
 | 1268.4 | first pass | `FUN_40059728` -> `AfOperationAccessor::AfOperationDataInitialize` 0x4004fa0c (2384 calls: 85 blocks x 2 + 1) | |

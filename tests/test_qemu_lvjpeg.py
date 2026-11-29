@@ -119,8 +119,8 @@ def half_check(q, cam):
 
 
 def cc_hint(q):
-    """The CC's 1 ms AF PWM-off wait times out when the host starves QEMU (heavy load): the mode change it was in stops."""
-    return "; the CC's WaitAfCpControl timed out (AF_PWM_OFF_ERROR): QEMU starved by host load" \
+    """The CC's 1000 ms AF control wait timed out when its answer was lost (fixed in kp-stub-afsensor.c): the mode change stops."""
+    return "; the CC's WaitAfCpControl timed out (AF_PWM_OFF_ERROR, docs/qemu-plan.md 'CC AF control answer')" \
         if "AF_PWM_OFF_ERROR" in q.text() else ""
 
 
