@@ -197,7 +197,7 @@ Tags: [code] fw 1.31 disassembly/decompilation, [QEMU] gdb breakpoints and memor
 - **Redirect sync entry 0xA to 0xF**: `ssd = *(*(*(*(0x4054C470())+4)+0xA38)+0x10)+0x14)` (QEMU: 0x4306E6DC); `*(ssd+0x3C) = *(ssd+0x50)` (150 Hz: `*(ssd+0x50+4)` = entry 0x10). Checked before the write: entry 0xA is {758, .., 1586}, the source {540, .., 1334/888}. Restored on preset change and exit. A heap write, no .text, no I-cache. Mode stays 6, so readout, window, AE switches and mode-6 checks are stock; the SG gets exactly what stock mode 0x11 would program (except the `ssd+0x94` scale, 1024 in QEMU). [QEMU] diag `mode=6 sync=10 hd=540 vd=1334`; test_qemu_mjpeg green.
 - 200 Hz needs mode 0x13 (other readout): still the 0x406795CC word patch, now followed by an I-cache eviction. [QEMU] `mode=19 sync=17 hd=540 vd=666`.
 - Confidence: SG programmed to 100 Hz on the KP 75%; sensor and LV pipeline running steadily at 100 Hz 50% (unknown: ColorProcess/display at 100 VD/s, "Frame Drop by Process"); recording 100 distinct fps also needs the faster record loop (the loop tops out at ~39 fps today).
-- `sensor_diag`: 1.5 s after each LV entry, one line in `MJPEG.LOG`: `[MJPEG] sensor mode=<FEVD+0x20> sync=<ssd+0x80> hd=<SG+0x64+1> vd=<SG+0x6A+1> hs=<ssd+0x94> kind=<lv+0x7DB> zoom=<lv+0x94B8> vd/s*10=<lv+0x7E8 over 1 s>`.
+- `sensor_diag`: 2.5 s after each LV entry (vsync sampled at 1.5 s, no sleep in the main loop: an earlier 1 s sleep there swallowed key presses), one line in `MJPEG.LOG`: `[MJPEG] sensor mode=<FEVD+0x20> sync=<ssd+0x80> hd=<SG+0x64+1> vd=<SG+0x6A+1> hs=<ssd+0x94> kind=<lv+0x7DB> zoom=<lv+0x94B8> vd/s*10=<lv+0x7E8 over 1 s>`.
 
 ### KP test (owner present, one LV entry per step, bright light, M mode 1/250 s or shorter)
 

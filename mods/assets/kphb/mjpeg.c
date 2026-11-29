@@ -437,14 +437,19 @@ static void apply_preset_sensor_mode(uint32_t pid) {
     }
 }
 
-/* One line per LV entry to MJPEG.LOG: what the sensor really runs (drive mode, sync entry, SG timing, VD rate). */
-static void sensor_diag(void) {
+/* LV vsync counter (LiveViewService+0x7E8), 0 without LV */
+static uint32_t lv_vsync(void) {
+    uint32_t lv = lv_service();
+    return ram_ptr(lv) ? *(const volatile uint16_t *)(lv + 0x7E8u) : 0u;
+}
+
+/* One line per LV entry to MJPEG.LOG: what the sensor really runs (drive mode, sync entry, SG timing, VD rate since
+ * the sample (t0, v0)). No sleep here: the main loop must keep seeing key edges. */
+static void sensor_diag(uint32_t t0, uint32_t v0) {
     uint32_t lv = lv_service(), ssd = sync_driver();
     if (!ram_ptr(lv) || !ssd) return;
     uint32_t fevd = *(const volatile uint32_t *)(lv + 0xA38u);
     uint32_t sg = *(const volatile uint32_t *)(ssd + 0x90u);
-    uint32_t t0 = api->ticks_ms(), v0 = *(const volatile uint16_t *)(lv + 0x7E8u);
-    api->sleep_ms(1000u);
     uint32_t dt = api->ticks_ms() - t0, dv = (*(const volatile uint16_t *)(lv + 0x7E8u) - v0) & 0xFFFFu;
     char line[200], *p = line;
     p = put_s(p, "[MJPEG] sensor mode="); p = put_u(p, *(const volatile uint32_t *)(fevd + 0x20u));
@@ -1402,16 +1407,21 @@ void app_main(const kphb_api_t *a) {
                 g_preset, PRESETS[g_preset].name, g_quality_pct, g_slowmo_fps, g_max_frames, g_override_sens);
 
     int osd_on = 0;
-    uint32_t green_was = 0u, raw_was = 0u;
+    uint32_t green_was = 0u, raw_was = 0u, sensor_pending = 0u;
     uint32_t last_hud = 0u;
 
     uint32_t lv_since = 0u;   /* ticks of LV entry, 0 = not in LV, 1 = diag done */
+    uint32_t diag_t0 = 0u, diag_v0 = 0u;  /* vsync sample 1.5 s after LV entry; the diag line 1 s later */
     while (!api->stop_requested()) {
         int lv = in_liveview();
         if (!lv) {
             lv_since = 0u;
             if (osd_on) { osd0_hide(); osd_on = 0; }
             /* Allow GREEN alone on status screen to cycle preset before entering LV */
+            if (sensor_pending) {   /* a preset picked in LV: the sensor switch waits for LV to end */
+                apply_preset_sensor_mode(g_preset);
+                sensor_pending = 0u;
+            }
             uint32_t g_down = api->key_is_down(KPHB_KEY_GREEN) && !api->key_is_down(KPHB_KEY_INFO);
             if (g_down && !green_was) {
                 g_preset = (g_preset + 1u) % N_PRESETS;
@@ -1424,8 +1434,12 @@ void app_main(const kphb_api_t *a) {
             continue;
         }
 
-        if (!lv_since) lv_since = api->ticks_ms() | 2u;
-        else if (lv_since != 1u && api->ticks_ms() - lv_since >= 1500u) { sensor_diag(); lv_since = 1u; }
+        if (!lv_since) { lv_since = api->ticks_ms() | 2u; diag_t0 = 0u; }
+        else if (lv_since != 1u) {
+            uint32_t now_d = api->ticks_ms();
+            if (!diag_t0 && now_d - lv_since >= 1500u) { diag_t0 = now_d | 1u; diag_v0 = lv_vsync(); }
+            else if (diag_t0 && now_d - diag_t0 >= 1000u) { sensor_diag(diag_t0, diag_v0); lv_since = 1u; }
+        }
 
         lv_frame_src_t src;
         int has_src = get_lv_frame_src(&src);
@@ -1433,7 +1447,7 @@ void app_main(const kphb_api_t *a) {
         uint32_t g_down = api->key_is_down(KPHB_KEY_GREEN) && !api->key_is_down(KPHB_KEY_INFO);
         if (g_down && !green_was) {
             g_preset = (g_preset + 1u) % N_PRESETS;
-            apply_preset_sensor_mode(g_preset);
+            sensor_pending = 1u;   /* never retime the sensor under a running LV (it stalled the app in QEMU) */
             api->printf("[MJPEG] preset -> %u (%s)\n", g_preset, PRESETS[g_preset].name);
             put_s(g_status, "Re-enter LV for sensor mode");
             hud_draw(0, has_src ? &src : (lv_frame_src_t *)0, 0u, 0u, 0u, 0u);
