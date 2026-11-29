@@ -94,7 +94,6 @@ static const mod_def_t MODS[] = {
     {"custom_image_radiant","Radiant -> KF",      0,    5,  1,    0, CIM_CHOICES, 1},     /* 6 KF v1.33 looks */
     {"custom_image_mono",   "Muted -> Mono",      0,    5,  1,    1, MONO_CHOICES, 1},    /* K-3 III Mono / filters */
     {"crop_43_mode",        "Crop 4:3 ->",        0,    1,  1,    1, CROP_CHOICES, 1},    /* K-3 III 1.3x / 1.7x */
-    {"movie_progressive",   "Movie 1080p60",      1,    1,  1,    1, 0, 0},               /* disable 1080i interlace */
     {"usb_normal",          "USB as stock",       1,    1,  1,    1, 0, 0},               /* MSC/PTP instead of "PC DEBUG" */
     {"debug_banner",        "DebugMode label",    0,    1,  1,    0, BANNER_CHOICES, 1},  /* text value */
 };

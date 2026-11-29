@@ -391,18 +391,6 @@
    ]
   ]
  },
- "movie_progressive": {
-  "line": "movie_progressive=1",
-  "patches": [
-   [
-    "mov_prog",
-    1083077072,
-    4,
-    3818913793,
-    3818913792
-   ]
-  ]
- },
  "usb_normal": {
   "line": "usb_normal=1",
   "patches": [

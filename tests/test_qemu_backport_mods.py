@@ -60,9 +60,9 @@ def main():
             "movie_progressive=1\r\n"
         )
 
-        # 1 (astro) + 9 (satobi) + 5 (afc_sensitivity) + 1 (lv_af_speed) + 2 (focus_limiter) + 2 (crop) + 9 (mono) + 1 (1080p60) = 30 patches
+        # 1 (astro) + 9 (satobi) + 5 (afc_sensitivity) + 1 (lv_af_speed) + 2 (focus_limiter) + 2 (crop) + 9 (mono) = 29 patches; movie_progressive=1 (retired) is logged and ignored
         with Session(sdcard=sd, root=unpacked, lens="kaf") as q:
-            assert q.wait(r"\[PATCHER\] done: ok=30 err=0", 10_000), q.text()[-1500:]
+            assert q.wait(r"\[PATCHER\] done: ok=29 err=0", 10_000), q.text()[-1500:]
             assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
             q.run(200)
 
@@ -90,13 +90,13 @@ def main():
             # 7. K-3 III Monochrome Hard (3277, 4506, 409) in Muted slot (0x40B766A0)
             w_a0 = qmp_read_u32(q, 0x40B766A0)
             assert (w_a0 & 0xFFFF) == 3277 and (w_a0 >> 16) == 4506, hex(w_a0)
-            # 8. Movie 1080p50/60 progressive unlock (MovieService::IsInterlace @ 0x408E71D0 -> mov r0, #0)
-            assert qmp_read_u32(q, 0x408E71D0) == 0xE3A00000
+            # 8. movie_progressive is retired: an old card line leaves IsInterlace stock (mov r0, #1)
+            assert qmp_read_u32(q, 0x408E71D0) == 0xE3A00001
 
         log_txt = (sd / "KPHB/PATCHER.LOG").read_text()
-        assert "TOTAL ok=30 err=0" in log_txt, log_txt
+        assert "TOTAL ok=29 err=0" in log_txt and "movie_progressive: retired" in log_txt, log_txt
 
-    print("qemu backport mods ok: all 8 runtime backport mods (30 RAM patches) verified in RAM")
+    print("qemu backport mods ok: 7 runtime backport mods (29 RAM patches), movie_progressive retired verified in RAM")
 
 
 if __name__ == "__main__":

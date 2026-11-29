@@ -77,7 +77,6 @@ static uint32_t g_rw_base = RAM_RW_FALLBACK;
 #define MUTED_MAT_VA       0x40B766A0u  /* Custom Image Muted 3x3 Q2.13 ColorMatrix (9 x int16) */
 #define CROP_43_W_VA       0x4050756Cu  /* movweq r3, #5312 (ImageResolutionTranslator 4:3 L width) */
 #define CROP_43_H_VA       0x40507570u  /* movweq r1, #3984 (ImageResolutionTranslator 4:3 L height) */
-#define MOVIE_INTERLACE_VA 0x408E71D0u  /* MovieService::IsInterlace: mov r0, #1 -> mov r0, #0 */
 #define USB_AUTOTEST_WRAP  0x404E66E8u  /* scheduler's AUTO_TEST_MODE check (4 callers: startup + USB order) */
 #define EYE_BOTH_STATUS    0x405CD638u  /* FUN_405cd5ec: movhi r1, #3 (EyeDetectStatus 3 = both eyes) */
 
@@ -511,10 +510,9 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
                                          (uint16_t)OLD_MUT[i], (uint16_t)row[i % 3u], &ok_cnt, &err_cnt);
                 }
             }
-        } else if (str_eq(key, "movie_progressive") && parse_u32(val, &num, (const char **)0) && num != 0u) {
-            /* Disable forced 1080i50/60 interlace in MovieService::IsInterlace (0x408E71D0) */
-            apply_patch32_logged(api, &lb, "mov_prog", MOVIE_INTERLACE_VA, 0xE3A00001u, 0xE3A00000u,
-                                 &ok_cnt, &err_cnt);
+        } else if (str_eq(key, "movie_progressive")) {
+            /* retired 2026-11-29: 1080p50/60 is twice the encoder's rate and hangs recording (docs/movie-progressive.md) */
+            log_str(&lb, "movie_progressive: retired, ignored (hangs 1080 recording)\r\n");
         } else if (str_eq(key, "eye_af_side") && parse_u32(val, &num, (const char **)0)) {
             if (num == 1u || num == 2u) {   /* status 1 = right eye only, 2 = left eye only (docs/features.md 6) */
                 apply_patch32_logged(api, &lb, "eye_af_side", EYE_BOTH_STATUS, 0x83A01003u, 0x83A01000u | num,
