@@ -197,6 +197,11 @@ Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry an
 - [x] Decide whether QEMU should stretch the CC's 1 ms `WaitAfCpControl` wait (0x4009966c) so that host load cannot abort a mode change: no stretch needed. The wait is 1000 ms; under load the DC's 0xa0/0x0f answer came before the CC set its wait flag (a send-then-set order) and was lost. `kp-stub-afsensor.c` sets the flag before the send (qemu-plan.md "CC AF control answer"); test_qemu_lvjpeg at 24 busy loops 5/8 failed before, 1/8 after, 0 timeouts
 - [ ] Find why lever LV (`hold live`) sometimes does not start within 8 s in test_qemu_lvjpeg at 24 busy loops (1 of 8 runs on either build, no AF_PWM_OFF_ERROR in the log)
 
+- [ ] MJPEG: write the measured capture fps into the AVI header, not the preset's target (KP clips play 2.4-4.8x slow; docs/mjpeg-video.md "First KP test")
+- [ ] MJPEG: recording loop like the Studio feed: asynchronous `JpegCodecPipeService` jobs, SD writes in their own task with a frame ring (stalls up to 86 ms), wait on the frame instead of 1 ms polling; goal 60 fps at 720p
+- [ ] MJPEG: find why some clips encode at 75-89 ms/frame (4-6 fps) while others take 8-9 ms
+- [ ] MJPEG: find where still LV picks the sensor drive mode (the 0x406795CC patch leaves the LV vsync at 59.8/s) and why eDebugLiveViewMode=6 does not give 3000x2000 on the KP
+
 ### Emulator as a test tool (plan 2026-11-26)
 
 Goal: check a mod or app on QEMU before it goes on the card, with the camera's own data instead of guesses.

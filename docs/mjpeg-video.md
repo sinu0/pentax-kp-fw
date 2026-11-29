@@ -115,3 +115,17 @@ All tests are RAM-only (zero NAND writes). Start from the safest zero-patch step
    - **Important L1 I-cache tip:** On a fresh cold boot, start **MJPEG Video** and select the desired preset (or set `preset=0` / `6` / `8` in `MJPEG.INI`) **before entering Live View for the first time**. That way `SelectSensorDriveMode` (`0x406795CC`) is patched before the CPU caches the stock instruction in L1 I-cache.
    - Enter Live View, confirm `SRC:` on the OSD0 HUD (`2000×1126` for `2K 24p`, `2000×1334` for `1080p50`, `2000×800` for `720p100`/`540p150`, `2000×572` for `480p200`/`360p200`), record a 3–5 s clip, and check `MJPEG.LOG` + `ffprobe`.
    - For high-speed presets (`100/150/200 fps`), use Manual exposure (`M` mode) with shutter speed `>= 1/200s` (or `>= 1/400s` at 200 fps) so exposure time doesn't cap sensor frame rate!
+
+## First KP test (owner, 2026-11-29) `[KP]`
+
+Card: emu-level1 + `MJPEG.KPHB`, `MJPEG.INI` per step; clips checked with `ffprobe`/`ffmpeg` (MJP_0002, MJP_0007 downloaded: decode clean, sharp frames).
+
+| Step | Result |
+|---|---|
+| HW Bench (5 runs, LV source 2000x600, lever in movie) | JPEG 640x368 1-3 ms, 848x480 2.6-10.5 ms, 960x544 2.8-14 ms; SD 16-23 MB/s, stalls up to 86 ms |
+| Preset 3 (3K), lever movie | 2000x592, 38.7 fps captured, written as 8 fps (2.4-4.8x too slow on playback) |
+| Preset 3 (3K), still LV | **2000x1328**, 19.0 fps, enc 22 ms: eDebugLiveViewMode=6 did not switch the sensor (source stayed 2000x1334) |
+| Preset 6 (720p100), cold boot, app started before LV | 1280x720: two clips 26.5/38.9/33.6 fps (enc 8-9 ms), three clips 4.1-5.7 fps (enc 74-89 ms); with and without USB the same |
+| Sensor rate in that LV | `SelectSensorDriveMode` word patched (`mov r4, #0x11` at 0x406795CC) but the LV vsync counter (LiveViewService+0x7E8) ran at **59.8/s**: the patch does not change the still-LV sensor mode |
+
+Findings: the ~39 fps ceiling is the recording loop, not the encoder (8-9 ms/frame at 720p): synchronous `EncodeProcess`, SD writes in the same loop (stalls up to 86 ms) and 1 ms sleep polling. The Studio feed reaches 60 fps with asynchronous `JpegCodecPipeService` jobs (lv-jpeg.md). The AVI frame rate is the preset's target, not the measured capture rate.
