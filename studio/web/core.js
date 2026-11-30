@@ -139,8 +139,17 @@ export async function download(path) {
   return j.local;
 }
 
-// The sidecar lives next to the downloaded file, so rating downloads first.
-export async function rate(path, patch) {
+// The sidecar lives next to the downloaded file, so rating downloads first. One call per photo at a time: `p` then `4`
+// within one round trip built both bodies from the same old record, and the second sent pick:null over the pick.
+const rateQueue = new Map();
+export function rate(path, patch) {
+  const done = (rateQueue.get(path) ?? Promise.resolve()).then(() => rateNow(path, patch));
+  const tail = done.catch(() => false);
+  rateQueue.set(path, tail);
+  tail.then(() => { if (rateQueue.get(path) === tail) rateQueue.delete(path); });
+  return done;
+}
+async function rateNow(path, patch) {
   const local = await download(path);
   if (!local) return false;
   const r = { rating: 0, pick: null, ...ratings.get(path), ...patch };

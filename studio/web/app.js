@@ -137,7 +137,7 @@ function reconnecting(name, connect, n) {
 let evTries = 0, feedTries = 0;
 function connectEvents() {
   const ws = new WebSocket(wsUrl("/ws/events"));
-  ws.onopen = () => { evTries = 0; delete retryAt.events; banner(); };
+  ws.onopen = () => { evTries = 0; delete retryAt.events; banner(); emit({ type: "reconnected" }); }; // events missed while down: views re-read
   ws.onmessage = (m) => {
     try { emit(JSON.parse(m.data)); } catch (err) { showError(`/ws/events: ${err.message}`); }
   };
