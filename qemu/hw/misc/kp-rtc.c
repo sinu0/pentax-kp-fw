@@ -26,7 +26,7 @@ static const KpReg rtc_table[] = {
     { 0x00, "CTRL", .read = rtc_status },
     { 0x04, "R4" },
     { 0x10, "TIME" },
-    { 0x14, "DATE", .reset = 26 << 24 | 4 },  /* 2026-01-01, a Thursday */
+    { 0x14, "DATE", .reset = 26 << 24 | 4 },  /* 2026-01-01, a Thursday; kp-stub-files FAT_DATE is this day */
     { 0x24, "UNLOCK1" },
     { 0x28, "UNLOCK2" },
 };
