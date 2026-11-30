@@ -187,8 +187,8 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [x] Trace where the `Wobbling` engine bit (0x820b bit 2) comes from: the lens's own reply, screw-drive lenses always classic (`docs/soc.md` "KAF lens ROM")
 - [ ] Find which in-lens-motor lenses set 0x820b bit 2 (PLM / newer DC likely): needs the 0x8205/0x8223/0x820b replies of real lenses
 - [x] Note in `docs/mods.md` that `movie_af_wobble` (1275.0) only affects classic-wobble lenses; the scan-engine step is 0.012 at 0x40921cc4
-- [ ] QEMU: run movie AF-C with a scan-engine lens and log +0x1ad, +0xed4 and +0xd0/+0xda per frame to check the state table (needs `kp-afcaf` contrast values)
-- [ ] QEMU: break on 0x40922d70 and 0x40922874 during movie AF to confirm they are dead code
+- [ ] QEMU: run movie AF-C with a scan-engine lens and log +0x1ad, +0xed4 and +0xd0/+0xda per frame to check the state table (needs `kp-afcaf` contrast values) — 2026-11-30: runs per VSYNC only with three gdb stand-ins; it waits for the AF unit's frame interrupt (GIC 64, AFINTFLG 0x20042014) that kp-stub-liveview does not raise yet (`docs/af.md`, `tools/qemu_movie_af_probe.py`)
+- [x] QEMU: break on 0x40922d70 and 0x40922874 during movie AF to confirm they are dead code — done 2026-11-30: never hit (boot, lever, AF-S, REC, scan engine) and no reference in a static scan
 - [x] Explain the scan-engine +0xde = 12: a speed factor (12 × 40.0 = 480 minimum fast-drive speed), not a step cap; the 0.012 × F × K step is uncapped
 - [ ] Owner: decide whether to flash a first, minimal mod (e.g. ×1.5 bitrate) after reviewing `docs/mods.md` (after a recovery path, decision #24)
 - [ ] Trace the card files (`SYSPARAM.TXT`, `NANDFS.IMG`, ...): the agent was stopped by Opus safeguards on 2026-11-25; owner decides how to continue
@@ -196,7 +196,7 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [ ] Owner: decide whether to build movie recording in QEMU (`docs/movie-qemu-plan.md`: a `kp-h264` device at 0xD0010000 plus an x264 stream source; stages S0..S7, about 10–14 agent-days; the MOV muxer and file writes already run as firmware code); S0 and S1a done on 2026-11-27 (REC reaches BootH264Codec), the next step is the codec model
 - [x] QEMU: find which movie-standby blocks the emulator never frees, so LV after movie allocates over the KPHB slots 0x48000000..0x49C00000 and hangs (`docs/stage4-stage6.md`; the real KP is fine, 4 cycles checked). None: Pool 0 free total is constant over LV/movie cycles; the walk down is the firmware's first-fit pool (seen with agent lever holds, matches the KP overwrite), `tests/test_qemu_pool_cycles.py`
 - [ ] Reserve the KPHB slots in Pool 0 at boot (hardening: nothing keeps the firmware from handing them out under heavy pool use)
-- [ ] Measure the lowest IMAGE-pool address during movie recording in QEMU (the free-RAM proof covers live view and stills only; KPHB app slots are 0x48000000..0x49C00000); REC start measured 2026-11-27: lowest 0x5B6E9800, re-confirmed 2026-11-28 with the fixed probe (`docs/stage4-stage6.md`); remeasure once the encoder runs (S1 step 3)
+- [ ] Measure the lowest IMAGE-pool address during movie recording in QEMU (the free-RAM proof covers live view and stills only; KPHB app slots are 0x48000000..0x49C00000); REC start measured 2026-11-27: lowest 0x5B6E9800, re-confirmed 2026-11-28 with the fixed probe (`docs/stage4-stage6.md`); remeasure once the encoder runs (S1 step 3) — 2026-11-30: 0x5B6E9800 with the codec waits skipped, but no frame is encoded; needs the codec model (`docs/stage4-stage6.md`)
 - [ ] Owner: find what resets the camera / loses the shot after changing a setting in P-mode live view (bisect: histogram off, Mods off one by one, startup.ttl off = debug mode only)
 - [ ] Check on the KP: Doom with 43 ms buffers and the DMA kick (0x4055f584) has no gaps (SOUND.LOG kicks/stalls); QEMU now gives starts=1 kicks=0 stalls=0 with done ~= play ms / 43, so any KP kicks or stalls are a real IRQ-vs-next-buffer race (the KP stall had next set and drv+0x5e 1), not the emulator's
 - [ ] Doom music (MUS -> OPL) if wanted
@@ -212,7 +212,7 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [x] KP: check the lens ROM offset on a real photo (two KP photos in `ext/`: byte 16, the id 0x13 at byte 35 matches `LensType`): copy one JPEG from the card, run `.venv/bin/python -I -c "from emu.kp.keys import photo_lens_rom; print(photo_lens_rom('IMGP0001.JPG').hex())"` and compare with `exiftool -LensInfo5 -b`; QEMU shots have the ROM at byte 16 of tag 0x207, not 20
 - [x] Find who reads KAF2/3 lens ROM bytes 0x13..0x2d: CC `FUN_400bae7c` via `FUN_400ba930`/`FUN_400ba904` (soc.md "KAF lens ROM")
 - [x] Serve lens ROM 0x13..0x2d: hook `FUN_400ba864`, 46-byte `kaf:HEX` from tag 0x207 bytes 16..61 (soc.md "KAF lens ROM", `tests/test_qemu_lens_rom.py`)
-- [ ] Serve lens ROM tag bytes 64..127 (the `this+0x114` block, `FUN_400ba5cc`) and check the lens-motor path (command 0x8922) with a state 0x3018 lens
+- [x] Serve lens ROM tag bytes 64..127 (the `this+0x114` block, `FUN_400ba5cc`) and check the lens-motor path (command 0x8922) with a state 0x3018 lens — done 2026-11-30: the 42-byte page (command 0xc0) served from `kaf:HEX`/`file:`; 0x8922 is blocked earlier by the lens power-good wait (`docs/soc.md`)
 - Warning: never press OK on Development Menu5 `LENS CPU FWUP` (flashes the lens CPU, no product check); DAT SD/CAMERA lines are empty in fw 1.31
 - [ ] Use the real `NAND_B0.BIN` (62/64 pages, rc=-7) for the recovery plan: PAR values and the first-stage loader
 - [ ] Owner: decide whether to flash the Doom build after the recovery path is verified
@@ -262,7 +262,7 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [x] MJPEG: find where still LV picks the sensor drive mode (the 0x406795CC patch leaves the LV vsync at 59.8/s) and why eDebugLiveViewMode=6 does not give 3000x2000 on the KP
 - [ ] KP (owner): run the 5 steps of mjpeg-video.md "Sensor drive modes in still LV" with the `lv-sensor-modes` MJPEG.KPHB and copy the `[MJPEG] sensor` lines of MJPEG.LOG into that doc
 - [ ] If the KP diag shows `hd=540 vd=1334` but `vd/s*10` stays ~600: trace how the SG shadow (`ssd+0x90`, `FUN_409fceac`/`FUN_409fbc84`) reaches the hardware
-- [ ] Find who sets `ssd+0x94` (SSD vfunc +0x34, the VD scale of sync 0xE..0x11) and compare with the KP's value
+- [ ] Find who sets `ssd+0x94` (SSD vfunc +0x34, the VD scale of sync 0xE..0x11) and compare with the KP's value — firmware part done 2026-11-30 (vtable +0x2c, `FUN_4069cc5c` formula, `docs/mjpeg-video.md`); the KP value needs a per-frame poll during a dark half press
 - [ ] If 100 Hz runs on the KP: check LV for "Frame Drop by Process" and whether AE lengthens the VD (`FUN_409fa27c`) at shutter times over 10 ms
 
 ### Emulator as a test tool (plan 2026-11-26)
@@ -272,8 +272,8 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 
 - [ ] Owner: shoot the test set with stock functions (files go to `camera-backup/shots/`, never committed): per lens 1 JPEG+PEF (zooms at both ends, aperture wide and stopped down, near and far focus); a face in LV face AF (`eye_af_side` 1 and 2); a 10-20 s LV movie with a face, a bright window and fine detail, with sound; phone photos of the LCD with the histogram, the menu and the debug dot
 - [ ] USB PTP read-only client: decode the Pentax vendor opcodes (`PtpPackageBuilder::CreatePtpOperations` 0x40a088ac) and use `GetAllCondition` (state + lens), `GetLiveViewFrameData` (LV frames for `kp-framesrc`), later `FocusControl`/`InitiatePentaxCapture` for scripted KP runs; never send FormatStore, DeleteObject, SendObject, SetDevicePropValue, PentaxShutdown, InvokeCameraTask or PtpGeneralCommand before they are decoded
-- [ ] Compare AE and AWB of a QEMU shot and of live view with and without `--adjust` (code that reads the calibration)
-- [ ] Add `B:\Mode.bin` and flash record 0x70 from `KBnnn.ADJ` to `--adjust` if a test needs them
+- [x] Compare AE and AWB of a QEMU shot and of live view with and without `--adjust` (code that reads the calibration) — done 2026-11-30: exposure and pixels equal, MakerNote WB/Kelvin differ; readers of adjust ids 8 and 9 named (`docs/soc.md`)
+- [x] Add `B:\Mode.bin` and flash record 0x70 from `KBnnn.ADJ` to `--adjust` if a test needs them — done 2026-11-30: not needed (tests write CAMERA_MODE themselves; record 0x70 = the SwSerial slice `--adjust` restores)
 - [ ] Stage 1: sync the proto v2 agent to the KP, power-cycle, run `./kp usb bench-feed` (flags 0x1, 0xf) and compare with stock `GetLiveViewFrameData` 0x9006; record the numbers in `docs/usb-live.md`
 - [ ] KP: `shell camctl_setcammode 6`, then `0`; check GUI mode 14 and back to 1, and note what the LCD shows in mode 14
 - [x] Agent: JPEG live-view op (store on, `camctl_setcammode 6`, read `FUN_409ec18c`/`FUN_409ec1a0`, release `FUN_409ec1b4`), then measure FPS and frame size on the KP (on hold: in QEMU mode 14 turns the LCD's LV layer off and ignores MENU/INFO, so the camera is not usable meanwhile) (superseded 2026-11-26: the agent encodes LV with JpegCodecPipeService in lever LV, ~60 fps / 28 KB on the KP, `docs/lv-jpeg.md`)
