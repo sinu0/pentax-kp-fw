@@ -65,7 +65,7 @@ One line per file in `docs/`. Each file's own header says what it covers and how
 
 ## Recovery and flashing research
 
-- [recovery-plan](recovery-plan.md): Staged plan for recovering a camera that will not start.
+- [recovery-plan](recovery-plan.md): Staged plan for recovering a camera that will not start; the real block 0 (PAR words, LUTs, no NAND loader, raw read artefacts).
 - [sdwriter](sdwriter.md): SD Writer factory NAND writer: files, NAND layout and safety.
 - [rx113-boot](rx113-boot.md): RX113 boot supervision and what selects the SD boot mode.
 
