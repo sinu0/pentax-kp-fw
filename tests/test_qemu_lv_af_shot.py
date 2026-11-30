@@ -1,8 +1,10 @@
 """A Studio shot (/api/shoot, KP Studio server over the emulator link) from live view with an AF lens (`kaf`) writes a
 file: the server holds the half press until the firmware's contrast-AF search ends (ContrastAfService +0x154, read with
 KPHB_PEEK) and only then presses the shutter fully. The old fixed 400 ms half press came before the end of the search
-(1.5-6 guest s, tests/test_qemu_lv_af.py), and focus priority dropped the full press: no file. Mode icount, as in
-test_qemu_lv_capture.py (the drive loop starves under MTTCG on a busy host). Skips without a QEMU build or cargo."""
+(1.5-6 guest s, tests/test_qemu_lv_af.py), and focus priority dropped the full press: no file. MTTCG, as `./kp studio
+--emu`: the server's waits are host time, and under icount (guest ~4x slower) the first search after entering live view
+outlasted the 3 s LV_AF_FRESH cap (`no search seen`, no file); the drive no longer starves under MTTCG
+(docs/af-loop-model.md 4.1). Skips without a QEMU build or cargo."""
 import shutil
 import signal
 import subprocess
@@ -32,7 +34,7 @@ def main():
         (sd / "KPHB/HOSTLINK.ON").write_text("test\r\n")
         sock, port = Path(td) / "hl.sock", free_port()
         logf = Path(td) / "server.log"
-        with Session(sdcard=sd, root=root, lens="kaf", mode="icount",
+        with Session(sdcard=sd, root=root, lens="kaf",
                      args=["-chardev", f"socket,id=hostlink,path={sock},server=on,wait=off"]) as q, open(logf, "wb") as log:
             assert q.wait(r"\[AGENT\] USB PTP session start.*order 0x19", 30_000), q.text()[-1500:]
             srv = subprocess.Popen([str(SERVER), "--emu", str(sock), "--port", str(port), "--sessions-dir", str(Path(td) / "s")],
