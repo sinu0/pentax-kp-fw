@@ -296,8 +296,8 @@ pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>) -> Res
         read(hub, path, off, len).await?.0
     } else if up.ends_with(".AVI") {
         // an MJPEG clip: its first frame, a whole JPEG near the start of the movi list
-        let (head, _) = read(hub, path, 0, 2 << 20).await?;
-        avi_first_frame(&head).ok_or_else(|| Error::Ptp(format!("{name}: no MJPEG frame in its first 2 MB")))?.to_vec()
+        let (head, _) = read(hub, path, 0, 4 << 20).await?;
+        avi_first_frame(&head).ok_or_else(|| Error::Ptp(format!("{name}: no MJPEG frame in its first 4 MB")))?.to_vec()
     } else if jpg || up.ends_with(".PNG") {
         read_all(hub, path).await?
     } else {
@@ -478,6 +478,16 @@ pub async fn download(hub: &Hub, sess: &Sessions, path: &str) -> Result<String> 
     let io = |e: std::io::Error| Error::Refused(format!("cannot write {}: {e}", file.display()));
     std::fs::create_dir_all(file.parent().unwrap()).map_err(io)?;
     let part = file.with_file_name(format!("{}.part", file.file_name().unwrap().to_string_lossy()));
+    // a dropped request (browser gone) drops this future: the guard removes the .part then too
+    struct Part<'a>(&'a Path, bool);
+    impl Drop for Part<'_> {
+        fn drop(&mut self) {
+            if !self.1 {
+                let _ = std::fs::remove_file(self.0);
+            }
+        }
+    }
+    let mut guard = Part(&part, false);
     let copy = async {
         use std::io::Write;
         let mut out = std::fs::File::create(&part).map_err(io)?;
@@ -491,13 +501,18 @@ pub async fn download(hub: &Hub, sess: &Sessions, path: &str) -> Result<String> 
             out.write_all(&piece).map_err(io)?;
             at += piece.len() as u64;
         }
+        // still being written (a clip the recorder has open)? The size again; a camera that refuses a read at the end
+        // (not seen in QEMU's PTP) skips this check rather than failing every download.
+        if let Ok((_, now)) = read(hub, path, total, 1).await {
+            if now != total {
+                return Err(Error::Refused(format!("{path}: grew from {total} to {now} B while downloading, try again")));
+            }
+        }
         Ok(())
     };
-    if let Err(e) = copy.await {
-        let _ = std::fs::remove_file(&part); // no half file left behind
-        return Err(e);
-    }
+    copy.await?; // on an error the guard removes the .part
     std::fs::rename(&part, &file).map_err(io)?;
+    guard.1 = true;
     if let Some((s, rel)) = local.strip_prefix("session/").and_then(|l| l.split_once('/')) {
         sess.changed(s, rel);
     }

@@ -1,5 +1,6 @@
 /* Live-view picture source: ffmpeg child + reader threads, see kp-framesrc.h. Reference: emu/soc/framesource.py. */
 #include "qemu/osdep.h"
+#include "qemu/timer.h"
 #include "qapi/error.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
@@ -32,7 +33,7 @@ typedef struct Out {
     QemuThread thread;
     bool started;
     unsigned gen;           /* the child run this reader belongs to */
-    uint64_t used;          /* request count at the last ask: the least recently asked size is replaced */
+    int64_t used;           /* realtime ms of the last ask: a size unasked for a second may be replaced */
 } Out;
 
 struct KpFrameSrc {
@@ -45,7 +46,6 @@ struct KpFrameSrc {
     unsigned gen;
     Out outs[MAX_SIZES];
     int nouts;
-    uint64_t asks;          /* kp_framesrc_frame calls, the clock for Out.used */
     GPid pid;               /* 0: no child */
     int err_fd;             /* the child's stderr */
 };
@@ -412,13 +412,17 @@ GBytes *kp_framesrc_frame(DeviceState *dev, int w, int h, KpYuv fmt)
             return NULL;
         }
         if (i == MAX_SIZES) {   /* full: drop the size asked for least recently (an ended LV mode's) */
-            stop(s);
             i = 0;
             for (int k = 1; k < MAX_SIZES; k++) {
                 if (s->outs[k].used < s->outs[i].used) {
                     i = k;
                 }
             }
+            if (qemu_clock_get_ms(QEMU_CLOCK_REALTIME) - s->outs[i].used < 1000) {
+                set_error(s, "too many different frame sizes at once");   /* all in use: replacing would thrash */
+                return NULL;
+            }
+            stop(s);
             qemu_mutex_lock(&s->lock);
             g_clear_pointer(&s->outs[i].frame, g_bytes_unref);
             qemu_mutex_unlock(&s->lock);
@@ -428,7 +432,7 @@ GBytes *kp_framesrc_frame(DeviceState *dev, int w, int h, KpYuv fmt)
         s->outs[i] = (Out){ .src = s, .w = w, .h = h, .fmt = fmt, .fd = -1 };
         start(s);   /* a camera can be opened only once: one ffmpeg writes every size */
     }
-    s->outs[i].used = ++s->asks;
+    s->outs[i].used = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
     qemu_mutex_lock(&s->lock);
     if (s->outs[i].frame) {
         f = g_bytes_ref(s->outs[i].frame);
