@@ -75,6 +75,10 @@ void main() {
 export function createRenderer(canvas) {
   const gl = canvas.getContext("webgl2", { antialias: false });
   if (!gl) throw new Error("WebGL2 is not available in this browser");
+  // a GPU reset or driver drop takes the textures and program: without this the view stays black for good. Restoring
+  // means rebuilding every renderer with its LUT and reference, which a reload does (pagehide releases held keys).
+  canvas.addEventListener("webglcontextlost", (e) => e.preventDefault()); // ask the browser to restore it
+  canvas.addEventListener("webglcontextrestored", () => location.reload());
   const sh = (type, src) => {
     const s = gl.createShader(type);
     gl.shaderSource(s, src);
