@@ -32,6 +32,7 @@ async function refresh() {
 
 // One call that changes the camera; the selectors stay disabled until it answers (keys may take seconds).
 async function change(path, body) {
+  if (busy) return null; // Undo, Load and EV -/+ stay clickable: a double click must not apply twice
   busy = true;
   render();
   const j = await api(path, body);

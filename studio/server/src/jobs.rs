@@ -357,6 +357,9 @@ impl Ctl {
             let _ = hub.run(|c| c.cmd(&["release swr".into(), "release sws".into()])).await;
         }
         hub.shooting.store(false, Relaxed);
+        // every shot sequence ends with swr and sws up, also a half press /api/af held: State.held must say so
+        hub.held.lock().unwrap().retain(|k| k != "sws" && k != "swr");
+        hub.state.send_modify(|_| ());
         r?;
         // the file shows up once it is written; look for up to 8 s (3 s missed it once in QEMU on a busy host)
         let mut found = Vec::new();

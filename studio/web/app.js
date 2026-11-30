@@ -676,9 +676,17 @@ on("job", (e) => {
   showFocus();
 });
 
-let afOn = false;
+let afOn = false, afBusy = false;
 const setAf = (v) => { afOn = v; $("#hud-af").hidden = !v; for (const x of $$("[data-af]")) x.setAttribute("aria-pressed", v); };
-for (const b of $$("[data-af]")) b.onclick = async () => { if (await api("/api/af", { on: !afOn })) setAf(!afOn); };
+for (const b of $$("[data-af]")) b.onclick = async () => { // one call at a time: a double click sent on:true twice
+  if (afBusy) return;
+  afBusy = true;
+  const v = !afOn;
+  if (await api("/api/af", { on: v })) setAf(v);
+  afBusy = false;
+};
+// the server's held keys are the truth (a reconnect, a release by the last client's goodbye or a shot)
+on("state", (s) => { if (s.connected && !afBusy && Array.isArray(s.held) && s.held.includes("sws") !== afOn) setAf(!afOn); });
 
 const shootBtn = $("#shoot");
 shootBtn.onclick = async () => {
