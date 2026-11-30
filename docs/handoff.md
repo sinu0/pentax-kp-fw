@@ -48,7 +48,8 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [x] QEMU: `camctl_drivefocus` (Studio `/api/focus`, Precision Focus, +5 buttons) logs "drivefocus complete" but `/machine/kp-af pos` never moves (not a QEMU gap: the firmware drives only in live view and only |steps| >= 17 with lens=kaf; `docs/af-loop-model.md` 4.1, check in `tests/test_qemu_lv_af.py`)
 - [x] Studio: `/api/focus` outside live view answers `moved:false` + note and leaves `focus_pos` (2026-11-30)
 - [x] Studio: focus jobs (stack, pull) outside live view and steps below ~17 (kaf) still do nothing silently: refuse at job start (test_studio_emu's pull runs on the status screen: move it into LV first)
-- [ ] QEMU: the `subject` knob (+-2000) cannot reach a lens AF drove to the +-4000 end stop; the AF search then gives up and an LV shot fails
+- [x] QEMU: the `subject` knob (+-2000) cannot reach a lens AF drove to the +-4000 end stop; the AF search then gives up and an LV shot fails (slider now +-4000; the give-up is MTTCG host load, not the range: `docs/af-loop-model.md` 4.1)
+- [ ] Studio `--emu`: LV AF fails on a busy host (MTTCG, 24 CPU hogs: the lens barely moves, first search "in focus" at the start); decide icount `shift=auto` for emu-link when loaded, or a drive robust to vCPU stalls
 - [x] Studio: a drive the firmware refuses as too small (`result : 1`, below ~17 steps on kaf) still counts in `focus_pos`; a slow focus pull sends such steps every tick and the lens never moves. Check whether the agent's `shell` output carries the `result :` line (else accumulate pull steps to a lens-dependent minimum)
 - [ ] QEMU: rerun `test_qemu_liveview` / `test_qemu_wake_liveview` on an idle host at the new 60 Hz VSYNC and note the drop counts (decision #41)
 - [x] QEMU: the sensor VSYNC follows the SG the firmware programs (still LV 59.98 Hz as on the KP, was a fixed 30 Hz; `docs/qemu-plan.md` "Sensor VSYNC rate")
