@@ -341,7 +341,8 @@ static void cp_done(void *opaque)
  * shortcut: no SVR (an LV exposure over several VDs makes the KP's sensor skip VDs); QEMU's LV AE keeps svr=0. */
 static void sg_period(KpLiveView *s)
 {
-    s->vsync_ns = (uint64_t)(s->sg_hd + 1) * (s->sg_vd + 1) * 1000000000ULL / SG_HZ;
+    /* 2 ms .. 1 s: a transient 0 written while HD or VD is reprogrammed would re-arm the tick every ~13 ns */
+    s->vsync_ns = MIN(MAX((uint64_t)(s->sg_hd + 1) * (s->sg_vd + 1) * 1000000000ULL / SG_HZ, 2000000), 1000000000);
 }
 
 static bool on_sg_hd(ARMCPU *cpu, void *opaque)
