@@ -142,8 +142,8 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 ## Tasks
 - [ ] Try the backport mods and apps on the real KP one at a time (start with Custom Image looks and crop; AF, SR and astro last)
 - [x] KP: boot with the new `patcher.kphb` and check `C:\KPHB\PATCHER.LOG` ends with the `TOTAL` line (no tail of an older log) (2026-11-29 smoke: TOTAL ok=44 err=0)
-- [ ] Find why counting UDC ch 3 in the CC's phase-AF drives stops the CC from ending its drive (QEMU counts ch 3 only in DC drives)
-- [ ] Check what `MicromotionFocus` from the viewfinder does on the camera (the DC drives without its interrupts; QEMU ignores it)
+- [x] Find why counting UDC ch 3 in the CC's phase-AF drives stops the CC from ending its drive (QEMU counts ch 3 only in DC drives) — done 2026-11-30: CTUT loads the count, B counts down (the model counted up and never loaded it); counted in every drive now (`docs/af-loop-model.md` 4.5)
+- [x] Check what `MicromotionFocus` from the viewfinder does on the camera (the DC drives without its interrupts; QEMU ignores it) — firmware/QEMU part done 2026-11-30 (`docs/af-loop-model.md` 4.5: no AF access request, 30 % for 1.5 s, timer-2 flood to the CC); whether the motor turns needs the KP
 - [x] Decode the AF unit's high-pass filter and noise table (`FUN_40917174`, `DAT_40917370`) to replace the guessed x 32 gain of the QEMU AF values (`docs/af-loop-model.md` 4.2: shot-noise floor formula and table, FIR taps 16 32 0 -32 -16, 12-bit luma)
 - [ ] Review and apply `ext/af-hpf.patch` (AF values through the decoded FIR, x 8 per pixel instead of x 32; both AF tests pass, 8/8 in focus) — waits for the KP reading above (its 'IIR bypassed' guess now looks wrong)
 - [ ] Decode the AF unit's IIR registers (`AFIIRHBA/B` 0x3921 / 0xe978, `AFIIRVB`) and `AFHSCTL` = 1, and the FIR taps' fixed-point scale, to settle the remaining [G] of the H and V scale — firmware part done 2026-11-30 (`docs/af-loop-model.md` 4.2: layout, hard-coded values, the IIR changes H1); the scale needs the KP (owner): `CAF_AfValueTest` H/V/Y per area on a grey card and on a known edge
