@@ -15,6 +15,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -49,9 +50,11 @@ def last_seconds():
 def run_one(name, env, turbo=None):
     t0 = time.monotonic()
     k = TURBO.get(name, 1) if turbo is None else turbo if name in TURBO else 1
-    env = {**env, "KP_TURBO": str(k)}
     log = EXT / f"{name}.log"
-    with log.open("w") as out:
+    # its own TMPDIR, removed after it: a test stopped by the timeout (or killed) leaves its temp dirs in there,
+    # not in /tmp (RAM here; ~400 MB of kp-* dirs had piled up). Short name: QEMU unix sockets allow ~107 chars.
+    with tempfile.TemporaryDirectory(prefix="t-", dir=env.get("TMPDIR")) as tmp, log.open("w") as out:
+        env = {**env, "KP_TURBO": str(k), "TMPDIR": tmp}
         try:
             rc = subprocess.run([sys.executable, "-I", str(ROOT / "tests" / f"{name}.py")], stdout=out,
                                 stderr=subprocess.STDOUT, env=env, cwd=ROOT, timeout=TIMEOUT_S).returncode
