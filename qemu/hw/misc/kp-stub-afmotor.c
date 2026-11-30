@@ -5,8 +5,8 @@
  * the sensor model (kp-stub-afsensor.c) turns target - pos into a pair of line images.
  * In live view the DC's FocusService drives the same motor (docs/af-loop-model.md, 4): its PWM call FUN_409198e0 gives
  * direction and duty, and the pulses also count on up/down counter ch 3 (0x2c014060, GIC 95), which the DC reads as
- * the lens position and whose compare match ends a drive. The contrast-AF statistics (kp-stub-liveview.c) blur with
- * |target - pos|, so both AF systems focus on the same subject.
+ * the lens position and whose compare match ends a drive (the CC's brake phase reads it too). The contrast-AF
+ * statistics (kp-stub-liveview.c) blur with |target - pos|, so both AF systems focus on the same subject.
  * QOM, /machine/kp-af: target (pulses, writable), pos (read only), rmax (pulses/s at full duty, writable),
  * depth (pulses of defocus that halve the contrast-AF values, writable), range (end stops at 100000 +- range,
  * writable; [G] 4000, the lens travel is not known), target-speed (pulses/s, signed: the subject moves, `target` follows
@@ -48,6 +48,7 @@
 #define OVFF 0x08
 #define UDFF 0x04
 #define UDCC 0x08              /* CCR: written 0, clears the count (Fujitsu UDC, [G] from the call order in FUN_40919b60) */
+#define CTUT 0x40              /* CCR: written 1, loads RCR into the count, reads 0 (the CC's FUN_4003dc7c after RCR = +-2N) */
 #define ORIGIN 100000          /* pos and target start here (unsigned QOM ints); the end stops are ORIGIN +- range */
 
 KpAf kp_af = { .pos = ORIGIN, .target = ORIGIN, .rmax = 3000, .depth = 300, .range = 4000 };
@@ -80,9 +81,7 @@ static void udc_count(int d)
 {
     int n = ((ccr >> 10) & 3) == 3 ? 4 : ((ccr >> 10) & 3) == 2 ? 2 : 1;
 
-    /* shortcut: counts only in the DC's drives. Counting in the CC's phase-AF drives too, the CC never ends its drive
-     * (test_qemu_af, reason not traced): read how AfMotor uses ch 3 (AfAccessor+0xec, GIC 95) before sharing it. */
-    if (!(csr & CSTR) || !d || !dc_drive) {
+    if (!(csr & CSTR) || !d) {
         return;
     }
     csr = (csr & ~3) | (d > 0 ? 2 : 1);
@@ -120,7 +119,10 @@ static void udc_write(void *o, hwaddr off, uint64_t v)
         if (!(v & UDCC)) {
             udcr = 0;
         }
-        ccr = v | UDCC;
+        if (v & CTUT) {
+            udcr = rcr;
+        }
+        ccr = (v | UDCC) & ~CTUT;
     }
     udc_update();
 }
@@ -165,7 +167,8 @@ static void pulse_cb(void *opaque)
     }
     kp_af.pos += moved;
     lash += dir - moved;
-    udc_count(dir);
+    /* B (+1) counts down: the CC loads +2N for a B drive and takes |count| / 2 as the pulses left (FUN_4006e4a4) */
+    udc_count(-dir);
     kp_timer32_count(1);
     qemu_irq_pulse(kp_ext_irq(EXIU_PIN));
     arm();
@@ -232,10 +235,11 @@ static bool stop(ARMCPU *cpu, void *opaque)
 }
 
 /* The DC's drive: this+0xf4 is the power in % (negative: reverse, the brake), this+0xb9 the direction (1: UDC counts
- * up). The firmware's own speed loop sets the power; the lens moves at duty x rmax like the CC's drive. Live view
- * routes GIC 95, 130, 133 and 188 to the DC (ITARGETSR 1); outside it they stay with the CC (2), so a DC drive there
- * (ContrastAfService::MicromotionFocus from the viewfinder, tests/test_qemu_focstack.py) runs without its pulse, speed
- * and compare interrupts and would only stop on its 1.5 s timeout. */
+ * up, half-bridge A). The firmware's own speed loop sets the power; the lens moves at duty x rmax like the CC's drive.
+ * Live view routes GIC 95, 130, 133 and 188 to the DC (ITARGETSR 1, FUN_40343270 after the AF access request); outside
+ * it they stay with the CC (2), so a DC drive there (ContrastAfService::MicromotionFocus from the viewfinder,
+ * tests/test_qemu_focstack.py) sets 30 % once, gets none of its interrupts (the CC gets its 50 us speed-loop timer) and
+ * stops on its 1.5 s timeout (docs/af-loop-model.md 4.5). */
 static bool fs_pwm(ARMCPU *cpu, void *opaque)
 {
     uint32_t t = kp_arg(cpu, 0);
@@ -251,7 +255,7 @@ static bool fs_pwm(ARMCPU *cpu, void *opaque)
     dc_ch[1] = kp_r32(cpu, t + 0x70);
     t_on = pct, t_off = up, t_lr = cpu->env.regs[14];
     dc_drive = true;
-    drive(pct ? (pct > 0) == !!up ? 1 : -1 : 0, MIN(abs(pct), 100) / 100.0, "dc");
+    drive(pct ? (pct > 0) == !!up ? -1 : 1 : 0, MIN(abs(pct), 100) / 100.0, "dc");   /* up = the UDC counts up = A */
     return false;
 }
 
