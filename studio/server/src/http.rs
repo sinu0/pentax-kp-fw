@@ -693,6 +693,9 @@ mod tests {
         assert_eq!(req(addr, "POST", "/api/key", r#"{"key":"menu","ms":10}"#).await.0, 200);
         assert_eq!(req(addr, "POST", "/api/dial", r#"{"dial":"fd","val":-1}"#).await.0, 200);
         assert_eq!(req(addr, "POST", "/api/dial", r#"{"dial":"td","val":1}"#).await.0, 400);
+        for b in [r#"{"dial":"fd","val":51}"#, r#"{"dial":"rd","val":-51}"#, r#"{"dial":"md","val":256}"#, r#"{"dial":"sfd","val":-1}"#] {
+            assert_eq!(req(addr, "POST", "/api/dial", b).await.0, 400, "{b}");
+        }
         assert_eq!(req(addr, "POST", "/api/focus", r#"{"steps":200}"#).await.0, 200);
         assert_eq!(req(addr, "POST", "/api/af", r#"{"on":true}"#).await.0, 200);
         let (c, b) = req(addr, "POST", "/api/cmd", r#"{"lines":["press live 0"]}"#).await;

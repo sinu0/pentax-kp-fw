@@ -245,7 +245,8 @@ mod tests {
         std::fs::write(&src, "x").unwrap();
         let s = SmartSave::default();
         s.changed(src.clone(), "Captures/a.dng", &root);
-        s.changed(src.clone(), "Captures/a.dng", &root); // queued once
+        s.changed(src.clone(), "Captures/a.dng", &root); // queued once, marked changed again
+        assert!(s.0.lock().unwrap().queue.iter().all(|i| i.again));
         s.tick();
         let st = s.status("t");
         assert_eq!(st["queued"], 1);

@@ -305,6 +305,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compose_skips_odd_nv12_sizes() {
+        let mut hdr = [0u32; 12];
+        (hdr[1], hdr[4]) = (1, (3 << 16) | 3); // 3x3 LV, 13 B would be "3*3*3/2"
+        let f = Frame { hdr, lv: vec![0; 13], wire_bytes: 0, wire_lv_bytes: 0, osd: [None, None], exposure: None };
+        assert!(compose(&f, false).is_err()); // no panic, the LV is not composed
+        let f = Frame { hdr: [0, 1, 0, 0, (2 << 16) | 2, 0, 0, 0, 0, 0, 0, 0], lv: vec![0; 6], ..f };
+        assert_eq!(compose(&f, false).unwrap().0, 2);
+    }
+
+    #[test]
     fn header_pack_parse() {
         let mut hdr = [0u32; 12];
         (hdr[0], hdr[1], hdr[4], hdr[9]) = (MAGIC, 0x41, (480 << 16) | 720, (480 << 16) | 720);
