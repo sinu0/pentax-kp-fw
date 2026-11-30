@@ -126,3 +126,7 @@ Doom also needs these:
 - `docs/kp-studio-api.md` describes the Studio HTTP API.
 - `docs/mods.md` covers firmware mods. They build a modified update file and verify it in the emulator, but flashing is left to you, at your own risk.
 - `CLAUDE.md` holds the rules for the AI agents that did much of this work.
+
+## License
+
+GPL-2.0 (`LICENSE`), the same as QEMU, on which the emulator board in `qemu/` is built.
