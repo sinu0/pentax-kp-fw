@@ -167,7 +167,7 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [ ] QEMU viewfinder metering: model the AE sensor itself (pattern, light colour) when needed (Q8)
 - [x] Level 2: trace the no-lens boot race (0xA001 vs the 200 ms wait on flag 0x4c): gone, the wait (`FUN_406cfab0`, data 0x2600) ends within 0.4 ms, 0xA001 comes after mode 1; frame 1 is at 1268 ms (`docs/soc.md` "Boot IPCU timeline")
 - [x] Level 2: let a core woken from a `timer32` park by an interrupt re-check its loop (reset `spins`), so the CC's ack wait `FUN_400af08c` ends at the IPCU ack; removes 4-5 `DPU Com Timeout`s, ~500 ms of the no-lens boot (`docs/soc.md` "Boot IPCU timeline"); done: no timeouts, mode 1 at 414 ms and frame 1 at 652 ms with and without a lens
-- [ ] Give USIO a per-channel CSIO slave hook and turn the CC port chip into a real slave
+- [x] Give USIO a per-channel CSIO slave hook and turn the CC port chip into a real slave — done 2026-11-30: `kp_usio_set_slave`, the port chip (`kp_keys_port_chip`) is the ch1 slave (`docs/mmio.md` "USIO channels 0..4")
 - [ ] Confirm on a real KP that the movie menu has no star-quality line (photo of menu or settings dump, array index 0x6d)
 - [x] Spot-check `Class::vfunc_N` names in the emulator for a few classes
 - [x] Decode the control-panel item enum and menu line tables to name popups 32..73 and dialogs 92..189 (`docs/gui-modes.md`: all but 127)
@@ -219,8 +219,8 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [ ] Compare Samsung NX mini (M7MU) `sdram_param`/`nand_param` with our PAR layouts
 - [ ] Read stubby's `SD.DAT` format and what the M8M ROM loads from the card
 - [ ] Read qemu-expeed and the Z6 II Doom loader; reuse what fits stage 6 and the L2 emulator
-- [ ] Model USIO SCR.TBIE (bit 2) in the TX irq and UPCL / FCR FCL2 clearing the RX FIFO count if a driver needs them (Python and QEMU)
-- [ ] Map GIC ids for USIO channels 0..4 if the firmware uses interrupt-driven output there
+- [x] Model USIO SCR.TBIE (bit 2) in the TX irq and UPCL / FCR FCL2 clearing the RX FIFO count if a driver needs them (Python and QEMU) — done 2026-11-30: not needed (no driver sets TBIE; RDR read after every byte; FCL only at set-up; `docs/mmio.md`)
+- [x] Map GIC ids for USIO channels 0..4 if the firmware uses interrupt-driven output there — done 2026-11-30: GIC 162+2*ch / 163+2*ch (CC `FUN_4003a2d8`, DC `FUN_40a4474c`), wired in kp.c
 - [x] Find how the mode-set file `C:\%08ld.%03ld` is read and the Developers menu entered (`SAVE_NANDFS` dumps NAND sectors to `C:\NANDFS.IMG`: a possible stock read-only dump path) (developers-mode.md: static read-only verdict, DANGEROUS list)
 - [ ] Owner: decide whether to try a `[SAVE_NANDFS]`-only card on the KP (door-open cold boot; read-only by static check and in the emulator, not on hardware)
 - [x] Fix the NAND geometry stub (+0x48 = sectors per page) so `SAVE_NANDFS` runs in the emulator (`tests/test_soc_save_nandfs.py`: no NAND write before the power-off, the power-off writes as a normal one; developers-mode.md)
