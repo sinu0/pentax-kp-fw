@@ -106,6 +106,8 @@ class JpegStream:
 
 
 class QemuViewer(Viewer):
+    exit_with_qemu = False  # --exit-with-qemu
+
     def __init__(self, qmp, proc, lines, png_path, media_dir, shm_path):
         super().__init__(png_path)
         self.stream, self.shot_n = JpegStream(shm_path, self.quit), -1
@@ -128,6 +130,8 @@ class QemuViewer(Viewer):
         return self.png
 
     def _call(self, command, **args):
+        if self.proc.poll() is not None:
+            return None  # QEMU ended: its QMP socket is gone (a BrokenPipe traceback per page poll otherwise)
         with self.qmp_lock:
             return self.qmp.call(command, **args)
 
@@ -203,6 +207,8 @@ class QemuViewer(Viewer):
                 if self.proc.poll() is not None:
                     self.stop_reason = f"exit: QEMU ended with code {self.proc.returncode}"
                     print(f"stop: {self.stop_reason}", flush=True)
+                    if self.exit_with_qemu:
+                        threading.Thread(target=self.server.shutdown, daemon=True).start()  # serve() returns
                     return
                 self.frames = self.stream.n
                 self.dial, self.sfd = self._get("dial"), self._get("sfd")
@@ -227,6 +233,8 @@ def main(argv):
     ap.add_argument("--media-dir", help="folder of live-view videos and pictures, also where uploads go (default: a temporary one)")
     ap.add_argument("--sdcard", help="SD card: a folder (photos land in it) or a FAT image, as `kpemu.py qemu run --sdcard`")
     ap.add_argument("--window", action="store_true", help="also show QEMU's own window (-display gtk), keys map as in the page")
+    ap.add_argument("--exit-with-qemu", action="store_true", help="stop when QEMU ends (./kp emu-link: a dead link must not "
+                    "look alive), instead of serving the page with the stop reason")
     ap.add_argument("--qemu-arg", action="append", default=[], metavar="ARG", help="extra QEMU argument; repeatable")
     opts = ap.parse_args(argv)
     # kill / a closed terminal unwind like Ctrl-C: the finally below stops QEMU and the temp dir is removed (506 were left in /tmp)
@@ -259,7 +267,10 @@ def main(argv):
                 if reply != {}:
                     raise SystemExit(f"--{prop} {value}: {reply.get('desc', reply)}")
             qmp.call("cont")
-            return QemuViewer(qmp, proc, lines, Path(tmp) / "frame.png", media, Path(tmp) / "frame.shm").serve(opts.port)
+            viewer = QemuViewer(qmp, proc, lines, Path(tmp) / "frame.png", media, Path(tmp) / "frame.shm")
+            viewer.exit_with_qemu = opts.exit_with_qemu
+            rc = viewer.serve(opts.port, ready=lambda server: setattr(viewer, "server", server))
+            return 1 if viewer.stop_reason else rc
         finally:
             if proc.poll() is None:
                 proc.kill()

@@ -1078,7 +1078,7 @@ def emu_link(argv):
     sock.unlink(missing_ok=True)
     (base / "qmp.sock").unlink(missing_ok=True)
     print(f"emulator link: {sock}\n  ./kp usb --emu {sock} info", flush=True)
-    view = [sys.executable, "-I", str(root_dir / "tools/kpemu.py"), "qemu", "view", "--root", str(root), "--sdcard", str(sd),
+    view = [sys.executable, "-I", str(root_dir / "tools/kpemu.py"), "qemu", "view", "--exit-with-qemu", "--root", str(root), "--sdcard", str(sd),
             "--qemu-arg=-chardev", f"--qemu-arg=socket,id=hostlink,path={sock},server=on,wait=off",
             # a second QMP socket for KP Studio's emulator knobs (studio/server/src/knob.rs)
             "--qemu-arg=-qmp", f"--qemu-arg=unix:{base / 'qmp.sock'},server=on,wait=off"]
