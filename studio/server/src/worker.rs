@@ -631,6 +631,25 @@ mod tests {
         assert_eq!(mode_name(9999), "Mode_9999");
     }
 
+    #[tokio::test]
+    async fn key_down_is_held_even_when_the_request_is_dropped() {
+        let (hub, _jobs) = Hub::new(true, "demo"); // no worker: the call never answers
+        let h = hub.clone();
+        let t = tokio::spawn(async move { h.key("sws", true).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        t.abort(); // the tab reloaded
+        assert!(hub.held.lock().unwrap().contains("sws"));
+    }
+
+    #[tokio::test]
+    async fn release_all_keeps_keys_when_the_release_fails() {
+        let (hub, jobs) = Hub::new(true, "demo");
+        drop(jobs); // worker gone: run() fails
+        hub.held.lock().unwrap().insert("sws".into());
+        assert!(hub.release_all(&[]).await.is_err());
+        assert!(hub.held.lock().unwrap().contains("sws"));
+    }
+
     #[test]
     fn combine_feeds_unions_unpaused() {
         assert_eq!(combine_feeds([(1, false), (4, true)]), Some(1));
