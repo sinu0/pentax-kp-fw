@@ -17,6 +17,7 @@ import argparse
 import heapq
 import json
 import mmap
+import os
 import queue
 import signal
 import struct
@@ -254,7 +255,8 @@ def main(argv):
                "-global", f"kp-framesrc.media-dir={media}", "-global", f"kp-disp.shm={Path(tmp) / 'frame.shm'}",
                "-qmp", f"unix:{sock},server=on,wait=off",
                "-accel", "tcg,thread=single" if opts.single else "tcg,thread=multi", *q.card_args(opts.sdcard, tmp), *opts.qemu_arg]
-        proc = q.spawn(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        # TMPDIR: kp-stub-files' kpemu-files-* dir goes with this temp dir when QEMU is killed (as in qemu.py)
+        proc = q.spawn(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, "TMPDIR": tmp})
         lines = queue.Queue()
         threading.Thread(target=lambda: [lines.put(raw) for raw in proc.stdout] and lines.put(None), daemon=True).start()
         try:
