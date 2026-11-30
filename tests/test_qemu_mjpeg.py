@@ -179,7 +179,9 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
         for _ in range(count):
             at_p = len(q.log)
             q.press("green", 150)
-            assert q.wait(r"\[MJPEG\] preset -> ", 3000, at_p), q.text()[-1500:]
+            # 8 s: under -j 3 load (VMS_CHANGE_TIME_OVER_ERROR) the app saw the press after 3 s once; no second press,
+            # a late one would then skip a preset
+            assert q.wait(r"\[MJPEG\] preset -> ", 8000, at_p), q.text()[-1500:]
             q.run(150)
 
     # 1. Start [MJPEG Video] on status screen (Preset 0: 2K 24p Cinema, mode 0x01)

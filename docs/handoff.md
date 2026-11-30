@@ -20,7 +20,13 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 3. `movie_progressive` retired (merged): PATCHER.LOG `retired, ignored`, menu without "Movie 1080p60", 1080i records.
 4. Branch `lv-af-shot`: Studio shots in LV with an AF lens (AF.S off focus, flat wall, MF switch, AF.C); also a first shot right after entering LV (waits at most 3 s, `LV_AF_FRESH`: a longer search there gets the full press early) and a shot from meter sleep in LV.
 5. Branch `ptp-pri-restore`: PTP priorities back to stock when the feed is idle and when the USB session ends (see its task line).
-6. MJPEG (`docs/mjpeg-video.md`): KP-proven 2026-11-30: still LV slot 0 (no pink frames), real 99.5 fps at 100 Hz when the LV AE keeps svr=0. Next: `lv_cap=1` on presets 6/7 in dim light (emu-level1), then branch `mjpeg-slots` for presets 4 and 8 and movie LV (rotating slots).
+6. MJPEG (`docs/mjpeg-video.md`; KP-proven 2026-11-30: still LV slot 0, real 99.5 fps when the LV AE keeps svr=0). One card, `MJPEG.KPHB` from branch `mjpeg-slots` (it carries everything on emu-level1 plus rotating slots, JPEG quality up to 1000 and an AE hint on the HUD; `./kp usb put .worktrees/mjpeg-slots/mods/assets/kphb/mjpeg.kphb 'C:\KPHB\APPS\MJPEG.KPHB'`, Studio's sync copies emu-level1's build):
+   a. Preset 5, 10 s: frame sizes near target now (MB/s ~ 10), `enc=`, `drop=`, `wmax=`, picture vs an older clip.
+   b. Preset 6 in the dim room, ISO 3200: `lv_cap=0` (HUD `AE 2 frames`, 50 fps), then `lv_cap=1` (expect 100 fps, `svr=0`).
+   c. Preset 7 (150 Hz) with `lv_cap=1`; preset 8 (200 Hz) with `lv_cap=1`: `rot 1`, `pink=0`, `cpw=` small with `to0`, distinct frames.
+   d. Preset 4 (1080p50 True): `rot 1`, `pink=0`.
+   e. Movie lever position (movie standby LV), one clip: `rot 1`, no duplicate frames, no tear on a pan.
+   f. Studio: MJPEG folder thumbnails, a clip over 256 MB plays (loading %) and downloads.
 Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry and its 10 s window: options a/b/c), which movie_progressive retirement to keep, the AF-C mods.
 
 ## Night run 2026-11-30 (owner away, camera unplugged)
@@ -210,6 +216,7 @@ Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry an
 - [x] KP (owner): `mjpeg-fast` test plan (docs/mjpeg-video.md "KP test plan for the rework"): 1080p60 and 720p streaming rates, `drop`/`fail`/`sub`/`max` fields, bursts with time, shutter and lever stops, a still shot after a big burst (passed 2026-11-29: docs/mjpeg-video.md "KP test of the rework")
 - [x] MJPEG: preset 6 (720p100) runs at the sensor's 50 Hz on the KP (`vd/s*10=500`), not 100 Hz: find why the still-LV sync redirect does not reach 100 Hz (lv-sensor-modes) (2026-11-30: LV AE exposure over one frame, svr>=1; real 99.5 fps when svr=0)
 - [x] MJPEG: keep 100/150 Hz in dim light: cap the LV exposure to one frame (`lv_cap=1`: LVA+0x6810 = one VD; QEMU only)
+- [ ] QEMU: model the ColorProcess write unit (0x20061200: YWCTL, YWBANK, Ch0 banks) so rotating recipes can be tested: tried 2026-11-30 as plain storage plus feeding only YWBANK's Ch0 bank; QEMU's firmware never rewrites YWBANK per frame (stays 0x00000F11, the per-frame `FUN_409575D4` path does not run under the stub), so the model needs that path first; reverted
 - [ ] KP (owner): branch `mjpeg-slots` (JPEG quality up to 1000 = IJG Q100 with the firmware's size model: frames near target, check `enc=`/`drop=`/`wmax=` and the picture; rotating Ch0 slots, docs/mjpeg-video.md "Rotating slots" on that branch): preset 4 (1080p50 True) and 8 (200 Hz) with `pink=0` and distinct frames, a movie-standby clip without duplicates or tears, `cpw=` small with `to0`; on emu-level1 presets 4 and 8 read slot 0 and are expected to give ~3/4 pink frames
 - [ ] KP (owner): `lv_cap=1` on presets 6 and 7 in the dim room (svr, vd/s, cap=; docs/mjpeg-video.md "LV exposure cap"), then 200 Hz (preset 8)
 - [x] MJPEG (blocker): many KP frames are pink (NV12 never written, all 0xFF) or noise, alternating with good ones in every clip since the first test: `get_lv_frame_src` takes slot (ring idx + 2) & 3 of lvbm+0x4C, an unverified guess (QEMU fills every slot, so it cannot catch it); find the buffer of the last completed frame (Studio's LCD_MAIN feed is always right). The 100 Hz clip MJP_0031 has no good frame sampled
