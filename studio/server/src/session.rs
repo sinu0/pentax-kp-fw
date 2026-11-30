@@ -421,6 +421,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert_eq!(std::fs::read(&want).unwrap(), b"raw", "{}", s2.info());
+        let _ = (std::fs::remove_dir_all(&d), std::fs::remove_dir_all(&t)); // /tmp is RAM here
     }
 
     #[test]
