@@ -18,7 +18,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 1. emu-level1 as is (no card change): Studio shot from meter sleep (readiness poll), Camera Control after a change on the camera / a battery swap, AF/metering chips, the INFO toast, the camera's own shot in Recent.
 2. Branch `safe-mode` (sync the card from it): 3 boots, see its task line below. Lowest risk first: it only adds a mark file.
 3. `movie_progressive` retired (merged): PATCHER.LOG `retired, ignored`, menu without "Movie 1080p60", 1080i records.
-4. Branch `lv-af-shot`: Studio shots in LV with an AF lens (AF.S off focus, flat wall, MF switch, AF.C); also a first shot right after entering LV (waits at most 3 s, `LV_AF_FRESH`: a longer search there gets the full press early) and a shot from meter sleep in LV.
+4. Branch `lv-af-shot` (branch `lv-af-shot-stress` = it merged onto emu-level1 of 2026-11-30 + test_qemu_lv_af_shot under MTTCG + `--emu` stress counts: LV shots 14/20 -> 20/20, status screen 20/20; merge that one after this check): Studio shots in LV with an AF lens (AF.S off focus, flat wall, MF switch, AF.C); also a first shot right after entering LV (waits at most 3 s, `LV_AF_FRESH`: a longer search there gets the full press early) and a shot from meter sleep in LV.
 5. Branch `ptp-pri-restore`: PTP priorities back to stock when the feed is idle and when the USB session ends (see its task line).
 6. MJPEG (`docs/mjpeg-video.md`; KP-proven 2026-11-30: still LV slot 0, real 99.5 fps when the LV AE keeps svr=0). One card, `MJPEG.KPHB` from branch `mjpeg-slots` (it carries everything on emu-level1 plus rotating slots, JPEG quality up to 1000 and an AE hint on the HUD; `./kp usb put .worktrees/mjpeg-slots/mods/assets/kphb/mjpeg.kphb 'C:\KPHB\APPS\MJPEG.KPHB'`, Studio's sync copies emu-level1's build):
    a. Preset 5, 10 s: frame sizes near target now (MB/s ~ 10), `enc=`, `drop=`, `wmax=`, picture vs an older clip.
@@ -39,6 +39,7 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - Studio: `--demo` shot writes a demo file; stuck camera call -> `connected:false` after 6 s; LAN client fixes (decision #40 open); parser robustness tests (robust.rs, robust.test.mjs) found and fixed an XMP panic, a 4 GB RLE pre-allocation and unbounded OSD layers.
 - Tests: `./kp test` reruns a parallel failure alone (`ok*`), gives each test its own TMPDIR; the SmartSave Rust test cleans up.
 - Not done on purpose: tether `seen` forgetting vanished paths (a transient empty DCIM listing would re-download the whole card); fetch timeouts in the web UI (long downloads/exports).
+- `--emu` LV shots without a file (6/20) were all the 400 ms half press vs contrast AF (focus priority), fixed on `lv-af-shot`; the OSD+JPEG feed flags (79) were not a cause, although merge 59121aa says so (its UI fix is still right: the feed now follows the frame's GUI mode).
 - Note: the running Studio on 8732 serves `studio/web` from disk; restart it to get the matching server (else the AF badge can come back on after a shot with AF held).
 
 - [ ] Owner: remove old test leftovers in /tmp (~420 MB RAM): `kp-sess-ss-*`, `kpemu-files-*`, `kpemu-media-*`, old `kp-agent-*`/`kp-modeach-*` (only when no test runs)
