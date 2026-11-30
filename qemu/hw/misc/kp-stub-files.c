@@ -6,7 +6,7 @@
  *   A:, B:, E:  <root>/res/A, B, E (root: the directory of -kernel main.bin). The first write to a
  *               drive copies it to a temporary directory and continues there: the resources never change.
  *   others      an empty temporary directory (C: as an inserted card without files).
- * Names are matched without regard to case; file times are fixed (2017-01-01).
+ * Names are matched without regard to case; file times are fixed: the day kp-rtc starts at (2026-01-01).
  * Log lines on stderr: `files: open B:\LogData.bin (read) -> 0, 256 bytes`, failed opens, changes.
  * C: is the machine property `sdcard=DIR`, served in place (as `--set sdcard=DIR` in the Python emulator).
  */
@@ -36,7 +36,9 @@
 enum { OK = 0, BAD_HANDLE = 2, FAILED = 4, NOT_FOUND = 5 };
 #define ATTR_DIR 0x10
 #define ATTR_FILE 0x20
-#define FAT_DATE ((2017 - 1980) << 9 | 1 << 5 | 1)
+/* The clock's day (kp-rtc does not run): a date-named folder is reused only when its FAT date is the clock's day
+ * (DcfDirectoryNameService::GetDirectoryType 0x4048022c); 2017 made every shot open a new folder. */
+#define FAT_DATE ((2026 - 1980) << 9 | 1 << 5 | 1)
 /* shortcut: a fixed 1 GB volume, half free, for every drive. Use the real numbers when the card's free space matters. */
 #define CLUSTER_BYTES 0x8000
 #define CLUSTERS 0x8000

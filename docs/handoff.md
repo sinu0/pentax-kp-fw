@@ -168,6 +168,7 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [ ] QEMU: give the AF sensor stub a per-block shift factor: the selected block 12 converts at twice the defocus per shift near focus (+400: first drive planned at 777 pulses), trace its block modes first (`docs/af-loop-model.md` 7, "Second model gap")
 - [ ] QEMU AF-C: a subject in one block (per-block shift in `kp-stub-afsensor.c`) to exercise the block selection and the hold to another block
 - [ ] Find the per-block factor that puts the AF-C motion flip at ~37 units (1.6 x the threshold 23, `docs/af-loop-model.md` 9)
+- [ ] KP (owner): EV button state (docs/sysparam.md "Exposure compensation"): in Tv press EV + front dial, release, then turn the rear dial alone: does EV move, and is the next EV + rear dial press ignored, as in QEMU?
 - [ ] KP (owner): measure the body AF motor speed (pulses/s at full duty) to set `rmax`; it sets the overshoot of the AF-C moving-object drive in QEMU
 - [x] Name the `Wobbling` states and thresholds (from code only, `docs/af.md` "`Wobbling` states and thresholds")
 - [x] Trace where the `Wobbling` engine bit (0x820b bit 2) comes from: the lens's own reply, screw-drive lenses always classic (`docs/soc.md` "KAF lens ROM")
