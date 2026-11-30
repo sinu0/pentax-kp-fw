@@ -19,7 +19,7 @@ Names: the product is shown as Prism Studio (was KP Studio). Tabs, renamed 2026-
 | `POST /api/af` | `{"on": true}` | `{"ok": true}`: `hold sws` / `release sws` |
 | `POST /api/shoot` | `{}` | `{"ok": true}`: `hold sws`, `hold swr`, release both |
 | `GET /api/ls?path=C:\DCIM` | | `{"ok": true, "entries": [{"name", "dir", "size"}]}` (0x9F05) |
-| `GET /api/file?path=...` | | file bytes (0x9F07); `Range: bytes=a-b` gets 206 (8 MB per answer), `video/*` type for .AVI/.MOV/.MP4 |
+| `GET /api/file?path=...` | | file bytes (0x9F07); `Range: bytes=a-b` gets 206 (8 MB per answer, files of any size), without Range at most 256 MB (refused above); `video/*` type for .AVI/.MOV/.MP4; the gallery's AVI player reads clips in 8 MB ranges |
 | `GET /api/setting?id=0x2c3` | | `{"ok": true, "id": 707, "val": 0}` |
 | `POST /api/setting` | `{"id": 707, "val": 1}` | `{"ok": true, "old": 0}`: ID < 0x2F8, val <= 0xFF, old value journaled |
 | `GET /api/camera` | | `{"ok": true, "values": Values, "options": {field: [choices]}, "undo": n, "readonly": {...}}`: Camera Control, read back from the settings |

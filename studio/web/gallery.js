@@ -157,7 +157,8 @@ async function showExif(f) {
 function setA(p) { selA = p; if (!compare) setCompare(true); else show(); }
 
 async function show() {
-  const f = selB && files.get(selB), cmp = compare && selA && selA !== selB, vid = f && isVideo(f.name);
+  const f = selB && files.get(selB), vid = f && isVideo(f.name);
+  const cmp = compare && selA && selA !== selB && !isVideo(files.get(selA)?.name || ""); // a clip has no still to compare
   stopVideo();
   $("#g-vid").hidden = !vid;
   $("#g-wrap").hidden = !f;
@@ -217,6 +218,21 @@ function stopVideo() {
   $("#g-mov").removeAttribute("src");
   $("#g-mov").load(); // drops the download
 }
+// The whole clip in 8 MB Range pieces (the server holds at most 256 MB of one read; a clip may be bigger), with progress.
+async function fetchRanges(url, size, alive, progress) {
+  const out = new Uint8Array(size), step = 8 << 20;
+  for (let at = 0; at < size;) {
+    const r = await fetch(url, { headers: { Range: `bytes=${at}-${Math.min(size, at + step) - 1}` } });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status} ${r.statusText}`);
+    const part = new Uint8Array(await r.arrayBuffer());
+    if (!alive()) return null;
+    if (!part.length) break;
+    out.set(part.subarray(0, size - at), at);
+    at += part.length;
+    progress(at);
+  }
+  return out.buffer;
+}
 async function showVideo(f) {
   const avi = /\.avi$/i.test(f.name), url = `/api/file?path=${encodeURIComponent(f.path)}`;
   $("#g-mov").hidden = avi;
@@ -226,11 +242,11 @@ async function showVideo(f) {
   btn.disabled = true;
   btn.textContent = "Play";
   label.textContent = "loading…";
-  const r = await fetch(url).catch((e) => ({ ok: false, status: 0, statusText: e.message, json: async () => ({}) }));
-  const buf = r.ok ? await r.arrayBuffer() : null;
-  if (vplay !== me) return;
   const fail = (m) => { label.textContent = ""; showError(`${f.name}: ${m}`); };
-  if (!buf) return fail((await r.json().catch(() => ({}))).error || `HTTP ${r.status} ${r.statusText}`);
+  let buf;
+  try { buf = await fetchRanges(url, f.size, () => vplay === me, (n) => { label.textContent = `loading ${Math.round((100 * n) / f.size)}%`; }); }
+  catch (e) { return vplay === me && fail(e.message); }
+  if (vplay !== me || !buf) return;
   let a;
   try { a = parseAvi(buf); } catch (e) { return fail(e.message); }
   const last = a.frames.length - 1;

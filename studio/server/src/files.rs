@@ -41,9 +41,6 @@ pub async fn read(hub: &Hub, path: &str, off: u64, len: u64) -> Result<(Vec<u8>,
     while (out.len() as u64) < len && off + (out.len() as u64) < total {
         let (p, at, n) = (path.to_string(), off + out.len() as u64, (len - out.len() as u64).min(CHUNK as u64) as usize);
         let (chunk, t) = hub.run(move |c| c.read_range(&p, at, n)).await?;
-        if t > MAX_FILE {
-            return Err(Error::Refused(format!("{path}: {t} B is more than the server reads")));
-        }
         total = t;
         if chunk.is_empty() {
             break;
@@ -54,8 +51,16 @@ pub async fn read(hub: &Hub, path: &str, off: u64, len: u64) -> Result<(Vec<u8>,
     Ok((out, total))
 }
 
+/// The whole file, refused over MAX_FILE (it is held in memory); `read` serves ranges of any file (a clip's Range).
 pub async fn read_all(hub: &Hub, path: &str) -> Result<Vec<u8>> {
-    read(hub, path, 0, MAX_FILE).await.map(|r| r.0)
+    let (mut data, total) = read(hub, path, 0, CHUNK as u64).await?;
+    if total > MAX_FILE {
+        return Err(Error::Refused(format!("{path}: {total} B is more than the server reads at once")));
+    }
+    if total > data.len() as u64 {
+        data.extend(read(hub, path, data.len() as u64, total - data.len() as u64).await?.0);
+    }
+    Ok(data)
 }
 
 /// The largest JPEG preview in a TIFF (DNG, PEF) whose IFDs lie in `head`: (offset, length).
