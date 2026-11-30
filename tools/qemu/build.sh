@@ -20,7 +20,8 @@ printf "arm_common_ss.add(when: 'CONFIG_KP', if_true: files('kp.c'))\n" >> "$Q/h
 # The hook table and the stubs use ARM CPU state: arm_common_ss, not system_ss.
 ours() { (cd "$ROOT/qemu/hw/misc" && ls kp-*.c | grep $1 -E '^kp-(hook|stub-)' | sed "s/.*/'&',/" | tr -d '\n'); }
 printf "system_ss.add(when: 'CONFIG_KP', if_true: files(%s))\n" "$(ours -v)" >> "$Q/hw/misc/meson.build"
-printf "arm_common_ss.add(when: 'CONFIG_KP', if_true: files(%s))\n" "$(ours '')" >> "$Q/hw/misc/meson.build"
+# jpeg: libjpeg, which QEMU finds for VNC; the JPEG stub encodes with it (kp-stub-jpeg.c)
+printf "arm_common_ss.add(when: 'CONFIG_KP', if_true: [files(%s), jpeg])\n" "$(ours '')" >> "$Q/hw/misc/meson.build"
 for p in "$ROOT"/qemu/patches/*.patch; do
     [ -e "$p" ] || continue
     echo "patch $p"

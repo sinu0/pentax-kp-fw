@@ -16,8 +16,8 @@ for p in glib-2.0 pixman-1; do
 done
 if [ -n "$missing" ]; then
     echo "missing:$missing"
-    echo "  Arch:   sudo pacman -S --needed python git ffmpeg imagemagick ninja pkgconf base-devel glib2 pixman gtk3"
-    echo "  Debian: sudo apt install python3-venv git ffmpeg imagemagick ninja-build pkg-config build-essential libglib2.0-dev libpixman-1-dev libgtk-3-dev"
+    echo "  Arch:   sudo pacman -S --needed python git ffmpeg imagemagick ninja pkgconf base-devel glib2 pixman gtk3 libjpeg-turbo"
+    echo "  Debian: sudo apt install python3-venv git ffmpeg imagemagick ninja-build pkg-config build-essential libjpeg-dev libglib2.0-dev libpixman-1-dev libgtk-3-dev"
     exit 1
 fi
 echo "ok  host tools"
