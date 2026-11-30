@@ -374,6 +374,9 @@ pub fn run(hub: Arc<Hub>, jobs: mpsc::Receiver<Job>, mut connect: impl FnMut() -
     }
 }
 
+/// The shortest time between two LV frames the feed asks for (125 fps, above any KP LV rate).
+const MIN_LV_FRAME: Duration = Duration::from_millis(8);
+
 fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<()> {
     let lost = || Err(Error::Usb("link lost during a command".into()));
     let mut st = State {
@@ -393,6 +396,7 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
     let mut last_exp_push = Instant::now() - Duration::from_secs(1);
     let mut last_frame_exp = Instant::now() - Duration::from_secs(10);
     let mut no_lv = false;
+    let mut lv_wait: Option<Duration> = None;
     let mut next_temp = Instant::now();
     loop {
         while let Ok(job) = jobs.try_recv() {
@@ -555,7 +559,13 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
                     hub.frames.send_replace(Some(Arc::new(f)));
                     frame_err.clear();
                     if has_lv {
-                        continue; // the agent paces LV frames on the LCD's VSYNC
+                        // the agent paces LV frames on the LCD's VSYNC (KP <= ~56 fps); QEMU's runs several times faster
+                        // (~300 fps seen), which only burns host CPU: at most one frame per MIN_LV_FRAME
+                        let left = MIN_LV_FRAME.saturating_sub(t0.elapsed());
+                        if left.is_zero() {
+                            continue;
+                        }
+                        lv_wait = Some(left);
                     }
                     // No LV (status screen, menus, a shot being saved): back-to-back polls (~300/s) kept a
                     // LV shot in mode 259 for 15+ s on the KP; pace them at ~25/s instead.
@@ -572,6 +582,7 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
         // idle (or a frame error): wait for a command, the status tick, or a feed client (100 ms)
         let wait = if shooting { Duration::from_millis(100) } else { next_tick.saturating_duration_since(Instant::now()) };
         let wait = wait.min(Duration::from_millis(if std::mem::take(&mut no_lv) { 40 } else { 100 }));
+        let wait = lv_wait.take().map_or(wait, |w| wait.min(w));
         match jobs.recv_timeout(wait) {
             Ok(job) => {
                 hub.enter();
