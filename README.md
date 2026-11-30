@@ -1,48 +1,128 @@
-# Pentax KP firmware 1.31: emulator and tools
+# Pentax KP firmware 1.31: emulator, apps and Prism Studio
 
-Reverse engineering of the Pentax KP firmware 1.31: the camera running in an emulator (QEMU, with our board and devices), apps
-loaded from the SD card on a stock camera (zero-flash), and firmware mods. Nothing is flashed to a camera by these tools.
+Unofficial reverse engineering of the Pentax KP (firmware 1.31). Three parts:
 
-## Quick start (Linux)
+- **Emulator.** The KP's own firmware boots in QEMU, using our board model of the Milbeaut SoC and its devices. It covers the menus, live view, shooting to the SD card and the USB link.
+- **Zero-flash apps.** Programs load from the SD card into RAM on a stock camera: a launcher menu, live-view tools, MJPEG video and Doom. Nothing is flashed and the firmware is not modified. After power-off the camera is stock again.
+- **Prism Studio.** A web app for tethered shooting over USB, for both the real camera and the emulator. It has live view with overlays, focus aids, exposure control, automations (focus stacking, HDR and others) and a photo library.
+
+![Prism Studio with the emulated KP in live view](docs/img/studio-liveview.jpg)
+
+| The camera menu in the emulator | Doom on the KP | Zebra mod in live view |
+|---|---|---|
+| ![menu](docs/img/l2-m4-menu.png) | ![doom](docs/img/doom-e1m1.png) | ![zebra](docs/img/zebra-mod.png) |
+
+> Not affiliated with Ricoh Imaging. Pentax is a trademark of Ricoh Imaging. This repository holds no Ricoh firmware or other
+> Ricoh files: you download the official update file yourself. Use at your own risk.
+
+## 1. Setup (Linux)
+
+1. Download the official **PENTAX KP firmware 1.31** from Ricoh Imaging's support site.
+2. Put `kp_v131.zip` (or the `fwdc232b.bin` inside it) in `download/`.
+3. Run setup:
 
 ```sh
-./kp setup      # host tools check, .venv, firmware unpack, QEMU build (first time ~1 min, then seconds)
-./kp view       # then open http://127.0.0.1:8765/
+./kp setup        # checks host tools, makes .venv, unpacks the firmware, builds QEMU (re-runnable)
 ```
 
-`./kp setup` needs the Ricoh firmware file: download PENTAX KP firmware **1.31** from Ricoh Imaging's support site and save
-`kp_v131.zip` (or the `fwdc232b.bin` in it) in `download/`. Setup checks its SHA-256 and says what else is missing (with the
-`pacman`/`apt` line to install it). It is safe to run again at any time.
+Setup checks the SHA-256 of the firmware file. If something is missing, it prints the `pacman` or `apt` line that installs it.
 
-## Commands
+To build Prism Studio you need Rust (`cargo`). The web apps need nothing extra.
 
-| Command | What it does |
+## 2. The emulator
+
+```sh
+./kp view                 # the camera in the browser: http://127.0.0.1:8765/
+./kp studio --emu         # Prism Studio connected to the emulated camera: http://127.0.0.1:8732/
+./kp studio --demo        # Prism Studio without any camera
+```
+
+In `./kp view`, click the buttons or use the keyboard:
+
+| Key | Button |
 |---|---|
-| `./kp view [--lens kaf] [--dial M] [--sdcard DIR] [--window]` | The camera in the browser: click the body or use the keyboard (M=MENU, I=INFO, arrows+Enter, P=Playback, L=Live view, S=Shutter, Space=half press). `--window` also opens QEMU's own window. |
-| `./kp app launcher` | The launcher menu (hold GREEN+INFO): apps from `C:\KPHB\APPS.INI`, Doom and Hello. Add an app: copy its `.kphb` to `KPHB/APPS/` and add `[Name]`, `bin=`, `desc=` to `APPS.INI` (section order = menu order). |
-| `./kp app doom` | Doom on the stock firmware, loaded from the SD card the way the real camera does it (zero-flash). Needs the shareware `DOOM1.WAD` in `ext/dl/doom1.wad`. Also `hello`, `patcher`. The card stays in `ext/kp-app/<app>/sd`. |
-| `./kp run --until 'New Mode Id 1$'` | Boot without a viewer, for scripts (`--ms N`, `--screendump FILE.png`, `--lens`, `--dial`). |
-| `./kp card SD_DIR --mode doom` | Make an SD card for the **real camera** (`launcher [--mods]`, `dump`, `hello`, `patcher`, `doom`); see below. |
-| `./kp usb info\|ls\|get\|put\|logs\|do\|sync` | The **real camera** over the USB cable (camera menu: USB connection = PTP): copy files to and from its card, `sync` the built apps, read `KPHB/*.LOG`, and drive it through the test agent of launcher cards: `./kp usb do "press menu" "sleep 500" "press ok"` (keys go through the firmware's own key emulation; commands in `mods/assets/kphb/agent.c`). |
-| `./kp test [NAME\|quick] [-j N]` | Run `tests/test_*NAME*.py`, N at a time (default CPUs/6); logs go to `ext/<test>.log`, the table (test, result, seconds) to `ext/test-report.txt`. `quick`: boot, launcher, agent, hostlink, patcher and every MODS.INI mod on/off in ~20 s; `./kp test qemu`: the whole QEMU suite in ~5 min. Turbo is on by default: in the tests listed in `TURBO` (`tests/run.py`), waits that only wait for a firmware timer (the 1-minute auto power-off, the settle after a boot) run guest time 8-10 times faster; `--no-turbo` runs everything in real time, `--turbo K` sets K. Run `./kp test --no-turbo` regularly (before a merge, at least weekly): turbo starves the firmware a little, so it can hide a timing bug. |
-| `./kp build` | Rebuild QEMU (`./kp view` and friends also do it when `qemu/` changed). |
+| M | MENU |
+| I | INFO |
+| Arrows, Enter | D-pad, OK |
+| P | Playback |
+| L | Live view |
+| Space | Half press |
+| S | Shutter |
 
-The lower-level tools (`tools/kpemu.py` with its function-level emulator, `tools/pfw.py`, `tools/kpmod.py`) are
-described in their own `--help` and in `docs/`.
+Options:
 
-## On the real camera (zero-flash)
+- `--lens kaf` attaches a lens.
+- `--dial M` sets the mode dial.
+- `--sdcard DIR` uses a folder as the SD card.
 
-The stock firmware's debug mode runs `C:\script\startup.ttl` from the card, which loads our loader into RAM: no flashing,
-no NAND writes. Once per camera: unlock script mode with `./kp card SD_DIR --enable-script-mode` and a cold boot with the
-card door open (`docs/developers-mode.md`). After that, `./kp card SD_DIR --mode doom` (or `dump`, `patcher`) makes the app
-card. Details and what was verified: `docs/stage4-stage6.md` section 5.
+## 3. On a real Pentax KP
 
-Do not press OK on Development Menu5 `LENS CPU FWUP`: it flashes the lens CPU.
+You need firmware **1.31**, an SD card (FAT32 or exFAT) and a USB cable. Mount the card on your computer; below it is `SD`.
 
-## Where to read next
+**Once per camera: turn on script mode.** This uses the camera's built-in developer mode.
 
-- `docs/handoff.md`: current state and open tasks
-- `docs/index.md`: every doc in one line; `CLAUDE.md`: rules for agents
-- `docs/qemu-plan.md`: the QEMU emulator; `docs/soc.md`, `docs/scenarios.md`: device and firmware notes from the retired Python emulator
-- `docs/decisions.md`: decisions log; `docs/recovery-plan.md`: before anything is flashed
-- `docs/code-map.md`: firmware map and the Ghidra pseudo-C in `unpacked/decomp/` (optional, not needed to run)
+1. Make the unlock card:
+
+   ```sh
+   ./kp card SD --enable-script-mode
+   ```
+
+2. Do a cold boot with the card door open:
+   1. Remove the battery.
+   2. Insert the card and leave the card door **open**.
+   3. Set the power switch to ON.
+   4. Insert the battery.
+
+The camera saves its own "script mode" setting and switches off. It is a camera setting written by Ricoh's firmware; these tools never write to the camera's flash memory. Details are in `docs/developers-mode.md`.
+
+**Each time: the app card.**
+
+```sh
+./kp card SD --mode launcher --mods     # the launcher, the apps, the USB agent and the runtime mods (MODS.INI)
+```
+
+Put the card in and switch the camera on normally. Hold **GREEN + INFO** to open the launcher, which lists:
+
+- live-view histogram, zebra and tone curve;
+- Star AF and star FWHM;
+- fine focus and focus stacking;
+- MJPEG video up to 3K, with 720p100 slow motion;
+- subject tracking in live view;
+- USER mode banks;
+- Doom.
+
+Without a card the camera starts stock.
+
+Doom also needs these:
+- the shareware `DOOM1.WAD` in `ext/dl/doom1.wad`;
+- `doom.kphb`, built with `python mods/assets/kphb/doom/build_doom.py` from [doomgeneric](https://github.com/ozkl/doomgeneric) (GPL-2.0), cloned into `ext/doomgeneric`.
+
+**Prism Studio on the camera.**
+
+1. Connect the camera with the USB cable. The camera must boot from the launcher card: its agent switches USB to PTP.
+2. Start Studio:
+
+   ```sh
+   ./kp studio                  # http://127.0.0.1:8732/  (add --allow-shoot to let Studio release the shutter)
+   ./kp usb info                # the same link from the command line: ls, get, put, sync, do "press menu"
+   ```
+
+**Safety:**
+- Nothing here flashes the camera.
+- A hang is cured by removing the battery.
+- Do **not** press OK on Development Menu5 `LENS CPU FWUP`: it flashes the lens CPU.
+
+## 4. Tests
+
+```sh
+./kp test quick           # boot, launcher, agent, patcher and every mod on/off, about 1 minute
+./kp test qemu            # the whole QEMU suite, about 5 minutes
+```
+
+## More
+
+- `docs/index.md` has every document in one line.
+- `docs/handoff.md` has the current state and open tasks.
+- `docs/kp-studio-api.md` describes the Studio HTTP API.
+- `docs/mods.md` covers firmware mods. They build a modified update file and verify it in the emulator, but flashing is left to you, at your own risk.
+- `CLAUDE.md` holds the rules for the AI agents that did much of this work.
