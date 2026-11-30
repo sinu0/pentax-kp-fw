@@ -309,9 +309,13 @@ impl Sessions {
     pub fn forget(&self, cam: &str) {
         let key = norm_cam_path(cam);
         let files = &mut self.cur.lock().unwrap().1.files;
-        if let Some(rel) = files.remove(&key) {
-            let n = (1..).find(|n| !files.contains_key(&format!("{key}#old-{n}"))).unwrap();
-            files.insert(format!("{key}#old-{n}"), rel);
+        // the whole old shot: its RAW+JPEG twin too, else the new photo would pair with the old one's stem
+        let stem = key.rsplit_once('.').map_or(key.clone(), |k| format!("{}.", k.0));
+        let old: Vec<String> = files.keys().filter(|k| **k == key || (k.starts_with(&stem) && !k[stem.len()..].contains(['\\', '#']))).cloned().collect();
+        for k in old {
+            let rel = files.remove(&k).unwrap();
+            let n = (1..).find(|n| !files.contains_key(&format!("{k}#old-{n}"))).unwrap();
+            files.insert(format!("{k}#old-{n}"), rel);
         }
     }
 
@@ -479,6 +483,8 @@ mod tests {
         assert!(s2.current_files().iter().any(|f| f.0 == l1), "the old photo stays in the session");
         let (l5, _) = s2.target("C:\\DCIM\\100PENTX\\IMGP0001.PEF", None).unwrap();
         assert_ne!(l5, l1);
+        // a fresh name, not the old shot's stem (neither its own #old entry nor its old JPEG twin)
+        assert!(!l5.contains("Shoot1_LookA_0001"), "{l5}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
