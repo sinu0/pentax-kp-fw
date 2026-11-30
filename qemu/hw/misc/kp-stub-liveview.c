@@ -354,6 +354,14 @@ static bool on_stop(ARMCPU *cpu, void *opaque)
     s->running = false;
     timer_del(s->vsync_timer);
     timer_del(s->cp_timer);
+    /* the session's buffers go back to the pool: feeding them later overwrote whatever got them next (an app's
+     * ring, a pool block header: rel_mpl data abort in test_qemu_mjpeg); the next session's recipes are set up anew */
+    s->nrecipes = 0;
+    for (int i = 0; i < MAX_RECIPES; i++) {
+        for (int ch = 0; ch < 2; ch++) {
+            g_clear_pointer(&s->filled[i][ch], g_bytes_unref);
+        }
+    }
     return false;
 }
 
