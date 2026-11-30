@@ -267,7 +267,7 @@ static void kp_init(MachineState *machine)
     MemoryRegion *sysmem = get_system_memory();
     MemoryRegion *low = g_new(MemoryRegion, 1);
     MemoryRegion *alias = g_new(MemoryRegion, 1);
-    DeviceState *gic, *exiu, *dev, *gpio, *nandc;
+    DeviceState *gic, *exiu, *dev, *gpio, *nandc, *usio;
 
     kp_ready = true;
     if (kp_turbo > 1) {
@@ -319,8 +319,13 @@ static void kp_init(MachineState *machine)
     qdev_prop_set_chr(dev, "chardev", serial_hd(0));
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x2C090000);
+    for (int ch = 0; ch < 5; ch++) {    /* RX, TX: both go to the channel's one handler (docs/mmio.md) */
+        kp_wire(dev, 2 * ch, gic, 162 + 2 * ch);
+        kp_wire(dev, 2 * ch + 1, gic, 163 + 2 * ch);
+    }
     kp_wire(dev, 2 * 5, gic, 206);      /* debug UART: RX, TX */
     kp_wire(dev, 2 * 5 + 1, gic, 207);
+    usio = dev;
 
     dev = qdev_new("kp-ipcu");
     object_property_add_child(qdev_get_machine(), "kp-ipcu", OBJECT(dev));   /* its counters, for tests */
@@ -334,6 +339,7 @@ static void kp_init(MachineState *machine)
     kp_map("kp-rtc", 0xD0003000);
     kp_map("kp-pmon", 0xD0004000);
     kp_keys_create(0xD0004008);  /* the SWITCH register, over kp-pmon's page */
+    kp_usio_set_slave(usio, 1, kp_keys_port_chip, NULL);
     kp_disp_create(0x200C0000, qdev_get_gpio_in(gic, 77 - KP_GIC_INTERNAL),   /* HDMI vsync */
                    qdev_get_gpio_in(gic, 76 - KP_GIC_INTERNAL));              /* LCD vsync */
     exiu = kp_map("kp-exiu", 0xFFF6F000);

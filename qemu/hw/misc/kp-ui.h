@@ -19,14 +19,18 @@ void kp_disp_power_cut(void);
  * QOM path /machine/kp-keys. */
 DeviceState *kp_keys_create(hwaddr switch_reg);
 
-/* CC side, for the hooks that replace the CC's port chip (emu/soc/devices/cc_keys.py):
- *  PORT_WRITE 0x4002D60C  Modify(this, port, clear, set)  -> kp_keys_port_write(port, clear, set)
- *  PORT_BYTE  0x4002C71C  r5 = port, r0 = byte read       -> if (kp_keys_port_read(r5, &b)) r0 = b
+/* USIO CSIO slave: called for each byte the master sends on its channel, returns the byte clocked in; `first` = the
+ * first byte since the driver set the channel mode up (SMR written), which the drivers do for every transfer. */
+typedef uint8_t KpUsioSlave(void *opaque, uint8_t out, bool first);
+void kp_usio_set_slave(DeviceState *usio, int ch, KpUsioSlave *xfer, void *opaque);
+
+/* The CC's port chip as a CSIO slave (USIO ch1, the board attaches it). */
+uint8_t kp_keys_port_chip(void *opaque, uint8_t out, bool first);
+
+/* CC side, for the hooks that replace the CC's e-dial and lens reads (emu/soc/devices/cc_keys.py):
  *  EDIAL_READ 0x400D4104  (obj, ch)                       -> r0 = kp_keys_edial_read(ch)
  *  KAF_ROM_READ 0x400BAB20 when kp_keys_lens_kaf(): write kp_keys_kaf_rom (first 19 bytes) to arg0 + 0xE4;
  *  KAF_ROM_BYTES 0x400BA864 (this, first, count) when kp_keys_lens_kaf(): rom[first..first+count) to this + 0xE4 + first */
-void kp_keys_port_write(unsigned port, uint32_t clear, uint32_t set);
-bool kp_keys_port_read(unsigned port, uint8_t *byte);
 uint8_t kp_keys_edial_read(unsigned ch);
 bool kp_keys_lens_kaf(void);
 extern uint8_t kp_keys_kaf_rom[46];
