@@ -212,7 +212,7 @@ Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry an
 - [ ] Studio (owner): check the gallery's MJPEG folder and the .AVI/.MOV players in a browser on the real card (merged untested end to end)
 - [x] Studio: clips over 256 MB (`MAX_FILE`) do not open; the AVI player fetches the whole file first (Range reads of any size now; the player reads 8 MB ranges with progress)
 - [x] Studio: downloading a clip over 256 MB is still refused (`read_all`); stream it to the session file instead (16 MB pieces, the .part removed on error)
-- [ ] KP (owner): Studio gallery: play a clip over 256 MB (1080p60 ~60 s) and watch the loading %
+- [ ] KP (owner): Studio gallery: play a clip over 256 MB (1080p60 ~60 s) and watch the loading %; the MJPEG folder's tiles show each clip's first frame (`/api/thumb` reads 2 MB)
 - [x] Merge `mjpeg-fast` into emu-level1 (KP test passed; mjpeg, kphb_build, quick green; launcher failed once at -j 4 under load waiting 5 s for "New Mode Id 1", green alone)
 - [ ] MJPEG: wait on an LV vsync event instead of polling the counter with `sleep_ms(1)` (find the event flag the LV task sets per frame)
 - [x] QEMU: `kp-stub-liveview.c` fills every recipe seen since boot, also those of ended LV sessions whose buffers the pool has handed out again (it overwrote the MJPEG ring); drop a recipe at LV stop, then let `test_qemu_mjpeg.py` run in one boot

@@ -255,6 +255,20 @@ pub async fn exif(hub: &Hub, path: &str) -> Result<Value> {
     Ok(json!({"ok": true, "exif": exif_summary(&head).unwrap_or_else(|| json!({}))})) // {} when the file has no Exif
 }
 
+/// The first `00dc` chunk of an AVI that holds a whole JPEG (SOI first) inside `head`.
+fn avi_first_frame(head: &[u8]) -> Option<&[u8]> {
+    let mut i = 0;
+    while let Some(k) = head.get(i..).and_then(|h| h.windows(4).position(|w| w == b"00dc")) {
+        let at = i + k;
+        let n = u32::from_le_bytes(head.get(at + 4..at + 8)?.try_into().ok()?) as usize;
+        if let Some(f) = head.get(at + 8..at + 8 + n).filter(|f| f.starts_with(&[0xFF, 0xD8])) {
+            return Some(f);
+        }
+        i = at + 1;
+    }
+    None
+}
+
 /// A JPEG's APP1 Exif (with the IFD1 thumbnail) sits in its first bytes.
 const JPEG_HEAD: u64 = 64 << 10;
 
@@ -280,6 +294,10 @@ pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>) -> Res
     };
     let jpeg = if let Some((off, len)) = small {
         read(hub, path, off, len).await?.0
+    } else if up.ends_with(".AVI") {
+        // an MJPEG clip: its first frame, a whole JPEG near the start of the movi list
+        let (head, _) = read(hub, path, 0, 2 << 20).await?;
+        avi_first_frame(&head).ok_or_else(|| Error::Ptp(format!("{name}: no MJPEG frame in its first 2 MB")))?.to_vec()
     } else if jpg || up.ends_with(".PNG") {
         read_all(hub, path).await?
     } else {
@@ -577,6 +595,15 @@ pub async fn sync(hub: &Arc<Hub>, root: &Path) -> Result<(Vec<String>, Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn avi_frames() {
+        let mut avi = b"RIFF\0\0\0\0AVI LIST\x04\0\0\0hdrl00dc\x02\0\0\0xx".to_vec(); // a non-JPEG 00dc first
+        avi.extend(b"00dc\x06\0\0\0\xFF\xD8\x01\x02\xFF\xD9");
+        assert_eq!(avi_first_frame(&avi), Some(&b"\xFF\xD8\x01\x02\xFF\xD9"[..]));
+        assert_eq!(avi_first_frame(&avi[..avi.len() - 1]), None); // cut off inside the frame
+        assert_eq!(avi_first_frame(b"RIFF"), None);
+    }
 
     #[test]
     fn folder_dirs() {
