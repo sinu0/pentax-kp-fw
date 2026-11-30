@@ -559,8 +559,8 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
                     hub.frames.send_replace(Some(Arc::new(f)));
                     frame_err.clear();
                     if has_lv {
-                        // the agent paces LV frames on the LCD's VSYNC (KP <= ~56 fps); QEMU's runs several times faster
-                        // (~300 fps seen), which only burns host CPU: at most one frame per MIN_LV_FRAME
+                        // the agent waits for the next LV buffer only for HW JPEG (0x40); raw LV (flags 15, the default)
+                        // comes back as fast as it is copied, ~340 fps on QEMU, mostly repeats: at most one per MIN_LV_FRAME
                         let left = MIN_LV_FRAME.saturating_sub(t0.elapsed());
                         if left.is_zero() {
                             continue;
