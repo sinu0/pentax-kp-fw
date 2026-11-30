@@ -250,8 +250,9 @@ pub fn compose(f: &Frame, osd: bool) -> Result<(usize, usize, Vec<u8>), String> 
         if w == 0 || h == 0 {
             continue; // an empty layer has nothing to blend (and would index an empty buffer)
         }
-        if w * h > 1 << 20 {
-            return Err(format!("OSD{i} {w}x{h} is too big")); // an RLE run of 4 B could otherwise decode to GBs
+        if w * h > 1 << 22 {
+            // an RLE run of 4 B could otherwise decode to GBs; 4 Mpx leaves room for an HDMI-sized layer (the LCD's is 0.35)
+            return Err(format!("OSD{i} {w}x{h} is too big"));
         }
         let px = if o.rle { rle_decode(&o.data, w * h)? } else { o.data.clone() };
         if px.len() != w * h * 4 {
