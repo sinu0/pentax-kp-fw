@@ -152,8 +152,11 @@ async fn key(State(app): S, b: Bytes) -> Result<Json<Value>> {
     }
     let B { key, ms, action } = body(&b)?;
     let ms = ms.unwrap_or(120);
-    if !KEYS.contains(&key.as_str()) || ms > 10_000 {
-        return Err(Error::Refused(format!("key: one of {} and ms <= 10000", KEYS.join(", "))));
+    if !KEYS.contains(&key.as_str()) {
+        return Err(Error::Refused(format!("key: {key:?} is not one of {}", KEYS.join(", "))));
+    }
+    if ms > 10_000 {
+        return Err(Error::Refused(format!("key: ms {ms} is over 10000")));
     }
     if key == "swr" {
         app.ctl.shoot_allowed()?; // a full press is a shot
@@ -176,6 +179,11 @@ async fn dial(State(app): S, b: Bytes) -> Result<Json<Value>> {
     let B { dial, val } = body(&b)?;
     if !["fd", "rd", "md", "sfd"].contains(&dial.as_str()) {
         return Err(Error::Refused("dial: fd, rd, md or sfd".into()));
+    }
+    // fd/rd are clicks (a whole aperture or shutter range is < 40), md/sfd a position or 255 (give it back)
+    let ok = if dial == "fd" || dial == "rd" { val.abs() <= 50 } else { (0..=255).contains(&val) };
+    if !ok {
+        return Err(Error::Refused(format!("dial: {dial} {val} is out of range (fd/rd -50..50 clicks, md/sfd 0..255)")));
     }
     agent(&app, vec![format!("dial {dial} {val}")]).await
 }
@@ -232,11 +240,18 @@ async fn trigger(State(app): S) -> Result<Json<Value>> {
     Ok(Json(json!({"ok": true, "file": file})))
 }
 
+/// 503 with the reason the camera is gone (as /api/state's `error` says), for calls that need it up front.
+fn connected(app: &App) -> Result<()> {
+    let st = app.hub.state.borrow();
+    if st.connected {
+        return Ok(());
+    }
+    Err(Error::NoCamera(format!("no camera: {}", st.error.as_deref().unwrap_or("not connected"))))
+}
+
 /// Shutter, aperture, ISO, EV, mode, battery as cached by the status tick (`null` where unknown).
 async fn exposure(State(app): S) -> Result<Json<Value>> {
-    if !app.hub.state.borrow().connected {
-        return Err(Error::NoCamera("no camera".into()));
-    }
+    connected(&app)?;
     let mut v = serde_json::to_value(&*app.hub.exposure.lock().unwrap()).unwrap();
     v["ok"] = true.into();
     Ok(Json(v))
@@ -365,6 +380,7 @@ async fn jobs_list(State(app): S) -> Json<Value> {
 
 async fn jobs_start(State(app): S, b: Bytes) -> Result<Json<Value>> {
     let spec: Spec = body(&b)?;
+    connected(&app)?; // else the job starts and fails a moment later with the same news
     let id = app.ctl.start(spec)?;
     Ok(Json(json!({"ok": true, "id": id})))
 }

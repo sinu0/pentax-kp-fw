@@ -539,7 +539,11 @@ impl Cam for Camera {
     fn read_range(&mut self, path: &str, off: u64, len: usize) -> Result<(Vec<u8>, u64)> {
         self.fs_path(path, 0)?;
         let off = u32::try_from(off).map_err(|_| Error::Refused("offset past 4 GB".into()))?;
-        let (rp, chunk) = self.call(KPHB_FS_READ, &[off, len.min(1 << 20) as u32], None, T_LONG)?;
+        // the agent answers 0x2002 to a read only when it cannot open the file (agent.c fsread_check)
+        let (rp, chunk) = self.call(KPHB_FS_READ, &[off, len.min(1 << 20) as u32], None, T_LONG).map_err(|e| match e {
+            Error::Ptp(m) if m.ends_with("response 0x2002") => Error::Ptp(format!("{path}: cannot open it on the card (no such file?)")),
+            e => e,
+        })?;
         Ok((chunk, rp.first().copied().unwrap_or(0) as u64))
     }
 

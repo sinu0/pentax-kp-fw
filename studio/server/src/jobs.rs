@@ -583,7 +583,7 @@ impl Ctl {
         // the KP drops dial clicks now and then (a large change stopped 2 clicks short), so read back and turn again
         for _ in 0..3 {
             let code = self.hub.run(|c| c.setting_get(EV_COMP)).await?;
-            let cur = ev_clicks(code, per_ev).ok_or_else(|| Error::Ptp(format!("hdr: EV compensation code {code} is not on a step")))?;
+            let cur = ev_clicks(code, per_ev).ok_or_else(|| Error::Ptp(format!("EV compensation: code {code} is not on a step")))?;
             if cur == clicks {
                 return Ok(());
             }
@@ -599,7 +599,7 @@ impl Ctl {
         }
         let (now, want) = (self.hub.run(|c| c.setting_get(EV_COMP)).await?, ev_code(clicks, per_ev));
         if now != want {
-            return Err(Error::Ptp(format!("hdr: EV compensation code {now}, wanted {want} (the dial did not take)")));
+            return Err(Error::Ptp(format!("EV compensation: code {now}, wanted {want} (the EV button + rear dial did not take)")));
         }
         Ok(())
     }
