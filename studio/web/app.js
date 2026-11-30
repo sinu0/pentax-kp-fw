@@ -124,7 +124,7 @@ function banner() {
   b.hidden = !at.length && !camDown;
   if (b.hidden) return;
   const s = Math.max(0, Math.ceil((Math.min(...at) - Date.now()) / 1000));
-  b.textContent = at.length ? `Server connection lost: ${Object.keys(retryAt).join(", ")} — reconnecting${s ? ` in ${s} s` : "…"}` : `Camera disconnected${S.state.error ? `: ${S.state.error}` : ""} — reconnecting…`; // the server says why (e.g. no emulator link)
+  b.textContent = at.length ? `Server connection lost: ${Object.keys(retryAt).join(", ")} — reconnecting${s ? ` in ${s} s` : "…"}` : `Camera disconnected${S.state?.error ? `: ${S.state.error}` : ""} — reconnecting…`; // the server says why (e.g. no emulator link)
 }
 setInterval(banner, 500);
 on("state", banner);
