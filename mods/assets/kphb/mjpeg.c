@@ -586,6 +586,7 @@ typedef struct {
     uint32_t ring_idx;
     uint32_t vsync;
     uint8_t  is_fullres;
+    uint8_t  rot;         /* Ch0 rotates over the 4 slots (movie / remote LV, drive modes 0x10..0x17) */
 } lv_frame_src_t;
 
 static int get_lv_frame_src(lv_frame_src_t *out) {
@@ -605,10 +606,18 @@ static int get_lv_frame_src(lv_frame_src_t *out) {
                 uint32_t sp = *(const volatile uint16_t *)(bayer + 10u);
                 uint32_t uv_off = *(const volatile uint32_t *)(lvbm + 0x108u);
                 uint32_t ridx = *(const volatile uint32_t *)FW_LVBM_RING_IDX & 3u;
-                /* Still LV (kind 0, recipe type 0): ColorProcess Ch0 always writes YCC slot 0, and the firmware's own
-                 * LCD resize reads slot 0 (SetupResizeProcessConfig 0x409C8130). The other slots are never written in
-                 * still LV (KP: pink 0xFF / noise frames). Movie LV keeps the old guess (its clips looked right). */
-                uint32_t slot = *(const volatile uint8_t *)(lv + 0x7DBu) ? (ridx + 2u) & 3u : 0u;
+                /* Recipe types 0/3 (still and magnified LV, +0x440 = 1): ColorProcess Ch0 always writes YCC slot 0 (the
+                 * firmware's LCD resize reads it, SetupResizeProcessConfig 0x409C8130; KP: the other slots are never
+                 * written). Types 1/2/4/5 (remote LV lv+0x7DB bit 1, movie lv+0x959C, drive modes 0x10..0x17:
+                 * CreateRecipeSequence / FUN_409D0760) rotate over the slots: the Ch0 start bank YWBANK 0x20061210 bits 4-5
+                 * is the slot of the frame being written or the next; once ColorProcess is idle (0x20060004 bits 0-3
+                 * clear) the last finished frame is the one before it. The capture loop waits for that idle. */
+                uint32_t fevd = *(const volatile uint32_t *)(lv + 0xA38u);
+                uint32_t mode = ram_ptr(fevd) ? *(const volatile uint8_t *)(fevd + 0x20u) : 0u;
+                uint32_t rot = *(const volatile uint8_t *)(lv + 0x959Cu) || (*(const volatile uint8_t *)(lv + 0x7DBu) & 2u) ||
+                               (mode >= 0x10u && mode <= 0x17u);
+                uint32_t slot = rot ? ((R(0x20061210u) >> 4) + 3u) & 3u : 0u;
+                (void)ridx;
                 uint32_t yb = *(const volatile uint32_t *)(lvbm + 0x4Cu + slot * 4u);
                 if (yb >= RAM_BASE && yb < 0x80000000u &&
                     sw >= 160u && sw <= 6096u && sh >= 120u && sh <= 4144u &&
@@ -621,6 +630,7 @@ static int get_lv_frame_src(lv_frame_src_t *out) {
                     out->ring_idx   = ridx;
                     out->vsync      = *(const volatile uint16_t *)(lv + 0x7E8u);
                     out->is_fullres = 1u;
+                    out->rot        = (uint8_t)rot;
                     return 1;
                 }
             }
@@ -650,6 +660,7 @@ static int get_lv_frame_src(lv_frame_src_t *out) {
  * hw_jpeg_submit / hw_jpeg_wait split the two so the caller works while the codec runs. */
 static uint32_t g_enc_to, g_enc_ovf, g_enc_bad;  /* failed encodes: no answer in 250 ms, too big/empty, no SOI */
 static uint32_t g_pink;  /* frames whose Y samples are all 0xFF: a buffer the ISP never wrote (KP self-check) */
+static uint32_t g_cpw_n, g_cpw_sum, g_cpw_max, g_cpw_to;  /* rotating slots: waits for ColorProcess idle (ms), timeouts */
 
 static uint32_t hw_jpeg_submit(const lv_frame_src_t *src, uint32_t out_w, uint32_t out_h, uint8_t *dst) {
     if (!dst || !g_eflg_ok || out_w < 64u || out_h < 64u) return 0u;
@@ -1250,6 +1261,7 @@ static void record_avi_session(void) {
     r->cur = g_ring;
     r->burst = burst;
     g_enc_to = g_enc_ovf = g_enc_bad = g_pink = 0u;
+    g_cpw_n = g_cpw_sum = g_cpw_max = g_cpw_to = 0u;
     uint32_t missed = 0u;               /* sensor frames that came and went between two encodes */
     uint32_t enc_n = 0u, enc_ms_sum = 0u, enc_max = 0u, sub_ms_sum = 0u;
     uint32_t pend_n = 0u, pend_t = 0u;  /* encoded frame waiting to be stored (in g_jpg_buf[pend_k]) */
@@ -1273,8 +1285,8 @@ static void record_avi_session(void) {
     }
     put_s(g_status, path + 14); /* "MJP_NNNN.AVI" */
     hud_draw(1, &src, 0u, 0u, 0u, 0u);
-    api->printf("[MJPEG] REC START %s %ux%u (src %ux%u) preset=%u (%s) target=%uKB %s=%ux%uKB pool free=%u max=%u\n",
-                path, out_w, out_h, src.w, src.h, g_preset, pr->name, target_bytes >> 10, burst ? "burst" : "ring",
+    api->printf("[MJPEG] REC START %s %ux%u (src %ux%u rot %u) preset=%u (%s) target=%uKB %s=%ux%uKB pool free=%u max=%u\n",
+                path, out_w, out_h, src.w, src.h, src.rot, g_preset, pr->name, target_bytes >> 10, burst ? "burst" : "ring",
                 burst ? 1u : RING_BLKS, g_blk_size >> 10, pool_free0, pool_big0);
 
     const char *why = "app";            /* why the clip ended (log) */
@@ -1304,6 +1316,14 @@ static void record_avi_session(void) {
             if (d > 1u && d < 0x8000u) missed += d - 1u;  /* a backward step is a counter reset, not 65k frames */
         }
         last_vsync = src.vsync;
+        if (src.rot) {  /* rotating slots: wait (bounded) for ColorProcess idle, then take the slot before the bank */
+            uint32_t tw = api->ticks_ms();
+            while ((R(0x20060004u) & 0xFu) && api->ticks_ms() - tw < 12u) {}
+            uint32_t dw = api->ticks_ms() - tw;
+            g_cpw_n++; g_cpw_sum += dw; if (dw > g_cpw_max) g_cpw_max = dw;
+            if (R(0x20060004u) & 0xFu) g_cpw_to++;
+            if (!get_lv_frame_src(&src) || src.is_fullres != full0 || src.w < out_w || src.h < out_h) { why = "src"; break; }
+        }
         if (src.is_fullres && y_unwritten(&src)) g_pink++;
 
         uint32_t te0 = api->ticks_ms();
@@ -1424,6 +1444,10 @@ static void record_avi_session(void) {
     p = put_s(p, " fail="); p = put_u(p, g_enc_to); p = put_s(p, "/"); p = put_u(p, g_enc_ovf);
     p = put_s(p, "/"); p = put_u(p, g_enc_bad);
     p = put_s(p, " pink="); p = put_u(p, g_pink);
+    if (g_cpw_n) {  /* rotating slots: ColorProcess idle wait avg/max ms and timeouts */
+        p = put_s(p, " cpw="); p = put_u(p, udiv32(g_cpw_sum, g_cpw_n)); p = put_s(p, "/"); p = put_u(p, g_cpw_max);
+        p = put_s(p, "/to"); p = put_u(p, g_cpw_to);
+    }
     p = put_s(p, " drop="); p = put_u(p, dropped);
     p = put_s(p, " miss="); p = put_u(p, missed);
     p = put_s(p, burst ? " burst" : " blk="); if (!burst) p = put_u(p, g_ring_head);
