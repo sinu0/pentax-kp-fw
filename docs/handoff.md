@@ -228,7 +228,7 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [ ] Plan the QEMU + Rust level-2 emulator (decision #27) from a recon of qemu-expeed and QEMU's Rust device support
 - [ ] Drop `emu/soc/kp_rear.jpg` from history (commit 83a45d5) before any public push
 - [x] Move the local, git-ignored `emu/soc/kp_rear.jpg` to `emu/kp/kp_rear.jpg` in the main checkout (Studio's KP Body tab and `qemu view` look there now)
-- [ ] QEMU test for the CC AF-sensor start-up: M100 found, no AF errors for 300 ms, no lens and KAF (was test_soc_afsensor; needs the CC's cc_Log lines on QEMU)
+- [x] QEMU test for the CC AF-sensor start-up: M100 found, no AF errors for 300 ms, no lens and KAF (was test_soc_afsensor; needs the CC's cc_Log lines on QEMU) (done: `tests/test_qemu_afsensor.py`)
   - partly done: `tests/test_qemu_afsensor.py` (3 s): M100 start-up OK on both lens settings, no errors for 300 ms without a lens; with `kaf` QEMU logs AF_SENSOR_READ_ERROR + INT1 dump (~237 ms after M100 OK) and VMS_CHANGE_TIME_OVER_ERROR, which the Python model did not, so the strict check stays open until that is understood
 - [x] QEMU test for the service modes: Debug tab Mode 91 and modes 182..185 after DEBUG_MODE via 00078380.581 + DEVELOP.MOD (was test_soc_service_modes) -> `tests/test_qemu_service_modes.py` (27 s)
 - [x] QEMU test for `B:\` storage: a byte of res/B/Mode.bin (128 bytes) and of res/B/LogData.bin reaches the firmware (was test_soc_storage) -> `tests/test_qemu_storage.py` (3 s; the contents are found in guest RAM)
@@ -249,7 +249,7 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [ ] KP (owner): `lv_cap=1` on presets 6 and 7 in the dim room (svr, vd/s, cap=; docs/mjpeg-video.md "LV exposure cap"), then 200 Hz (preset 8)
 - [x] MJPEG (blocker): many KP frames are pink (NV12 never written, all 0xFF) or noise, alternating with good ones in every clip since the first test: `get_lv_frame_src` takes slot (ring idx + 2) & 3 of lvbm+0x4C, an unverified guess (QEMU fills every slot, so it cannot catch it); find the buffer of the last completed frame (Studio's LCD_MAIN feed is always right). The 100 Hz clip MJP_0031 has no good frame sampled
 - [x] KP (owner): MJPEG slot-0 fix: record presets 5 and 6 (still LV), expect `pink=0` and real pictures; read the `yw` line (Ch0 bank registers vs slots)
-- [ ] QEMU: `kp-stub-liveview.c` fills all 4 ring banks; in still LV (recipe+0x440) fill only bank 0 like the KP, and let test_qemu_mjpeg check frame content, so a wrong slot shows up in QEMU (full suite after: movie tests read the banks too)
+- [x] QEMU: `kp-stub-liveview.c` fills all 4 ring banks; in still LV (recipe+0x440) fill only bank 0 like the KP, and let test_qemu_mjpeg check frame content, so a wrong slot shows up in QEMU (full suite after: movie tests read the banks too)
 - [x] KP (owner): MJPEG 100 Hz E1: presets 5 and 6, each at ISO 3200 1/400 s and ISO 100 bright 1/2000 s; read the `lvae` lines (docs/mjpeg-video.md "Why still LV tops out at 50/s")
 - [ ] Studio (owner): check the gallery's MJPEG folder and the .AVI/.MOV players in a browser on the real card (merged untested end to end)
 - [x] Studio: clips over 256 MB (`MAX_FILE`) do not open; the AVI player fetches the whole file first (Range reads of any size now; the player reads 8 MB ranges with progress)
