@@ -437,6 +437,15 @@ impl Ctl {
         Ok(moved)
     }
 
+    fn lv_needed() -> Error {
+        Error::Refused("focus stack/pull needs live view: the camera drives focus only there".into())
+    }
+
+    /// Moves focus for a job; fails the job when the camera did not move (live view left).
+    async fn drive(&self, steps: i32) -> Result<()> {
+        if self.focus(steps).await? { Ok(()) } else { Err(Self::lv_needed()) }
+    }
+
     pub fn list(&self) -> Vec<JobInfo> {
         self.jobs.lock().unwrap().clone()
     }
@@ -453,6 +462,12 @@ impl Ctl {
         let (kind, total) = spec.check()?;
         if matches!(spec, Spec::Stack { .. } | Spec::Interval { .. } | Spec::Hdr { .. }) {
             self.shoot_allowed()?;
+        }
+        if matches!(spec, Spec::Stack { .. } | Spec::Pull { .. })
+            && !self.hub.demo
+            && self.hub.state.borrow().gui_mode.is_some_and(|m| !matches!(m, 3 | 12))
+        {
+            return Err(Self::lv_needed());
         }
         let mut cancel = self.cancel.lock().unwrap();
         if cancel.is_some() {
@@ -514,18 +529,18 @@ impl Ctl {
                     let f = self.shoot(None).await?;
                     done(i + 1, f.unwrap_or_else(|| "no new file".into()));
                     if i + 1 < frames && !cancel.load(Relaxed) {
-                        self.focus(step).await?;
+                        self.drive(step).await?;
                         moved += step;
                         self.sleep(Duration::from_millis(settle_ms as u64), cancel).await;
                     }
                 }
                 if ret {
-                    self.focus(-moved).await?;
+                    self.focus(-moved).await?; // best effort: a refusal here must not fail a finished stack
                 }
             }
             Spec::Pull { from, to, duration_s, ease: kind } => {
                 let pos = self.hub.focus_pos.load(Relaxed);
-                self.focus(from - pos).await?;
+                self.drive(from - pos).await?;
                 let n = ((duration_s * 10.0) as i32).max(1);
                 let t0 = Instant::now();
                 for k in 1..=n {
@@ -533,7 +548,7 @@ impl Ctl {
                         break;
                     }
                     let target = from + ((to - from) as f64 * ease(kind.as_deref(), k as f64 / n as f64)).round() as i32;
-                    self.focus(target - self.hub.focus_pos.load(Relaxed)).await?;
+                    self.drive(target - self.hub.focus_pos.load(Relaxed)).await?;
                     let due = t0 + Duration::from_secs_f64(duration_s * k as f64 / n as f64);
                     self.sleep(due.saturating_duration_since(Instant::now()), cancel).await;
                 }
@@ -697,6 +712,10 @@ mod tests {
         assert!(usb.shoot_allowed().is_err());
         let interval: Spec = serde_json::from_str(r#"{"type": "interval", "every_s": 5, "frames": 3}"#).unwrap();
         assert!(matches!(usb.start(interval), Err(Error::Refused(_))));
+        // focus jobs need live view when the mode is known
+        let pull: Spec = serde_json::from_str(r#"{"type": "pull", "from": 0, "to": 9, "duration_s": 1}"#).unwrap();
+        usb.hub.state.send_modify(|s| s.gui_mode = Some(1));
+        assert!(matches!(usb.start(pull), Err(Error::Refused(m)) if m.contains("live view")));
         usb.allow_shoot.store(true, Relaxed);
         assert!(usb.shoot_allowed().is_ok());
         assert!(ctl("emu").shoot_allowed().is_ok() && ctl("demo").shoot_allowed().is_ok());

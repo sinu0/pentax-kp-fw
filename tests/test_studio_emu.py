@@ -250,7 +250,10 @@ def main():
             assert code == 200, r
             print(f"gallery: {len(gal['files'])} files, thumb {len(jpg)} B, download {dl['local']}")
 
-            # a job: start, refuse a second, cancel
+            # a job: start (in live view: focus jobs are refused elsewhere), refuse a second, cancel
+            assert api.post("/api/jobs", {"type": "pull", "from": 0, "to": 40, "duration_s": 1})[0] == 400
+            assert api.post("/api/key", {"key": "live", "action": "down"})[0] == 200
+            api.wait_state(lambda s: s["gui_mode"] == 3, 15, "live view for the job")
             code, job = api.post("/api/jobs", {"type": "pull", "from": 0, "to": 40, "duration_s": 20, "ease": "inout"})
             assert code == 200, job
             assert api.post("/api/jobs", {"type": "pull", "from": 0, "to": 1, "duration_s": 1})[0] == 409
@@ -263,6 +266,8 @@ def main():
                     break
                 time.sleep(0.2)
             assert jobs[-1]["state"] == "cancelled", jobs
+            assert api.post("/api/key", {"key": "live", "action": "up"})[0] == 200
+            api.wait_state(lambda s: s["gui_mode"] == 1, 15, "status screen after the job")
             assert api.state()["job"] is None and api.post("/api/key", {"key": "lv"})[0] == 400
             print(f"job: {jobs[-1]}")
             stop.set()
