@@ -717,9 +717,12 @@ mod tests {
         assert_eq!(req(addr, "GET", "/api/file?path=C:%5Cnope", "").await.0, 502);
         assert_eq!(req(addr, "GET", "/", "").await.0, 200);
 
-        // v2
+        // v2: a shot with the AF half press held releases it, and State.held says so
+        assert_eq!(req(addr, "POST", "/api/af", r#"{"on":true}"#).await.0, 200);
+        assert!(hub.held.lock().unwrap().contains("sws"));
         let (c, b) = req(addr, "POST", "/api/shoot", "{}").await;
         assert_eq!((c, b.contains(r#""ok":true"#), b.contains(r#""file":"#)), (200, true, true), "{b}");
+        assert!(hub.held.lock().unwrap().is_empty(), "{:?}", hub.held.lock().unwrap());
         let (c, b) = req(addr, "POST", "/api/trigger", "{}").await; // idle: same as /api/shoot
         assert_eq!((c, b.contains(r#""ok":true"#)), (200, true), "{b}");
         // a bounced footswitch: two triggers at once give one shot and one 409
