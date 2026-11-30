@@ -265,8 +265,10 @@ static uint8_t *jpeg_encode(const uint8_t *l, const uint8_t *c, unsigned pitch, 
 {
     struct jpeg_compress_struct ci;
     struct jpeg_err err;
-    unsigned char *out = NULL;
-    unsigned long size = 0;
+    /* our own first buffer: libjpeg frees only buffers it grew itself, so a longjmp after a grow leaves `out` valid
+     * to free (jpeg_mem_dest's own 4 KB buffer would be freed by it and then again by us) */
+    unsigned long size = 64 * 1024;
+    unsigned char *out = malloc(size), *first = out;
     g_autofree uint8_t *line = g_malloc(ow * 3);
     JSAMPROW row = line;
 
@@ -274,7 +276,7 @@ static uint8_t *jpeg_encode(const uint8_t *l, const uint8_t *c, unsigned pitch, 
     err.mgr.error_exit = jpeg_fail;   /* the default exit()s QEMU */
     if (setjmp(err.jump)) {
         jpeg_destroy_compress(&ci);
-        free(out);
+        free(first);   /* term_destination never ran: `out` is still ours */
         return NULL;
     }
     jpeg_create_compress(&ci);
@@ -307,6 +309,9 @@ static uint8_t *jpeg_encode(const uint8_t *l, const uint8_t *c, unsigned pitch, 
     }
     jpeg_finish_compress(&ci);
     jpeg_destroy_compress(&ci);
+    if (out != first) {
+        free(first);   /* the output outgrew it: libjpeg's grown buffer is the result */
+    }
     *len = size;
     return out;
 }
@@ -344,10 +349,13 @@ static bool encode(ARMCPU *cpu, void *opaque)
         }
     }
     if ((opt[2] == 1 || opt[2] == 2) && w && h) {
-        g_autofree uint8_t *l = g_malloc((size_t)pitch * h), *c = g_malloc((size_t)pitch * (h / rows));
+        /* chroma: rows rounded up (an odd height reads row h/rows) and 2 B of slack (an odd width with pitch == w
+         * reads Cr one past the row) */
+        size_t cbytes = (size_t)pitch * ((h + rows - 1) / rows);
+        g_autofree uint8_t *l = g_malloc((size_t)pitch * h), *c = g_malloc0(cbytes + 2);
 
         kp_read(cpu, luma, l, (size_t)pitch * h);
-        kp_read(cpu, chroma, c, (size_t)pitch * (h / rows));
+        kp_read(cpu, chroma, c, cbytes);
         for (int i = 0; i < ARRAY_SIZE(qualities); i++) {
             g_free(data);
             data = jpeg_encode(l, c, pitch, rows, ow, oh, w / ow, qualities[i], &len);

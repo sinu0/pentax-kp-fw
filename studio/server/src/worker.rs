@@ -253,6 +253,10 @@ impl Hub {
         let line = format!("{} {key}", if down { "hold" } else { "release" });
         // a press is recorded before it is sent: the worker runs it even when this request is dropped (tab reload),
         // and a key missing from `held` would never be released by the last client's goodbye
+        if let Some(d) = self.stuck() {
+            // refused before anything is sent: a press recorded now would show AF held once the camera answers again
+            return Err(Error::NoCamera(format!("camera not answering ({} s in one call)", d.as_secs())));
+        }
         if down {
             self.held.lock().unwrap().insert(key.into());
             self.state.send_modify(|_| ());

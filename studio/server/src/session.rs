@@ -304,9 +304,15 @@ impl Sessions {
         self.dir.join(name).join(rel).is_file().then(|| format!("session/{name}/{rel}"))
     }
 
-    /// Drop `cam` from the index: its local file is another photo, a new download takes a new name.
+    /// `cam` now names another photo: its old local file stays in the index under `cam#old-N` (the client list and
+    /// annotations keep it), and a new download of `cam` takes a new name.
     pub fn forget(&self, cam: &str) {
-        self.cur.lock().unwrap().1.files.remove(&norm_cam_path(cam));
+        let key = norm_cam_path(cam);
+        let files = &mut self.cur.lock().unwrap().1.files;
+        if let Some(rel) = files.remove(&key) {
+            let n = (1..).find(|n| !files.contains_key(&format!("{key}#old-{n}"))).unwrap();
+            files.insert(format!("{key}#old-{n}"), rel);
+        }
     }
 
     /// Where a new download of `cam` goes: the name it got before (a failed write), the same stem
@@ -470,6 +476,7 @@ mod tests {
         // a new photo on the same camera path (card formatted): forgotten, it gets a new name, the old file stays
         s2.forget("C:\\DCIM\\100PENTX\\IMGP0001.PEF");
         assert_eq!(s2.local_of("C:\\DCIM\\100PENTX\\IMGP0001.PEF"), None);
+        assert!(s2.current_files().iter().any(|f| f.0 == l1), "the old photo stays in the session");
         let (l5, _) = s2.target("C:\\DCIM\\100PENTX\\IMGP0001.PEF", None).unwrap();
         assert_ne!(l5, l1);
         std::fs::remove_dir_all(&d).unwrap();

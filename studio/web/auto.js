@@ -109,7 +109,7 @@ on("state", render);
 
 async function refresh() {
   const j = await api("/api/jobs", undefined, { quiet: true });
-  if (j) for (const x of j.jobs) jobs.set(x.id, x);
+  if (j) { jobs.clear(); for (const x of j.jobs) jobs.set(x.id, x); } // a restarted server knows none of the old ones
   render();
 }
 on("job", (e) => {

@@ -11,6 +11,7 @@ Turbo (default): the tests in TURBO get KP_TURBO=K, so their waits marked `turbo
 after a boot) run guest time K times faster (emu/targets/qemu.py Session); --no-turbo runs everything in real time, which
 a periodic run must do so that turbo does not hide a timing bug."""
 import argparse
+import contextlib
 import json
 import os
 import subprocess
@@ -53,7 +54,11 @@ def run_one(name, env, turbo=None):
     log = EXT / f"{name}.log"
     # its own TMPDIR, removed after it: a test stopped by the timeout (or killed) leaves its temp dirs in there,
     # not in /tmp (RAM here; ~400 MB of kp-* dirs had piled up). Short name: QEMU unix sockets allow ~107 chars.
-    with tempfile.TemporaryDirectory(prefix="t-", dir=env.get("TMPDIR")) as tmp, log.open("w") as out:
+    # the real path (a worktree's ext/ is a link to the main checkout's: much shorter); a parent still too long for
+    # the tests' own sockets below it gets no subdir
+    parent = os.path.realpath(env.get("TMPDIR") or tempfile.gettempdir())
+    with (tempfile.TemporaryDirectory(prefix="t-", dir=parent) if len(parent) < 60 else contextlib.nullcontext(parent)) as tmp, \
+            log.open("w") as out:
         env = {**env, "KP_TURBO": str(k), "TMPDIR": tmp}
         try:
             rc = subprocess.run([sys.executable, "-I", str(ROOT / "tests" / f"{name}.py")], stdout=out,
@@ -99,8 +104,8 @@ def main(argv):
             done(*run_one(name, env, opts.turbo))
     # a failure under -j N is often host load (timing-heavy tests under icount): run it once more alone, as
     # docs/handoff.md asks; `ok*` = failed in parallel, passed alone (its first log kept as ext/NAME.load.log)
-    if opts.jobs > 1:
-        for name in [n for n, r, _ in rows if r == "FAIL"]:
+    if opts.jobs > 1 and len(rows) > 1:
+        for name in [n for n, r, _ in rows if r == "FAIL" and n not in ALONE]:  # ALONE ones already ran alone
             if (EXT / f"{name}.log").exists():
                 (EXT / f"{name}.log").replace(EXT / f"{name}.load.log")
             print(f"rerun {name} alone", flush=True)

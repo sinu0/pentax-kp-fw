@@ -11,7 +11,7 @@ missing=""
 for c in python3 git ffmpeg magick ninja pkg-config cc; do
     command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
 done
-for p in glib-2.0 pixman-1; do
+for p in glib-2.0 pixman-1 libjpeg; do
     pkg-config --exists "$p" 2>/dev/null || missing="$missing $p(dev)"
 done
 if [ -n "$missing" ]; then
