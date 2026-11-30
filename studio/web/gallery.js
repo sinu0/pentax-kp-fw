@@ -90,7 +90,7 @@ const shown = (p) => galleryFilter({ mode: $("#g-filter").value, color: $("#g-co
 function renderStrip() {
   $("#g-strip").replaceChildren(...list.filter(shown).map((p) => {
     const f = files.get(p), r = ratings.get(p);
-    const img = isVideo(f.name) ? el("span", { className: "vid", textContent: "▶" }) // no camera preview of a clip
+    const img = isVideo(f.name) && !/\.avi$/i.test(f.name) ? el("span", { className: "vid", textContent: "▶" }) // a MOV: no preview; an AVI: its first frame
       : el("img", { loading: "lazy", alt: "", src: thumbUrl(p, devicePixelRatio > 1.5 ? 640 : 320) });
     img.onerror = () => { img.hidden = true; };
     const notes = (r?.comments || []).map((c) => `\n💬 ${c.from}: ${c.text}`).join("");

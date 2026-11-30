@@ -20,8 +20,15 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 3. `movie_progressive` retired (merged): PATCHER.LOG `retired, ignored`, menu without "Movie 1080p60", 1080i records.
 4. Branch `lv-af-shot`: Studio shots in LV with an AF lens (AF.S off focus, flat wall, MF switch, AF.C); also a first shot right after entering LV (waits at most 3 s, `LV_AF_FRESH`: a longer search there gets the full press early) and a shot from meter sleep in LV.
 5. Branch `ptp-pri-restore`: PTP priorities back to stock when the feed is idle and when the USB session ends (see its task line).
-6. MJPEG video (`mjpeg.kphb`, merged on the owner's word): its HW Bench preset first, then `docs/mjpeg-video.md`'s plan.
+6. MJPEG (`docs/mjpeg-video.md`): KP-proven 2026-11-30: still LV slot 0 (no pink frames), real 99.5 fps at 100 Hz when the LV AE keeps svr=0. Next: `lv_cap=1` on presets 6/7 in dim light (emu-level1), then branch `mjpeg-slots` for presets 4 and 8 and movie LV (rotating slots).
 Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry and its 10 s window: options a/b/c), which movie_progressive retirement to keep, the AF-C mods.
+
+## Night run 2026-11-30 (owner away, camera unplugged)
+
+- MJPEG: `lv_cap=1` (LV AE max exposure = one VD, also the 200 Hz mode); branch `mjpeg-slots` (rotating Ch0 slots for movie/remote LV and drive modes 0x10..0x17, CP-idle wait, `cpw=`), KP test pending.
+- QEMU: the LV stub drops a session's recipes at LV stop (it fed freed buffers: rel_mpl data abort), feeds only bank 0 in still LV like the KP; framesrc replaces the least recently asked frame size; test_qemu_mjpeg checks every frame's content (proven to fail on the old slot guess).
+- Studio: MJPEG.KPHB in the card sync, Range reads of any size, AVI player in 8 MB ranges with progress, streamed downloads (clips > 256 MB), AVI first-frame thumbnails, compare skips clips.
+- Full suite 84/84 after the QEMU changes.
 
 ## Night run 2026-11-29 (owner away, camera unplugged)
 
@@ -195,7 +202,7 @@ Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry an
 - [x] test_zeroflash: enable SCRIPT_EN_MODE through DEVELOP.MOD and `-machine kp,flash=` instead of patching main.bin (was its Python step 1; done: stock main.bin, door open, CAMERA_MODE sector 0x1108; without that boot the loader does not run)
 - [x] Find why `test_qemu_lvjpeg` fails about 1 run in 3 with the old and the new IPCU ("no frame without vendor mode", or the 0x1016 SetDevicePropValue answer), alone too: two causes. (1) Test race: a frame post (it resets the vendor flag over the emulator link) landed between the flag poke and the 0x1016 LV stop, answer 0x2017 (seen 1 in 19 stops); the test now waits until a frame is held (`PtpFileService`+0x318), when no post can come. (2) Host load (load average 30+ from other sessions, or 24 busy loops): the CC's 1 ms `AfSensor::WaitAfCpControl` wait times out (`AF_PWM_OFF_ERROR` + assertion), the mode change it was in stops, and remote LV never sends a frame (or lever LV never starts). Every "no frame" failure had that assertion; none at 12 busy loops on a quiet host. Not fixed: the test names it in its failure message (lv-jpeg.md)
 - [x] Decide whether QEMU should stretch the CC's 1 ms `WaitAfCpControl` wait (0x4009966c) so that host load cannot abort a mode change: no stretch needed. The wait is 1000 ms; under load the DC's 0xa0/0x0f answer came before the CC set its wait flag (a send-then-set order) and was lost. `kp-stub-afsensor.c` sets the flag before the send (qemu-plan.md "CC AF control answer"); test_qemu_lvjpeg at 24 busy loops 5/8 failed before, 1/8 after, 0 timeouts
-- [ ] Find why lever LV (`hold live`) sometimes does not start within 8 s in test_qemu_lvjpeg at 24 busy loops (1 of 8 runs on either build, no AF_PWM_OFF_ERROR in the log)
+- [ ] Find why lever LV (`hold live`) sometimes does not start within 8 s in test_qemu_lvjpeg at 24 busy loops (1 of 8 runs on either build, no AF_PWM_OFF_ERROR in the log); 2026-11-30 after the LV stub recipe fix: still 1 of 12
 
 - [x] MJPEG: write the measured capture fps into the AVI header, not the preset's target (KP clips play 2.4-4.8x slow; docs/mjpeg-video.md "First KP test") (branch `mjpeg-fast`; slow-mo keeps `slowmo_out_fps`, `cap=` in the log)
 - [x] MJPEG: recording loop like the Studio feed: asynchronous `JpegCodecPipeService` jobs, SD writes in their own task with a frame ring (stalls up to 86 ms), wait on the frame instead of 1 ms polling; goal 60 fps at 720p (branch `mjpeg-fast`: writer task behind a 4-block ring, capture at priority 10, codec overlapped through `EncodeProcess`'s own callback; the mailbox job is the agent's slower 3-pass fallback, not used; still 1 ms vsync polling: docs/mjpeg-video.md "Throughput rework")
@@ -203,6 +210,7 @@ Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry an
 - [x] KP (owner): `mjpeg-fast` test plan (docs/mjpeg-video.md "KP test plan for the rework"): 1080p60 and 720p streaming rates, `drop`/`fail`/`sub`/`max` fields, bursts with time, shutter and lever stops, a still shot after a big burst (passed 2026-11-29: docs/mjpeg-video.md "KP test of the rework")
 - [x] MJPEG: preset 6 (720p100) runs at the sensor's 50 Hz on the KP (`vd/s*10=500`), not 100 Hz: find why the still-LV sync redirect does not reach 100 Hz (lv-sensor-modes) (2026-11-30: LV AE exposure over one frame, svr>=1; real 99.5 fps when svr=0)
 - [x] MJPEG: keep 100/150 Hz in dim light: cap the LV exposure to one frame (`lv_cap=1`: LVA+0x6810 = one VD; QEMU only)
+- [ ] KP (owner): branch `mjpeg-slots` (JPEG quality up to 1000 = IJG Q100 with the firmware's size model: frames near target, check `enc=`/`drop=`/`wmax=` and the picture; rotating Ch0 slots, docs/mjpeg-video.md "Rotating slots" on that branch): preset 4 (1080p50 True) and 8 (200 Hz) with `pink=0` and distinct frames, a movie-standby clip without duplicates or tears, `cpw=` small with `to0`; on emu-level1 presets 4 and 8 read slot 0 and are expected to give ~3/4 pink frames
 - [ ] KP (owner): `lv_cap=1` on presets 6 and 7 in the dim room (svr, vd/s, cap=; docs/mjpeg-video.md "LV exposure cap"), then 200 Hz (preset 8)
 - [x] MJPEG (blocker): many KP frames are pink (NV12 never written, all 0xFF) or noise, alternating with good ones in every clip since the first test: `get_lv_frame_src` takes slot (ring idx + 2) & 3 of lvbm+0x4C, an unverified guess (QEMU fills every slot, so it cannot catch it); find the buffer of the last completed frame (Studio's LCD_MAIN feed is always right). The 100 Hz clip MJP_0031 has no good frame sampled
 - [x] KP (owner): MJPEG slot-0 fix: record presets 5 and 6 (still LV), expect `pink=0` and real pictures; read the `yw` line (Ch0 bank registers vs slots)
@@ -211,7 +219,7 @@ Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry an
 - [ ] Studio (owner): check the gallery's MJPEG folder and the .AVI/.MOV players in a browser on the real card (merged untested end to end)
 - [x] Studio: clips over 256 MB (`MAX_FILE`) do not open; the AVI player fetches the whole file first (Range reads of any size now; the player reads 8 MB ranges with progress)
 - [x] Studio: downloading a clip over 256 MB is still refused (`read_all`); stream it to the session file instead (16 MB pieces, the .part removed on error)
-- [ ] KP (owner): Studio gallery: play a clip over 256 MB (1080p60 ~60 s) and watch the loading %
+- [ ] KP (owner): Studio gallery: play a clip over 256 MB (1080p60 ~60 s) and watch the loading %; the MJPEG folder's tiles show each clip's first frame (`/api/thumb` reads 2 MB)
 - [x] Merge `mjpeg-fast` into emu-level1 (KP test passed; mjpeg, kphb_build, quick green; launcher failed once at -j 4 under load waiting 5 s for "New Mode Id 1", green alone)
 - [ ] MJPEG: wait on an LV vsync event instead of polling the counter with `sleep_ms(1)` (find the event flag the LV task sets per frame)
 - [x] QEMU: `kp-stub-liveview.c` fills every recipe seen since boot, also those of ended LV sessions whose buffers the pool has handed out again (it overwrote the MJPEG ring); drop a recipe at LV stop, then let `test_qemu_mjpeg.py` run in one boot

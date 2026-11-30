@@ -437,6 +437,9 @@ async fn file(State(app): S, headers: HeaderMap, Query(q): Query<HashMap<String,
         return Ok((StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{total}"))]).into_response());
     };
     let (data, _) = files::read(&app.hub, &path, s, e - s + 1).await?;
+    if data.is_empty() {  // the file shrank since the size probe
+        return Ok((StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{total}"))]).into_response());
+    }
     let cr = format!("bytes {s}-{}/{total}", s + data.len() as u64 - 1);
     Ok((StatusCode::PARTIAL_CONTENT, [(header::CONTENT_TYPE, mime.to_string()), (header::ACCEPT_RANGES, "bytes".into()), (header::CONTENT_RANGE, cr)], data).into_response())
 }

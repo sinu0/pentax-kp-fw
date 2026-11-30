@@ -255,6 +255,20 @@ pub async fn exif(hub: &Hub, path: &str) -> Result<Value> {
     Ok(json!({"ok": true, "exif": exif_summary(&head).unwrap_or_else(|| json!({}))})) // {} when the file has no Exif
 }
 
+/// The first `00dc` chunk of an AVI that holds a whole JPEG (SOI first) inside `head`.
+fn avi_first_frame(head: &[u8]) -> Option<&[u8]> {
+    let mut i = 0;
+    while let Some(k) = head.get(i..).and_then(|h| h.windows(4).position(|w| w == b"00dc")) {
+        let at = i + k;
+        let n = u32::from_le_bytes(head.get(at + 4..at + 8)?.try_into().ok()?) as usize;
+        if let Some(f) = head.get(at + 8..at + 8 + n).filter(|f| f.starts_with(&[0xFF, 0xD8])) {
+            return Some(f);
+        }
+        i = at + 1;
+    }
+    None
+}
+
 /// A JPEG's APP1 Exif (with the IFD1 thumbnail) sits in its first bytes.
 const JPEG_HEAD: u64 = 64 << 10;
 
@@ -280,6 +294,10 @@ pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>) -> Res
     };
     let jpeg = if let Some((off, len)) = small {
         read(hub, path, off, len).await?.0
+    } else if up.ends_with(".AVI") {
+        // an MJPEG clip: its first frame, a whole JPEG near the start of the movi list
+        let (head, _) = read(hub, path, 0, 4 << 20).await?;
+        avi_first_frame(&head).ok_or_else(|| Error::Ptp(format!("{name}: no MJPEG frame in its first 4 MB")))?.to_vec()
     } else if jpg || up.ends_with(".PNG") {
         read_all(hub, path).await?
     } else {
@@ -460,6 +478,16 @@ pub async fn download(hub: &Hub, sess: &Sessions, path: &str) -> Result<String> 
     let io = |e: std::io::Error| Error::Refused(format!("cannot write {}: {e}", file.display()));
     std::fs::create_dir_all(file.parent().unwrap()).map_err(io)?;
     let part = file.with_file_name(format!("{}.part", file.file_name().unwrap().to_string_lossy()));
+    // a dropped request (browser gone) drops this future: the guard removes the .part then too
+    struct Part<'a>(&'a Path, bool);
+    impl Drop for Part<'_> {
+        fn drop(&mut self) {
+            if !self.1 {
+                let _ = std::fs::remove_file(self.0);
+            }
+        }
+    }
+    let mut guard = Part(&part, false);
     let copy = async {
         use std::io::Write;
         let mut out = std::fs::File::create(&part).map_err(io)?;
@@ -473,13 +501,18 @@ pub async fn download(hub: &Hub, sess: &Sessions, path: &str) -> Result<String> 
             out.write_all(&piece).map_err(io)?;
             at += piece.len() as u64;
         }
+        // still being written (a clip the recorder has open)? The size again; a camera that refuses a read at the end
+        // (not seen in QEMU's PTP) skips this check rather than failing every download.
+        if let Ok((_, now)) = read(hub, path, total, 1).await {
+            if now != total {
+                return Err(Error::Refused(format!("{path}: grew from {total} to {now} B while downloading, try again")));
+            }
+        }
         Ok(())
     };
-    if let Err(e) = copy.await {
-        let _ = std::fs::remove_file(&part); // no half file left behind
-        return Err(e);
-    }
+    copy.await?; // on an error the guard removes the .part
     std::fs::rename(&part, &file).map_err(io)?;
+    guard.1 = true;
     if let Some((s, rel)) = local.strip_prefix("session/").and_then(|l| l.split_once('/')) {
         sess.changed(s, rel);
     }
@@ -577,6 +610,15 @@ pub async fn sync(hub: &Arc<Hub>, root: &Path) -> Result<(Vec<String>, Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn avi_frames() {
+        let mut avi = b"RIFF\0\0\0\0AVI LIST\x04\0\0\0hdrl00dc\x02\0\0\0xx".to_vec(); // a non-JPEG 00dc first
+        avi.extend(b"00dc\x06\0\0\0\xFF\xD8\x01\x02\xFF\xD9");
+        assert_eq!(avi_first_frame(&avi), Some(&b"\xFF\xD8\x01\x02\xFF\xD9"[..]));
+        assert_eq!(avi_first_frame(&avi[..avi.len() - 1]), None); // cut off inside the frame
+        assert_eq!(avi_first_frame(b"RIFF"), None);
+    }
 
     #[test]
     fn folder_dirs() {

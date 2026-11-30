@@ -497,7 +497,11 @@ static void lv_cap_apply(void) {
     uint32_t vd = *(const volatile uint32_t *)(lva + 0x6848u);
     volatile uint32_t *mx = (volatile uint32_t *)(lva + 0x6810u);
     if (vd < 2000u || vd > 20000u || *mx == vd) return;
-    if (g_cap_lva != lva) { g_cap_lva = lva; g_cap_lva_orig = *mx; }
+    if (g_cap_lva != lva) {  /* first write this LV session: only onto SetupAeConfig's VD x N (N 2..8) */
+        uint32_t m = *mx;
+        if (m < 2u * vd || m > 8u * vd) return;
+        g_cap_lva = lva; g_cap_lva_orig = m;
+    }
     *mx = vd;
 }
 
@@ -1605,7 +1609,7 @@ void app_main(const kphb_api_t *a) {
             continue;
         }
 
-        lv_cap_apply();  /* cheap: a compare per pass once applied */
+        lv_cap_apply();  /* per LV pass: the LV factory call(s) and a compare once applied */
         if (!lv_since) { lv_since = api->ticks_ms() | 2u; diag_t0 = 0u; }
         else if (lv_since != 1u) {
             uint32_t now_d = api->ticks_ms();
