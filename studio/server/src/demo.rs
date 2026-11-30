@@ -148,6 +148,12 @@ impl Demo {
                 let down = *verb != "release";
                 match *key {
                     "sws" => self.af = down,
+                    // a full press "writes" a picture: the shot's new-file wait (8 s, then "no new file") ends at once
+                    "swr" if *verb == "hold" && !self.files.is_empty() => {
+                        let src = self.files.iter().find(|f| f.0.contains("FOCUSED")).unwrap_or(&self.files[0]).1.clone();
+                        let n = self.files.iter().filter(|f| f.0.starts_with("IMGP")).count() + 1;
+                        self.files.push((format!("IMGP{n:04}.PNG"), src));
+                    }
                     "xvavset" => self.xv = *verb == "hold",
                     // lever positions: held = live view (movie standby is mode 3 too), released or flicked = status screen
                     "live" | "movie" => self.mode = if *verb == "hold" { 3 } else { 1 },
