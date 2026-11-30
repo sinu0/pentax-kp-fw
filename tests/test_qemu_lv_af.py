@@ -4,6 +4,8 @@ With the subject 600 pulses behind and 700 pulses in front of the lens (/machine
 in focus with the lens near the subject. On a flat grey picture the search ends out of focus, and focus priority then
 ignores the full press: no review, no file. Before that, the live-view AE settles on the AE statistics of the frame
 source (kp-stub-liveview.c, ae_stats): its gain, which sets the AF noise floor, well below the 256x cap.
+The shell's `camctl_drivefocus N` (Studio /api/focus) drives N x 360 / 1000 pulses in live view (fewer than 6: refused,
+result 1) and nothing in the status screen (the firmware drives only in live view; docs/af-loop-model.md 4.1).
 Skips without a QEMU build or ffmpeg."""
 import re
 import shutil
@@ -37,6 +39,19 @@ def search(q, target, ms=15_000):
     return done[0], pos, q.guest_ms() - t0
 
 
+def drivefocus(q, steps):
+    """`camctl_drivefocus steps` typed into the debug shell (the -serial stdio UART); (result, lens travel)."""
+    pos, at = q.qom_get(AF, "pos"), len(q.log)
+    q.proc.stdin.write(f"camctl_drivefocus {steps}\r".encode())
+    q.proc.stdin.flush()
+    line = q.wait(r"result : -?\d+", 5_000, skip=at)
+    assert line, f"no drivefocus result\n{q.text()[-1500:]}"
+    end = None
+    while end != (end := q.qom_get(AF, "pos")):
+        q.run(200)
+    return int(re.search(r"result : (-?\d+)", line).group(1)), end - pos
+
+
 def main():
     if not QEMU.exists() or not shutil.which("ffmpeg"):
         print(f"skip: needs {QEMU} and ffmpeg")
@@ -50,12 +65,18 @@ def main():
         with Session(sdcard=sd, lens="kaf", mode="icount") as q:   # deterministic: the drive loop runs every 50 us
             assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
             q.run(1700, turbo=True)
+            assert drivefocus(q, 600) == (0, 0), "the status screen drove the lens"   # result 0, no drive: not live view
             q.hold("live")
             assert q.wait(r"New Mode Id 3$", 20_000), q.text()[-1500:]
             q.run(1500)
             gain = q.qom_get(LV, "ae-gain")
             print(f"live-view AE gain {gain / 0x2000:.2f}x, settled {q.qom_get(LV, 'ae-settled')}")
             assert 0x2000 <= gain <= 0x10000 and q.qom_get(LV, "ae-settled"), f"AE gain {gain:#x} (cap 0x200000)"
+            assert drivefocus(q, 5) == (1, 0)   # 5 x 360 / 1000 = 1 pulse: refused
+            drivefocus(q, 600)   # takes up the play (kp-af backlash) in this direction
+            result, moved = drivefocus(q, 600)
+            print(f"drivefocus 600: result {result}, lens {moved:+d} pulses")
+            assert result == 0 and abs(moved + 216) <= 10, f"drivefocus 600 moved the lens {moved:+d} pulses, not -216"
             for delta in (600, -700):
                 target = q.qom_get(AF, "pos") + delta
                 line, pos, ms = search(q, target)

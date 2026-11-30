@@ -44,7 +44,8 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [ ] Owner: remove old test leftovers in /tmp (~420 MB RAM): `kp-sess-ss-*`, `kpemu-files-*`, `kpemu-media-*`, old `kp-agent-*`/`kp-modeach-*` (only when no test runs)
 - [x] Studio: `/api/state` stays `connected` for up to 20 s while a stopped (SIGSTOP) QEMU or hung camera times out the first call (now `connected:false` after 6 s)
 - [x] Studio: the thumb cache key is the camera path only (now the listed size is part of the URL and key)
-- [ ] QEMU: `camctl_drivefocus` (Studio `/api/focus`, Precision Focus, +5 buttons) logs "drivefocus complete" but `/machine/kp-af pos` never moves
+- [x] QEMU: `camctl_drivefocus` (Studio `/api/focus`, Precision Focus, +5 buttons) logs "drivefocus complete" but `/machine/kp-af pos` never moves (not a QEMU gap: the firmware drives only in live view and only |steps| >= 17 with lens=kaf; `docs/af-loop-model.md` 4.1, check in `tests/test_qemu_lv_af.py`)
+- [ ] Studio: `/api/focus` and focus jobs do nothing outside live view or below ~17 steps (firmware refuses, result 0 / 1): refuse or warn instead of moving `focus_pos`
 - [ ] QEMU: the `subject` knob (+-2000) cannot reach a lens AF drove to the +-4000 end stop; the AF search then gives up and an LV shot fails
 - [ ] QEMU: rerun `test_qemu_liveview` / `test_qemu_wake_liveview` on an idle host at the new 60 Hz VSYNC and note the drop counts (decision #41)
 - [x] QEMU: the sensor VSYNC follows the SG the firmware programs (still LV 59.98 Hz as on the KP, was a fixed 30 Hz; `docs/qemu-plan.md` "Sensor VSYNC rate")
