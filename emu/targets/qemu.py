@@ -16,8 +16,10 @@ import json
 import os
 import queue
 import re
+import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -42,26 +44,46 @@ def spawn(cmd, **kw):
     return subprocess.Popen(cmd, preexec_fn=_die_with_parent, **kw)
 
 
+def check_sock_path(path):
+    """A unix socket path over ~107 bytes makes QEMU (or bind) fail with a message that hides the cause."""
+    n = len(os.fsencode(str(path)))
+    if n > 107:
+        raise SystemExit(f"unix socket path is too long ({n} bytes, the limit is ~107): {path}\n"
+                         "set KP_EMU_LINK_DIR / TMPDIR to a short directory")
+
+
 class Qmp:
-    def __init__(self, path):
+    def __init__(self, path, proc=None, lines=None):
+        """`proc`: the QEMU process (stop waiting when it exits); `lines`: its output queue (shown in that error)."""
         self.sock = socket.socket(socket.AF_UNIX)
         for _ in range(100):  # the socket appears when QEMU has started
             try:
                 self.sock.connect(str(path))
                 break
             except OSError:
+                if proc and proc.poll() is not None:
+                    time.sleep(0.2)  # the reader threads put QEMU's last lines in `lines`
+                    out = []
+                    while lines is not None and not lines.empty():
+                        raw = lines.get()
+                        out.append(raw.decode("latin-1").rstrip() if raw else "")
+                    raise SystemExit(f"QEMU exited with code {proc.returncode} before its QMP socket came up:\n" + "\n".join(out))
                 time.sleep(0.05)
         else:
             raise SystemExit("QMP socket did not come up")
         self.file = self.sock.makefile("rw")
         self.file.readline()  # greeting
+        self.sock.settimeout(30)  # a dead or stuck QEMU must not hang the caller (a screendump on a loaded host takes seconds)
         self.call("qmp_capabilities")
 
     def call(self, command, **args):
         self.file.write(json.dumps({"execute": command, "arguments": args}) + "\n")
         self.file.flush()
         while True:
-            reply = json.loads(self.file.readline())
+            line = self.file.readline()
+            if not line:
+                raise ConnectionError("QEMU closed QMP")
+            reply = json.loads(line)
             if "return" in reply or "error" in reply:
                 return reply.get("return", reply.get("error"))
 
@@ -140,13 +162,21 @@ class Session:
     def __init__(self, sdcard=None, photo=None, mode="mttcg", root=ROOT / "unpacked", lens="none", args=(), turbo=None, adjust=None):
         self.sdcard, self.photo, self.mode, self.lens, self.args = sdcard, photo, mode, lens, list(args)
         self.root = firmware_root(adjust or os.environ.get("KP_ADJUST"), root)  # a CAMERA=>SD backup for drive E: (emu/adjust.py); default $KP_ADJUST
-        self.log, self.proc = [], None
+        self.log, self.proc, self.qmp = [], None, None
         self.turbo = int(os.environ.get("KP_TURBO", 1)) if turbo is None else turbo
         self.scale = 1 if mode == "mttcg" else 6  # host ms per guest ms, about (icount: 4 to 5, and magick runs on top)
 
     def __enter__(self):
         self.tmp = tempfile.TemporaryDirectory()
+        try:
+            return self._start()
+        except BaseException:
+            self.__exit__()  # no paused QEMU or temp dir left behind
+            raise
+
+    def _start(self):
         sock = Path(self.tmp.name) / "qmp"
+        check_sock_path(sock)
         accel = {"mttcg": ["-accel", "tcg,thread=multi"], "single": ["-accel", "tcg,thread=single"],
                  "icount": ["-accel", "tcg,thread=single", "-icount", "shift=0,sleep=off"]}[self.mode]
         machine = "kp" + (f",photo={self.photo}" if self.photo else "")
@@ -157,7 +187,7 @@ class Session:
         self.lines, self.seen, self.carry = queue.Queue(), 0, ""
         threading.Thread(target=lambda: [self.lines.put(raw) for raw in self.proc.stdout], daemon=True).start()
         threading.Thread(target=lambda: [self.lines.put(b"qemu: " + raw) for raw in self.proc.stderr], daemon=True).start()
-        self.qmp = Qmp(sock)
+        self.qmp = Qmp(sock, self.proc, self.lines)
         self.t0 = time.monotonic()
         self.names = self.qom_get("/machine/kp-keys", "key-names").split(",")
         self.keys = self.qom_get("/machine/kp-keys", "keys")
@@ -166,10 +196,18 @@ class Session:
         return self
 
     def __exit__(self, *exc):
-        if self.proc.poll() is None:
-            self.qmp.call("quit")
-        self.proc.wait(timeout=10)
-        self.tmp.cleanup()
+        try:
+            if self.proc and self.proc.poll() is None:
+                try:
+                    self.qmp.call("quit")
+                    self.proc.wait(timeout=10)
+                except Exception:  # quit hung, QMP gone (or not up yet) or wait timed out: killed below
+                    pass
+        finally:
+            if self.proc and self.proc.poll() is None:
+                self.proc.kill()
+                self.proc.wait()
+            self.tmp.cleanup()
 
     def _drain(self, timeout):
         """Move one line from the pipe into the log; False when none came within `timeout` s."""
@@ -294,18 +332,22 @@ def run(argv):
         raise SystemExit(f"{QEMU} is missing: run tools/qemu/build.sh")
     pattern = re.compile(opts.until) if opts.until else None
 
-    with tempfile.TemporaryDirectory() as tmp:
+    for sig in (signal.SIGTERM, signal.SIGHUP):  # unwind like Ctrl-C: QEMU is killed and the temp dir removed
+        signal.signal(sig, lambda *_: sys.exit(0))
+    with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
         sock = Path(tmp) / "qmp"
+        check_sock_path(sock)
         machine = "kp" + (f",photo={opts.photo}" if opts.photo else "")
         cmd = [str(QEMU), "-M", machine, "-kernel", str(firmware_root(opts.adjust, opts.root) / "main.bin"), "-display", display(opts.window), "-monitor", "none", *AUDIO,
                "-serial", "stdio", "-S", "-qmp", f"unix:{sock},server=on,wait=off",
                "-accel", "tcg,thread=single" if opts.single else "tcg,thread=multi", *card_args(opts.sdcard, tmp), *opts.qemu_arg]
         proc = spawn(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, "TMPDIR": tmp})
+        stack.callback(lambda: proc.poll() is None and (proc.kill(), proc.wait()))  # also on an error or a signal
         lines = queue.Queue()
         threading.Thread(target=lambda: [lines.put(raw) for raw in proc.stdout] and lines.put(None), daemon=True).start()
         # QEMU's own messages and the stubs' log lines (kp_log) on stderr, apart so they never split a UART line
         threading.Thread(target=lambda: [lines.put(b"qemu: " + raw) for raw in proc.stderr], daemon=True).start()
-        qmp = Qmp(sock)
+        qmp = Qmp(sock, proc, lines)
         # -S: the keys device is set before the first instruction
         for prop, value in (("lens", opts.lens and lens_arg(opts.lens)), ("dial", opts.dial and parse_dial(opts.dial)), ("sfd", opts.sfd)):
             if value is not None:

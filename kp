@@ -18,7 +18,7 @@ ready() {
         if [ -L "$ROOT/ext" ]; then
             echo "kp: qemu/ is newer than the shared QEMU build; not rebuilding from this worktree (run tools/qemu/build.sh here on purpose)" >&2
         else
-            "$ROOT/tools/qemu/build.sh" >/dev/null
+            log=$("$ROOT/tools/qemu/build.sh" 2>&1) || { printf '%s\n' "$log" | tail -n 30 >&2; echo "kp: the QEMU rebuild failed (tools/qemu/build.sh)" >&2; exit 1; }
         fi
     fi
 }
@@ -39,7 +39,18 @@ studio)
         "$ROOT/kp" emu-link > "$ROOT/ext/studio-emu-link.log" 2>&1 &
         link=$!
         trap 'kill $link 2>/dev/null' EXIT INT TERM
-        cargo run --release --manifest-path "$manifest" -- --emu "$ROOT/ext/kp-app/emu-link/hostlink.sock" "$@"
+        # wait for the link socket, or for emu-link to die (port busy, ...): then say why instead of starting Studio
+        sock="${KP_EMU_LINK_DIR:-$ROOT/ext/kp-app/emu-link}/hostlink.sock"
+        n=0
+        while ! "$PY" -I -c "import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])" "$sock" 2>/dev/null; do  # a stale socket file is not enough
+            if ! kill -0 "$link" 2>/dev/null || [ $n -ge 600 ]; then
+                tail -n 20 "$ROOT/ext/studio-emu-link.log" >&2
+                echo "kp: emu-link did not come up (log: ext/studio-emu-link.log)" >&2
+                exit 1
+            fi
+            n=$((n + 1)); sleep 0.1
+        done
+        cargo run --release --manifest-path "$manifest" -- --emu "$sock" "$@"
         exit
     fi
     exec cargo run --release --manifest-path "$manifest" -- "$@" ;;

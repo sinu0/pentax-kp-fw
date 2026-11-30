@@ -460,7 +460,10 @@ class Viewer:
 
     def serve(self, port=8765, ready=None):
         """Run the machine and serve until Ctrl-C or `self.quit`; `ready(server)` is called once listening."""
-        server = ThreadingHTTPServer(("127.0.0.1", port), self.handler())
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", port), self.handler())
+        except OSError as e:
+            raise SystemExit(f"port {port} is busy ({e}); another ./kp view or emu-link?")
         self.thread.start()
         print(f"viewer: http://127.0.0.1:{server.server_port}/  (Ctrl-C to stop)", flush=True)
         if ready:
