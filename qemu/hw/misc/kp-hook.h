@@ -81,6 +81,12 @@ static inline uint32_t kp_r32(ARMCPU *cpu, uint32_t addr)
     return le32_to_cpu(v);
 }
 
+/* RAM only: a junk pointer read from the guest must not reach MMIO (debug reads go to devices too) */
+static inline bool kp_ram(uint32_t a)
+{
+    return a >= 0x40000000 && a < 0x80000000;
+}
+
 static inline void kp_read(ARMCPU *cpu, uint32_t addr, void *buf, size_t n)
 {
     cpu_memory_rw_debug(CPU(cpu), addr, buf, n, false);

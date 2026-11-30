@@ -2,11 +2,13 @@
 and a held half press, the firmware's own servo follows a moving subject (/machine/kp-af `target-speed`, pulses per second of
 guest time) and holds focus through a jump for the AF hold time of setting 0xa9 (Hold AF Status: 0 Off, 1 Low, 2 Medium, 3 High
 -> CoreCom 0x181 -> `SetHoldTime` 0, 400, 800, 1200 ms). The settings go in through the agent (hostlink) and reach the CC with
-the control-panel push (INFO twice). Three checks, each a table:
+the control-panel push (INFO twice). Four checks, each a table:
   - small steps: the share of blocks the CC classifies as moving (docs/af.md "Block states", aflog `dyn` line) in the first
     cycles after a subject jump of 40..60 pulses: the motion threshold W + 15 decides where it flips;
   - ramps of +-1000 pulses/s: the lens follows, mean and max |target - pos| after the first 300 ms;
-  - a jump of 600 pulses (427 defocus units, above the hold limit 346): the lens waits the hold time before it follows.
+  - a jump of 600 pulses (427 defocus units, above the hold limit 346): the lens waits the hold time before it follows;
+  - a subject in one block (/machine/kp-af `block`, `block-target`) with the background elsewhere: the CC's block selection
+    keeps or moves the tracked block (aflog `dec` line), and when the subject leaves the hold runs before the drive.
 --poke ADDR:OLD:NEW (repeatable) writes a CC image word at run time (never main.bin; OLD is checked against the image) and
 prints the tables without the stock assertions: the check of an AF-C mod (docs/handoff.md).
 Run: .venv/bin/python -I tests/test_qemu_afc.py [--poke ...]. Skips without a QEMU build."""
@@ -45,9 +47,10 @@ def push(q, sock, level):
         q.run(1200)
 
 
-def scenario(q, ms, step=0, speed=0):
+def scenario(q, ms, step=0, speed=0, block=None, gone=None):
     """Half press with the subject where the lens is, 500 ms to settle, then at t = 0 the subject jumps `step` pulses or
-    starts moving at `speed` pulses/s; `ms` of samples. Returns (rows (t ms, target, pos) relative to the start, events
+    starts moving at `speed` pulses/s; `block` = (block, offset): that block alone sees a subject `offset` pulses from the
+    lens instead, until `gone` ms. `ms` of samples. Returns (rows (t ms, target, pos) relative to the start, events
     (t ms, name, args), hold time field)."""
     pos0 = q.qom_get(AF, "pos")
     q.qom_set(AF, "target", pos0)
@@ -57,15 +60,21 @@ def scenario(q, ms, step=0, speed=0):
     q.hold("sws")
     q.run(500)
     q.qmp.call("stop")                         # the move at an exact guest time
-    t0 = q.guest_ms()
-    q.qom_set(AF, "target", q.qom_get(AF, "pos") + step)
+    t0, pos = q.guest_ms(), q.qom_get(AF, "pos")
+    q.qom_set(AF, "target", pos + step)
     q.qom_set(AF, "target-speed", speed)
+    if block:
+        q.qom_set(AF, "block", block[0])
+        q.qom_set(AF, "block-target", pos + block[1])
     q.qmp.call("cont")
     rows = []
     while q.guest_ms() - t0 < ms:
         q.run(10)
+        if gone and q.guest_ms() - t0 >= gone:
+            q.qom_set(AF, "block-target", 0)
         rows.append((q.guest_ms() - t0, q.qom_get(AF, "target") - pos0, q.qom_get(AF, "pos") - pos0))
     q.qom_set(AF, "target-speed", 0)
+    q.qom_set(AF, "block-target", 0)
     hold = xp16(q, HOLD_TIME)
     q.qom_set(AF, "log", 0)
     q.hold("sws", False)
@@ -82,6 +91,11 @@ def moving_share(ev):
             c = [int(x) for x in a.split()[:6]]
             shares.append((c[1] + c[2]) / max(sum(c), 1))
     return max(shares[:2], default=0)
+
+
+def selected(ev, after=20):
+    """The blocks the decisions name (aflog `dec ... block B`) from `after` ms on."""
+    return [int(re.search(r"block (\d+)", a)[1]) for t, name, a in ev if name == "dec" and t > after]
 
 
 def main():
@@ -127,6 +141,24 @@ def main():
                 print(f"  {speed:+5d}/s: mean {ramp[speed][0]:5.1f}, max {ramp[speed][1]:4d}, mean signed {ramp[speed][2]:+6.1f}, "
                       f"end target {rows[-1][1]:+5d} pos {rows[-1][2]:+5d}")
 
+            print("subject in one block (the CC tracks block 12 with a uniform scene)")
+            # the background jumps 600, block 7 keeps the subject: the CC moves to block 7, the lens stays
+            rows, ev, _ = scenario(q, 300, step=600, block=(7, 0))
+            moved = (selected(ev), rows[-1][2])
+            # the subject in the tracked block 12 leaves (-600), the rest stays: the CC moves to a neighbour, the lens stays
+            rows, ev, _ = scenario(q, 300, block=(12, -600))
+            left = (selected(ev), rows[-1][2])
+            # the subject stays in block 12 with the background at +600, then leaves at 300 ms: the hold (Low, 400), then
+            # the drive to the background
+            rows, ev, _ = scenario(q, 1100, step=600, block=(12, 0), gone=300)
+            gone = next(t for t, tg, p in rows if t >= 300)
+            wait = next((t - gone for t, name, a in ev if name == "drive_start" and t > 0), None)
+            lost = (selected(ev)[:5], next(p for t, tg, p in rows if t >= 300), wait, rows[-1][1] - rows[-1][2])
+            for name, (sel, end) in (("background +600, subject stays in block 7", moved), ("subject in block 12 leaves", left)):
+                print(f"  {name}: selected {sorted(set(sel))} (last {sel[-1] if sel else None}), lens {end:+d}")
+            print(f"  subject in block 12, background +600: selected {sorted(set(lost[0]))}, lens {lost[1]:+d} at 300 ms; "
+                  f"subject gone: first drive after {lost[2] and round(lost[2], 1)} ms, end error {lost[3]:+d} pulses")
+
             print("AF hold (jump of +600 pulses): wait from the jump to the first drive")
             hold = {}
             for level in (1, 3, 0):
@@ -141,7 +173,7 @@ def main():
     if not stock:
         print("pokes applied: tables only, no stock assertions")
         return
-    assert share[60] > 0.5 and share[40] < 0.1, f"motion classification: {share}"   # measured: 4 %, 4 %, 84 %, 100 %
+    assert share[60] > 0.5 and share[40] < 0.1, f"motion classification: {share}"   # measured: 0 %, 0 %, 80 %, 100 % (docs/af-loop-model.md 9)
     # Tolerances from this lens's windows (G_ALG, W = 8): mean within the in-focus window +0x28 = 83 units (117 pulses) with
     # margin, max within the AF range +0x22 = 332 units (467 pulses). Measured: mean 19..55, max 88..195 (the overshoot of
     # the moving-object drive and the firmware's 128-pulse correction after it).
@@ -152,6 +184,11 @@ def main():
         assert field == HOLD_MS[level], f"level {level}: hold time field {field}"
         assert wait is not None and HOLD_MS[level] <= wait <= HOLD_MS[level] + 60, f"level {level}: first drive after {wait}"
         assert abs(end_err) <= 60, f"level {level}: lens {end_err:+d} pulses off after the hold"
+    # measured (2026-11-30): 12 then 7 from ~9 ms, lens 0; 12 then 6 from ~10 ms, lens 0; 12, lens 0, drive after 407 ms, -30
+    assert moved[0] and moved[0][-1] == 7 and abs(moved[1]) <= 20, f"one-block subject (block 7): {moved}"
+    assert left[0] and 12 not in left[0][-3:] and abs(left[1]) <= 20, f"subject left block 12: {left}"
+    assert set(lost[0]) == {12} and abs(lost[1]) <= 20, f"subject in block 12: {lost}"
+    assert lost[2] is not None and HOLD_MS[1] <= lost[2] <= HOLD_MS[1] + 60 and abs(lost[3]) <= 60, f"hold after the subject left: {lost}"
     print("ok")
 
 

@@ -177,11 +177,6 @@ static bool check_defocus(ARMCPU *cpu, void *opaque)   /* AfPredictor::CheckDefo
  * (G_MOV+0x48, 1/256 mm). Memory reads, not a hook per block: that one (85 a cycle, each under the BQL) slowed MTTCG. */
 #define G_ALG 0x402005B8
 
-/* RAM only: a junk pointer read from the guest must not reach MMIO (debug reads go to devices too) */
-static bool ram(uint32_t a)
-{
-    return a >= 0x40000000 && a < 0x80000000;
-}
 static const uint32_t analyze_ret[] = { 0x4008E1C4, 0x40091E98, 0x40093998, 0x40093A1C };
 
 static bool dyn_cycle(ARMCPU *cpu, void *opaque)
@@ -193,12 +188,24 @@ static bool dyn_cycle(ARMCPU *cpu, void *opaque)
     uint64_t mask = kp_r32(cpu, G_ALG + 0x88) | (uint64_t)kp_r32(cpu, G_ALG + 0x8C) << 32;
     for (int b = 0; b < 64 && mask >> b; b++) {
         uint8_t st = 0xFF;   /* counted as not measured when the read fails */
-        uint32_t ent = ram(acc) ? kp_r32(cpu, acc + 0x24 + 4 * b) : 0;
+        uint32_t ent = kp_ram(acc) ? kp_r32(cpu, acc + 0x24 + 4 * b) : 0;
 
-        if (ram(ent)) {
+        if (kp_ram(ent)) {
             kp_read(cpu, ent + 0xCC, &st, 1);
         }
         n[st < 6 ? st : 6]++;
+        if (blk_log && kp_ram(ent)) {   /* the inputs of CalcBlockDynamicState: set 1 now, set 2 the cycle before */
+            uint32_t prev = kp_r32(cpu, acc + 0x180 + 4 * b);
+            uint8_t f[4] = { 0 };   /* high contrast +0xa4, 3D ok +0x63, reliability ok +0xa5, operation type +0xc9 */
+
+            kp_read(cpu, ent + 0xA4, &f[0], 1);
+            kp_read(cpu, ent + 0x63, &f[1], 1);
+            kp_read(cpu, ent + 0xA5, &f[2], 1);
+            kp_read(cpu, ent + 0xC9, &f[3], 1);
+            kp_log("af: %lld ns dynb %d st %u now %d before %d hc %u 3d %u rel %u type %u mov3 %u\n", (long long)kp_now_ns(), b,
+                   st, (int)kp_r32(cpu, ent + 0xBC), kp_ram(prev) ? (int)kp_r32(cpu, prev + 0xBC) : 0, f[0], f[1], f[2], f[3],
+                   kp_r32(cpu, 0x40205F54) >> 24);   /* G_MOV+3: CalcBlockDynamicState's other branch (sign change rule) */
+        }
     }
     kp_log("af: %lld ns dyn %u %u %u %u %u %u %u travel %d\n", (long long)kp_now_ns(), n[0], n[1], n[2], n[3], n[4], n[5],
            n[6], (int)kp_r32(cpu, 0x40205F9C));
@@ -207,21 +214,32 @@ static bool dyn_cycle(ARMCPU *cpu, void *opaque)
 
 /* Per-block results (env KP_AF_BLK with log 1, ~5000 lines per guest second): block_op(this, block) names the block,
  * CheckDefocusResult(AfPredictor) sees the correlation's shift +0x64 (256 per sample), the shift plus
- * SumDefocusCorrections +0x62 and the defocus AfDefocus+0x1c (1/256 mm); `lens` is the model's target - pos (pulses). */
+ * SumDefocusCorrections +0x62 and the defocus AfDefocus+0x1c (1/256 mm); `lens` is the model's target - pos (pulses);
+ * `type` the block's operation type (entry +0xc9: 0 SA, 1 SB, 2 SA&SB, 3 STAG, 4 ADD_PIXEL, 5 ADD_SCO, 6 SLANT) and `m` its
+ * SF magnification (+0xd2), the two inputs of FUN_4008002c. */
 static uint32_t cur_block;
 static bool blk_in(ARMCPU *cpu, void *opaque) { cur_block = kp_arg(cpu, 1); return false; }
 
 static bool blk_result(ARMCPU *cpu, void *opaque)
 {
-    uint32_t p = kp_arg(cpu, 0), q;
+    uint32_t p = kp_arg(cpu, 0), q, seq, acc, ent = 0;
     int16_t raw = 0, sum = 0;
+    uint8_t type = 0xFF;
+    uint16_t m = 0;
 
-    if (enabled == 1 && blk_log && ram(p)) {
+    if (enabled == 1 && blk_log && kp_ram(p)) {
         kp_read(cpu, p + 0x64, &raw, 2);
         kp_read(cpu, p + 0x62, &sum, 2);
         q = kp_r32(cpu, p + 0x18);
-        kp_log("af: %lld ns blk %u shift %d corrected %d defocus %d lens %d\n", (long long)kp_now_ns(), cur_block, raw, sum,
-               ram(q) ? (int)kp_r32(cpu, q + 0x1c) : 0, (int)(kp_af.target - kp_af.pos));
+        seq = kp_r32(cpu, p + 0x24);
+        acc = kp_ram(seq) ? kp_r32(cpu, seq + 0x28) : 0;
+        ent = kp_ram(acc) ? kp_r32(cpu, acc + 0x24 + 4 * cur_block) : 0;
+        if (kp_ram(ent)) {
+            kp_read(cpu, ent + 0xC9, &type, 1);
+            kp_read(cpu, ent + 0xD2, &m, 2);
+        }
+        kp_log("af: %lld ns blk %u shift %d corrected %d defocus %d lens %d type %u m %u\n", (long long)kp_now_ns(), cur_block,
+               raw, sum, kp_ram(q) ? (int)kp_r32(cpu, q + 0x1c) : 0, (int)(kp_af.target - kp_af.pos), type, m);
     }
     return false;
 }
@@ -231,12 +249,12 @@ static bool blk_result(ARMCPU *cpu, void *opaque)
 static bool dec_info(ARMCPU *cpu, void *opaque)
 {
     if (enabled) {
-        uint32_t ctl = kp_arg(cpu, 0), acc = ram(ctl) ? kp_r32(cpu, ctl + 0x58) : 0;
-        uint32_t e = ram(acc) ? kp_r32(cpu, acc + 0x178) : 0;
+        uint32_t ctl = kp_arg(cpu, 0), acc = kp_ram(ctl) ? kp_r32(cpu, ctl + 0x58) : 0;
+        uint32_t e = kp_ram(acc) ? kp_r32(cpu, acc + 0x178) : 0;
         uint8_t sel = 0xFF;
         uint16_t d = 0;
 
-        if (ram(e)) {
+        if (kp_ram(e)) {
             kp_read(cpu, e + 0xC8, &sel, 1);
             kp_read(cpu, e + 0xB8, &d, 2);
         }
@@ -254,7 +272,7 @@ static bool drv_info(ARMCPU *cpu, void *opaque)
         uint32_t c = kp_r32(cpu, kp_arg(cpu, 0) + 0x2C);
         int16_t p = 0, x = 0;
 
-        if (ram(c)) {
+        if (kp_ram(c)) {
             kp_read(cpu, c + 0x32, &p, 2);
             kp_read(cpu, c + 0xF8, &x, 2);
         }
