@@ -60,7 +60,10 @@ fn prop(t: &str, name: &str) -> Option<String> {
     let body = &body[..body.find(&format!("</{name}>"))?];
     // dc:description is an rdf:Alt of rdf:li; other properties hold plain text
     let body = match body.find("<rdf:li") {
-        Some(l) => &body[body[l..].find('>')? + l + 1..body.find("</rdf:li>")?],
+        Some(l) => {
+            let s = body[l..].find('>')? + l + 1;
+            &body[s..s + body[s..].find("</rdf:li>")?]
+        }
         None => body,
     };
     Some(unesc(body.trim()))
@@ -226,6 +229,13 @@ mod tests {
         let t = "<rdf:Description><xmp:RatingPercent>80</xmp:RatingPercent><xmp:Rating>3</xmp:Rating></rdf:Description>";
         assert_eq!(parse(t)["rating"], 3);
         assert!(parse("<rdf:Description><xmp:LabelX>Red</xmp:LabelX></rdf:Description>")["color"].is_null());
+    }
+
+    #[test]
+    fn foreign_li_order_does_not_panic() {
+        // a close tag before the open one (another program's sidecar) gave a slice start past its end
+        let t = "<dc:description></rdf:li><rdf:li xml:lang=\"x-default\">note</rdf:li></dc:description>";
+        assert_eq!(prop(t, "dc:description").as_deref(), Some("note"));
     }
 
     #[test]

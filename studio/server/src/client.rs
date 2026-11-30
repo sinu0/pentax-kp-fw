@@ -143,6 +143,10 @@ impl Gate {
         if host.is_some_and(|x| !host_ok(x)) {
             return Some((StatusCode::FORBIDDEN, "Host must be an IP address or localhost"));
         }
+        let fetch = |k: &str| h.get(k).and_then(|v| v.to_str().ok());
+        if fetch("sec-fetch-site").is_some_and(|s| !matches!(s, "same-origin" | "same-site" | "none")) && fetch("sec-fetch-mode") != Some("navigate") {
+            return Some((StatusCode::FORBIDDEN, "cross-site request"));
+        }
         if let Some(o) = h.get(header::ORIGIN) {
             let same = o.to_str().ok().and_then(|o| o.split_once("://")).zip(host).is_some_and(|((_, a), x)| a.eq_ignore_ascii_case(x));
             if !same {
@@ -340,12 +344,19 @@ fn client_event(v: &Value) -> Option<Value> {
     }
 }
 
-async fn ws(State(c): C, ws: WebSocketUpgrade) -> Response {
+async fn ws(State(c): C, h: HeaderMap, ws: WebSocketUpgrade) -> Response {
     ws.on_upgrade(move |mut sock| async move {
         let mut evs = c.ctl.hub.events.subscribe();
+        // the PIN session was checked at the upgrade only: an expired or evicted one closes the socket here
+        // (only a socket opened with one: loopback peers and PIN-less setups have no cookie to check)
+        let pinned = c.gate.valid(&h);
+        let mut check = tokio::time::interval(std::time::Duration::from_secs(30));
         loop {
             let msg = tokio::select! {
+                _ = check.tick() => if !pinned || c.gate.valid(&h) { continue } else { break },
                 e = evs.recv() => match e {
+                    // `/api/rate` takes files of any session: a client sees only the current one's
+                    Ok(v) if v["type"] == "annotation" && v["local"].as_str().is_none_or(|l| c.ctl.sessions.current_file(l).is_err()) => continue,
                     Ok(v) => match client_event(&v) { Some(m) => m, None => continue },
                     Err(RecvError::Lagged(_)) => continue,
                     Err(RecvError::Closed) => break,

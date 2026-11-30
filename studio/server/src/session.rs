@@ -287,8 +287,14 @@ impl Sessions {
 
     /// `local` when it is one of `current_files`.
     pub fn current_file(&self, local: &str) -> Result<PathBuf> {
-        let f = self.current_files().into_iter().find(|f| f.0 == local);
-        f.map(|f| f.1).ok_or_else(|| Error::Refused(format!("not a file of the current session: {local:?}")))
+        let f = {
+            let (name, m) = &*self.cur.lock().unwrap();
+            local
+                .strip_prefix(&format!("session/{name}/"))
+                .filter(|r| r.split('/').all(|p| safe_name(p).is_ok()) && m.files.values().any(|x| x == r))
+                .map(|r| self.dir.join(name).join(r))
+        };
+        f.filter(|p| p.is_file()).ok_or_else(|| Error::Refused(format!("not a file of the current session: {local:?}")))
     }
 
     /// The current session's copy of a camera file, when it is downloaded.
