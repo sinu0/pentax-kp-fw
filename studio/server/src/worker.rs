@@ -281,15 +281,16 @@ impl Hub {
             // refused before anything is sent: a press recorded now would show AF held once the camera answers again
             return Err(Error::NoCamera(format!("camera not answering ({} s in one call)", d.as_secs())));
         }
-        if down {
-            self.held.lock().unwrap().insert(key.into());
+        let fresh = down && self.held.lock().unwrap().insert(key.into());
+        if fresh {
             self.state.send_modify(|_| ());
         }
         let out = match self.run(move |c| c.cmd(&[line])).await {
             Ok(out) => out,
             Err(e) => {
                 // "not answering" = refused or given up before it was sent: the key is not pressed
-                if down && matches!(&e, Error::NoCamera(m) if m.starts_with("camera not answering")) {
+                // (only a key this press added: an earlier press may still hold it)
+                if fresh && matches!(&e, Error::NoCamera(m) if m.starts_with("camera not answering")) {
                     self.held.lock().unwrap().remove(key);
                     self.state.send_modify(|_| ());
                 }

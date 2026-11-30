@@ -329,7 +329,7 @@ impl Sessions {
             let cur = self.cur.lock().unwrap();
             let (t, files) = (&cur.1.template, &cur.1.files);
             let twin = key.rsplit_once('.').map(|k| format!("{}.", k.0));
-            t.contains("{lens}") && !files.contains_key(&key) && !files.keys().any(|k| twin.as_ref().is_some_and(|t| k.starts_with(t.as_str()) && !k[t.len()..].contains('\\')))
+            t.contains("{lens}") && !files.contains_key(&key) && !files.keys().any(|k| twin.as_ref().is_some_and(|t| k.starts_with(t.as_str()) && !k[t.len()..].contains(['\\', '#'])))
         };
         let lens_named = exif.and_then(|e| e["lens_type"].as_str()).filter(|_| need_lens).and_then(crate::files::lens_name);
         let mut cur = self.cur.lock().unwrap();
@@ -340,7 +340,7 @@ impl Sessions {
             r.clone()
         } else {
             let twin = key.rsplit_once('.').map(|k| format!("{}.", k.0));
-            let twin = m.files.iter().find(|(k, _)| twin.as_ref().is_some_and(|t| k.starts_with(t.as_str()) && !k[t.len()..].contains('\\')));
+            let twin = m.files.iter().find(|(k, _)| twin.as_ref().is_some_and(|t| k.starts_with(t.as_str()) && !k[t.len()..].contains(['\\', '#'])));
             let (rel_dir, stem) = match twin {
                 Some((_, r)) => {
                     let (d, f) = r.rsplit_once('/').unwrap_or(("Captures", r));

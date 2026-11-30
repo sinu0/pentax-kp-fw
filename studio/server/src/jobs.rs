@@ -425,12 +425,12 @@ impl Ctl {
         if steps == 0 {
             return Ok(true);
         }
-        let out = self.hub.run(move |c| c.cmd(&[format!("shell camctl_drivefocus {steps}")])).await?;
+        let (out, mode) = self.hub.run(move |c| Ok((c.cmd(&[format!("shell camctl_drivefocus {steps}")])?, c.gui_mode().ok()))).await?;
         if out.contains(" err") {
             return Err(Error::Ptp(format!("camera: {}", out.trim())));
         }
-        // an unknown mode (no status read yet) counts as moved, as before
-        let moved = self.hub.state.borrow().gui_mode.is_none_or(|m| matches!(m, 3 | 12)) || self.hub.demo;
+        // the mode read right after the drive (the status tick can be a second old); unknown counts as moved
+        let moved = mode.is_none_or(|m| matches!(m, 3 | 12)) || self.hub.demo;
         if moved {
             self.hub.focus_pos.fetch_add(steps, Relaxed);
         }
@@ -535,7 +535,7 @@ impl Ctl {
                     }
                 }
                 if ret {
-                    self.focus(-moved).await?; // best effort: a refusal here must not fail a finished stack
+                    let _ = self.focus(-moved).await; // best effort: a refusal here must not fail a finished stack
                 }
             }
             Spec::Pull { from, to, duration_s, ease: kind } => {

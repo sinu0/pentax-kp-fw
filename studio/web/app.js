@@ -154,7 +154,8 @@ function feedSend(msg) {
   if (S.demo) S.demo.feed(msg);
   else if (feed?.readyState === WebSocket.OPEN) feed.send(JSON.stringify(msg));
 }
-function sendFeedCtl(mode = S.state?.gui_mode) { // onFrame passes its frame's mode: the state socket can lag it
+let lastFrame = { mode: null, t: -1e9 }; // the newest frame's GUI mode: /ws/events can lag /ws/feed (a paused feed's is stale)
+function sendFeedCtl(mode = performance.now() - lastFrame.t < 1000 ? lastFrame.mode : S.state?.gui_mode) { // onFrame passes its frame's mode: the state socket can lag it
   const lvOpt = view.jpeg ? LV_JPEG : view.half ? LV_HALF : 0;
   const inLv = mode === 3 || mode === 12; // the OSD choice; the picture follows lvPic (setState, onFrame)
   const base = S.tab === "body" ? FEED_FLAGS.lvosd
@@ -193,6 +194,7 @@ function onFrame(buf) {
   }
   if (f.lv) sweepFrame(f.lv);
   if (f.lv && S.tab === "studio") scopesFrame(f.lv, view); // own ~10 Hz throttle
+  lastFrame = { mode: f.guiMode, t: performance.now() };
   const inLv = f.guiMode === 3 || f.guiMode === 12;
   if (inLv !== lvNow) { lvNow = inLv; markLayer(); }
   const k = 2 * inLv + trackLv(f.guiMode);
