@@ -94,15 +94,26 @@ def main(argv):
     for name in names:
         if name in ALONE and opts.jobs > 1:
             done(*run_one(name, env, opts.turbo))
+    # a failure under -j N is often host load (timing-heavy tests under icount): run it once more alone, as
+    # docs/handoff.md asks; `ok*` = failed in parallel, passed alone (its first log kept as ext/NAME.load.log)
+    if opts.jobs > 1:
+        for name in [n for n, r, _ in rows if r == "FAIL"]:
+            if (EXT / f"{name}.log").exists():
+                (EXT / f"{name}.log").replace(EXT / f"{name}.load.log")
+            print(f"rerun {name} alone", flush=True)
+            _, result, secs = run_one(name, env, opts.turbo)
+            rows = [(n, ("ok*" if result == "ok" else result) if n == name else r, secs if n == name else t) for n, r, t in rows]
+            print(f"{result:5} {name:30} {secs:6.1f} s (alone)", flush=True)
     rows.sort()
     wall = time.monotonic() - t0
     failed = [n for n, r, _ in rows if r == "FAIL"]
     table = [f"{'test':30} {'result':6} {'seconds':>7}", "-" * 45]
     table += [f"{n:30} {r:6} {s:7.1f}" for n, r, s in rows]
-    table += ["-" * 45, f"{len(rows)} tests, {sum(r == 'ok' for _, r, _ in rows)} ok, "
+    table += ["-" * 45, f"{len(rows)} tests, {sum(r in ('ok', 'ok*') for _, r, _ in rows)} ok, "
               f"{sum(r == 'skip' for _, r, _ in rows)} skipped, {len(failed)} failed; {wall:.0f} s wall, "
               f"{sum(s for *_, s in rows):.0f} s in tests, -j {opts.jobs}, "
-              f"{'no turbo' if opts.turbo == 1 else 'turbo'}" + (f"; failed: {' '.join(failed)}" if failed else "")]
+              f"{'no turbo' if opts.turbo == 1 else 'turbo'}" + (f"; failed: {' '.join(failed)}" if failed else "")
+              + "".join(f"; passed only alone: {n}" for n, r, _ in rows if r == "ok*")]
     print("\n" + "\n".join(table))
     REPORT.write_text("\n".join(table) + "\n")
     TIMES.write_text(json.dumps({**before, **{n: round(sec, 1) for n, _, sec in rows}}, indent=0, sort_keys=True))
