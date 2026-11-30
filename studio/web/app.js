@@ -517,7 +517,8 @@ function setExposure(e, fromEvent = false) {
 }
 on("exposure", (e) => { if (!e._local) setExposure(e, true); });
 async function pollExposure() {
-  if (!document.hidden && FEED_TABS.includes(S.tab)) setExposure(await api("/api/exposure", undefined, { quiet: true }));
+  // no camera: no poll (it answered 503 every second while the camera was off or the emulator stopped)
+  if (!document.hidden && FEED_TABS.includes(S.tab) && S.state?.connected) setExposure(await api("/api/exposure", undefined, { quiet: true }));
   setTimeout(pollExposure, 1000);
 }
 
