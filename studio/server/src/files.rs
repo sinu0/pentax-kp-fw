@@ -275,9 +275,15 @@ const JPEG_HEAD: u64 = 64 << 10;
 /// `GET /api/thumb`: the embedded JPEG of a DNG/PEF, a JPEG or PNG as it is; cached on disk.
 /// `size` = the long side in px the client needs: the smallest embedded preview (a JPEG's Exif
 /// thumbnail) that is that big; none = the largest, the whole JPEG.
-pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>) -> Result<Vec<u8>> {
+/// `bytes`: the file's size from the listing, when the client knows it: part of the cache key, so a new photo under
+/// an old camera path (card formatted, numbering reset) does not get the old one's thumbnail.
+pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>, bytes: Option<u64>) -> Result<Vec<u8>> {
     let name = base_name(path)?;
-    let key = format!("{:08x}", crate::frame::hash(format!("{}|{size:?}", norm_cam_path(path)).as_bytes()));
+    let id = match bytes {
+        Some(b) => format!("{}|{size:?}|{b}", norm_cam_path(path)),
+        None => format!("{}|{size:?}", norm_cam_path(path)),
+    };
+    let key = format!("{:08x}", crate::frame::hash(id.as_bytes()));
     let cache = root.join("ext/studio-session/thumbs").join(format!("{key}.img"));
     if let Ok(b) = tokio::fs::read(&cache).await {
         return Ok(b);

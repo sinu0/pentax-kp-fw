@@ -105,7 +105,8 @@ export async function api(path, body, { method, quiet } = {}) {
 let keyChain = Promise.resolve();
 export const sendKey = (body) => (keyChain = keyChain.then(() => api("/api/key", body)));
 const q = (path) => encodeURIComponent(path);
-export const thumbUrl = (path, size) => (S.demo ? S.demo.thumbUrl(path) : `/api/thumb?path=${q(path)}${size ? `&size=${size}` : ""}`);
+// `bytes` (the listed size) keys the caches: a new photo under an old camera path (card formatted) is another URL
+export const thumbUrl = (path, size) => (S.demo ? S.demo.thumbUrl(path) : `/api/thumb?path=${q(path)}${size ? `&size=${size}` : ""}${files.get(path)?.size ? `&bytes=${files.get(path).size}` : ""}`);
 export const camFileUrl = (path) => (S.demo ? S.demo.camFileUrl(path) : `/api/file?path=${q(path)}`);
 export const localUrl = (local) => (S.demo ? S.demo.localUrl(local) : `/${local.split("/").map(q).join("/")}`);
 

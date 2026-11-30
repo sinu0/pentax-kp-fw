@@ -288,7 +288,8 @@ async fn gallery(State(app): S, Query(q): Query<HashMap<String, String>>) -> Res
 
 async fn thumb(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<Response> {
     let size = q.get("size").and_then(|s| s.parse().ok());
-    let img = files::thumb(&app.hub, &app.root, &param(&q, "path")?, size).await?;
+    let bytes = q.get("bytes").and_then(|s| s.parse().ok());
+    let img = files::thumb(&app.hub, &app.root, &param(&q, "path")?, size, bytes).await?;
     let mime = if img.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" };
     Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "max-age=3600")], img).into_response())
 }
