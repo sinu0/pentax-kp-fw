@@ -35,6 +35,7 @@
  *   override_sensor=1|0    (apply preset sensor drive mode on next LV entry; default 1)
  *   burst_s=0..60          (slow-mo presets 6..9: record N s into RAM, then write the AVI; 0 = stream; default 3)
  *   ring_mb=8..256         (RAM between the capture and the card writer task, 4 blocks; default 32)
+ *   lv_cap=0|1             (100/150 Hz presets: cap the LV AE exposure to one frame, so the sensor drops no VD)
  */
 #include <stdint.h>
 #include "kphb_api.h"
@@ -474,6 +475,35 @@ static uint32_t lv_vsync(void) {
 
 /* One line per LV entry to MJPEG.LOG: what the sensor really runs (drive mode, sync entry, SG timing, VD rate since
  * the sample (t0, v0)). No sleep here: the main loop must keep seeing key edges. */
+/* --- LV exposure cap (lv_cap=1, docs/mjpeg-video.md "Why still LV tops out at 50/s") ---
+ * With the 100/150 Hz sync redirect the LV AE may integrate over 2-3 frames (SVR >= 1) and the sensor drops VDs.
+ * LVA+0x6810 (AE max exposure us, VD x 6 from SetupAeConfig) = one VD (+0x6848). RAM only; SetupAeConfig rewrites it
+ * at every LV entry, so leaving LV needs no restore (and the LV factory must not be called outside LV: it crashed QEMU
+ * later in rel_mpl).
+ * Not the debug object's LV_INTEG_TIME: its master byte D+4 crashed QEMU in rel_mpl (data abort 0x4046C11C). */
+static uint32_t g_lv_cap = 0u;              /* MJPEG.INI lv_cap=0|1 */
+static uint32_t g_cap_lva, g_cap_lva_orig;  /* the LVA patched and its old max */
+
+static void lv_cap_apply(void) {
+    if (!g_lv_cap || !g_ssd_slot) return;  /* only with the high-rate sync redirect */
+    uint32_t lv = lv_service(), lva = ram_ptr(lv) ? *(const volatile uint32_t *)(lv + 0xAA4u) : 0u;
+    if (!ram_ptr(lva)) return;
+    uint32_t vd = *(const volatile uint32_t *)(lva + 0x6848u);
+    volatile uint32_t *mx = (volatile uint32_t *)(lva + 0x6810u);
+    if (vd < 2000u || vd > 20000u || *mx == vd) return;
+    if (g_cap_lva != lva) { g_cap_lva = lva; g_cap_lva_orig = *mx; }
+    *mx = vd;
+}
+
+static int in_liveview(void);
+static void lv_cap_restore(void) {  /* app exit while in LV */
+    uint32_t lva = g_cap_lva, lv = (lva && in_liveview()) ? lv_service() : 0u;
+    if (ram_ptr(lv) && *(const volatile uint32_t *)(lv + 0xAA4u) == lva &&
+        *(const volatile uint32_t *)(lva + 0x6810u) == *(const volatile uint32_t *)(lva + 0x6848u))
+        *(volatile uint32_t *)(lva + 0x6810u) = g_cap_lva_orig;
+    g_cap_lva = 0u;
+}
+
 static void sensor_diag(uint32_t t0, uint32_t v0) {
     uint32_t lv = lv_service(), ssd = sync_driver();
     if (!ram_ptr(lv) || !ssd) return;
@@ -509,6 +539,7 @@ static void sensor_diag(uint32_t t0, uint32_t v0) {
             p = put_s(p, i ? "," : " lva=");
             p = put_u(p, *(const volatile uint32_t *)(lva + lva_off[i]));
         }
+    p = put_s(p, " lvcap="); p = put_u(p, g_lv_cap); p = put_s(p, g_cap_lva ? " max=vd" : "");
     p = put_s(p, "\r\n");
     log_append(line);
     /* ColorProcess Ch0 output unit (0x20061000: YWCTL +0x204 bank mode bits 8-9, YWBANK +0x210 start bank bits 4-5,
@@ -1444,6 +1475,9 @@ static void load_config(void) {
                 } else if (str_eq(p, "burst_s")) {
                     uint32_t v = parse_u32(val);
                     if (v <= 60u) g_burst_s = v;
+                } else if (str_eq(p, "lv_cap")) {
+                    uint32_t v = parse_u32(val);
+                    if (v <= 1u) g_lv_cap = v;
                 } else if (str_eq(p, "ring_mb")) {
                     uint32_t v = parse_u32(val);
                     if (v >= 8u && v <= 256u) g_ring_mb = v;
@@ -1495,6 +1529,7 @@ void app_main(const kphb_api_t *a) {
         int lv = in_liveview();
         if (!lv) {
             lv_since = 0u;
+            g_cap_lva = 0u;  /* SetupAeConfig rewrites the max at the next LV entry */
             if (osd_on) { osd0_hide(); osd_on = 0; }
             /* Allow GREEN alone on status screen to cycle preset before entering LV */
             if (sensor_pending) {   /* a preset picked in LV: the sensor switch waits for LV to end */
@@ -1513,6 +1548,7 @@ void app_main(const kphb_api_t *a) {
             continue;
         }
 
+        lv_cap_apply();  /* cheap: a compare per pass once applied */
         if (!lv_since) { lv_since = api->ticks_ms() | 2u; diag_t0 = 0u; }
         else if (lv_since != 1u) {
             uint32_t now_d = api->ticks_ms();
@@ -1562,6 +1598,7 @@ void app_main(const kphb_api_t *a) {
 
 cleanup:
     osd0_hide();
+    lv_cap_restore();
     restore_sensor_mode();
     if (g_osd_fb)  api->free(g_osd_fb);
     if (g_idx_len) api->free(g_idx_len);

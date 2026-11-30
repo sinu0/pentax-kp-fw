@@ -202,7 +202,8 @@ Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry an
 - [x] MJPEG: RAM burst for slow motion (`burst_s`, default 3 s on presets 6..9, IMAGE pool block with a 64 MB margin, then written with a progress HUD; branch `mjpeg-fast`)
 - [x] KP (owner): `mjpeg-fast` test plan (docs/mjpeg-video.md "KP test plan for the rework"): 1080p60 and 720p streaming rates, `drop`/`fail`/`sub`/`max` fields, bursts with time, shutter and lever stops, a still shot after a big burst (passed 2026-11-29: docs/mjpeg-video.md "KP test of the rework")
 - [x] MJPEG: preset 6 (720p100) runs at the sensor's 50 Hz on the KP (`vd/s*10=500`), not 100 Hz: find why the still-LV sync redirect does not reach 100 Hz (lv-sensor-modes) (2026-11-30: LV AE exposure over one frame, svr>=1; real 99.5 fps when svr=0)
-- [ ] MJPEG: keep 100/150 Hz in dim light: cap the LV exposure to one frame (E2, debug object `FUN_40725b30`; owner's word first, decision #23), then test 150 and 200 Hz
+- [x] MJPEG: keep 100/150 Hz in dim light: cap the LV exposure to one frame (`lv_cap=1`: LVA+0x6810 = one VD; QEMU only)
+- [ ] KP (owner): `lv_cap=1` on presets 6 and 7 in the dim room (svr, vd/s, cap=; docs/mjpeg-video.md "LV exposure cap"), then 200 Hz (preset 8)
 - [x] MJPEG (blocker): many KP frames are pink (NV12 never written, all 0xFF) or noise, alternating with good ones in every clip since the first test: `get_lv_frame_src` takes slot (ring idx + 2) & 3 of lvbm+0x4C, an unverified guess (QEMU fills every slot, so it cannot catch it); find the buffer of the last completed frame (Studio's LCD_MAIN feed is always right). The 100 Hz clip MJP_0031 has no good frame sampled
 - [x] KP (owner): MJPEG slot-0 fix: record presets 5 and 6 (still LV), expect `pink=0` and real pictures; read the `yw` line (Ch0 bank registers vs slots)
 - [ ] QEMU: `kp-stub-liveview.c` fills all 4 ring banks; in still LV (recipe+0x440) fill only bank 0 like the KP, and let test_qemu_mjpeg check frame content, so a wrong slot shows up in QEMU (full suite after: movie tests read the banks too)
@@ -211,7 +212,7 @@ Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry an
 - [ ] Studio: clips over 256 MB (`MAX_FILE`) do not open; the AVI player fetches the whole file first (Range reads / streaming)
 - [x] Merge `mjpeg-fast` into emu-level1 (KP test passed; mjpeg, kphb_build, quick green; launcher failed once at -j 4 under load waiting 5 s for "New Mode Id 1", green alone)
 - [ ] MJPEG: wait on an LV vsync event instead of polling the counter with `sleep_ms(1)` (find the event flag the LV task sets per frame)
-- [ ] QEMU: `kp-stub-liveview.c` fills every recipe seen since boot, also those of ended LV sessions whose buffers the pool has handed out again (it overwrote the MJPEG ring); drop a recipe at LV stop, then let `test_qemu_mjpeg.py` run in one boot
+- [x] QEMU: `kp-stub-liveview.c` fills every recipe seen since boot, also those of ended LV sessions whose buffers the pool has handed out again (it overwrote the MJPEG ring); drop a recipe at LV stop, then let `test_qemu_mjpeg.py` run in one boot
 - [ ] MJPEG: find why some clips encode at 75-89 ms/frame (4-6 fps) while others take 8-9 ms (candidates from the code and the new `enc/max/sub/fail` log fields: docs/mjpeg-video.md "Throughput rework"; read them in the KP test)
 - [x] MJPEG: find where still LV picks the sensor drive mode (the 0x406795CC patch leaves the LV vsync at 59.8/s) and why eDebugLiveViewMode=6 does not give 3000x2000 on the KP
 - [ ] KP (owner): run the 5 steps of mjpeg-video.md "Sensor drive modes in still LV" with the `lv-sensor-modes` MJPEG.KPHB and copy the `[MJPEG] sensor` lines of MJPEG.LOG into that doc

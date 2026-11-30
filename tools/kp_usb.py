@@ -56,6 +56,7 @@ SYNC = {
     "lvhist.kphb":    "C:\\KPHB\\APPS\\LVHIST.KPHB",
     "doom.kphb":      "C:\\KPHB\\APPS\\DOOM.KPHB",
     "usbconn.kphb":   "C:\\KPHB\\APPS\\USBCONN.KPHB",
+    "mjpeg.kphb":     "C:\\KPHB\\APPS\\MJPEG.KPHB",
 }
 
 CMD, DATA, RESP, EVENT = 1, 2, 3, 4

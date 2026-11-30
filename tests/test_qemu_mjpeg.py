@@ -116,7 +116,7 @@ def main():
             newline="",
         )
         (sd / "KPHB/MJPEG.INI").write_text(
-            "preset=0\r\nquality_pct=100\r\nslowmo_out_fps=24\r\nmax_frames=3\r\noverride_sensor=1\r\n",
+            "preset=0\r\nquality_pct=100\r\nslowmo_out_fps=24\r\nmax_frames=3\r\noverride_sensor=1\r\nlv_cap=1\r\n",
             newline="",
         )
         clip = Path(td) / "testsrc.mp4"
@@ -263,6 +263,9 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
     lvae = re.search(r"\[MJPEG\] lvae svr=\d+ shr=\d+ lva=(\d+,){9}\d+", log_text)  # the LV AE line after each sensor line
     assert lvae, log_text[-1500:]
     print(f"  ok  {lvae.group(0)}")
+    # lv_cap=1 on the 100 Hz preset: the LV AE's max exposure is one VD
+    assert " lvcap=1 max=vd" in log_text, re.findall(r"\[MJPEG\] lvae.*", log_text)
+    print("  ok  lv_cap=1: LV AE max exposure capped to one frame during the 100 Hz LV")
 
     # 6. Exit LV and stop [MJPEG Video] cleanly; verify stock instruction restored
     q.hold("live", False)
