@@ -1370,6 +1370,12 @@ static void record_avi_session(void) {
         uint32_t now = api->ticks_ms();
         if (now - t_hud >= 250u) {
             uint32_t dt = (now > t_start) ? (now - t_start) : 1u;
+            if (pr->cap_fps_x10 >= 1000u) {  /* 100+ fps: the LV AE integrating over N frames (SVR) divides the rate */
+                uint32_t lvs = lv_service(), fe = ram_ptr(lvs) ? *(const volatile uint32_t *)(lvs + 0xA38u) : 0u;
+                uint32_t svr = ram_ptr(fe) ? *(const volatile uint16_t *)(fe + 0x18u) : 0u;
+                char *q = put_s(g_status, path + 14);
+                if (svr && svr < 10u) { q = put_s(q, "  AE "); q = put_u(q, svr + 1u); put_s(q, " frames: more light/lv_cap=1"); }
+            }
             hud_draw(1, &src, r->frames, udiv32(r->frames * 10000u, dt),
                      udiv32(udiv32(r->movi_bytes, 1024u) * 10u, dt), enc_n ? udiv32(enc_ms_sum, enc_n) : 0u);
             t_hud = now;
