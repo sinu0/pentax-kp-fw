@@ -42,6 +42,8 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [ ] Owner: remove old test leftovers in /tmp (~420 MB RAM): `kp-sess-ss-*`, `kpemu-files-*`, `kpemu-media-*`, old `kp-agent-*`/`kp-modeach-*` (only when no test runs)
 - [ ] Studio: the thumb cache key is the camera path only; a new photo under an old path (card formatted) shows the old thumbnail
 - [ ] Studio: `/api/state` stays `connected` for up to 20 s while a stopped (SIGSTOP) QEMU or hung camera times out the first call
+- [x] QEMU: the sensor VSYNC follows the SG the firmware programs (still LV 59.98 Hz as on the KP, was a fixed 30 Hz; `docs/qemu-plan.md` "Sensor VSYNC rate")
+- [ ] Run `test_qemu_liveview` and `test_qemu_wake_liveview` on an idle host with the 60 Hz VSYNC (under load average 4-7 MTTCG they fail on 1-4 `Frame Drop by Process` per run; at 30 Hz they also failed, less often; icount: none); if they stay flaky, decide between a lower rate for those tests and a drop tolerance
 
 ## Night run 2026-11-30 (owner away, camera unplugged)
 
