@@ -1072,9 +1072,26 @@ def emu_link(argv):
     sys.path.insert(0, str(root_dir))
     from tools import kp_app
     base = Path(os.environ.get("KP_EMU_LINK_DIR") or root_dir / "ext/kp-app/emu-link")  # short dir: unix socket paths allow ~107 chars
+    import socket
+    from emu.targets.qemu import check_sock_path
+    sock = base / "hostlink.sock"
+    for name in ("hostlink.sock", "qmp.sock"):
+        check_sock_path(base / name)
+    # refuse before touching anything: the first link's sockets and card must stay as they are
+    with socket.socket(socket.AF_UNIX) as probe:
+        try:
+            probe.connect(str(sock))
+            sys.exit(f"emu-link already running ({sock} accepts connections); stop it first")
+        except OSError:
+            pass
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(("127.0.0.1", int(argv[argv.index("--port") + 1]) if "--port" in argv else 8765))
+        except OSError as e:
+            sys.exit(f"emu-link: the viewer port is busy ({e}); another ./kp view or emu-link?")
     root, sd = kp_app.prepare("launcher", base)
     (sd / "KPHB/HOSTLINK.ON").write_text("QEMU emulator link on (docs/usb-live.md)\r\n")
-    sock = base / "hostlink.sock"
     sock.unlink(missing_ok=True)
     (base / "qmp.sock").unlink(missing_ok=True)
     print(f"emulator link: {sock}\n  ./kp usb --emu {sock} info", flush=True)
