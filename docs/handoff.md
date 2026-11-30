@@ -20,8 +20,15 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 3. `movie_progressive` retired (merged): PATCHER.LOG `retired, ignored`, menu without "Movie 1080p60", 1080i records.
 4. Branch `lv-af-shot`: Studio shots in LV with an AF lens (AF.S off focus, flat wall, MF switch, AF.C); also a first shot right after entering LV (waits at most 3 s, `LV_AF_FRESH`: a longer search there gets the full press early) and a shot from meter sleep in LV.
 5. Branch `ptp-pri-restore`: PTP priorities back to stock when the feed is idle and when the USB session ends (see its task line).
-6. MJPEG video (`mjpeg.kphb`, merged on the owner's word): its HW Bench preset first, then `docs/mjpeg-video.md`'s plan.
+6. MJPEG (`docs/mjpeg-video.md`): KP-proven 2026-11-30: still LV slot 0 (no pink frames), real 99.5 fps at 100 Hz when the LV AE keeps svr=0. Next: `lv_cap=1` on presets 6/7 in dim light (emu-level1), then branch `mjpeg-slots` for presets 4 and 8 and movie LV (rotating slots).
 Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry and its 10 s window: options a/b/c), which movie_progressive retirement to keep, the AF-C mods.
+
+## Night run 2026-11-30 (owner away, camera unplugged)
+
+- MJPEG: `lv_cap=1` (LV AE max exposure = one VD, also the 200 Hz mode); branch `mjpeg-slots` (rotating Ch0 slots for movie/remote LV and drive modes 0x10..0x17, CP-idle wait, `cpw=`), KP test pending.
+- QEMU: the LV stub drops a session's recipes at LV stop (it fed freed buffers: rel_mpl data abort), feeds only bank 0 in still LV like the KP; framesrc replaces the least recently asked frame size; test_qemu_mjpeg checks every frame's content (proven to fail on the old slot guess).
+- Studio: MJPEG.KPHB in the card sync, Range reads of any size, AVI player in 8 MB ranges with progress, streamed downloads (clips > 256 MB), AVI first-frame thumbnails, compare skips clips.
+- Full suite 84/84 after the QEMU changes.
 
 ## Night run 2026-11-29 (owner away, camera unplugged)
 
