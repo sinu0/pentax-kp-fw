@@ -205,7 +205,7 @@ impl Hub {
     /// the camera is stuck in a call, and after CALL_TIMEOUT when the call does not come back; a
     /// call that waited past its deadline in the queue is dropped, never run late.
     pub async fn run<T: Send + 'static>(&self, f: impl FnOnce(&mut dyn Cam) -> Result<T> + Send + 'static) -> Result<T> {
-        if let Some(d) = self.busy_for().filter(|d| *d > STUCK) {
+        if let Some(d) = self.stuck() {
             return Err(Error::NoCamera(format!("camera not answering ({} s in one call)", d.as_secs())));
         }
         let (tx, rx) = oneshot::channel();
@@ -234,6 +234,11 @@ impl Hub {
 
     fn leave(&self) {
         self.busy_since.store(0, Relaxed);
+    }
+
+    /// How long the camera has been in one call, once that is past STUCK (calls are refused then).
+    pub fn stuck(&self) -> Option<Duration> {
+        self.busy_for().filter(|d| *d > STUCK)
     }
 
     fn busy_for(&self) -> Option<Duration> {

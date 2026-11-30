@@ -123,6 +123,11 @@ fn state_json(app: &App, mut v: Value) -> Value {
     v["tether"] = json!({"on": app.ctl.tether.load(Relaxed), "auto_download": app.ctl.auto_download.load(Relaxed)});
     v["job"] = json!(app.ctl.list().into_iter().find(|j| j.state == "running"));
     v["session"] = app.ctl.sessions.info();
+    // the worker's own State waits for the stuck call (up to CALL_TIMEOUT): say now that the camera is not answering
+    if let Some(d) = app.hub.stuck() {
+        v["connected"] = false.into();
+        v["error"] = format!("camera not answering ({} s in one call)", d.as_secs()).into();
+    }
     v
 }
 
