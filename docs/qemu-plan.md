@@ -84,7 +84,7 @@ Decisions on the way:
 ### Q2: status screen
 
 - [x] Port the stubs the boot needs up to `RootFactory is started`: files, flash, nand, rx113, sric, ppu, i2c, capture (AE sensor tap only)
-- [x] Port the stubs the status screen needs: `kp-stub-keys.c` (cc_keys taps over `kp-keys.c`), afsensor, dma, jpeg (decode and analyse only), rawcodec (the icon Huffman stage: without it the DC waits for the hardware and the screen stays black), mech; the RX113 stub follows the keys device (disp/light/gps). Not ported: corecomm (it only feeds the Python host log)
+- [x] Port the stubs the status screen needs: `kp-stub-keys.c` (cc_keys taps over `kp-keys.c`; since 2026-11-30 the port chip is a USIO ch1 CSIO slave instead, `kp_keys_port_chip`, `docs/mmio.md` "USIO channels 0..4"), afsensor, dma, jpeg (decode and analyse only), rawcodec (the icon Huffman stage: without it the DC waits for the hardware and the screen stays black), mech; the RX113 stub follows the keys device (disp/light/gps). Not ported: corecomm (it only feeds the Python host log)
 - [x] Port the display device: frame out as a QEMU console and as PNG
 - [x] Check the private-timer clock (QEMU 100 MHz vs our inferred 100.5 MHz): not needed, left as is. The boot, the status frame (pixel-exact) and the keys do not depend on it; the cost is a 1.005 ms scheduler tick (0.5 %), guest time 1.01 host s per guest s in MTTCG
 
