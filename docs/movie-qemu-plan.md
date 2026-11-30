@@ -117,7 +117,7 @@ Each stage ends with a test `tests/test_qemu_movie_*.py` in the style of `test_q
 ### Stage 5: movie AF (1 day)
 
 - `LiveViewUiState::StartContrastAfMovieRec` 0x406cd8c4 and the movie contrast AF in the DC (`docs/af.md`) run on the existing AF detect unit (`kp-stub-liveview.c`, `AF_BASE` 0x20042000), so mostly this needs the movie frame cadence from stage 2.
-- Also needed (2026-11-30, `docs/af-loop-model.md` 4): the AF detect unit's frame interrupt (factor 0x8000000f: GIC 64, summary 0x20040018 bit 16, AFINTFLG 0x20042014 bit 0 write-1-to-clear, AFINTENB 0x20042010 bit 0). Movie AF with a scan-engine lens waits for it every frame; `kp-stub-liveview.c` does not raise it yet (`tools/qemu_movie_af_probe.py` `DISP=1` stands in for it with the VSYNC event).
+- Also needed (2026-11-30, `docs/af-loop-model.md` 4): the AF detect unit's frame interrupt (factor 0x8000000f: GIC 64, summary 0x20040018 bit 16, AFINTFLG 0x20042014 bit 0 write-1-to-clear, AFINTENB 0x20042010 bit 0). Movie AF with a scan-engine lens waits for it every frame. Done 2026-11-30: `kp-stub-liveview.c` `af_irq` raises it with every VSYNC that writes AF values (`docs/af.md`, scan-engine run).
 - Test `test_qemu_movie_af.py`: record with AF-C on, move `/machine/kp-af target` mid-clip, assert the log shows a contrast-AF search during recording and that it ends in focus; the file is still valid; the AF speed-cap and wobble mods (`docs/af.md`) change the search time as in `test_qemu_lv_af.py`.
 
 ### Stage 6: overheat and RAM (1 to 2 days)

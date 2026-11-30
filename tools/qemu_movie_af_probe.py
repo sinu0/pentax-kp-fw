@@ -5,8 +5,9 @@ Run: `TMPDIR=ext/tmp/x OUT=ext/tmp/x/run [env] .venv/bin/python -I tools/qemu_mo
 SEL (engine choice in 0x405cbfb0), SCAN (scan engine per frame: phase, sub-state, fast drive +0xed4, +0xd0, +0xda),
 CLASSIC (classic wobble +0xc4), HIT DEAD_* (0x40922d70 / 0x40922874), ALLOC/FREE (IMAGE pool), FLAGSET (service flag).
     SCAN=1    0x406c9d08 returns 1: the lens answers 0x820b with bit 2 (scan engine)
-    DISP=1    the AF service sees display state 0x1a (movie recording) and waits for the VSYNC frame event, not the AF
-              unit's (factor 0x8000000f, not raised by QEMU): movie AF-C from a half press in movie standby
+    DISP=1    the AF service sees display state 0x1a (movie recording): movie AF-C from a half press in movie standby
+    VSWAIT=1  the AF service waits for the VSYNC frame event, not the AF unit's (factor 0x8000000f, GIC 64; QEMU raises
+              it since 2026-11-30, kp-stub-liveview.c af_irq: only for an older build)
     MAF=1     mode information field 4 = 2 at REC start (StartContrastAfMovieRec); CODEC=1 skips BootH264Codec's two waits
     WATCH=1   write watchpoints on LVA +0x59c / +0x5a0 (address as under icount)
     HALF=1 [HALF_MS] half press in standby; REC=1 [DELTA2, HALFREC, REC_MS] full press; DELTA subject offset (pulses)"""
@@ -22,7 +23,7 @@ OUT = os.environ["OUT"]
 SCAN = os.environ.get("SCAN") == "1"
 GDBPY = r'''
 import gdb
-SCAN, MAF, CODEC, DISP, WATCH = %d, %d, %d, %d, %d
+SCAN, MAF, CODEC, DISP, WATCH, VSWAIT = %d, %d, %d, %d, %d, %d
 inf = gdb.selected_inferior()
 def reg(n): return int(gdb.parse_and_eval("$" + n)) & 0xffffffff
 def u8(a): return inf.read_memory(a, 1).tobytes()[0]
@@ -53,13 +54,14 @@ def lensbit(b, n):
 def scan(b, n):
     w = reg("r0")
     k = (u8(w + 0x1ac), u8(w + 0x1ad), u8(w + 0xed4), u16(w + 0xd0), u16(w + 0xda), u16(w + 0xce), u16(w + 0xf0), u16(w + 0xfc))
-    P("SCAN n=%%d w=%%#x ph=%%d sub=%%d ed4=%%d d0=%%d da=%%d ce=%%d f0=%%d fc=%%d lens=%%d vs=%%d" %% ((n, w) + k + (u16(0x43005a60 + 0x3f30), cnt.get("vsnotify", 0))))
+    P("SCAN n=%%d w=%%#x ph=%%d sub=%%d ed4=%%d d0=%%d da=%%d ce=%%d f0=%%d fc=%%d lens=%%d vs=%%d af=%%d" %% ((n, w) + k + (u16(0x43005a60 + 0x3f30), cnt.get("vsnotify", 0), cnt.get("afnotify", 0))))
 def bit1(b, n):
     if reg("r0") == 0x43005a60 + 0x50 and reg("r1") & 3:
         k = (reg("r1"), reg("lr"))
         if k not in last.setdefault("bit", set()): last["bit"].add(k); P("FLAGSET bits=%%#x lr=%%#x" %% k)
 B(0x40741084, "flagset", bit1)
 B(0x405cf04c, "vsnotify", None)
+B(0x405cf040, "afnotify", None)   # AF unit frame interrupt (factor 0x8000000f) -> flag value 2
 def classic(b, n):
     w = reg("r0"); P("CLASSIC n=%%d w=%%#x c4=%%d" %% (n, w, u8(w + 0xc4)))
 def any_(b, n): P("HIT %%s n=%%d r0=%%#x r1=%%#x r2=%%#x lr=%%#x" %% (b.name, n, reg("r0"), reg("r1"), reg("r2"), reg("lr")))
@@ -135,13 +137,17 @@ B(0x405cefcc, "afmode", afmode)
 def disp(b, n):
     if n <= 3: P("DISPSTATE n=%%d r0=%%#x forced=%%d" %% (n, reg("r0"), DISP))
     if DISP: gdb.execute("set $r0 = 0x1a")
+def dsptab(b, n):
+    # GetDisplayState returns the index of DspStateInformation id 1 in this table (helper+0x60, 49 entries)
+    if n == 1: P("DSPTAB " + " ".join("%%x" %% u32(reg("r0") + 0x60 + 4 * i) for i in range(49)))
+B(0x4070ab74, "dsptab", dsptab)
 B(0x405cc3c8, "dispstate", disp)
 B(0x405ce5cc, "dispstate2", disp)   # the per-frame refresh of +0x3edc in the service loop
 def afwait(b, n):
-    # FUN_405ce420 waits for flag bit 2 = factor 0x8000000f (AF unit frame end, GIC 64), which QEMU never raises:
-    # wait for the VSYNC frame event (bit 1, FUN_405ce3d4) instead
+    # FUN_405ce420 waits for flag bit 2 = factor 0x8000000f (AF unit frame end, GIC 64); VSWAIT: wait for the VSYNC
+    # frame event (bit 1, FUN_405ce3d4) instead, as before kp-stub-liveview raised it
     if n <= 3: P("AFWAIT n=%%d lr=%%#x" %% (n, reg("lr")))
-    if DISP: gdb.execute("set $pc = 0x405ce3d4")
+    if VSWAIT: gdb.execute("set $pc = 0x405ce3d4")
 B(0x405ce420, "afwait", afwait)
 '''
 
@@ -154,7 +160,7 @@ def call(self, command, **args):
     if command == "cont" and g is None:
         sock = Path(sess.tmp.name) / "gdb"
         gp = Path(sess.tmp.name) / "g.py"
-        gp.write_text(GDBPY % (SCAN, os.environ.get("MAF") == "1", os.environ.get("CODEC") == "1", os.environ.get("DISP") == "1", os.environ.get("WATCH") == "1"))
+        gp.write_text(GDBPY % (SCAN, os.environ.get("MAF") == "1", os.environ.get("CODEC") == "1", os.environ.get("DISP") == "1", os.environ.get("WATCH") == "1", os.environ.get("VSWAIT") == "1"))
         g = subprocess.Popen(["gdb", "-batch", "-nx", "-ex", "set architecture arm", "-ex", "set pagination off",
                               "-ex", f"target remote {sock}", "-x", str(gp), "-ex", "continue"],
                              stdout=gf, stderr=subprocess.STDOUT)
