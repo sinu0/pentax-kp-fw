@@ -37,7 +37,7 @@ RESTORE = [  # (E: file, offset in KBnnn.ADJ, size), in FUN_405e9cdc's order
 ]
 # shortcut: two parts of the restore are left out: B:\Mode.bin (0x70, 0x80 bytes, the CAMERA_MODE record: camera
 # settings, not calibration) and flash record 0x70 (0x1E000, 0x2000 bytes, written into the NAND store, not a file).
-# Add them when a test needs the camera's own mode or that record.
+# Add them when a test needs the camera's own mode or that record (none does: docs/soc.md "AE and AWB with and without").
 
 
 def adj_file(backup):

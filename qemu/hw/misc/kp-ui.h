@@ -30,10 +30,12 @@ uint8_t kp_keys_port_chip(void *opaque, uint8_t out, bool first);
 /* CC side, for the hooks that replace the CC's e-dial and lens reads (emu/soc/devices/cc_keys.py):
  *  EDIAL_READ 0x400D4104  (obj, ch)                       -> r0 = kp_keys_edial_read(ch)
  *  KAF_ROM_READ 0x400BAB20 when kp_keys_lens_kaf(): write kp_keys_kaf_rom (first 19 bytes) to arg0 + 0xE4;
- *  KAF_ROM_BYTES 0x400BA864 (this, first, count) when kp_keys_lens_kaf(): rom[first..first+count) to this + 0xE4 + first */
+ *  KAF_ROM_BYTES 0x400BA864 (this, first, count) when kp_keys_lens_kaf(): rom[first..first+count) to this + 0xE4 + first;
+ *  KAF_PAGE_BYTE 0x400BDAB4 in FUN_400bda14's read loop, r0 = byte, r5 = index: r0 = kp_keys_kaf_page[r5] for a kaf lens */
 uint8_t kp_keys_edial_read(unsigned ch);
 bool kp_keys_lens_kaf(void);
 extern uint8_t kp_keys_kaf_rom[46];
+extern uint8_t kp_keys_kaf_page[64];
 
 /* RX113 buttons (disp, light, gps; rx113.py SWITCH_BUTTONS): switch byte 0 as the RX113 reports it (door closed |
  * released buttons). `notify` runs when a button changes: the hook then sends CMD_SWITCH. */
