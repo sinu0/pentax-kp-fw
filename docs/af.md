@@ -306,6 +306,7 @@ W = `AfFocus::SetInFocusWidth` 0x4006236c: table 0x40103313 = 12, 13, 15, 18, 22
 
 - **Static** (|defocus| = d): d ≤ +0x28 → 0 / 1 (in focus, sign + / −); ≤ +0x22 → 2 / 3; above → 4 / 5.
 - **Dynamic**: motion m = defocus now − defocus before + lens travel of the block. m ≥ +0x2c → 3 / 4 (jump; `PromoteJumpToMove` turns them into 1 / 2 when no block moves normally). Else the threshold t = +0x2a, doubled unless the block has high contrast in 2D, tripled when it is also unreliable. m > t → moving (1 / 2). t/2 < m ≤ t → moving only if the block was moving the same way in the last cycle. Otherwise 0.
+- When G_MOV+3 (0x40205f57) is set and the defocus changes sign (now and before of opposite signs), m > t is not enough: |now| or |before| must exceed t (QEMU: the lens at rest 8 units off, so a step needs now > 23, `docs/af-loop-model.md` 9).
 - Smallest m seen as moving: high contrast 28 (14 when already moving); normal contrast 55 (28). At 0.11 and 0.21 mm per cycle this is what decides how fast AF-C notices a subject starting to move.
 
 ### AF hold (verified)
