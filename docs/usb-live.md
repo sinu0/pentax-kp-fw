@@ -22,6 +22,10 @@ Earlier trials in `agent.c` passed order `0x17` or `0x18` to `ExtComApp` (`FUN_4
 - Clean teardown via `FUN_40559ba4` (stop request) + `FUN_40559dac(extcom, 0)` (stops services and frees the 16 MB `PtpExtendBuffer`), deleting the dormant task so reconnects/restarts reuse the slot cleanly.
 - **Hot-plug monitor** polls `USB_Detect` (`0x409c2b4c`, CC switch `sw_usb` 0x1a): plugging the cable into the running camera auto-starts PTP after ~300 ms; unplugging cleanly stops PTP after ~1 s (can be toggled with `usbauto 0|1`, or manually started via Apps -> `USB connect`).
 
+### Stock cable path, AUTO_TEST_MODE and `usb_normal` (QEMU, 2026-11-30)
+- The scheduler's runtime cable check (`FUN_404e1f68` -> `FUN_404e1db4`, switch 0x1a) acts only in the Idle sub-order (order +0x18 = 3): AUTO_TEST_MODE (`FUN_404e66e8`) picks `BuildSubOrderAutoTest` (GUI restarts: modes 0, 259, 1) or `BuildSubOrderExternal` -> `BuildSubOrderUsb` (MSC: GUI stops at mode 0, "Scheduler Poll BackEnd Finish", card unmounted). `tests/test_qemu_mods_behaviour.py` checks both with `usb_normal`'s words in main.bin.
+- A launcher card boots the TTL-script sub-order (5, `BuildSubOrderTTLScript` from `FUN_404e1770`) and QEMU stays in it: a plug then reaches neither path, so after a launcher boot `usb_normal` changes nothing and only the agent's hot-plug monitor starts PTP. That fits "PTP came up without touching MSC" on the KP below; whether the KP ever leaves sub-order 5 is not checked.
+
 ### 2. Custom KPHB PTP opcodes registered directly in RAM (`0x9F00..0x9F0A`)
 Instead of being limited to stock PTP's `DCIM/`-only filter and slow `AGENT.IN`/`AGENT.OUT` SD polling, `AGENT.KPHB` registers 11 custom PTP operations into the stock `PtpInstanceHolder` (`*(0x4104cfdc + 4)`) via `FUN_40a07ee0` (stock uses 47 of 100 slots). They coexist with all stock PTP and Pentax Vendor Mode (`0x9001..0x9019`) operations:
 

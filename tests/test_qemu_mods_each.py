@@ -2,8 +2,8 @@
 value), with C:\\KPHB\\MODS.INI holding only that mod, as `./kp e2e mods` does on the KP. Per boot: the patcher applies
 at least one patch and no error, PATCHER.LOG has one TOTAL line, every patched word reads back its new value, and the
 camera still reaches the status screen (mode 1), live view (3), takes a picture (instant review 4, one JPG) and opens
-MENU (74). What a mod changes in a recording, the AF or a cable plug is not modelled here (docs/kp-e2e.md, "QEMU and
-the KP"). Debug mode is on, as on an unlocked camera. Run: .venv/bin/python -I tests/test_qemu_mods_each.py [--save] [KEY...] (--save writes tools/mods_patches.json, the table
+MENU (74). What a mod changes in a recording or the AF is not checked here (docs/kp-e2e.md, "QEMU and the KP"; eye AF
+and a cable plug: test_qemu_mods_behaviour.py). Debug mode is on, as on an unlocked camera. Run: .venv/bin/python -I tests/test_qemu_mods_each.py [--save] [KEY...] (--save writes tools/mods_patches.json, the table
 `./kp e2e mods` turns the mods on live with).
 Skips without a QEMU build."""
 import json
