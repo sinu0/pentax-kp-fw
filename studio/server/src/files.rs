@@ -256,7 +256,7 @@ pub async fn exif(hub: &Hub, path: &str) -> Result<Value> {
 }
 
 /// The first `00dc` chunk of an AVI that holds a whole JPEG (SOI first) inside `head`.
-fn avi_first_frame(head: &[u8]) -> Option<&[u8]> {
+pub(crate) fn avi_first_frame(head: &[u8]) -> Option<&[u8]> {
     let mut i = 0;
     while let Some(k) = head.get(i..).and_then(|h| h.windows(4).position(|w| w == b"00dc")) {
         let at = i + k;

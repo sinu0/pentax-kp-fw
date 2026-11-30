@@ -113,11 +113,10 @@ pub fn description(ann: &Value) -> String {
 /// `old` (an existing sidecar) with Studio's properties replaced; `None` when `old` is not XMP we can merge into.
 pub fn render(old: Option<&str>, ann: &Value) -> Option<String> {
     let mut t = old.unwrap_or(EMPTY).to_string();
-    let d = t.find("<rdf:Description")?;
     for p in OWNED {
         remove(&mut t, p);
     }
-    let d = t.find("<rdf:Description").unwrap_or(d);
+    let d = t.find("<rdf:Description")?; // a malformed file can lose it to remove()
     for (p, uri) in NS {
         if !t.contains(&format!("xmlns:{p}=")) {
             t.insert_str(d + "<rdf:Description".len(), &format!(" xmlns:{p}=\"{uri}\""));

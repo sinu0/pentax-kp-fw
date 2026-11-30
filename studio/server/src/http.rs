@@ -432,7 +432,7 @@ async fn ls(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<J
 }
 
 /// Inclusive (first, last) of a `Range: bytes=a-b` / `a-` / `-n` header in a file of `total` bytes, capped to RANGE_MAX.
-fn byte_range(h: &str, total: u64) -> Option<(u64, u64)> {
+pub(crate) fn byte_range(h: &str, total: u64) -> Option<(u64, u64)> {
     let (a, b) = h.strip_prefix("bytes=")?.split_once('-')?;
     let last = total.checked_sub(1)?;
     let (s, e) = if a.is_empty() { (total.saturating_sub(b.parse().ok()?), last) } else { (a.parse().ok()?, b.parse().map_or(last, |e: u64| e.min(last))) };

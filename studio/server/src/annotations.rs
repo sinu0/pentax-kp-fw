@@ -31,7 +31,7 @@ fn sidecar(sess: &Sessions, local: &str) -> Result<(PathBuf, String, String)> {
 }
 
 /// The `.json` sidecar paths of the other files with the same stem next to `side` (`X.DNG.json` -> `X.JPG.json`).
-fn twins(side: &std::path::Path) -> Vec<PathBuf> {
+pub(crate) fn twins(side: &std::path::Path) -> Vec<PathBuf> {
     let (Some(dir), Some(name)) = (side.parent(), side.file_name().and_then(|n| n.to_str())) else { return vec![] };
     let file = name.trim_end_matches(".json");
     let stem = file.rsplit_once('.').map_or(file, |x| x.0);

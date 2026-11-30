@@ -131,7 +131,7 @@ pub fn rle_encode(raw: &[u8]) -> Option<Vec<u8>> {
 
 pub fn rle_decode(data: &[u8], npix: usize) -> Result<Vec<u8>, String> {
     let w: Vec<u32> = data.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
-    let (mut out, mut i) = (Vec::with_capacity(npix * 4), 0);
+    let (mut out, mut i) = (Vec::with_capacity((npix * 4).min(1 << 20)), 0); // the header decides npix: no huge up-front allocation
     while i < w.len() {
         let n = (w[i] & 0x7FFF_FFFF) as usize;
         if out.len() + 4 * n > npix * 4 {
@@ -249,6 +249,9 @@ pub fn compose(f: &Frame, osd: bool) -> Result<(usize, usize, Vec<u8>), String> 
         let (w, h) = dims(f.hdr[6 + 3 * i]);
         if w == 0 || h == 0 {
             continue; // an empty layer has nothing to blend (and would index an empty buffer)
+        }
+        if w * h > 1 << 20 {
+            return Err(format!("OSD{i} {w}x{h} is too big")); // an RLE run of 4 B could otherwise decode to GBs
         }
         let px = if o.rle { rle_decode(&o.data, w * h)? } else { o.data.clone() };
         if px.len() != w * h * 4 {
