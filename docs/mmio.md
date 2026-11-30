@@ -264,8 +264,8 @@ Unicorn behaviour the emulator depends on (2.1.4):
 | 0x200C0000 / 0x200C4000 | display interfaces HDMI / LCD: main layer +0, output +0x1000, OSD0 +0x2000, OSD1 +0x3000; vsync GIC 77 / 76 (flag bit 16) | `devices/disp.py` |
 | 0x200D0000 | rectangle fill/copy engine (`TransRectService`), completion GIC 90 | `stubs/dma.py` |
 | 0x24138000 | JPEG codec, completion GIC 68 | `stubs/jpeg.py` |
-| 0xD0004000 | power monitor: +0x04 wake cause bits 8..12, +0x0C backup magic 0x3215 | `devices/pmon.py` |
-| 0xD0004008 | switch levels: bit 0 main, bit 1 half press (0 = on) | `devices/cc_keys.py` |
+| 0xD0004000 | power monitor: +0x00 ShutDown (bit 3 off, bit 2 restart), +0x04 wake cause bits 12..8 and off status bits 4..0, +0x0C..+0x1C backup words (+0x0C magic 0x3215, +0x10 0x1235); bit order of every field: RTC, SW3, SW2, SW1, SW0 (`docs/soc.md` "0xD0004008 switch levels") | `kp-pmon.c` |
+| 0xD0004008 | switch levels (0 = on): bit 0 SW0 main, bit 1 SW1 half press, bit 2 SW2, bit 3 SW3, bit 4 RTC | `kp-keys.c` |
 | 0xFFF50000 | IPCU: 8 mailboxes at +0x100 + 0x80·n, GIC 48 + unit (DC 0, CC 2), +0x900 taken bitmap; mailbox 2 = inter-core lock | `devices/cc_ipcu.py` |
 | 0x2C090030 +0xE | USIO ch3 FBYTE (FIFO byte counts), CC AF-sensor link | `devices/usio.py` |
 | GPIO P4.1 / P3.7 / P6.2 | mechanics: mirror up, mirror down, shutter charge (rest: 1 / 0 / 0) | `devices/gpio.py` |
