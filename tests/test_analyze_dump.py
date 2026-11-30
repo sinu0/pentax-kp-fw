@@ -106,6 +106,31 @@ def main():
         assert b"PLACEHOLDER" not in (rec_real / "SDRAM.PAR").read_bytes()
         assert b"P92\r\n" in (rec_real / "NAND.PAR").read_bytes()
 
+        # 4. The camera's user-updater layout as the firmware's raw read returns it (docs/recovery-plan.md "The real
+        # block 0"): page 1 LUT = stream chunks 0x3c..0x3f, last-sector bytes from 0x7e8 two later, 2 non-data bytes,
+        # up to 4 bogus bit flips. The stream must still count as stock, and the sram code must come from the file.
+        stream = sdram_part
+        struct.pack_into("<4H", b0, 2048, 61, 62, 63, 64)
+        for i in range(128):
+            struct.pack_into("<H", b0, 4096 + i * 2, 1 + i)
+        (dump / "NAND_B0.BIN").write_bytes(bytes(b0))
+        raw = bytearray()
+        for pg in range(len(stream) // 2048):
+            page = stream[pg * 2048:(pg + 1) * 2048]
+            raw += page[:0x7E8] + page[0x7EA:] + b"\0\0"
+        for bit in range(4):
+            raw[5 * 2048 + 0x642 + bit] ^= 1 << bit
+        (dump / "NAND_STM.BIN").write_bytes(bytes(raw))
+        rec_upd = tmp / "REC_UPD"
+        r_upd = subprocess.run([sys.executable, "-I", str(ROOT / "tools/analyze_dump.py"), str(dump), "--build-recovery", str(rec_upd)],
+                               capture_output=True, text=True, check=True)
+        assert "0 page(s) beyond the raw read artefacts" in r_upd.stdout, r_upd.stdout
+        assert (rec_upd / "DATA.BIN").read_bytes() == stream + stream[60 * 0x20000:64 * 0x20000]
+        raw[7 * 2048 + 0x10] ^= 1  # a flip outside the last sector is a real difference
+        (dump / "NAND_STM.BIN").write_bytes(bytes(raw))
+        r_bad = subprocess.run([sys.executable, "-I", str(ROOT / "tools/analyze_dump.py"), str(dump)], capture_output=True, text=True, check=True)
+        assert "1 page(s) beyond the raw read artefacts (first: [7])" in r_bad.stdout, r_bad.stdout
+
     print("ok: tools/analyze_dump.py verified (placeholder refusal + round-trip recovery build)")
 
 

@@ -18,7 +18,7 @@ A short sample of the Ghidra output (`unpacked/decomp/_unnamed/40000000/`, 190 f
   5. It reads `DATA.BIN` to `0x40d20000` (error 5). The first `[0x40012500+0x80]` bytes and the rest are handled separately.
   6. `FUN_400012c8` writes "sram code" from **NAND block 1**, at most 0x80000 bytes, then "sdram code", at most 16 MB, in the blocks after it. It builds a block table ("make lut"), writes the table ("write lut", `FUN_40001024`) and prints "complete".
   7. Errors go to `FUN_40000b54(index)`, which prints `Error occur! Index : 0x%x`. Success makes it blink 50 times.
-- **"sram code" is very likely the first-stage loader** that we have never seen. The "sdram code" is the main stream. So a correct `DATA.BIN` would restore both, and the dump in stage 4 is what makes such a `DATA.BIN` possible.
+- **"sram code" is very likely the first-stage loader** that we have never seen (refuted by the stage 4 dump: on the camera it is four stream chunks; see "The real block 0"). The "sdram code" is the main stream. So a correct `DATA.BIN` would restore both, and the dump in stage 4 is what makes such a `DATA.BIN` possible.
 - **The user updater also writes the main stream "into blocks 1..0xbe"** (`docs/fw-format.md`). Both cannot start at physical block 1, so one of the two counts blocks through the table (LUT). This has to be settled before we trust either one.
 - **The SD Writer is inside `main.bin`.** It can only start when the first-stage loader and the start of the main stream decode and run. A broken first-stage loader or a broken first stream block cannot be fixed this way. Only the ROM path in stage 3 could do that. Rule for every mod from now on: **leave the first stream blocks (SD Writer + DC reset code + `main` with its button check) byte-identical to Pentax's**, which the packer already does for unchanged blocks (decision #18).
 
@@ -214,6 +214,37 @@ Result (2026-11-25, `docs/rx113-boot.md`): the hypothesis is rejected. On a fail
 - [x] Write `tests/test_soc_dump.py` for with, without and failing-card cases
 - [ ] Run the go/no-go checklist with the owner (`docs/go-no-go.md`)
 
+## The real block 0 (stage 4 dump, 2026-11-25)
+
+The camera's own `C:\DUMP\` (kept in `camera-backup/DUMP/`, never in the repo) read with `tools/analyze_dump.py` and by hand. Only structure is written here; the values stay in the dump.
+
+**Page 0 (header).** `FUJITSU!`, then the layout of `docs/sdwriter.md` "Block 0" exactly; bytes 0x118..0x7ff are zero. No `0xdead` placeholders, so `analyze_dump.py --build-recovery` accepts it.
+- `NAND.PAR` words 0..11 (+0x08..+0x37): word 0 = 0, word 1 = 0x40000000 (load base of `main.bin`), word 2 = 0x80 (128 sdram blocks = the 16 MiB stream slot), word 3 = 3, word 4 = 0x40300000 (the DC reset entry), word 5 = 4 (sram blocks), word 7 = 0x34000000, word 8 = 1, the rest 0. So words 1, 2, 4 and 5 are load address, size, entry and sram count, as the stubby comparison guessed. Words 3, 7 and 8 are unknown; 0x34000000 is a 16 MB region the live MMU table maps executable (TEX 4) and nothing in the emulator backs (`docs/soc.md`), a candidate SRAM address for the sram code **(hypothesis)**.
+- `NAND.PAR` words 12..27 (+0xd8..+0x117): word 12 is a small value, **not** 0x004410e0, so the guess that `main`'s write to `0xd0001000` is this word is wrong. Words 13..21 are small Denali cycle counts and two turnaround words, the same shape as stubby's M8M lines but other values. Words 22, 23, 27 = 0. ECC_ENABLE = 1, ECC_CORRECTION = 4 (the same as the fixed page 0 setting); word 26 (NAND +0xb0) = 1, where stubby has 0.
+- `SDRAM.PAR`: 36 words, plausible controller values (small cycle counts, four words of four similar bytes each, likely per-byte-lane delays and possibly per-unit, a 100000 count and the same times 256). Their meaning stays open; they only have to be copied from the same camera, never edited or shared.
+
+**Pages 1 and 2 (LUTs): the user-updater layout.** The sram LUT is the 4 blocks 61..64; the sdram LUT is blocks 1..128 in order, no bad blocks skipped. Blocks 61..64 are stream chunks 0x3c..0x3f (three blocks of zeros and the RX113 image, `docs/sdwriter.md`).
+
+**No first-stage loader in NAND.** The "sram code" on this camera is those four stream chunks; run as ARM code from SRAM it would slide through 384 KiB of zeros into RX113 code. So Hypothesis B holds: whatever starts the camera (the boot ROM, never dumped) reads page 0 and the page 2 table and starts the stream at 0x40300000 itself. The first-stage loader is the ROM. What it checks, and whether a broken late stream block still reaches `main`, cannot be read from NAND: it needs `BOOTROM.BIN` (a dump run with `rom` in `DUMP.REQ`; this run had `bootrom=0`, and `INFO.TXT` shows the 0xfff00000 section mapped).
+
+**The stream blocks.** `NAND_STM.BIN` (blocks 1..128) equals the fw 1.31 stream slot (`download/fwdc232b.bin`+0x200) page for page, once the raw read artefacts below are allowed for (`analyze_dump.py`: "0 page(s) beyond the raw read artefacts"). The camera's NAND holds the stock stream.
+
+**Raw read artefacts of `0x4062D5F8`.** The firmware's raw read sees every page differently from how the updater wrote it:
+- sectors 0..2 (bytes 0..0x5ff) are exact;
+- in the last 512-byte sector the data from page offset 0x7e8 comes 2 bytes later, and the last 2 bytes are not data. 0x7e8 is where the last sector crosses the 2048-byte main area (3 × (512 + 8 ECC bytes) + 488), so the reader and the writer skip a different number of bytes (2) at the spare boundary (Denali "spare area skip bytes", **inferred**);
+- with the last sector misaligned, its ECC check is meaningless: 0..4 single-bit "corrections" per page appear there (4 = the correction strength), and when the decoder gives up the page returns -7.
+- So `NAND_STM.BIN` does not RELC-decode as it is, and a recovery `DATA.BIN` must never be built from the dumped blocks. `analyze_dump.py --build-recovery` now takes the sram code from the update file when the page 1 LUT points into the stream.
+
+**"62/64 pages, rc=-7".** `FUN_4062af6c` waits for INTR_STATUS (+0x410) bits 2, 3 or 11 and returns -7 (0xfffffff9) when bit 0 is set at DMA completion: ECC_UNCOR_ERR in the Linux `denali` names (-3 = bit 11, -5 = bit 4, -6 = bit 3 or a failed wait). The data is still transferred. The dump counts pages with rc 0 and keeps the first non-zero rc, so 2 pages of block 0 had an uncorrectable ECC result. Which two is not recorded; most likely pages 1 and 2 **(inferred)**: equal raw content gives the same result, pages 3..63 are 61 identical pages, page 0's last sector is all zero (a valid BCH codeword even when misaligned), and pages 1 and 2 have the same last sector. Pages 3..63 read as all-0xff data with the ECC bytes of a 14-bytes-per-sector (8-bit) layout showing at 0x200, 0x400 and 0x604 (6, 12 and 14 bytes) plus single-bit "corrections": they were programmed with ECC_CORRECTION = 8, as the SD Writer does, and are read with 4. None of this touches the information in block 0: the header ends at 0x117 and the LUTs at 0xff.
+
+**QEMU.** The dumped block 0 boots: `tests/test_qemu_bootnand.py` (when the dump exists) puts it in front of the stock stream laid out as its page 2 table says, and `-machine kp,boot-nand=on` reaches "New Mode Id 1". The same block 0 with no stream behind it stops QEMU (romboot error). This checks the format and the table, not the DRAM or NAND values: the ROM model ignores them.
+
+**Still missing for a recovery card.**
+- The boot ROM: what it does with `SDRAM.PAR`, the NAND words and the sram table, and what it checks in the stream.
+- How the ROM's own reader handles the last-sector skip (it reads the stock layout fine, so it matches the updater, not `0x4062D5F8`).
+- Which pages returned -7 (a dump run that logs the rc per page would say).
+- Whether the SD Writer's layout (sram code at blocks 1..4, stream from block 5) boots as well as the updater's; the ROM model says yes because it follows the page 2 table.
+
 ## Stage 5: risk register
 
 | Stage | What could leave the camera unable to start | How the plan reduces it | Cannot be verified without the camera |
@@ -228,7 +259,7 @@ Result (2026-11-25, `docs/rx113-boot.md`): the hypothesis is rejected. On a fail
 
 **The riskiest assumption:** that a camera whose main stream is broken somewhere after the first blocks still reaches `main` and its button check. If the first-stage loader decodes the whole stream before jumping, or checks it, every main-stream mistake bricks the camera until the ROM path in stage 3 is proven. The dump of the first-stage loader in stage 4 answers this, and it should be read before any second install.
 
-- [ ] Decide from the dumped first-stage loader whether a broken late block still reaches `main`
+- [ ] Decide from the dumped first-stage loader whether a broken late block still reaches `main` (NAND has none; the ROM is the loader and needs `BOOTROM.BIN`, "The real block 0")
 - [ ] Update this register after each stage
 
 ## Stage 6: homebrew loader + Doom (short)

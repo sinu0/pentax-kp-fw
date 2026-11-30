@@ -256,7 +256,7 @@ Two more facts:
 - `main.bin` has no copy: no `FUJITSU!` header (the only `FUJITSU` strings are the REALOS copyright), no PAR text, no table that the SD Writer could use.
 - The main firmware never writes the NAND timing registers. The only code that names 0x32800000 is the raw read path (`FUN_4062b400`, `FUN_4062d5f8`). So it relies on settings made before it runs, most likely from page 0 **(inferred)**.
 - The factory update files carry page 0: the 0x118 bytes at header+0xc0..+0x1d7, used when u16 0x26 != 0. In the user file fw 1.31 these bytes and 0x26 are zero.
-- So `SDRAM.PAR` and `NAND.PAR` can only be rebuilt from the camera's own block 0 page 0 (the stage 4 dump), or from a factory file. One candidate: `main` writes 0x004410e0 to `0xd0001000` +0 at start-up (0x40313960), the register that `NAND.PAR` line 13 sets **(hypothesis)**.
+- So `SDRAM.PAR` and `NAND.PAR` can only be rebuilt from the camera's own block 0 page 0 (the stage 4 dump), or from a factory file. One candidate: `main` writes 0x004410e0 to `0xd0001000` +0 at start-up (0x40313960), the register that `NAND.PAR` line 13 sets **(hypothesis; rejected by the real block 0, where that word is small, `docs/recovery-plan.md` "The real block 0")**.
 
 ## ShutDown and safety
 
@@ -283,7 +283,7 @@ With a card it is different. After one error, the flow goes on. The harness run 
 
 ## Open questions
 
-- What the sram code is. **Hypothesis A:** a first-stage loader that the ROM loads into SRAM through the page 1 LUT. Against it: after any user update that LUT points at zeros and the RX113 image, and the cameras still boot. **Hypothesis B** (the Stage 1 boot model uses it): the ROM sets up DRAM and NAND from page 0 and loads the sdram code itself through the page 2 LUT. Then the page 1 table is unused or used for something else. The stage 4 dump of block 0 and the sram blocks decides it.
+- What the sram code is. **Hypothesis A:** a first-stage loader that the ROM loads into SRAM through the page 1 LUT. Against it: after any user update that LUT points at zeros and the RX113 image, and the cameras still boot. **Hypothesis B** (the Stage 1 boot model uses it): the ROM sets up DRAM and NAND from page 0 and loads the sdram code itself through the page 2 LUT. Then the page 1 table is unused or used for something else. The stage 4 dump of block 0 and the sram blocks decides it. **Result: B** (`docs/recovery-plan.md` "The real block 0": the page 1 table points at stream chunks 0x3c..0x3f; there is no first-stage loader in NAND).
 - The meaning of `NAND.PAR` words 0..11 (in page 0 but not used by the SD Writer, except +0x08 and +0x14), words 22, 23 and 27, and of all 36 `SDRAM.PAR` values. Load address, entry point and stream size are candidates for words 0..11 **(hypothesis)**.
 - What glue `0x3f000000` +8 selects (0, 8, 2, 10). The main firmware writes 0x10 there.
 - Whether bit 3 of 0xd0004000 cuts power at once on the camera.

@@ -8,12 +8,15 @@ Reads a Stage 4 dump directory (`C:\\DUMP\\` produced by `mods/dump.py`:
   2. Checks Hypothesis A vs B (docs/sdwriter.md): inspects what the page 1
      SRAM LUT points to (real first-stage loader vs stream chunks 0x3c..0x3f).
   3. Verifies the dumped main stream (`NAND_STM.BIN` reassembled via the
-     page 2 SDRAM LUT) against `download/fwdc232b.bin` (or decodes with RELC).
+     page 2 SDRAM LUT) against `download/fwdc232b.bin` (or decodes with RELC),
+     allowing for the raw read path's page artefacts (`raw_page_matches`).
   4. Inspects `LOWRAM.BIN` (MMU L1 table + exception vectors) and `BOOTROM.BIN`
      (if present), searching for Milbeaut boot strings (`FUJITSU!`, `SD.DAT`,
      `SDRAM.PAR`, `NAND.PAR`, `DATA.BIN`, `0xd0000000`, `0x32800000`).
   5. With `--build-recovery DIR`: generates real camera-specific `SDRAM.PAR`,
-     `NAND.PAR`, `DATA.BIN` (verified stock fw 1.31 stream + dumped SRAM code)
+     `NAND.PAR`, `DATA.BIN` (verified stock fw 1.31 stream + SRAM code: the
+     stream chunks the page 1 LUT names when it points into the stream, as on a
+     camera after a user update; else the dumped blocks)
      and `SHA256SUMS.txt` ready for an SD Writer recovery card (only if
      block 0 has a valid `FUJITSU!` header and non-placeholder PAR words!).
 
@@ -38,6 +41,7 @@ PAGE = 2048
 PAGES_PER_BLOCK = 64
 BLOCK = PAGE * PAGES_PER_BLOCK  # 131072 (128 KiB)
 STREAM_SLOT = pfw.STREAM_SLOT   # 0x1000000 (16 MiB = 128 blocks)
+LAST_SECTOR, SHIFT_AT = 0x600, 0x7E8  # raw read artefacts, docs/recovery-plan.md "The real block 0"
 
 # Denali NAND timing register names for NAND.PAR words 12..27 (docs/sdwriter.md)
 NAND_PAR_NAMES = {
@@ -78,6 +82,17 @@ def parse_lut(page_bytes: bytes) -> list[int]:
             break
         out.append(v)
     return out
+
+
+def raw_page_matches(got: bytes, want: bytes) -> bool:
+    """True when `got`, a page read through the firmware's raw read 0x4062D5F8 on the KP, is `want` as the updater wrote
+    it: bytes 0..0x5ff exact; in the last 512-byte sector the data from 0x7e8 on comes 2 bytes later, the last 2 bytes
+    are not data, and at most 4 bits differ (the ECC's bogus corrections there)."""
+    if got[:LAST_SECTOR] != want[:LAST_SECTOR]:
+        return False
+    mine = got[LAST_SECTOR:PAGE - 2]
+    theirs = want[LAST_SECTOR:SHIFT_AT] + want[SHIFT_AT + 2:PAGE]
+    return (int.from_bytes(mine, "little") ^ int.from_bytes(theirs, "little")).bit_count() <= 4
 
 
 def parse_block0(b0: bytes) -> dict:
@@ -186,6 +201,10 @@ def build_recovery(b0_info: dict, sram_blob: bytes, fw_path: Path, out_dir: Path
     pfw.check(fw_bytes)
     stream = fw_bytes[pfw.CODE_START : pfw.CODE_START + STREAM_SLOT]
     assert len(stream) == STREAM_SLOT
+    sram_lut, sdram_lut = b0_info["sram_lut"], b0_info["sdram_lut"]
+    if sram_lut and set(sram_lut) <= set(sdram_lut):
+        # user-updater layout: the sram code is stream chunks; take them from the file, not from the artefacted raw dump
+        sram_blob = b"".join(stream[i * BLOCK : (i + 1) * BLOCK] for i in (sdram_lut.index(b) for b in sram_lut))
 
     sdram_vals = b0_info["sdram"]
     nand_vals = (
@@ -286,7 +305,10 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  MATCH: reassembled SDRAM stream is 100% byte-identical to {opts.fw.name}+0x200!")
                 else:
                     diffs = sum(1 for a, b in zip(sdram_data, ref_slot) if a != b)
-                    print(f"  DIFF: {diffs} byte(s) differ from {opts.fw.name}+0x200 (expected if dump mod is installed).")
+                    bad = [p for p in range(len(ref_slot) // PAGE)
+                           if not raw_page_matches(sdram_data[p * PAGE : (p + 1) * PAGE], ref_slot[p * PAGE : (p + 1) * PAGE])]
+                    print(f"  DIFF: {diffs} byte(s) differ from {opts.fw.name}+0x200; {len(bad)} page(s) beyond the raw read "
+                          f"artefacts{' (first: ' + str(bad[:8]) + ')' if bad else ': the NAND holds this stream'}.")
             try:
                 decoded, end = pfw.decompress(sdram_data, 0)
                 print(f"  RELC decode OK: {end} compressed B -> {len(decoded)} B (sha256={sha256_bytes(decoded)[:16]}...)")
