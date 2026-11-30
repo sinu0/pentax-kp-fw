@@ -20,6 +20,7 @@ import mmap
 import os
 import queue
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -113,7 +114,8 @@ class QemuViewer(Viewer):
         super().__init__(png_path)
         self.stream, self.shot_n = JpegStream(shm_path, self.quit), -1
         self.qmp, self.proc, self.lines, self.media = qmp, proc, lines, Path(media_dir)
-        self.qmp_lock = threading.Lock()   # the HTTP threads read the live-view source too
+        self.shot_lock = threading.Lock()
+        self.qmp_lock = threading.Lock()  # the HTTP threads read the live-view source too
         self.has_source = "kp-framesrc" in [e["name"] for e in self._call("qom-list", path="/machine")]
         names = self._get("key-names").split(",")
         self.bits = {name: 1 << i for i, name in enumerate(names)}
@@ -124,11 +126,12 @@ class QemuViewer(Viewer):
 
     def frame_png(self):
         """A `screendump` (holds QEMU's lock for ~140 ms), made only when a new frame arrived since the last one."""
-        if self.stream.n != self.shot_n:
-            n = self.stream.n
-            if self._call("screendump", filename=str(self.png_path), format="png") == {}:
-                self.png, self.shot_n = self.png_path.read_bytes(), n
-        return self.png
+        with self.shot_lock:  # HTTP threads share png_path: one dumps while another would read it half-written
+            if self.stream.n != self.shot_n:
+                n = self.stream.n
+                if self._call("screendump", filename=str(self.png_path), format="png") == {}:
+                    self.png, self.shot_n = self.png_path.read_bytes(), n
+            return self.png
 
     def _call(self, command, **args):
         if self.proc.poll() is not None:
@@ -197,7 +200,19 @@ class QemuViewer(Viewer):
     def _last_log(self):
         return self.log[-1] if self.log else ""
 
+    def _stop(self, reason):
+        self.stop_reason = reason
+        print(f"stop: {reason}", flush=True)
+        if self.exit_with_qemu:
+            threading.Thread(target=self.server.shutdown, daemon=True).start()  # serve() returns
+
     def _run(self):
+        try:
+            self._loop()
+        except (OSError, ValueError) as e:  # QMP dead or timed out (ConnectionError is an OSError), or a half reply
+            self._stop(f"QMP error: {e!r}")
+
+    def _loop(self):
         next_frame = 0
         while not self.quit.is_set():
             self._apply_events()
@@ -206,10 +221,7 @@ class QemuViewer(Viewer):
             if time.monotonic() >= next_frame:
                 next_frame = time.monotonic() + POLL_S
                 if self.proc.poll() is not None:
-                    self.stop_reason = f"exit: QEMU ended with code {self.proc.returncode}"
-                    print(f"stop: {self.stop_reason}", flush=True)
-                    if self.exit_with_qemu:
-                        threading.Thread(target=self.server.shutdown, daemon=True).start()  # serve() returns
+                    self._stop(f"exit: QEMU ended with code {self.proc.returncode}")
                     return
                 self.frames = self.stream.n
                 self.dial, self.sfd = self._get("dial"), self._get("sfd")
@@ -249,6 +261,13 @@ def main(argv):
     kernel = ["-kernel", str(root / "main.bin")] if opts.machine == "kp" else []
     with tempfile.TemporaryDirectory(prefix="kpemu-view-") as tmp:
         sock = Path(tmp) / "qmp"
+        q.check_sock_path(sock)
+        with socket.socket() as probe:  # a busy port is better found before QEMU boots than after
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # as the HTTP server: TIME_WAIT is not busy
+            try:
+                probe.bind(("127.0.0.1", opts.port))
+            except OSError as e:
+                raise SystemExit(f"port {opts.port} is busy ({e}); another ./kp view or emu-link?")
         media = opts.media_dir or str(Path(tmp) / "media")
         # -S: the dial, sfd and lens are set before the first instruction
         cmd = [str(q.QEMU), "-M", opts.machine, *kernel, "-display", q.display(opts.window), "-monitor", "none", "-serial", "stdio", "-S",
@@ -260,7 +279,7 @@ def main(argv):
         lines = queue.Queue()
         threading.Thread(target=lambda: [lines.put(raw) for raw in proc.stdout] and lines.put(None), daemon=True).start()
         try:
-            qmp = q.Qmp(sock)
+            qmp = q.Qmp(sock, proc, lines)
             if "kp-keys" not in [e["name"] for e in qmp.call("qom-list", path="/machine")]:
                 raise SystemExit(f"-M {opts.machine} has no kp-keys: the board must call kp_keys_create and kp_disp_create "
                                  "(qemu/hw/misc/kp-ui.h)")
