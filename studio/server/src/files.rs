@@ -453,13 +453,32 @@ pub async fn download(hub: &Hub, sess: &Sessions, path: &str) -> Result<String> 
     if let Some(l) = sess.local_of(path) {
         return Ok(l);
     }
-    let data = read_all(hub, path).await?;
+    // streamed in 16 MB pieces, so a clip of any size downloads without being held in memory
+    let (head, total) = read(hub, path, 0, HEAD.max(CHUNK) as u64).await?;
     // exiftool's lens table may load here (blocking): keep it off the async worker
-    let (local, file) = tokio::task::block_in_place(|| sess.target(path, exif_summary(&data[..data.len().min(HEAD)]).as_ref()))?;
+    let (local, file) = tokio::task::block_in_place(|| sess.target(path, exif_summary(&head[..head.len().min(HEAD)]).as_ref()))?;
     let io = |e: std::io::Error| Error::Refused(format!("cannot write {}: {e}", file.display()));
     std::fs::create_dir_all(file.parent().unwrap()).map_err(io)?;
     let part = file.with_file_name(format!("{}.part", file.file_name().unwrap().to_string_lossy()));
-    std::fs::write(&part, &data).map_err(io)?;
+    let copy = async {
+        use std::io::Write;
+        let mut out = std::fs::File::create(&part).map_err(io)?;
+        out.write_all(&head).map_err(io)?;
+        let mut at = head.len() as u64;
+        while at < total {
+            let (piece, _) = read(hub, path, at, (total - at).min(16 << 20)).await?;
+            if piece.is_empty() {
+                return Err(Error::Ptp(format!("{path}: short read at {at} of {total}")));
+            }
+            out.write_all(&piece).map_err(io)?;
+            at += piece.len() as u64;
+        }
+        Ok(())
+    };
+    if let Err(e) = copy.await {
+        let _ = std::fs::remove_file(&part); // no half file left behind
+        return Err(e);
+    }
     std::fs::rename(&part, &file).map_err(io)?;
     if let Some((s, rel)) = local.strip_prefix("session/").and_then(|l| l.split_once('/')) {
         sess.changed(s, rel);
