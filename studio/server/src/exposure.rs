@@ -29,6 +29,11 @@ const SR: (u32, u32, usize, usize) = (0x48, 0x40e2_c224, 8, 0x20);
 /// bytes +0x38..+0x3d checked by `FUN_40355a88` (release permission gate).
 const REL_FACTORY: u32 = 0x4105_43ac;
 const REL_VT: u32 = 0x40e0_7d40;
+/// ContrastAfServiceFactory package (`FUN_405728ac`): *(+4) = ContrastAfService* (vt `0x40e0_e970`);
+/// +0x154 = the last live-view contrast-AF result (`FUN_405c7c60`): 0 while a search runs, 1 in focus, 2 not.
+const CAF_PKG: u32 = 0x4104_b548;
+const CAF_VT: u32 = 0x40e0_e970;
+const CAF_RESULT: u32 = 0x154;
 /// The per-user-mode setting that turns ISO AUTO on in P, Tv, Av, AUTO (`FUN_4070d728`).
 pub const ISO_AUTO_SETTING: u32 = 0x69;
 
@@ -54,6 +59,9 @@ pub struct ShotReadiness {
     pub rel_ready: [bool; 3],
     /// `ReleaseService` +0x3c: re-entry permit.
     pub rel_reenter: bool,
+    /// `ContrastAfService` +0x154: 0 = search running (reset on the half press), 1 = in focus, 2 = out of focus;
+    /// keeps the last result between half presses. None when the service is not found.
+    pub caf_result: Option<u8>,
 }
 
 impl ShotReadiness {
@@ -105,6 +113,9 @@ pub fn read_readiness(mut peek: impl FnMut(u32, usize) -> Result<Vec<u8>>) -> Re
         return Ok(None);
     }
 
+    let caf = word(&peek(CAF_PKG + 4, 4)?, 0);
+    let caf_result = if ram(caf) && word(&peek(caf, 4)?, 0) == CAF_VT { peek(caf + CAF_RESULT, 1)?.first().copied() } else { None };
+
     Ok(Some(ShotReadiness {
         ph_on: st[0] & 0x80 != 0,
         af_ok: st[0] & 0x20 != 0,
@@ -114,6 +125,7 @@ pub fn read_readiness(mut peek: impl FnMut(u32, usize) -> Result<Vec<u8>>) -> Re
         rel_busy: rel[0],
         rel_ready: [rel[1] != 0, rel[2] != 0, rel[3] != 0],
         rel_reenter: rel[4] != 0,
+        caf_result,
     }))
 }
 
@@ -668,7 +680,7 @@ mod tests {
     #[test]
     fn shot_readiness_chain_and_predicate() {
         let w = |v: u32| v.to_le_bytes();
-        let make = |idx: u32, st: [u8; 6], rel: [u8; 5]| {
+        let make_caf = |idx: u32, st: [u8; 6], rel: [u8; 5], caf: Option<(u32, u8)>| {
             let mut mem = std::collections::HashMap::<u32, u8>::new();
             let mut put = |a: u32, b: &[u8]| b.iter().enumerate().for_each(|(i, v)| _ = mem.insert(a + i as u32, *v));
             put(REGISTRY, &[0; 0x10]);
@@ -680,6 +692,12 @@ mod tests {
             put(REL_FACTORY + 4, &w(0x42ff_a174));
             put(0x42ff_a174, &w(REL_VT));
             put(0x42ff_a174 + 0x38, &rel);
+            // (vtable, +0x154); none -> a null service pointer
+            put(CAF_PKG + 4, &w(if caf.is_some() { 0x4306_0000 } else { 0 }));
+            if let Some((vt, res)) = caf {
+                put(0x4306_0000, &w(vt));
+                put(0x4306_0000 + CAF_RESULT, &[res]);
+            }
             read_readiness(move |a, n| {
                 (0..n as u32)
                     .map(|i| mem.get(&(a + i)).copied().ok_or(Error::Ptp(format!("unmapped {:#x}", a + i))))
@@ -688,6 +706,7 @@ mod tests {
             .unwrap()
             .unwrap()
         };
+        let make = |idx, st, rel| make_caf(idx, st, rel, None);
 
         // Double-buffer selection across all 4 index states: awake + sws ready in OVF
         for idx in [0, 1, 0x8000, 0x8001] {
@@ -707,6 +726,11 @@ mod tests {
         assert!(!make(0, [0xa0, 0, 0, 0, 0x01, 0], [1, 1, 1, 1, 0]).is_ready());
         assert!(make(0, [0xa0, 0, 0, 0, 0x01, 0], [1, 1, 1, 1, 1]).is_ready());
         assert!(!make(0, [0xa0, 0, 0, 0, 0x01, 0], [0, 0, 1, 1, 0]).is_ready());
+        // ContrastAfService result only behind its vtable
+        let lv = [0x80, 0, 0, 0, 0x81, 0x40];
+        assert_eq!(make(0, lv, [0, 1, 1, 1, 0]).caf_result, None);
+        assert_eq!(make_caf(0, lv, [0, 1, 1, 1, 0], Some((CAF_VT, 2))).caf_result, Some(2));
+        assert_eq!(make_caf(0, lv, [0, 1, 1, 1, 0], Some((REL_VT, 2))).caf_result, None);
         // Wrong vtable -> Ok(None)
         assert_eq!(read_readiness(|_, n| Ok(vec![0; n])).unwrap(), None);
     }
