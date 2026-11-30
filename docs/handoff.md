@@ -52,9 +52,9 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [x] QEMU: the `subject` knob (+-2000) cannot reach a lens AF drove to the +-4000 end stop; the AF search then gives up and an LV shot fails (slider now +-4000; the give-up is MTTCG host load, not the range: `docs/af-loop-model.md` 4.1)
 - [ ] Studio `--emu`: LV AF fails on a busy host (MTTCG, 24 CPU hogs: the lens barely moves, first search "in focus" at the start); decide icount `shift=auto` for emu-link when loaded, or a drive robust to vCPU stalls
 - [x] Studio: a drive the firmware refuses as too small (`result : 1`, below ~17 steps on kaf) still counts in `focus_pos`; a slow focus pull sends such steps every tick and the lens never moves. Check whether the agent's `shell` output carries the `result :` line (else accumulate pull steps to a lens-dependent minimum)
-- [ ] QEMU: rerun `test_qemu_liveview` / `test_qemu_wake_liveview` on an idle host at the new 60 Hz VSYNC and note the drop counts (decision #41)
+- [x] QEMU: rerun `test_qemu_liveview` / `test_qemu_wake_liveview` on an idle host at the new 60 Hz VSYNC and note the drop counts (decision #41) (2026-11-30, load 1-3: both 3/3 at 60 Hz, liveview 72 s, wake 20 s; the drop tolerance of decision #41 was not needed)
 - [x] QEMU: the sensor VSYNC follows the SG the firmware programs (still LV 59.98 Hz as on the KP, was a fixed 30 Hz; `docs/qemu-plan.md` "Sensor VSYNC rate")
-- [ ] Run `test_qemu_liveview` and `test_qemu_wake_liveview` on an idle host with the 60 Hz VSYNC (under load average 4-7 MTTCG they fail on 1-4 `Frame Drop by Process` per run; at 30 Hz they also failed, less often; icount: none); if they stay flaky, decide between a lower rate for those tests and a drop tolerance
+- [x] Run `test_qemu_liveview` and `test_qemu_wake_liveview` on an idle host with the 60 Hz VSYNC (under load average 4-7 MTTCG they fail on 1-4 `Frame Drop by Process` per run; at 30 Hz they also failed, less often; icount: none); if they stay flaky, decide between a lower rate for those tests and a drop tolerance (2026-11-30, load 1-3: both 3/3 at 60 Hz, liveview 72 s, wake 20 s; the drop tolerance of decision #41 was not needed)
 
 ## Night run 2026-11-30 (owner away, camera unplugged)
 
