@@ -45,7 +45,7 @@ $("#cmd-in").onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaK
 let cwd = "C:\\";
 async function ls(path) {
   const j = await apiRaw(`/api/ls?path=${encodeURIComponent(path)}`);
-  if (j.ok === false) { print(`ls ${path}: ${j.error}`, "err"); return; }
+  if (j.ok === false) { print(`ls ${path}: ${j.error}`, "err"); return false; }
   cwd = path;
   $("#fs-path").textContent = path;
   $("#fs-path").title = path;
@@ -59,6 +59,7 @@ async function ls(path) {
     return el("li", {}, link, el("span", { className: "dim", textContent: x.dir ? "" : fmtBytes(x.size) }));
   }));
   if (!entries.length) $("#fs-list").append(el("li", { className: "dim", textContent: "(empty)" }));
+  return true;
 }
 $("#fs-drive").onchange = (e) => ls(e.target.value);
 $("#fs-up").onclick = () => ls(parentPath(cwd));
@@ -90,6 +91,6 @@ let opened = false;
 on("tab", (e) => {
   if (e.tab !== "dev" || opened) return;
   opened = true;
-  ls(cwd);
+  ls(cwd).then((ok) => { if (!ok) opened = false; });
   loadApps();
 });
