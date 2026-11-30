@@ -76,7 +76,7 @@ def main():
             drivefocus(q, 600)   # takes up the play (kp-af backlash) in this direction
             result, moved = drivefocus(q, 600)
             print(f"drivefocus 600: result {result}, lens {moved:+d} pulses")
-            assert result == 0 and abs(moved + 216) <= 10, f"drivefocus 600 moved the lens {moved:+d} pulses, not -216"
+            assert result == 0 and abs(moved - 216) <= 10, f"drivefocus 600 moved the lens {moved:+d} pulses, not +216"   # far->near: up (A), docs/af-loop-model.md 4.5
             for delta in (600, -700):
                 target = q.qom_get(AF, "pos") + delta
                 line, pos, ms = search(q, target)
