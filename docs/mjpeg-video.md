@@ -258,6 +258,13 @@ Tags: [code] fw 1.31 disassembly/decompilation, [QEMU] gdb breakpoints and memor
 - Not handled: magnified LV resizes Ch0 when bayer table +0xE/+0x10 differ from +6/+8 (the app takes +6/+8); the debug "Output Bayer" (LiveViewState +0xD) sends Ch0 to PDSP SRAM.
 - KP test (owner): (1) a movie-standby clip: `cpw=` small, `to0`, `pink=0`; (2) a movie-standby clip: no duplicate frames (framemd5), no tear line on a fast pan; (3) preset 8 (200 Hz): `pink=0` and distinct frames, compared with emu-level1's build (expect pink ~3/4 there).
 
+### JPEG quality scale (branch `mjpeg-slots`, 2026-11-30, static analysis)
+
+- [code] `EncodeProcess` 0x40508AC4 hands cfg+0x20 to `FUN_40508888`: q = u/10 (IJG quality), s = (q > 50 ? (100 - q)/50 : 50/q) x 1000, each Annex K entry (luma 0x40B3F867, chroma 0x40B3F8A7) = clamp((base x s + 500)/1000, 1, 255), into the codec at 0x24138100 / 0x24138140. 900 = Q90 (0.2 x Annex K), 950 = 0.1 x, 1000 = all 1; above 1000 the same as 1000 [85%]. cfg[6] >> 9 is only a hard size cap (overflow), no rate control.
+- [code] The firmware never uses a fixed Q: `JpegCodecPipeService` aims at a byte target in 3 passes (Q 950 first), picking Q from a size model (1001 u16 at 0x41002E44, Q 950 = 10000; Q 900 = 6740, 1000 = 19030), Q clamped 1..1000. Still targets 0.57 / 0.25 / 0.125 B per pixel (`FUN_408E2690`); remote LV 70 / 30 / 10 KB.
+- So the app's old 100..900 clamp held KP frames at about a third of the target (1280x720 35-65 KB for 110 KB). Branch change: clamp 100..1000, start 900, and when a frame leaves the target +-12.5 % the next Q is the model's Q for (current size x target / got, at most 4x), half way there. Host check: a scene giving 50 KB at Q 900 settles at Q 971 / 97 KB for a 110 KB target in 5 frames.
+- KP test: preset 5/6 clips: frame sizes near target (MB/s ~ target x fps), `enc=` (bigger output may take longer), `drop=`/`wmax=` with ~2-3x the card rate, `fail=` overflow count, and a look at the picture against an emu-level1 clip.
+
 ### KP test (owner present, one LV entry per step, bright light, M mode 1/250 s or shorter)
 
 1. Preset 5 (stock, no write): expect `mode=6 sync=10 hd=758 vd=1586 ... vd/s*10=~600`. Confirms the pointer chain and the counter.

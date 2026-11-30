@@ -147,7 +147,7 @@ static int      g_eflg_ok = 0;
 static volatile uint32_t g_jcs_done = 0u;
 static volatile uint32_t g_jcs_len  = 0u;
 static uint32_t g_jcs_cfg[11];
-static uint32_t g_jpg_q = 720u;
+static uint32_t g_jpg_q = 900u;
 
 static uint32_t jcs_on_done(void *self, uint32_t msg_id, uint32_t arg) {
     (void)self;
@@ -707,6 +707,34 @@ static uint32_t hw_jpeg_submit(const lv_frame_src_t *src, uint32_t out_w, uint32
     return jcs;
 }
 
+/* The codec's quality word is IJG quality x 10 (EncodeProcess -> FUN_40508888: Annex K tables scaled, 1000 = all 1;
+ * above 1000 the same). The firmware's own size model (JpegCodecPipeService, table at 0x41002E44, Q 950 = 10000)
+ * sampled: relative JPEG size per Q. The next Q is the one whose modelled size is the current one x target / got,
+ * at most 4x either way, half way there (the model is per scene; 900 used to be our ceiling: frames at 1/3 of target). */
+static const uint16_t Q_PTS[10] = { 0, 100, 500, 720, 800, 900, 950, 980, 990, 1000 };
+static const uint16_t Q_REL[10] = { 50, 1020, 2730, 3740, 4640, 6740, 10000, 14310, 16440, 19030 };
+static uint32_t q_rel(uint32_t q) {
+    uint32_t i = 1u;
+    if (q >= 1000u) return Q_REL[9];
+    while (Q_PTS[i] < q) i++;
+    return Q_REL[i - 1] + udiv32((Q_REL[i] - Q_REL[i - 1]) * (q - Q_PTS[i - 1]), Q_PTS[i] - Q_PTS[i - 1]);
+}
+static uint32_t q_for_rel(uint32_t r) {
+    uint32_t i = 1u;
+    if (r >= Q_REL[9]) return 1000u;
+    if (r <= Q_REL[0]) return 0u;
+    while (Q_REL[i] < r) i++;
+    return Q_PTS[i - 1] + udiv32((Q_PTS[i] - Q_PTS[i - 1]) * (r - Q_REL[i - 1]), Q_REL[i] - Q_REL[i - 1]);
+}
+static uint32_t q_next(uint32_t q, uint32_t got, uint32_t target) {
+    uint32_t k = udiv32(target, (got >> 6) + 1u);  /* target / got x 64 */
+    if (k > 256u) k = 256u;
+    if (k < 16u) k = 16u;
+    uint32_t want = q_for_rel(udiv32(q_rel(q) * k, 64u));
+    want = want < 100u ? 100u : want > 1000u ? 1000u : want;
+    return want > q ? q + ((want - q + 1u) >> 1) : q - ((q - want + 1u) >> 1);
+}
+
 /* Wait for the frame hw_jpeg_submit started; its JPEG byte count, or 0. */
 static uint32_t hw_jpeg_wait(uint32_t jcs, const uint8_t *dst, uint32_t target_bytes) {
     uint32_t ptn = 0u;
@@ -727,8 +755,7 @@ static uint32_t hw_jpeg_wait(uint32_t jcs, const uint8_t *dst, uint32_t target_b
     /* Closed-loop adaptive Q for next frame (zero retries) */
     uint32_t hi = target_bytes + (target_bytes >> 3);
     uint32_t lo = (target_bytes > (target_bytes >> 3)) ? (target_bytes - (target_bytes >> 3)) : 4096u;
-    if (n > hi && g_jpg_q > 180u) g_jpg_q -= 35u;
-    else if (n < lo && g_jpg_q < 900u) g_jpg_q += 20u;
+    if (n > hi || n < lo) g_jpg_q = q_next(g_jpg_q, n, target_bytes);
     return n;
 }
 
@@ -989,7 +1016,7 @@ static void run_hw_benchmark(void) {
     uint32_t best_w = 0u, best_h = 0u, best_ms10 = 0u;
     for (uint32_t c = 0u; c < sizeof(CASES) / sizeof(CASES[0]); c++) {
         if (CASES[c].w > src.w || CASES[c].h > src.h) continue;
-        g_jpg_q = 720u;
+        g_jpg_q = 900u;
         uint32_t t0 = api->ticks_ms();
         uint32_t ok = 0u, bytes_sum = 0u;
         for (uint32_t i = 0u; i < 6u; i++) {
@@ -1255,7 +1282,7 @@ static void record_avi_session(void) {
         return;
     }
 
-    g_jpg_q = 720u;
+    g_jpg_q = 900u;
     rec_t *r = &g_rec;
     mem_zero(r, sizeof(*r));
     r->cur = g_ring;
