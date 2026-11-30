@@ -124,7 +124,7 @@ function banner() {
   b.hidden = !at.length && !camDown;
   if (b.hidden) return;
   const s = Math.max(0, Math.ceil((Math.min(...at) - Date.now()) / 1000));
-  b.textContent = at.length ? `Server connection lost: ${Object.keys(retryAt).join(", ")} — reconnecting${s ? ` in ${s} s` : "…"}` : "Camera disconnected — reconnecting…";
+  b.textContent = at.length ? `Server connection lost: ${Object.keys(retryAt).join(", ")} — reconnecting${s ? ` in ${s} s` : "…"}` : `Camera disconnected${S.state.error ? `: ${S.state.error}` : ""} — reconnecting…`; // the server says why (e.g. no emulator link)
 }
 setInterval(banner, 500);
 on("state", banner);
@@ -154,17 +154,17 @@ function feedSend(msg) {
   if (S.demo) S.demo.feed(msg);
   else if (feed?.readyState === WebSocket.OPEN) feed.send(JSON.stringify(msg));
 }
-function sendFeedCtl() {
+function sendFeedCtl(mode = S.state?.gui_mode) { // onFrame passes its frame's mode: the state socket can lag it
   const lvOpt = view.jpeg ? LV_JPEG : view.half ? LV_HALF : 0;
-  const inLv = S.state?.gui_mode === 3 || S.state?.gui_mode === 12; // the OSD choice; the picture follows lvPic (setState, onFrame)
+  const inLv = mode === 3 || mode === 12; // the OSD choice; the picture follows lvPic (setState, onFrame)
   const base = S.tab === "body" ? FEED_FLAGS.lvosd
     : view.layer === "hud" ? (inLv ? FEED_FLAGS.clean : FEED_FLAGS.lvosd)
     : FEED_FLAGS[view.layer];
   feedSend({ flags: lvPic ? base | lvOpt : base & ~1 }); // the picture only in live view and movie; elsewhere the OSD alone
   feedSend({ pause: !(FEED_TABS.includes(S.tab) || S.sweeping) || document.hidden }); // no USB frame polling while nobody looks
 }
-document.addEventListener("visibilitychange", sendFeedCtl);
-on("sweep", sendFeedCtl); // the focus sweep reads live-view frames on the Automation tab
+document.addEventListener("visibilitychange", () => sendFeedCtl());
+on("sweep", () => sendFeedCtl()); // the focus sweep reads live-view frames on the Automation tab
 
 // ---- frames ----
 const tel = { frames: 0, bytes: 0, hits: 0, t0: performance.now(), lastErr: "", n: 0, sharp: null };
@@ -198,7 +198,7 @@ function onFrame(buf) {
   const k = 2 * inLv + trackLv(f.guiMode);
   if (k !== lastHudInLv) {
     lastHudInLv = k;
-    sendFeedCtl();
+    sendFeedCtl(f.guiMode);
   }
   updateHud(!!f.lv && f.guiMode === 3);
   if (f.lv) aids.frame();
