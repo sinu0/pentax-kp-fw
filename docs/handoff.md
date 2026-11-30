@@ -9,7 +9,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - **Emulator:** QEMU 11.1.3 with our KP board in C (`qemu/`, `docs/qemu-plan.md`) is the main tool: boot, keys and dials, SD card, capture, playback, live view from a picture/video source, AF.S and AF.C, movie REC up to the codec (`docs/movie-qemu-plan.md`). The Python level-2 emulator (`emu/soc`, `soc run`/`soc view`) was retired (decision #38, branch `retire-pysoc`); what QEMU and Studio still use from it is in `emu/kp/`.
 - **On the KP (zero-flash):** debug mode loads the KPHB loader from the card; the loader relocates itself and every app into firmware pool blocks (`docs/stage4-stage6.md`). Apps: launcher menu (GREEN+INFO), patcher (MODS.INI mods in RAM, `docs/mods.md`), agent (USB vendor ops for Studio, exception catcher with blue screen and `CRASH.TXT`), Doom and others.
 - **KP Studio** (`studio/`, `docs/kp-studio-plan.md`, `docs/kp-studio-api.md`): Rust server + WebGL UI; live feed (HW JPEG LV up to 56 fps), keys/dials/focus, shoot, gallery and tether. `./kp studio --demo` and `--emu` run without the camera. `./kp e2e` runs KP checks with the owner (`docs/kp-e2e.md`).
-- **Tests:** `./kp test quick` (~50 s) before a card goes to the camera; `./kp test qemu`; `./kp test` (84 tests, ~19 min at -j 3, needs ~1.5 GB free in `/tmp`). Timing-heavy tests run under icount; under -j 4 `test_qemu_liveview`, `test_qemu_astro3`, `test_qemu_sdwriter_entry`, `test_qemu_lv_af` (seen at -j 3, 2026-11-30) can fail from load: rerun with `-j 1` first. Run `./kp test --no-turbo` before a merge and weekly.
+- **Tests:** `./kp test quick` (~50 s) before a card goes to the camera; `./kp test qemu`; `./kp test` (84 tests, ~19 min at -j 3, needs ~1.5 GB free in `/tmp`). Timing-heavy tests run under icount; under -j 4 `test_qemu_liveview`, `test_qemu_astro3`, `test_qemu_sdwriter_entry`, `test_qemu_lv_af` (seen at -j 3, 2026-11-30) can fail from load: `./kp test` now reruns a parallel failure alone (`ok*` = passed only alone). Run `./kp test --no-turbo` before a merge and weekly.
 - **Known emulator issues:** on a very busy host (24 busy loops) lever LV sometimes does not start within 8 s (cause open; the CC's `AfSensor.cpp:360` lost-answer assertion and the RX113 presses are fixed, `docs/qemu-plan.md`); the Log-task Data Abort is a firmware log-ring race worked around in `kp.c`.
 - **Owner's priority:** emulation, understanding the firmware and better tools; no new firmware mods until the owner says so (decision #23).
 
@@ -28,6 +28,20 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
    e. Movie lever position (movie standby LV), one clip: `rot 1`, no duplicate frames, no tear on a pan.
    f. Studio: MJPEG folder thumbnails, a clip over 256 MB plays (loading %) and downloads.
 Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode retry and its 10 s window: options a/b/c), which movie_progressive retirement to keep, the AF-C mods.
+
+## Day 2026-11-30: Studio + emulator reliability pass (owner away, camera untouched)
+
+Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes on emu-level1:
+- Server: a key press is in `held` before it is sent (a dropped request left it pressed and unreleasable); a failed `release_all` keeps the keys; camera apply/undo/preset load run as their own task; a shot clears `sws`/`swr` from `held`; thumb cache keeps whole images only (rename); odd NV12 sizes no panic; SmartSave recopies a file changed mid-copy; export temp cleanup; HDR EV steps under the shot lock; a download of a known camera path with another size gets a new name; clearer errors (missing card file, key/ms, dial ranges, 503 with the reason for exposure/jobs); LV feed capped at 125 fps (QEMU gave ~300).
+- Web: AF toggle follows `State.held`, no double AF/Undo/Load; jobs and export re-read after the events socket reconnects; export poll survives a blip; ratings of one photo serialized.
+- Emulator: emu-link exits when QEMU dies (`--exit-with-qemu`), no BrokenPipe spam; viewer's QEMU temp dir goes with it.
+- Tests: `./kp test` reruns a parallel failure alone (`ok*`), gives each test its own TMPDIR; the SmartSave Rust test cleans up.
+- Not done on purpose: tether `seen` forgetting vanished paths (a transient empty DCIM listing would re-download the whole card); fetch timeouts in the web UI (long downloads/exports).
+- Note: the running Studio on 8732 serves `studio/web` from disk; restart it to get the matching server (else the AF badge can come back on after a shot with AF held).
+
+- [ ] Owner: remove old test leftovers in /tmp (~420 MB RAM): `kp-sess-ss-*`, `kpemu-files-*`, `kpemu-media-*`, old `kp-agent-*`/`kp-modeach-*` (only when no test runs)
+- [ ] Studio: the thumb cache key is the camera path only; a new photo under an old path (card formatted) shows the old thumbnail
+- [ ] Studio: `/api/state` stays `connected` for up to 20 s while a stopped (SIGSTOP) QEMU or hung camera times out the first call
 
 ## Night run 2026-11-30 (owner away, camera unplugged)
 
