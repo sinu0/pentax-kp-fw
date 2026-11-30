@@ -223,7 +223,8 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
         assert q.wait(r"New Mode Id 3$", 25_000, at_lv), q.text()[-2000:]
         q.run(800)
         if diag:  # sensor_diag() line ~1.5 s after LV entry: what the sensor really runs
-            assert q.wait(diag, 8000, at_lv), q.text()[-2000:]
+            # 20 s: at 200 Hz under a -j 3 suite the guest took over 8 s to log it (passes alone in ~2 s)
+            assert q.wait(diag, 20_000, at_lv), q.text()[-2000:]
             print(f"  ok  {label}: sensor diag matches {diag!r}")
         at_rec = len(q.log)
         q.press("raw", 150)
