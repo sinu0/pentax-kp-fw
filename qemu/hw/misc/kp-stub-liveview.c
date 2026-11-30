@@ -3,6 +3,8 @@
  * rate the firmware programs into the sync generator (see sg_period: 59.98 Hz in still LV, 29.97 Hz in 30p movie
  * standby) while live view runs, ColorProcess frame done (0x20061080 / 0x20061084, GIC 81) 5 ms later, the two
  * unmodelled hardware waits skipped, and the ring buffers of the live-view recipe filled from kp-framesrc.
+ * The ColorProcess write unit (0x20061200: YWCTL +4, YWBANK +0x10, Ch0 bank addresses +0x40..) is plain storage; the
+ * Ch0 bank it names is the one ring slot a VSYNC fills (see fill_recipe).
  * The AF detect unit (CProAfDetectUnit, 0x20042000) gets per-area focus values from the same frames at every VSYNC,
  * so the DC's contrast-AF search (ContrastAfService) runs on them: see af_stats(). The PrePro AE/AWB unit's statistics
  * go to the AE buffer, so the live-view AE closes its loop: see ae_stats().
@@ -31,6 +33,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(KpLiveView, KP_LIVEVIEW)
 #define AE_CONVERT 0x4057E72C   /* raw AE/AWB statistics -> Y/R/G/B planes (messages 0x608001 and 0x608002) */
 #define SG_SET_HD 0x409FC370    /* SG (PPU PWM register driver) setter: HD period - 1 at +0x64 */
 #define SG_SET_VD 0x409FC3A0    /* SG setter: VD lines - 1 at +0x6A */
+#define YW_BASE 0x20061200      /* ColorProcess write unit (ColorProcessWriteUnit, base 0x20061000 + 0x200) */
+#define YW_SIZE 0x100
 #define AF_BASE 0x20042000      /* AF detect unit: control, windows; results at +0x400 + 0x80 i */
 #define AF_SIZE 0x1600
 #define AF_AREAS 35             /* ContrastAfService reads +0xac of them (FUN_405c787c) */
@@ -64,6 +68,8 @@ struct KpLiveView {
     uint32_t recipes[MAX_RECIPES];   /* recipes whose ring buffers are fed */
     int nrecipes;
     GBytes *filled[MAX_RECIPES][2];  /* last frame written per recipe and channel */
+    GBytes *in_bank[MAX_RECIPES][4]; /* last frame written per Ch0 bank of a 4-bank recipe */
+    KpRegs yw_regs;
     int fw[MAX_RECIPES][2], fh[MAX_RECIPES][2];
     KpRegs af_regs;
     double af_d;                     /* defocus at the previous VSYNC: the frame whose values come out now */
@@ -108,6 +114,9 @@ static const KpReg vsync_table[] = {
 static const KpReg cp_table[] = {
     { 0x0, "CP_IEN", .read = r_cp_en, .write = w_cp_en },
     { 0x4, "CP_IST", .read = r_cp_st, .write = w_cp_st },
+};
+static const KpReg yw_table[] = {
+    { 0x0, "YW", .count = YW_SIZE / 4 },   /* plain storage: the driver only read-modify-writes it (FUN_4037D558..) */
 };
 static const KpReg af_table[] = {
     { 0x0, "AF", .count = AF_SIZE / 4 },   /* plain storage; af_stats() writes the results */
@@ -267,19 +276,25 @@ static void fill_recipe(KpLiveView *s, ARMCPU *cpu, int idx)
             s->reported = g_strdup(kp_framesrc_error(fs));
             kp_log("liveview: %s\n", s->reported);
         }
-        if (frame && frame != s->filled[idx][ch]) {
+        /* Ch0 of a 4-bank recipe (+0x441: bank mode 3, SetupDevelopmentDestinationCh0 0x409C7708) goes to the one bank
+         * YWBANK bits 4-5 name. The LV task rewrites them after each VSYNC for the next frame (FUN_409575D4 ->
+         * FUN_4037DAA0, bank = recipe+0x74): 0 in still and magnified LV (+0x440), 0..3 in turn in movie LV and drive
+         * modes 0x10..0x17. The other banks keep older frames or stay unwritten, as on the KP.
+         * shortcut: Ch1 and single-buffer recipes get the frame in every bank (their bank is not modelled) */
+        uint8_t ring = 0;
+        kp_read(cpu, recipe + 0x441, &ring, 1);
+        int one = ch == 0 && ring ? (s->yw_regs.v[0x10] >> 4) & 3 : -1;
+        if (frame && frame != (one < 0 ? s->filled[idx][ch] : s->in_bank[idx][one])) {
             g_autofree uint8_t *luma = g_malloc0((size_t)p * h);
             g_autofree uint8_t *chroma = g_malloc0((size_t)p * (h / rows));
 
             kp_planes(g_bytes_get_data(frame, NULL), w, h, p, rows, luma, chroma);
-            /* Still LV (recipe type 0, +0x440 set): ColorProcess Ch0 always writes bank 0 (SetupDevelopmentDestinationCh0
-             * 0x409C7708), the other three stay unwritten as on the KP, so a reader of the wrong bank fails in QEMU too.
-             * shortcut: otherwise which bank the firmware processes next is unknown; all get the frame */
-            uint8_t still = 0;
-            kp_read(cpu, recipe + 0x440, &still, 1);
-            for (int i = 0; i < (ch == 0 && still ? 1 : 4); i++) {
+            for (int i = 0; i < 4; i++) {
                 uint32_t addr[2];
 
+                if (one >= 0 && i != one) {
+                    continue;
+                }
                 kp_read(cpu, recipe + chan[ch].base + 12 * i, addr, 8);
                 if (addr[0] && addr[1]) {
                     kp_write(cpu, le32_to_cpu(addr[0]), luma, (size_t)p * h);
@@ -288,6 +303,12 @@ static void fill_recipe(KpLiveView *s, ARMCPU *cpu, int idx)
             }
             if (!s->filled[idx][ch]) {
                 kp_log("liveview: filled %dx%d from %s\n", w, h, kp_framesrc_spec(fs));
+            }
+            if (one >= 0) {
+                if (s->in_bank[idx][one]) {
+                    g_bytes_unref(s->in_bank[idx][one]);
+                }
+                s->in_bank[idx][one] = g_bytes_ref(frame);
             }
         }
         if (s->filled[idx][ch]) {
@@ -363,6 +384,18 @@ static bool on_sg_vd(ARMCPU *cpu, void *opaque)
     return false;
 }
 
+static void forget_frames(KpLiveView *s)
+{
+    for (int i = 0; i < MAX_RECIPES; i++) {
+        for (int ch = 0; ch < 2; ch++) {
+            g_clear_pointer(&s->filled[i][ch], g_bytes_unref);
+        }
+        for (int b = 0; b < 4; b++) {
+            g_clear_pointer(&s->in_bank[i][b], g_bytes_unref);
+        }
+    }
+}
+
 static bool on_setup_dev(ARMCPU *cpu, void *opaque)
 {
     KpLiveView *s = opaque;
@@ -398,11 +431,7 @@ static bool on_stop(ARMCPU *cpu, void *opaque)
     /* the session's buffers go back to the pool: feeding them later overwrote whatever got them next (an app's
      * ring, a pool block header: rel_mpl data abort in test_qemu_mjpeg); the next session's recipes are set up anew */
     s->nrecipes = 0;
-    for (int i = 0; i < MAX_RECIPES; i++) {
-        for (int ch = 0; ch < 2; ch++) {
-            g_clear_pointer(&s->filled[i][ch], g_bytes_unref);
-        }
-    }
+    forget_frames(s);
     return false;
 }
 
@@ -449,11 +478,7 @@ static void liveview_reset(void *opaque)
     sg_period(s);
     s->nrecipes = 0;
     s->lva = s->ae_gain = s->ae_settled = 0;
-    for (int i = 0; i < MAX_RECIPES; i++) {
-        for (int ch = 0; ch < 2; ch++) {
-            g_clear_pointer(&s->filled[i][ch], g_bytes_unref);
-        }
-    }
+    forget_frames(s);
     qemu_set_irq(s->vsync_irq, 0);
     qemu_set_irq(s->cp_irq, 0);
 }
@@ -466,6 +491,7 @@ static void liveview_realize(DeviceState *dev, Error **errp)
     kp_regs_realize(sbd, &s->vsync_regs, "kp-lv-vsync", s, vsync_table, ARRAY_SIZE(vsync_table), 8);
     kp_regs_realize(sbd, &s->cp_regs, "kp-lv-cp", s, cp_table, ARRAY_SIZE(cp_table), 8);
     kp_regs_realize(sbd, &s->af_regs, "kp-lv-af", s, af_table, ARRAY_SIZE(af_table), AF_SIZE);
+    kp_regs_realize(sbd, &s->yw_regs, "kp-lv-yw", s, yw_table, ARRAY_SIZE(yw_table), YW_SIZE);
     sysbus_init_irq(sbd, &s->vsync_irq);
     sysbus_init_irq(sbd, &s->cp_irq);
     s->vsync_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, vsync_tick, s);
@@ -508,6 +534,7 @@ void kp_stub_liveview_init(void)
     sysbus_mmio_map_overlap(sbd, 0, 0x2004002C, 1);
     sysbus_mmio_map_overlap(sbd, 1, 0x20061080, 1);
     sysbus_mmio_map_overlap(sbd, 2, AF_BASE, 1);
+    sysbus_mmio_map_overlap(sbd, 3, YW_BASE, 1);
     sysbus_connect_irq(sbd, 0, kp_irq(IRQ_VSYNC));
     sysbus_connect_irq(sbd, 1, kp_irq(IRQ_CP));
     kp_hook(SETUP_DEV, KP_DC, on_setup_dev, KP_LIVEVIEW(dev));
