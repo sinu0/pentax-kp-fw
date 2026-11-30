@@ -242,6 +242,9 @@ async function showVideo(f) {
   btn.disabled = true;
   btn.textContent = "Play";
   label.textContent = "loading…";
+  const poster = new Image(); // the first frame (thumb) while the clip downloads
+  poster.onload = () => { if (vplay === me && !me.drawn) { cv.width = poster.naturalWidth; cv.height = poster.naturalHeight; cv.getContext("2d").drawImage(poster, 0, 0); } };
+  poster.src = thumbUrl(f.path, previewSize());
   const fail = (m) => { label.textContent = ""; showError(`${f.name}: ${m}`); };
   let buf;
   try { buf = await fetchRanges(url, f.size, () => vplay === me, (n) => { label.textContent = `loading ${Math.round((100 * n) / f.size)}%`; }); }
@@ -255,6 +258,7 @@ async function showVideo(f) {
     const { o, n } = a.frames[k];
     const bmp = await createImageBitmap(new Blob([new Uint8Array(buf, o, n)], { type: "image/jpeg" })).catch(() => null);
     if (vplay !== me || !bmp) return;
+    me.drawn = true;
     cv.width = bmp.width;
     cv.height = bmp.height;
     cv.getContext("2d").drawImage(bmp, 0, 0);
