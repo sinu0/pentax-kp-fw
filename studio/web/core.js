@@ -65,7 +65,7 @@ export function showError(msg) {
 const OK_TOAST = {
   "/api/shoot": (j) => (j.file ? `Shot saved: ${j.file.split("\\").pop()}` : ""),
   "/api/af": (_, b) => (b.on ? "AF on" : "AF released"),
-  "/api/focus": (j, b) => `Focus ${b.steps > 0 ? "+" : ""}${b.steps} (position ${j.pos ?? "?"})`,
+  "/api/focus": (j, b) => (j.moved === false ? `Focus not moved: ${j.note}` : `Focus ${b.steps > 0 ? "+" : ""}${b.steps} (position ${j.pos ?? "?"})`),
   "/api/dial": (_, b) => `Dial ${b.dial} ${b.val}`,
   "/api/download": (j) => `Downloaded to ${j.local}`,
   "/api/rate": () => "Rating saved",

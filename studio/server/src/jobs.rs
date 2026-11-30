@@ -419,16 +419,22 @@ impl Ctl {
         Ok(())
     }
 
-    pub async fn focus(&self, steps: i32) -> Result<()> {
+    /// `camctl_drivefocus`; false when the camera surely did not move: the firmware drives only in live view
+    /// (GuiApp `FUN_404989fc`, docs/af-loop-model.md 4.1), elsewhere it answers at once without a drive.
+    pub async fn focus(&self, steps: i32) -> Result<bool> {
         if steps == 0 {
-            return Ok(());
+            return Ok(true);
         }
         let out = self.hub.run(move |c| c.cmd(&[format!("shell camctl_drivefocus {steps}")])).await?;
         if out.contains(" err") {
             return Err(Error::Ptp(format!("camera: {}", out.trim())));
         }
-        self.hub.focus_pos.fetch_add(steps, Relaxed);
-        Ok(())
+        // an unknown mode (no status read yet) counts as moved, as before
+        let moved = self.hub.state.borrow().gui_mode.is_none_or(|m| matches!(m, 3 | 12)) || self.hub.demo;
+        if moved {
+            self.hub.focus_pos.fetch_add(steps, Relaxed);
+        }
+        Ok(moved)
     }
 
     pub fn list(&self) -> Vec<JobInfo> {

@@ -202,8 +202,12 @@ async fn focus(State(app): S, b: Bytes) -> Result<Json<Value>> {
     if steps.unsigned_abs() > 100_000 {
         return Err(Error::Refused("focus: |steps| <= 100000".into()));
     }
-    app.ctl.focus(steps).await?;
-    Ok(Json(json!({"ok": true, "pos": app.hub.focus_pos.load(Relaxed)})))
+    let moved = app.ctl.focus(steps).await?;
+    let mut v = json!({"ok": true, "pos": app.hub.focus_pos.load(Relaxed), "moved": moved});
+    if !moved {
+        v["note"] = "the camera drives focus only in live view".into();
+    }
+    Ok(Json(v))
 }
 
 async fn af(State(app): S, b: Bytes) -> Result<Json<Value>> {
