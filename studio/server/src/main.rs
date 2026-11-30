@@ -14,6 +14,8 @@ mod mode_names;
 mod ptp;
 mod session;
 mod xmp;
+#[cfg(test)]
+mod robust;
 mod smartsave;
 mod temp;
 mod v4l2;
