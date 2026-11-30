@@ -262,8 +262,12 @@ static void fill_recipe(KpLiveView *s, ARMCPU *cpu, int idx)
             g_autofree uint8_t *chroma = g_malloc0((size_t)p * (h / rows));
 
             kp_planes(g_bytes_get_data(frame, NULL), w, h, p, rows, luma, chroma);
-            /* shortcut: which of the four ring buffers the firmware processes next is unknown; all get the frame */
-            for (int i = 0; i < 4; i++) {
+            /* Still LV (recipe type 0, +0x440 set): ColorProcess Ch0 always writes bank 0 (SetupDevelopmentDestinationCh0
+             * 0x409C7708), the other three stay unwritten as on the KP, so a reader of the wrong bank fails in QEMU too.
+             * shortcut: otherwise which bank the firmware processes next is unknown; all get the frame */
+            uint8_t still = 0;
+            kp_read(cpu, recipe + 0x440, &still, 1);
+            for (int i = 0; i < (ch == 0 && still ? 1 : 4); i++) {
                 uint32_t addr[2];
 
                 kp_read(cpu, recipe + chan[ch].base + 12 * i, addr, 8);

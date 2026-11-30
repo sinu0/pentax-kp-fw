@@ -32,6 +32,7 @@ typedef struct Out {
     QemuThread thread;
     bool started;
     unsigned gen;           /* the child run this reader belongs to */
+    uint64_t used;          /* request count at the last ask: the least recently asked size is replaced */
 } Out;
 
 struct KpFrameSrc {
@@ -44,6 +45,7 @@ struct KpFrameSrc {
     unsigned gen;
     Out outs[MAX_SIZES];
     int nouts;
+    uint64_t asks;          /* kp_framesrc_frame calls, the clock for Out.used */
     GPid pid;               /* 0: no child */
     int err_fd;             /* the child's stderr */
 };
@@ -405,14 +407,28 @@ GBytes *kp_framesrc_frame(DeviceState *dev, int w, int h, KpYuv fmt)
         }
     }
     if (i == s->nouts) {
-        if (i == MAX_SIZES || w < 2 || h < 2) {
-            set_error(s, "too many different frame sizes");
+        if (w < 2 || h < 2) {
+            set_error(s, "bad frame size");
             return NULL;
         }
+        if (i == MAX_SIZES) {   /* full: drop the size asked for least recently (an ended LV mode's) */
+            stop(s);
+            i = 0;
+            for (int k = 1; k < MAX_SIZES; k++) {
+                if (s->outs[k].used < s->outs[i].used) {
+                    i = k;
+                }
+            }
+            qemu_mutex_lock(&s->lock);
+            g_clear_pointer(&s->outs[i].frame, g_bytes_unref);
+            qemu_mutex_unlock(&s->lock);
+        } else {
+            s->nouts++;
+        }
         s->outs[i] = (Out){ .src = s, .w = w, .h = h, .fmt = fmt, .fd = -1 };
-        s->nouts++;
         start(s);   /* a camera can be opened only once: one ffmpeg writes every size */
     }
+    s->outs[i].used = ++s->asks;
     qemu_mutex_lock(&s->lock);
     if (s->outs[i].frame) {
         f = g_bytes_ref(s->outs[i].frame);

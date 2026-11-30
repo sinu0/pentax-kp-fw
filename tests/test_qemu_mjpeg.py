@@ -101,6 +101,14 @@ def verify_avi(path: Path, exp_w: int, exp_h: int, exp_frames: int | None, exp_f
         capture_output=True, text=True, check=True,
     )
     assert dec.stderr.strip() == "", f"ffmpeg decode errors for {path.name}: {dec.stderr}"
+    # Every frame shows the test pattern: an unwritten LV buffer encodes to one flat colour that decodes cleanly
+    # (KP: pink 0xFF frames from a ring slot the ISP never writes in still LV; the stub feeds bank 0 only there)
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(path), "-vf", "scale=32:18,format=gray", "-f", "rawvideo", "-"],
+        capture_output=True, check=True,
+    ).stdout
+    flat = [i for i in range(len(raw) // 576) if max(raw[576 * i:576 * (i + 1)]) - min(raw[576 * i:576 * (i + 1)]) < 32]
+    assert not flat, f"{path.name}: {len(flat)} flat frames (first {flat[:5]}), an LV buffer that was never written"
     return st
 
 
