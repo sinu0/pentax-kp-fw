@@ -476,7 +476,8 @@ static uint32_t lv_vsync(void) {
 /* One line per LV entry to MJPEG.LOG: what the sensor really runs (drive mode, sync entry, SG timing, VD rate since
  * the sample (t0, v0)). No sleep here: the main loop must keep seeing key edges. */
 /* --- LV exposure cap (lv_cap=1, docs/mjpeg-video.md "Why still LV tops out at 50/s") ---
- * With the 100/150 Hz sync redirect the LV AE may integrate over 2-3 frames (SVR >= 1) and the sensor drops VDs.
+ * With the 100/150 Hz sync redirect or a 200 Hz drive mode (sync ids 0xE..0x11) the LV AE may integrate over 2-3
+ * frames (SVR >= 1) and the sensor drops VDs.
  * LVA+0x6810 (AE max exposure us, VD x 6 from SetupAeConfig) = one VD (+0x6848). RAM only; SetupAeConfig rewrites it
  * at every LV entry, so leaving LV needs no restore (and the LV factory must not be called outside LV: it crashed QEMU
  * later in rel_mpl).
@@ -485,7 +486,12 @@ static uint32_t g_lv_cap = 0u;              /* MJPEG.INI lv_cap=0|1 */
 static uint32_t g_cap_lva, g_cap_lva_orig;  /* the LVA patched and its old max */
 
 static void lv_cap_apply(void) {
-    if (!g_lv_cap || !g_ssd_slot) return;  /* only with the high-rate sync redirect */
+    if (!g_lv_cap) return;
+    if (!g_ssd_slot) {  /* no 100/150 Hz redirect: a high-rate drive mode (200 Hz preset: mode 0x13, sync 0x11) */
+        uint32_t ssd = sync_driver();
+        uint32_t sid = ssd ? *(const volatile uint8_t *)(ssd + 0x80u) : 0u;
+        if (sid < 0x0Eu || sid > 0x11u) return;
+    }
     uint32_t lv = lv_service(), lva = ram_ptr(lv) ? *(const volatile uint32_t *)(lv + 0xAA4u) : 0u;
     if (!ram_ptr(lva)) return;
     uint32_t vd = *(const volatile uint32_t *)(lva + 0x6848u);
