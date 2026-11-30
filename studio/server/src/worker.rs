@@ -418,6 +418,15 @@ pub fn run(hub: Arc<Hub>, jobs: mpsc::Receiver<Job>, mut connect: impl FnMut() -
     }
 }
 
+/// Leaves the busy state when dropped.
+struct Busy<'a>(&'a Hub);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.leave();
+    }
+}
+
 /// The shortest time between two LV frames the feed asks for (125 fps, above any KP LV rate).
 const MIN_LV_FRAME: Duration = Duration::from_millis(8);
 
@@ -455,9 +464,11 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
         let shooting = hub.shooting.load(Relaxed);
         let streaming_exp = now.duration_since(last_frame_exp) < Duration::from_secs(1);
         if now >= next_tick && !shooting {
+            // the whole tick is busy (status, log, exposure, temperatures, settings), so a hang in any of them is
+            // seen as stuck; the guard also clears it on an early return
             hub.enter();
+            let _busy = Busy(hub);
             let r = cam.status();
-            hub.leave();
             match r {
                 Ok(t) => {
                     if t.log_seq != log_seq {
