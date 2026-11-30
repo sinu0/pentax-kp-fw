@@ -1065,6 +1065,13 @@ def selftest():
     print("kp_usb selftest ok")
 
 
+def view_port(argv):
+    """The `qemu view --port` in `argv` (both `--port N` and `--port=N`), else its default 8765."""
+    p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("--port", type=int, default=8765)
+    return p.parse_known_args(argv)[0].port
+
+
 def emu_link(argv):
     """`./kp emu-link`: `qemu view` with the launcher card plus C:\\KPHB\\HOSTLINK.ON and the hostlink chardev."""
     import os
@@ -1087,7 +1094,7 @@ def emu_link(argv):
     with socket.socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            probe.bind(("127.0.0.1", int(argv[argv.index("--port") + 1]) if "--port" in argv else 8765))
+            probe.bind(("127.0.0.1", view_port(argv)))
         except OSError as e:
             sys.exit(f"emu-link: the viewer port is busy ({e}); another ./kp view or emu-link?")
     root, sd = kp_app.prepare("launcher", base)
