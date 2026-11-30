@@ -3,7 +3,8 @@
  * emu/soc/stubs/jpeg.py; notes there). The picture is decoded by ImageMagick, spawned like the Python
  * emulator does (decision #22): it gives the same planes, which a library (libjpeg-turbo) would not bit for
  * bit, and the frame comparison with the Python emulator is exact. The stream goes to `magick` through a
- * temporary file (g_spawn_sync has no stdin), the planes come back on stdout.
+ * temporary file (g_spawn_sync has no stdin), the planes come back on stdout. Encoding is in-process with libjpeg
+ * (QEMU links it for VNC): HW JPEG live view encodes every frame, and a magick spawn took ~24 ms of each.
  * shortcut: the interrupt follows 1 ms after the codec is started.
  */
 #include "qemu/osdep.h"
@@ -11,6 +12,7 @@
 #include "qemu/main-loop.h"
 #include "system/reset.h"
 #include "kp-hook.h"
+#include <jpeglib.h>
 
 #define ANALYZE 0x40508E30       /* JpegCodecService::AnalyzeMarker(this, _, param) */
 #define DECODE 0x4050904C        /* JpegCodecService::Decode(this, param) */
@@ -36,7 +38,8 @@ static QEMUTimer *timer;
  * The codec's interrupt follows 1 ms after the firmware has finished starting it. A hook at the function's entry only notes
  * the flag; the interrupt is timed from the hooks at the function's return sites (`bl` sites found in main.bin), as a
  * timer from the entry could fire before the function body has set up what its interrupt handler looks for (the body
- * runs in real time, and its first run is translated first).
+ * runs in real time, and its first run is translated first). ENCODE is hooked at its own `pop pc` instead: the agent
+ * and apps call it from outside main.bin, and the 50 ms fallback held their HW JPEG live view at ~12 FPS.
  */
 static void finish(uint32_t flag)
 {
@@ -242,9 +245,75 @@ static bool decode(ARMCPU *cpu, void *opaque)
     return false;
 }
 
+struct jpeg_err {
+    struct jpeg_error_mgr mgr;
+    jmp_buf jump;
+};
+
+static void jpeg_fail(j_common_ptr ci)
+{
+    longjmp(((struct jpeg_err *)ci->err)->jump, 1);
+}
+
+/*
+ * Luma and interleaved Cb Cr planes (`pitch` bytes per row, chroma rows = luma rows / `rows`) -> a baseline JPEG
+ * (malloc) of ow x oh, `d` times smaller than the planes: luma averaged over d x d, chroma sampled. No JFIF segment:
+ * the firmware puts its own Exif header after the SOI. NULL on a libjpeg error.
+ */
+static uint8_t *jpeg_encode(const uint8_t *l, const uint8_t *c, unsigned pitch, unsigned rows, unsigned ow, unsigned oh,
+                            unsigned d, int quality, size_t *len)
+{
+    struct jpeg_compress_struct ci;
+    struct jpeg_err err;
+    unsigned char *out = NULL;
+    unsigned long size = 0;
+    g_autofree uint8_t *line = g_malloc(ow * 3);
+    JSAMPROW row = line;
+
+    ci.err = jpeg_std_error(&err.mgr);
+    err.mgr.error_exit = jpeg_fail;   /* the default exit()s QEMU */
+    if (setjmp(err.jump)) {
+        jpeg_destroy_compress(&ci);
+        free(out);
+        return NULL;
+    }
+    jpeg_create_compress(&ci);
+    jpeg_mem_dest(&ci, &out, &size);
+    ci.image_width = ow;
+    ci.image_height = oh;
+    ci.input_components = 3;
+    ci.in_color_space = JCS_YCbCr;
+    jpeg_set_defaults(&ci);
+    jpeg_set_quality(&ci, quality, TRUE);
+    ci.write_JFIF_header = FALSE;
+    ci.comp_info[0].v_samp_factor = rows;   /* h 2 from the defaults: 4:2:0 or 4:2:2 */
+    jpeg_start_compress(&ci, TRUE);
+    for (unsigned y = 0; y < oh; y++) {
+        const uint8_t *cr = c + (size_t)(y * d / rows) * pitch;
+
+        for (unsigned x = 0; x < ow; x++) {
+            unsigned sum = 0;
+
+            for (unsigned j = 0; j < d; j++) {
+                for (unsigned i = 0; i < d; i++) {
+                    sum += l[(size_t)(y * d + j) * pitch + x * d + i];
+                }
+            }
+            line[3 * x] = sum / (d * d);
+            line[3 * x + 1] = cr[x * d / 2 * 2];
+            line[3 * x + 2] = cr[x * d / 2 * 2 + 1];
+        }
+        jpeg_write_scanlines(&ci, &row, 1);
+    }
+    jpeg_finish_compress(&ci);
+    jpeg_destroy_compress(&ci);
+    *len = size;
+    return out;
+}
+
 /* param: +0 luma, +4 chroma (Cb Cr interleaved), +0xc stream buffer, halfwords +0x10 pitch, +0x12 width, +0x14 height,
  * +0x18 stream space, bytes +0x24 scaled down, +0x25 divisor (2, 4, 8), +0x26 sampling (1 = 4:2:2, 2 = 4:2:0).
- * magick encodes the planes (baseline, no JFIF segment: the firmware puts its own Exif header after the SOI). */
+ * libjpeg encodes the planes in-process (jpeg_encode). */
 static bool encode(ARMCPU *cpu, void *opaque)
 {
     static const struct { uint8_t divisor, step_w, step_h; } steps[] = { { 2, 0x40, 0x10 }, { 4, 0x40, 0x20 }, { 8, 0x80, 0x40 } };
@@ -276,41 +345,19 @@ static bool encode(ARMCPU *cpu, void *opaque)
     }
     if ((opt[2] == 1 || opt[2] == 2) && w && h) {
         g_autofree uint8_t *l = g_malloc((size_t)pitch * h), *c = g_malloc((size_t)pitch * (h / rows));
-        g_autofree uint8_t *yuv = NULL;
-        g_autofree char *in_size = g_strdup_printf("%ux%u", w, h), *out_size = g_strdup_printf("%ux%u!", ow, oh),
-                        *q = NULL;
 
         kp_read(cpu, luma, l, (size_t)pitch * h);
         kp_read(cpu, chroma, c, (size_t)pitch * (h / rows));
-        yuv = kp_unplanes(l, c, w, h, pitch, rows);
         for (int i = 0; i < ARRAY_SIZE(qualities); i++) {
-            const char *args[] = { "-size", in_size, "-depth", "8", "-sampling-factor", opt[2] == 2 ? "4:2:0" : "4:2:2",
-                                   "-interlace", "plane", "yuv:@IN", "-resize", out_size, "-sampling-factor",
-                                   opt[2] == 2 ? "4:2:0" : "4:2:2", "-interlace", "none", "-quality", NULL, "jpeg:@OUT", NULL };
-
-            g_free(q);
-            q = g_strdup_printf("%d", qualities[i]);
-            args[16] = q;
             g_free(data);
-            data = NULL;
-            if (!kp_magick(args, yuv, (size_t)w * h + 2 * (w / 2) * (h / rows), &data, &len) || len < 4 ||
-                data[0] != 0xFF || data[1] != 0xD8) {
-                len = 0;
-                break;
-            }
-            if (data[2] == 0xFF && data[3] == 0xE0) {   /* drop the JFIF segment */
-                size_t drop = 2 + (data[4] << 8 | data[5]);
-
-                memmove(data + 2, data + 2 + drop, len - 2 - drop);
-                len -= drop;
-            }
-            if (len <= space) {
+            data = jpeg_encode(l, c, pitch, rows, ow, oh, w / ow, qualities[i], &len);
+            if (!data || len <= space) {
                 break;
             }
         }
     }
     if (!data || !len || len > space) {
-        kp_log("jpeg: %ux%u picture not encoded (magick missing or failed, sampling code %u, or over %u bytes); "
+        kp_log("jpeg: %ux%u picture not encoded (libjpeg failed, sampling code %u, or over %u bytes); "
                "the firmware gets an empty stream\n", w, h, opt[2], space);
         len = 0;
     } else {
@@ -373,7 +420,7 @@ void kp_stub_jpeg_init(void)
     qemu_register_reset(jpeg_reset, NULL);
     kp_hook(ANALYZE, KP_DC, analyze, NULL);
     kp_hook(0x403B32D4, KP_DC, started, NULL);   /* after the call of ANALYZE */
-    kp_hook(0x403B29FC, KP_DC, started, NULL);   /* ENCODE */
+    kp_hook(0x40508C38, KP_DC, started, NULL);   /* ENCODE: its pop pc (see finish) */
     kp_hook(0x405092D0, KP_DC, started, NULL);   /* DECODE */
     kp_hook(DECODE, KP_DC, decode, NULL);
     kp_hook(ENCODE, KP_DC, encode, NULL);
