@@ -1,6 +1,7 @@
 /*
- * Live view (port of emu/soc/stubs/liveview.py): sensor VSYNC (0x2004002C enable / 0x20040030 status, GIC 65) every
- * 33.3 ms while live view runs, ColorProcess frame done (0x20061080 / 0x20061084, GIC 81) 5 ms later, the two
+ * Live view (port of emu/soc/stubs/liveview.py): sensor VSYNC (0x2004002C enable / 0x20040030 status, GIC 65) at the
+ * rate the firmware programs into the sync generator (see sg_period: 59.98 Hz in still LV, 29.97 Hz in 30p movie
+ * standby) while live view runs, ColorProcess frame done (0x20061080 / 0x20061084, GIC 81) 5 ms later, the two
  * unmodelled hardware waits skipped, and the ring buffers of the live-view recipe filled from kp-framesrc.
  * The AF detect unit (CProAfDetectUnit, 0x20042000) gets per-area focus values from the same frames at every VSYNC,
  * so the DC's contrast-AF search (ContrastAfService) runs on them: see af_stats(). The PrePro AE/AWB unit's statistics
@@ -28,6 +29,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(KpLiveView, KP_LIVEVIEW)
 #define POLL_HW    0x40671D60   /* busy-poll of ColorProcess status 0x20060004 */
 #define CAF_RESULT 0x405C7C60   /* ContrastAfService (this): search result, +0xbf90 set -> +0x154 = 1 in focus, else 2 */
 #define AE_CONVERT 0x4057E72C   /* raw AE/AWB statistics -> Y/R/G/B planes (messages 0x608001 and 0x608002) */
+#define SG_SET_HD 0x409FC370    /* SG (PPU PWM register driver) setter: HD period - 1 at +0x64 */
+#define SG_SET_VD 0x409FC3A0    /* SG setter: VD lines - 1 at +0x6A */
 #define AF_BASE 0x20042000      /* AF detect unit: control, windows; results at +0x400 + 0x80 i */
 #define AF_SIZE 0x1600
 #define AF_AREAS 35             /* ContrastAfService reads +0xac of them (FUN_405c787c) */
@@ -35,7 +38,12 @@ OBJECT_DECLARE_SIMPLE_TYPE(KpLiveView, KP_LIVEVIEW)
 
 #define IRQ_VSYNC 65
 #define IRQ_CP 81
-#define VSYNC_NS (1000000000 / 30)
+/* [code] SynchronousSignalDriver (FUN_409f92c4 table, FUN_409fa06c line time = entry[5] / 49.09 MHz) gives
+ * 758 x 1586 = 16.67 ms for still LV (sync 0xA): an SG clock of 72.115 MHz. KP: 59.97 fps (MJPEG preset 5) there,
+ * 99.5 fps at 540 x 1334 (docs/mjpeg-video.md). */
+#define SG_HZ 72115000ULL
+#define SG_HD 757               /* stock still LV (mode 6, sync 0xA) until the firmware programs the SG */
+#define SG_VD 1585
 #define CP_DELAY_NS 5000000
 #define FIRST_TICK_NS 10000000
 #define VSYNC_MASK 0x1111
@@ -49,6 +57,8 @@ struct KpLiveView {
     KpRegs vsync_regs, cp_regs;
     qemu_irq vsync_irq, cp_irq;
     uint32_t vsync_en, vsync_st, cp_en, cp_st;
+    uint16_t sg_hd, sg_vd;           /* last HD / VD the firmware wrote to the SG (minus 1) */
+    uint64_t vsync_ns;               /* the VSYNC period they give */
     QEMUTimer *vsync_timer, *cp_timer;
     bool running;
     uint32_t recipes[MAX_RECIPES];   /* recipes whose ring buffers are fed */
@@ -309,8 +319,8 @@ static void vsync_tick(void *opaque)
     if (s->vsync_en & 1) {
         qemu_set_irq(s->vsync_irq, 1);
     }
-    timer_mod(s->cp_timer, now + CP_DELAY_NS);
-    timer_mod(s->vsync_timer, now + VSYNC_NS);
+    timer_mod(s->cp_timer, now + MIN(CP_DELAY_NS, s->vsync_ns / 2));   /* done before the next VSYNC at 200 Hz too */
+    timer_mod(s->vsync_timer, now + s->vsync_ns);
 }
 
 static void cp_done(void *opaque)
@@ -324,6 +334,32 @@ static void cp_done(void *opaque)
     if (s->cp_en & CP_DONE) {
         qemu_set_irq(s->cp_irq, 1);
     }
+}
+
+/* The sensor frame rate follows the SG's HD x VD, whatever sets them: SelectSensorDriveMode's sync id (FUN_409f9b30,
+ * FUN_409f9d28), a longer VD for the LV AE (FUN_409fa27c) or the display phase lock's 2-line toggle (FUN_409fa2b4).
+ * shortcut: no SVR (an LV exposure over several VDs makes the KP's sensor skip VDs); QEMU's LV AE keeps svr=0. */
+static void sg_period(KpLiveView *s)
+{
+    s->vsync_ns = (uint64_t)(s->sg_hd + 1) * (s->sg_vd + 1) * 1000000000ULL / SG_HZ;
+}
+
+static bool on_sg_hd(ARMCPU *cpu, void *opaque)
+{
+    KpLiveView *s = opaque;
+
+    s->sg_hd = kp_arg(cpu, 1);
+    sg_period(s);
+    return false;
+}
+
+static bool on_sg_vd(ARMCPU *cpu, void *opaque)
+{
+    KpLiveView *s = opaque;
+
+    s->sg_vd = kp_arg(cpu, 1);
+    sg_period(s);
+    return false;
 }
 
 static bool on_setup_dev(ARMCPU *cpu, void *opaque)
@@ -408,6 +444,8 @@ static void liveview_reset(void *opaque)
     timer_del(s->cp_timer);
     s->running = false;
     s->vsync_en = s->vsync_st = s->cp_en = s->cp_st = 0;
+    s->sg_hd = SG_HD, s->sg_vd = SG_VD;
+    sg_period(s);
     s->nrecipes = 0;
     s->lva = s->ae_gain = s->ae_settled = 0;
     for (int i = 0; i < MAX_RECIPES; i++) {
@@ -436,6 +474,7 @@ static void liveview_realize(DeviceState *dev, Error **errp)
     object_property_add_uint32_ptr(OBJECT(dev), "ae-gain", &s->ae_gain, OBJ_PROP_FLAG_READ);
     object_property_add_uint8_ptr(OBJECT(dev), "ae-settled", &s->ae_settled, OBJ_PROP_FLAG_READ);
     object_property_add_uint32_ptr(OBJECT(dev), "ae-k", &s->ae_k, OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint64_ptr(OBJECT(dev), "vsync-ns", &s->vsync_ns, OBJ_PROP_FLAG_READ);
 }
 
 static void liveview_class_init(ObjectClass *oc, const void *data)
@@ -478,4 +517,6 @@ void kp_stub_liveview_init(void)
     kp_hook(POLL_HW, KP_DC, skip, NULL);
     kp_hook(CAF_RESULT, KP_DC, caf_result, NULL);
     kp_hook(AE_CONVERT, KP_DC, ae_stats, KP_LIVEVIEW(dev));
+    kp_hook(SG_SET_HD, KP_DC, on_sg_hd, KP_LIVEVIEW(dev));
+    kp_hook(SG_SET_VD, KP_DC, on_sg_vd, KP_LIVEVIEW(dev));
 }

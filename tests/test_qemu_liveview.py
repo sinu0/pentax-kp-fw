@@ -35,6 +35,9 @@ def liveview(mode, tmp):
         assert q.wait(r"New Mode Id 2$", 5000), q.text()[-1500:]
         assert q.wait(r"New Mode Id 3$", 15_000), q.text()[-1500:]   # about 3 s after mode 2
         q.run(1000)
+        # the sensor VSYNC follows the SG the firmware programs: still LV is mode 6, sync 0xA, 758 x 1586 = 59.98 Hz
+        ns = q.qom_get("/machine/kp-liveview", "vsync-ns")
+        assert 16_600_000 < ns < 16_750_000, f"still LV VSYNC period {ns} ns, not ~60 Hz"
         shots = []
         for i in range(4):
             q.run(250)
