@@ -138,7 +138,19 @@ No message was overwritten in any run, even with no wait at all (cap 0, 12 busy 
 | before | 5 of 8 | 27 | - |
 | fixed | 1 of 8 | 0 | 33 |
 
-The two "lever live view did not start" failures (one each build) had no timeout in the log; their cause is open (handoff). Idle host: `test_qemu_lvjpeg`, `_af`, `_afc`, `_lv_af`, `_liveview`, `_rx113_boot` pass.
+The two "lever live view did not start" failures (one each build) had no timeout in the log; their cause is below. Idle host: `test_qemu_lvjpeg`, `_af`, `_afc`, `_lv_af`, `_liveview`, `_rx113_boot` pass.
+
+**Lever LV under host load (2026-11-30): host starvation, no model bug.** Lever LV is GUI mode 1 -> 2 (`ShootingGuideMode`, a 3000 ms guest timer: `CaptureAssociatedDataHelper::TranceGuideTime` 0x4071abe4, guide setting 1) -> 0 (about 0.1 s) -> 3. Measured from `hold live` with the lever part of `test_qemu_lvjpeg` (guest ms to mode 3):
+
+| run | mode 3 at (guest ms) | firmware `Frame Drop by Process` |
+|---|---|---|
+| MTTCG, idle host (3) | 3283, 3301, 3342 | 0 |
+| MTTCG, 12 busy loops + other sessions, load 25..29 (4) | 3677..4047 | 0..5 |
+| MTTCG, 24 busy loops, load 17..27 (4) | 6836, 8056 (over the test's 8 s), never (2: still mode 2 after 20 s, or mode 0 at 11.4 s and then the agent stopped answering) | 0..19 (the log task starves too) |
+| icount, 24 busy loops, load 31..36 (2) | 3255, 3255 | 0 |
+
+
+The stuck runs are not a spin: 30 QMP PC samples of the DC hit many functions (the resize stub's entry 0x403bcd04 from `FrontResizePipeService::CorrectLensDistortion`, the IRQ vector, the kernel, ...). The REALOS TCB table (read with `pmemsave`) shows the LV pipeline tasks READY or running at priority 13/14 (`WhiteBalanceCalcPipeService` task 0x403bb4f0 current, the `ResolutionConvertService` task 0x403bc974 ready) while the GUI and the agent (16) and the log task wait READY: the DC vCPU gets too little host CPU for its 60 Hz pipeline (the sensor VSYNC follows the sync generator since 0e5ec9b, 59.98 Hz; it was 30 Hz, half the work, probably why it failed only 1 in 8 before), so the pipeline never idles and GUI work (the guide's end, `LiveViewMode` entry) never runs. The firmware log lags by seconds for the same reason. Under icount the same load changes nothing, so the firmware and the models are fine; the same class as decisions #35 and #42. No fix: longer waits do not help (the stuck runs never end). `test_qemu_lvjpeg` names the host load in its "did not start" message.
 
 The same send-then-set order follows 12 other CoreComInstructionService sends (`bl 0x400af17c` at 0x400b4e28..0x400b567c, bytes +0x24..+0x35); not checked whether anything waits on those bytes, not changed.
 
@@ -250,6 +262,7 @@ Next steps:
 - [x] Checked in QEMU and added the photometry-done `shortcut:` hook (`photometry_done` at 0x409108f0 in `kp-stub-capture.c`, `tests/test_qemu_ae.py`). Before: power hold 1 (it is on from the boot, so also at idle), 0x4104e6e7 = 0, AE 0x24 set (byte 0x23 = 0x20), 0x23 clear, Tv/Av boxes empty in P. After: 1, 1, byte 0x23 = 0x30, boxes show `1/125` and `F2.8`; at the power hold timeout the firmware clears photometry done and 0x23 (0x24 stays), the boxes go and come back with the next half press. Bit 0x20 needed no forcing. Needs `lens=kaf`: without a lens P shows as Av with `F--`.
 - [x] Scene EV knob: QOM `/machine scene-ev` (int, EV at ISO 100, default 10 = Bv 5 = today's 1/125 F2.8), a `shortcut:` hook that hands the AE program the photometry's Bv (below); `tests/test_qemu_ae.py` checks EV 15 vs EV 5. Python twin `--set scene_ev=EV` (`emu/soc/stubs/capture.py`).
 - [ ] Model the AE sensor itself (valid = 1, AFE VD and PPU interrupts, PRO DMA done, wave-detect data from the scene) when the metering pattern or the light's colour matters
+  - Not needed now (checked 2026-11-30). Every reader of viewfinder metering in the repo reads `AeInformationService` (registry +0x14: Tv/Av/Sv, the AE program's output, which already follows `scene-ev`): `test_qemu_ae`, `test_qemu_status`, Studio `exposure.rs`, the agent (`FW_CAM_INFO_REG`), `kp_usb.read_exposure`; Studio's emulator panel has only the `scene-ev` knob. Nothing reads the AE sensor's own outputs, `ExposureInformationService` (+0x60) or `BvdInformationService` (+0x2c). The firmware parts that would need the sensor are not exercised: the metering pattern (`test_qemu_fxhold` checks only the setting byte 0xDA), pre-flash TTL (`AeSensorFlashExposureService`, no flash model), viewfinder face info (`AeSensorService::UpdateAeSensorFaceDetectInfo`), AF subject tracking (`AeSensorToAFService`, `AeSensorRGBToAFService`). With valid = 0 the firmware takes its own board-version-0 path. First candidate that may need it: the handoff task comparing AE/AWB of a QEMU shot, if viewfinder AWB turns out to use the sensor's colour (`AeSensorWhiteBalance`, `pcAeSensorWBInfo` in `BayerOperationPipeService::Initialize`).
 
 How the viewfinder Bv reaches the AE program (read in the pseudo-C, checked in QEMU 2026-11-28):
 - The photometry's result is AE id 0x2b (data byte 0x2a): Bv in 1/32 EV + 0x140 (Bv 0 = 0x140, Bv 5 = 0x1e0; 0 = none). `FUN_409d71a4` writes it from the photometry object's +0x18c, the same `(x >> 3) + 0x140` that `FUN_409d62cc` computes.
