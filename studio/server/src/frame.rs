@@ -256,7 +256,7 @@ pub fn compose(f: &Frame, osd: bool) -> Result<(usize, usize, Vec<u8>), String> 
         }
         layers.push((w, h, px));
     }
-    let lv = (f.hdr[1] & 1 != 0).then(|| dims(f.hdr[4])).filter(|&(w, h)| w > 0 && f.lv.len() == w * h * 3 / 2);
+    let lv = (f.hdr[1] & 1 != 0).then(|| dims(f.hdr[4])).filter(|&(w, h)| w > 0 && w % 2 == 0 && h % 2 == 0 && f.lv.len() == w * h * 3 / 2); // NV12: odd sizes would read past the chroma
     let (w, h) = layers.first().map(|l| (l.0, l.1)).or(lv).ok_or("the frame has no LV and no OSD")?;
     let mut rgb = vec![0u8; w * h * 3];
     if let Some((lw, lh)) = lv {

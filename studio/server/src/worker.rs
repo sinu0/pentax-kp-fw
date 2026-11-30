@@ -246,10 +246,16 @@ impl Hub {
     /// Hold (`down`) or release a key and keep `held` in step.
     pub async fn key(&self, key: &str, down: bool) -> Result<String> {
         let line = format!("{} {key}", if down { "hold" } else { "release" });
+        // a press is recorded before it is sent: the worker runs it even when this request is dropped (tab reload),
+        // and a key missing from `held` would never be released by the last client's goodbye
+        if down {
+            self.held.lock().unwrap().insert(key.into());
+            self.state.send_modify(|_| ());
+        }
         let out = self.run(move |c| c.cmd(&[line])).await?;
-        let mut held = self.held.lock().unwrap();
-        if down { held.insert(key.into()) } else { held.remove(key) };
-        drop(held);
+        if !down {
+            self.held.lock().unwrap().remove(key);
+        }
         self.state.send_modify(|_| ()); // State.held changed: tell /ws/events now, not at the next tick
         Ok(out)
     }
@@ -264,7 +270,13 @@ impl Hub {
         }
         // swr before sws, as a finger lifts
         let lines: Vec<String> = keys.iter().filter(|k| *k == "swr").chain(keys.iter().filter(|k| *k != "swr")).map(|k| format!("release {k}")).collect();
-        self.run(move |c| c.cmd(&lines)).await.map(|_| ())
+        let r = self.run(move |c| c.cmd(&lines)).await.map(|_| ());
+        if r.is_err() {
+            // not released (camera busy or gone): keep them, so the next goodbye or release tries again
+            self.held.lock().unwrap().extend(keys);
+            self.state.send_modify(|_| ());
+        }
+        r
     }
 }
 

@@ -345,12 +345,23 @@ fn values(b: &[u8]) -> Result<Values> {
     serde_json::from_slice(b).map_err(|e| Error::Refused(format!("camera: bad values: {e}")))
 }
 
+/// Runs `f` as its own task, as `/api/shoot` does: a page reload mid-push would otherwise stop the control-panel push
+/// after the first INFO press (the camera left on the panel) or lose the undo snapshot already popped.
+async fn own_task<T: Send + 'static>(f: impl std::future::Future<Output = Result<T>> + Send + 'static) -> Result<T> {
+    tokio::spawn(f).await.map_err(|e| Error::Ptp(format!("camera task: {e}")))?
+}
+
 async fn post_camera(State(ctl): State<Arc<Ctl>>, b: Bytes) -> Result<Json<Value>> {
-    let v = apply(&ctl, &values(&b)?, true).await?;
+    let want = values(&b)?;
+    let v = own_task(async move { apply(&ctl, &want, true).await }).await?;
     Ok(Json(json!({"ok": true, "values": v, "undo": UNDO.lock().unwrap().len()})))
 }
 
 async fn undo(State(ctl): State<Arc<Ctl>>) -> Result<Json<Value>> {
+    own_task(undo_task(ctl)).await
+}
+
+async fn undo_task(ctl: Arc<Ctl>) -> Result<Json<Value>> {
     let _one = ctl.shot.lock().await; // before the pop: two undos never take the same snapshot
     let Some(prev) = UNDO.lock().unwrap().pop() else {
         return Err(Error::Refused("camera: nothing to undo".into()));
@@ -388,7 +399,7 @@ async fn save_preset(State(ctl): State<Arc<Ctl>>, Path(name): Path<String>, b: B
 
 async fn load_preset(State(ctl): State<Arc<Ctl>>, Path(name): Path<String>) -> Result<Json<Value>> {
     let want = presets(&ctl).remove(preset_name(&name)?).ok_or_else(|| Error::Refused(format!("preset: no {name:?}")))?;
-    let v = apply(&ctl, &want, true).await?;
+    let v = own_task(async move { apply(&ctl, &want, true).await }).await?;
     Ok(Json(json!({"ok": true, "values": v, "undo": UNDO.lock().unwrap().len()})))
 }
 

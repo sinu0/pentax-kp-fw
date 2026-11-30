@@ -315,11 +315,19 @@ pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>) -> Res
     if !jpeg.starts_with(&[0xFF, 0xD8]) && !jpeg.starts_with(b"\x89PNG") {
         return Err(Error::Ptp(format!("{name}: the preview is not a JPEG")));
     }
-    if let Some(d) = cache.parent() {
-        let _ = std::fs::create_dir_all(d);
-        trim(d, THUMB_CACHE_MAX.saturating_sub(jpeg.len() as u64));
+    // only a whole image is kept: a JPEG still being written by the camera, or a short read, would be served for good
+    let body = &jpeg[..jpeg.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1)];
+    if jpeg.starts_with(b"\x89PNG") || body.ends_with(&[0xFF, 0xD9]) {
+        if let Some(d) = cache.parent() {
+            let _ = std::fs::create_dir_all(d);
+            trim(d, THUMB_CACHE_MAX.saturating_sub(jpeg.len() as u64));
+        }
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let tmp = cache.with_extension(format!("{}.part", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        if std::fs::write(&tmp, &jpeg).and_then(|()| std::fs::rename(&tmp, &cache)).is_err() {
+            let _ = std::fs::remove_file(&tmp); // a reader never sees half a file
+        }
     }
-    let _ = std::fs::write(&cache, &jpeg);
     Ok(jpeg)
 }
 
