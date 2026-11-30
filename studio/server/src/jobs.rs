@@ -556,7 +556,10 @@ impl Ctl {
                         if cancel.load(Relaxed) {
                             break;
                         }
-                        self.ev_to(t, per_ev).await?;
+                        {
+                            let _one = self.shot.lock().await; // the dial clicks must not land on a preset push's control panel
+                            self.ev_to(t, per_ev).await?;
+                        }
                         let f = self.shoot(None).await?;
                         done(i as u32 + 1, format!("{:+} EV: {}", ev[i], f.unwrap_or_else(|| "no new file".into())));
                     }
@@ -564,7 +567,10 @@ impl Ctl {
                 }
                 .await;
                 // the original compensation comes back whatever happened (hdr_plan checked it is on a step)
-                let back = self.ev_to(ev_clicks(orig, per_ev).unwrap_or(0), per_ev).await;
+                let back = {
+                    let _one = self.shot.lock().await;
+                    self.ev_to(ev_clicks(orig, per_ev).unwrap_or(0), per_ev).await
+                };
                 r.and(back)?;
             }
         }

@@ -272,7 +272,10 @@ fn render(src: &Path, out: &Path, long_edge: u32, quality: u8, caption: &str, wa
     let raw = matches!(ext(&src.to_string_lossy()).as_str(), "pef" | "dng");
     let ppm = std::env::temp_dir().join(format!("kp-export-{}-{}.ppm", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let input = if raw {
-        run("dcraw_emu", dcraw_args(src, &ppm, None, long_edge <= HALF_EDGE))?;
+        if let Err(e) = run("dcraw_emu", dcraw_args(src, &ppm, None, long_edge <= HALF_EDGE)) {
+            let _ = std::fs::remove_file(&ppm); // a failed develop can leave a partial PPM (/tmp may be RAM)
+            return Err(e);
+        }
         ppm.as_path()
     } else {
         src
@@ -469,6 +472,13 @@ fn work(ctl: &Ctl, kind: &str, req: &Req, session: &str, base: &Path, shots: &[S
             mkdir(&dir)?;
             let tmp = std::env::temp_dir().join(format!("kp-sheet-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
             mkdir(&tmp)?;
+            struct Rm(PathBuf);
+            impl Drop for Rm {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
+            let _rm = Rm(tmp.clone()); // every return below, `?` included, removes the thumbnails
             let (mut figs, mut thumbs) = (Vec::new(), Vec::new());
             for (i, s) in shots.iter().take_while(|_| !stop.load(Ordering::Relaxed)).enumerate() {
                 let t = tmp.join(format!("{i}.jpg"));
@@ -486,7 +496,6 @@ fn work(ctl: &Ctl, kind: &str, req: &Req, session: &str, base: &Path, shots: &[S
                 let out = reserve(&dir, "ContactSheet.html")?;
                 if let Err(e) = std::fs::File::create(&out).and_then(|mut f| f.write_all(sheet_html(session, &crate::ptp::local_time(), &figs).as_bytes())) {
                     let _ = std::fs::remove_file(&out);
-                    let _ = std::fs::remove_dir_all(&tmp);
                     return Err(Error::Refused(format!("{}: {e}", out.display())));
                 }
                 let rel = rel_of(&out);
@@ -517,7 +526,6 @@ fn work(ctl: &Ctl, kind: &str, req: &Req, session: &str, base: &Path, shots: &[S
                     }
                 }
             }
-            let _ = std::fs::remove_dir_all(&tmp);
         }
     }
     Ok(())

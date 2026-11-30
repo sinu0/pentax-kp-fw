@@ -98,6 +98,8 @@ struct Item {
     src: PathBuf,
     rel: String,
     root: PathBuf,
+    /// changed again while queued (maybe mid-copy): copy once more after the current copy
+    again: bool,
 }
 
 #[derive(Default)]
@@ -131,8 +133,9 @@ impl SmartSave {
     /// A file under a session changed: queue its copy to `root` (already validated) unless queued.
     pub fn changed(&self, src: PathBuf, rel: &str, root: &Path) {
         let mut s = self.0.lock().unwrap();
-        if !s.queue.iter().any(|i| i.src == src && i.root == root) {
-            s.queue.push_back(Item { src, rel: rel.into(), root: root.into() });
+        match s.queue.iter_mut().find(|i| i.src == src && i.root == root) {
+            Some(i) => i.again = true,
+            None => s.queue.push_back(Item { src, rel: rel.into(), root: root.into(), again: false }),
         }
     }
 
@@ -142,15 +145,16 @@ impl SmartSave {
         let now = Instant::now();
         let mut skip: HashSet<PathBuf> = self.0.lock().unwrap().backoff.iter().filter(|b| now < b.1.1).map(|b| b.0.clone()).collect();
         loop {
-            let s = self.0.lock().unwrap();
+            let mut s = self.0.lock().unwrap();
             let Some(i) = s.queue.iter().find(|i| !skip.contains(&i.root)) else { return };
             let (src, root, rel) = (i.src.clone(), i.root.clone(), i.rel.clone());
+            s.queue.iter_mut().find(|i| i.src == src && i.root == root).unwrap().again = false;
             drop(s); // the copy of a 25 MB RAW must not block status
             let r = if src.is_file() { copy_atomic(&src, &root, &rel).map(|_| true) } else { Ok(false) }; // a file deleted since is nothing to copy
             let mut s = self.0.lock().unwrap();
             match r {
                 Ok(copied) => {
-                    if let Some(p) = s.queue.iter().position(|i| i.src == src && i.root == root) {
+                    if let Some(p) = s.queue.iter().position(|i| i.src == src && i.root == root && !i.again) {
                         s.queue.remove(p);
                     }
                     *(if copied { &mut s.copied } else { &mut s.missing }) += 1;
