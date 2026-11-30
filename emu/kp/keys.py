@@ -87,7 +87,8 @@ LENS_TAG, LENS_ROM_AT = 0x207, 16   # MakerNote LensInfo: the ROM starts at byte
 
 
 def photo_lens_rom(path) -> bytes:
-    """The 46 lens ROM bytes (0x00..0x2d) of a Pentax JPEG/PEF: MakerNote tag 0x207, bytes 16..61."""
+    """Lens ROM 0x00..0x2d (MakerNote tag 0x207 bytes 16..61) + the 64-byte lens page (bytes 64..127, the CC's this+0x114
+    block from lens command 0xc0) of a Pentax JPEG/PEF: 110 bytes, as `kaf:HEX` takes them."""
     d = Path(path).read_bytes()
     if d[:2] == b"\xff\xd8":                       # JPEG: the Exif APP1 holds the TIFF block
         at = d.find(b"Exif\0\0") + 6
@@ -111,8 +112,8 @@ def photo_lens_rom(path) -> bytes:
         raise SystemExit(f"{path}: no Pentax MakerNote")
     # shortcut: type 3 notes only ("PENTAX \0" + II/MM + IFD at +10, offsets from the note start), not AOC, no Exif-less JPEG
     for t, c, v in ifd(note + 10, note):
-        if t == LENS_TAG and c >= LENS_ROM_AT + 46:
-            return d[v + LENS_ROM_AT:v + LENS_ROM_AT + 46]
+        if t == LENS_TAG and c >= 128:
+            return d[v + LENS_ROM_AT:v + LENS_ROM_AT + 46] + d[v + 64:v + 128]
     raise SystemExit(f"{path}: no lens ROM (MakerNote tag 0x207) in it")
 
 

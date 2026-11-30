@@ -11,6 +11,7 @@
 #define EDIAL_READ 0x400D4104    /* (obj, ch) -> signed click delta */
 #define KAF_ROM_BYTES 0x400BA864 /* (this, first, count): count serial bytes into this + 0xe4 + first */
 #define KAF_ROM_READ 0x400BAB20  /* reads 19 bytes of lens ROM into this + 0xe4 */
+#define KAF_PAGE_BYTE 0x400BDAB4 /* FUN_400bda14 (lens command 0xc0, page read), just after a byte arrived: r0 = byte, r5 = index */
 
 static bool port_write(ARMCPU *cpu, void *opaque)
 {
@@ -56,6 +57,16 @@ static bool kaf_rom_bytes(ARMCPU *cpu, void *opaque)
     return kp_jump(cpu, cpu->env.regs[14]);
 }
 
+static bool kaf_page_byte(ARMCPU *cpu, void *opaque)
+{
+    uint32_t i = cpu->env.regs[5];
+
+    if (kp_keys_lens_kaf() && i < sizeof(kp_keys_kaf_page)) {
+        cpu->env.regs[0] = kp_keys_kaf_page[i];
+    }
+    return false;
+}
+
 void kp_stub_keys_init(void)
 {
     kp_hook(PORT_WRITE, KP_CC, port_write, NULL);
@@ -63,4 +74,5 @@ void kp_stub_keys_init(void)
     kp_hook(EDIAL_READ, KP_CC, edial_read, NULL);
     kp_hook(KAF_ROM_BYTES, KP_CC, kaf_rom_bytes, NULL);
     kp_hook(KAF_ROM_READ, KP_CC, kaf_rom_read, NULL);
+    kp_hook(KAF_PAGE_BYTE, KP_CC, kaf_page_byte, NULL);
 }
