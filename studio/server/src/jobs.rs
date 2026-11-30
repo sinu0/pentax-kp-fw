@@ -97,6 +97,21 @@ pub enum Spec {
 pub const EV_COMP: u32 = 0x2d;
 pub const EV_STEPS: u32 = 0x173;
 
+/// Result of one focus drive: `TooSmall` is the firmware's `result : 1` (under ~6 lens pulses, kaf: ~17 steps).
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Drive {
+    Moved,
+    NoLv,
+    TooSmall,
+}
+
+pub const TOO_SMALL: &str = "step too small for this lens";
+
+/// Whether the agent's `shell camctl_drivefocus` answer carries the firmware's `result : 1` (refused as too small).
+fn too_small(out: &str) -> bool {
+    out.contains("result : 1")
+}
+
 /// The 0x2d code of `clicks` EV steps (1/`per_ev` EV each) from 0, as the camera rounds it (1/3: 64, 61, 59, 56).
 pub fn ev_code(clicks: i32, per_ev: i32) -> u8 {
     (64 - (clicks as f64 * 8.0 / per_ev as f64).round() as i32) as u8
@@ -421,9 +436,9 @@ impl Ctl {
 
     /// `camctl_drivefocus`; false when the camera surely did not move: the firmware drives only in live view
     /// (GuiApp `FUN_404989fc`, docs/af-loop-model.md 4.1), elsewhere it answers at once without a drive.
-    pub async fn focus(&self, steps: i32) -> Result<bool> {
+    pub async fn focus(&self, steps: i32) -> Result<Drive> {
         if steps == 0 {
-            return Ok(true);
+            return Ok(Drive::Moved);
         }
         let (out, mode) = self.hub.run(move |c| Ok((c.cmd(&[format!("shell camctl_drivefocus {steps}")])?, c.gui_mode().ok()))).await?;
         if out.contains(" err") {
@@ -431,10 +446,14 @@ impl Ctl {
         }
         // the mode read right after the drive (the status tick can be a second old); unknown counts as moved
         let moved = mode.is_none_or(|m| matches!(m, 3 | 12)) || self.hub.demo;
-        if moved {
-            self.hub.focus_pos.fetch_add(steps, Relaxed);
+        if !moved {
+            return Ok(Drive::NoLv);
         }
-        Ok(moved)
+        if too_small(&out) {
+            return Ok(Drive::TooSmall); // focus_pos stays, so a pull's next tick carries this step on
+        }
+        self.hub.focus_pos.fetch_add(steps, Relaxed);
+        Ok(Drive::Moved)
     }
 
     fn lv_needed() -> Error {
@@ -443,7 +462,11 @@ impl Ctl {
 
     /// Moves focus for a job; fails the job when the camera did not move (live view left).
     async fn drive(&self, steps: i32) -> Result<()> {
-        if self.focus(steps).await? { Ok(()) } else { Err(Self::lv_needed()) }
+        match self.focus(steps).await? {
+            Drive::Moved => Ok(()),
+            Drive::NoLv => Err(Self::lv_needed()),
+            Drive::TooSmall => Err(Error::Refused(TOO_SMALL.into())),
+        }
     }
 
     pub fn list(&self) -> Vec<JobInfo> {
@@ -548,7 +571,10 @@ impl Ctl {
                         break;
                     }
                     let target = from + ((to - from) as f64 * ease(kind.as_deref(), k as f64 / n as f64)).round() as i32;
-                    self.drive(target - self.hub.focus_pos.load(Relaxed)).await?;
+                    // a step the lens refuses as too small is no error: focus_pos stays and the next tick sends more
+                    if self.focus(target - self.hub.focus_pos.load(Relaxed)).await? == Drive::NoLv {
+                        return Err(Self::lv_needed());
+                    }
                     let due = t0 + Duration::from_secs_f64(duration_s * k as f64 / n as f64);
                     self.sleep(due.saturating_duration_since(Instant::now()), cancel).await;
                 }
@@ -654,6 +680,14 @@ impl Ctl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn too_small_parse() {
+        // the agent's real answer (QEMU, live view): the firmware's printf output follows `rc`
+        assert!(too_small("shell rc 0\r\nregist controller\r\nunregist controller\r\nresult : 1drivefocus complete.\n"));
+        assert!(!too_small("shell rc 0\r\nregist controller\r\nresult : 0drivefocus complete.\n"));
+        assert!(!too_small("shell rc 0\r\n"));
+    }
 
     #[test]
     fn job_specs() {
