@@ -9,8 +9,8 @@ Debug mode is on, as on a camera unlocked with `--enable-script-mode` ([DEBUG_MO
   reaches mode 1, live view (mode 3), takes a picture (instant review, mode 4) and opens MENU (mode 74).
 - off: the same keys commented out, as the menu's Mods tab saves them. The patcher applies nothing, every word keeps
   the stock firmware's value, the stock label box is drawn, YWTH is the stock 254 / off, and the same camera steps work.
-Not checked here (not modelled in QEMU): what the bitrate, 25-minute, movie-AF, eye-AF and usb_normal words change in a
-recording, a face or a cable plug. The two boots run side by side. Skips without QEMU or magick."""
+Not checked here: what the bitrate, 25-minute and movie-AF words change in a recording (not modelled in QEMU); eye-AF
+and usb_normal with a face and a cable plug are in test_qemu_mods_behaviour.py. The two boots run side by side. Skips without QEMU or magick."""
 import shutil
 import struct
 import sys

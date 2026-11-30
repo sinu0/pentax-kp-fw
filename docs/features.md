@@ -123,8 +123,12 @@ face-detection value (2, inferred).
   peaked; an eye frame (`patch32=0x4051C7EC,0xE1A02007,0xE2872018` puts the main face frame on eye1) has no
   no-eye check. Both need a guard in a code cave or an app.
 - QEMU cannot run face detection: it needs the engine at 0x24140000 (`AhipService::FdStart` 0x409581ec), not
-  modelled; fake face data poked into +0x3458 would exercise the area setup and the frame path. Movie AF-C
-  (wobbling) with eyes is not traced.
+  modelled. `tests/test_qemu_mods_behaviour.py` puts one face with two eyes into `ContrastAfService`+0x13460 with gdb
+  (right after `FUN_409abee4` in `FUN_405cd97c`, which runs every live-view frame) and reads the AF detect unit's
+  windows (0x20042400 + 0x80 i) at a half press with setting 0x8f = 2: stock 3 windows (face, eye 1, eye 2;
+  `EyeDetectStatus` 3), `eye_af_side=1` face + eye 1, `=2` face + eye 2 (status 1 / 2, `+0xac` = 2). That confirms
+  value 2 of 0x8f is face detection; without a face it falls back to area mode 6 (15 areas). Movie AF-C (wobbling)
+  with eyes is not traced.
 
 ## 7. Histogram in video
 
