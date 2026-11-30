@@ -210,7 +210,13 @@ impl Hub {
         }
         let (tx, rx) = oneshot::channel();
         let deadline = Instant::now() + CALL_TIMEOUT;
+        // 0 queued, 1 running, 2 given up: a call given up while queued behind a stuck one never runs
+        let phase = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let p = phase.clone();
         let job: Job = Box::new(move |cam| {
+            if p.compare_exchange(0, 1, Relaxed, Relaxed).is_err() {
+                return false;
+            }
             if Instant::now() > deadline {
                 let _ = tx.send(Err(Error::NoCamera("camera call timed out in the queue".into())));
                 return false;
@@ -222,8 +228,26 @@ impl Hub {
         });
         let stopped = || Error::NoCamera("camera worker stopped".into());
         self.jobs.send(job).map_err(|_| stopped())?;
-        match tokio::time::timeout(CALL_TIMEOUT, rx).await {
-            Ok(r) => r.map_err(|_| stopped())?,
+        let wait = async {
+            let mut rx = rx;
+            let mut tick = tokio::time::interval(Duration::from_millis(500));
+            loop {
+                tokio::select! {
+                    r = &mut rx => return r.map_err(|_| stopped())?,
+                    _ = tick.tick() => {
+                        // still queued behind a call stuck past STUCK: answer now (as a new call would) instead of
+                        // after CALL_TIMEOUT; a call of our own that runs long is waited for
+                        if let Some(d) = self.stuck() {
+                            if phase.compare_exchange(0, 2, Relaxed, Relaxed).is_ok() {
+                                return Err(Error::NoCamera(format!("camera not answering ({} s in one call)", d.as_secs())));
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        match tokio::time::timeout(CALL_TIMEOUT, wait).await {
+            Ok(r) => r,
             Err(_) => Err(Error::NoCamera(format!("camera did not answer in {} s", CALL_TIMEOUT.as_secs()))),
         }
     }
@@ -261,7 +285,17 @@ impl Hub {
             self.held.lock().unwrap().insert(key.into());
             self.state.send_modify(|_| ());
         }
-        let out = self.run(move |c| c.cmd(&[line])).await?;
+        let out = match self.run(move |c| c.cmd(&[line])).await {
+            Ok(out) => out,
+            Err(e) => {
+                // "not answering" = refused or given up before it was sent: the key is not pressed
+                if down && matches!(&e, Error::NoCamera(m) if m.starts_with("camera not answering")) {
+                    self.held.lock().unwrap().remove(key);
+                    self.state.send_modify(|_| ());
+                }
+                return Err(e);
+            }
+        };
         if !down {
             self.held.lock().unwrap().remove(key);
         }
