@@ -298,6 +298,11 @@ impl Sessions {
         self.dir.join(name).join(rel).is_file().then(|| format!("session/{name}/{rel}"))
     }
 
+    /// Drop `cam` from the index: its local file is another photo, a new download takes a new name.
+    pub fn forget(&self, cam: &str) {
+        self.cur.lock().unwrap().1.files.remove(&norm_cam_path(cam));
+    }
+
     /// Where a new download of `cam` goes: the name it got before (a failed write), the same stem
     /// as its RAW+JPEG twin, or the template with the next sequence number; a taken name gets a
     /// `-2`, `-3` suffix. Recorded in the index at once: (local, file).
@@ -455,6 +460,11 @@ mod tests {
         assert_eq!(s2.local_of("C:\\DCIM\\100PENTX\\IMGP0001.PEF"), None);
         s2.select("Shoot1").unwrap();
         assert_eq!(s2.info()["name"], "Shoot1");
+        // a new photo on the same camera path (card formatted): forgotten, it gets a new name, the old file stays
+        s2.forget("C:\\DCIM\\100PENTX\\IMGP0001.PEF");
+        assert_eq!(s2.local_of("C:\\DCIM\\100PENTX\\IMGP0001.PEF"), None);
+        let (l5, _) = s2.target("C:\\DCIM\\100PENTX\\IMGP0001.PEF", None).unwrap();
+        assert_ne!(l5, l1);
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

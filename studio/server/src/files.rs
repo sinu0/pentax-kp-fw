@@ -477,7 +477,13 @@ pub async fn download(hub: &Hub, sess: &Sessions, path: &str) -> Result<String> 
     base_name(path)?;
     let _one = sess.dl.lock().await;
     if let Some(l) = sess.local_of(path) {
-        return Ok(l);
+        // the same camera path can be a new photo (card formatted, numbering reset, another card): a size that differs
+        // from the local copy's gets a new local name instead of the old file; a camera that refuses the read keeps it
+        let local_len = sess.path(&l).ok().and_then(|f| std::fs::metadata(f).ok()).map(|m| m.len());
+        match read(hub, path, 0, 1).await {
+            Ok((_, total)) if Some(total) != local_len => sess.forget(path),
+            _ => return Ok(l),
+        }
     }
     // streamed in 16 MB pieces, so a clip of any size downloads without being held in memory
     let (head, total) = read(hub, path, 0, HEAD.max(CHUNK) as u64).await?;
