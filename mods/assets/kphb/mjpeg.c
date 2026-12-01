@@ -1501,7 +1501,7 @@ static void record_avi_session(void) {
      * at VD + (last row read) x (row time) - 8 ms the codec, even at its fastest, stays behind the write and is done
      * before the next frame's write reaches it. Row time = 2 XHS of hd clocks at 72.115 MHz. Only from a VD whose
      * time is known to ~1 ms (seen while idle or while the codec ran); else that frame is skipped. */
-    uint32_t k3_d = 0u, t_vd = 0u, polled = 0u, seen_v = 0xFFFFFFFFu, seen_t = 0u;
+    uint32_t k3_d = 0u, t_vd = 0u, t_chk = 0u, seen_v = 0xFFFFFFFFu, seen_t = 0u;  /* t_chk: last ms the counter read unchanged */
     if (pr->use_debug_lv && src.still) {
         uint32_t hd = g_ssd19_slot ? g_sync19_custom.hd : 758u;
         uint32_t rows = (((src.h - out_h) >> 1) & ~1u) + out_h;
@@ -1553,7 +1553,7 @@ static void record_avi_session(void) {
          * that encoded junk at ~500 fps and starved the GUI until the burst was full */
         if (!get_lv_frame_src(&src) || src.is_fullres != full0 || src.w < out_w || src.h < out_h) { why = "src"; break; }
         if (src.vsync == last_vsync) {  /* a ring index change is a recipe handout, not a frame */
-            polled = 1u;
+            t_chk = api->ticks_ms();
             api->sleep_ms(1);
             continue;
         }
@@ -1565,10 +1565,13 @@ static void record_avi_session(void) {
         last_vsync = src.vsync;
         if (k3_d) {
             uint32_t now = api->ticks_ms();
-            if (polled && !first && dv == 1u) t_vd = now;                       /* seen within ~1 ms while idle */
-            else if (seen_v == src.vsync && dv == 1u) t_vd = seen_t;            /* seen while the codec ran */
-            else { polled = 0u; seen_v = 0xFFFFFFFFu; continue; }               /* time unknown: next VD */
-            polled = 0u; seen_v = 0xFFFFFFFFu;
+            /* KP 1b7d6ce: the codec often ends just before the next VD, so requiring a VD seen while idle or during
+             * the encode skipped every other frame (11.3 fps); a change found <= 8 ms after an unchanged read is late
+             * by at most that, which only starts the codec later (still before the next frame's write reaches it) */
+            if (seen_v == src.vsync && dv == 1u) t_vd = seen_t;                 /* seen while the codec ran */
+            else if (!first && dv == 1u && now - t_chk <= 8u) t_vd = now;        /* read unchanged <= 8 ms ago */
+            else { seen_v = 0xFFFFFFFFu; continue; }                            /* time unknown: next VD */
+            seen_v = 0xFFFFFFFFu;
             while (api->ticks_ms() - t_vd < k3_d) api->sleep_ms(1);
             if (!get_lv_frame_src(&src) || src.is_fullres != full0 || src.w < out_w || src.h < out_h) { why = "src"; break; }
             if (src.vsync != last_vsync) continue;                              /* a VD went by meanwhile: too late */
@@ -1612,9 +1615,11 @@ static void record_avi_session(void) {
             uint32_t tc = api->ticks_ms();
             while (!g_jcs_done && api->ticks_ms() - tc < 250u) {
                 uint32_t v = lv_vsync();
-                if (v != last_vsync && seen_v == 0xFFFFFFFFu) { seen_v = v; seen_t = api->ticks_ms(); }
+                if (v == last_vsync) t_chk = api->ticks_ms();
+                else if (seen_v == 0xFFFFFFFFu) { seen_v = v; seen_t = api->ticks_ms(); }
                 api->sleep_ms(1);
             }
+            if (lv_vsync() == last_vsync) t_chk = api->ticks_ms();
         }
         uint32_t jlen = jcs ? hw_jpeg_wait(jcs, g_jpg_buf[k], target_bytes) : 0u;
         uint32_t te = api->ticks_ms() - te0;
