@@ -220,6 +220,8 @@ Tags: [code] fw 1.31 disassembly/decompilation, [QEMU] gdb breakpoints and memor
 
 ### True 3K: preset 3, drive mode 0x24 (2026-12-01, branch `mjpeg-3k`; QEMU and static analysis, no KP run yet)
 
+- [KP, 2026-12-01] Works on the camera: `sensor mode=36 sync=25 hd=758 vd=6348 ... vd/s*10=149..157 dbg=1:6`; `MJP_0050`/`MJP_0051` 2992x1680, cap 14.99/15.02 fps, 6.9 MB/s, enc 13 ms (max 15), drop 0, pink 0, square pixels (DAR 187:105). So 0x24 runs at **15 fps** (the SG registers were right, the firmware's VD time 133 ms is not). Armed with `live=1` (gui 22) the first diag still said mode 6; after leaving and re-entering LV it was 0x24. `cpw=39/41/to213`: in 0x24 (YWCTL 0xF11) ColorProcess status never reads idle within the 40 ms bound, so the still-LV idle wait does not protect 3K frames; tear check with a pan pending.
+
 Tags: [code] fw 1.31 disassembly/decompilation, [QEMU] gdb and memory reads on the `kp` machine, [KP log] the owner's `MJPEG.LOG` of 2026-11-30, [G] guess.
 
 What the firmware does with the flag:
