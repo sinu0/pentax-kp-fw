@@ -1740,10 +1740,11 @@ static void record_avi_session(void) {
             cache_inv_dma((uint32_t)g_jpg_buf[pend_k], pend_n);
             ci_ms_sum += api->ticks_ms() - tci;
             full = !store_frame(g_jpg_buf[pend_k], pend_n, pend_t);
-            /* 3K: the VDs between that frame and this one got no encode (stalls up to ~85 ms on the KP); writing the
-             * frame again for each keeps the clip at the sensor rate, a constant 23.976 for editors */
+            /* 3K: the VDs between that frame and this one got no encode (stalls up to ~85 ms on the KP); an empty
+             * 00dc chunk per VD (AVI's "repeat the last frame") keeps the clip at the sensor's constant 23.976. Full
+             * copies (KP 9e65c5b) filled the card writer: 474 copies, 323 frames dropped. */
             uint32_t gap = k3_d ? ((last_vsync - pend_v - 1u) & 0xFFFFu) : 0u;
-            for (uint32_t i = 0u; i < gap && i < 24u && !full; i++, dups++) full = !store_frame(g_jpg_buf[pend_k], pend_n, pend_t);
+            for (uint32_t i = 0u; i < gap && i < 24u && !full; i++, dups++) full = !store_frame(g_jpg_buf[pend_k], 0u, pend_t);
             pend_n = 0u;
         }
         uint32_t now = api->ticks_ms();

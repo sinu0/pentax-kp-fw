@@ -81,7 +81,9 @@ def verify_avi(path: Path, exp_w: int, exp_h: int, exp_frames: int | None, exp_f
     assert st["codec_name"] == "mjpeg", st
     assert int(st["width"]) == exp_w, f"width {st['width']} != {exp_w}: {st}"
     assert int(st["height"]) == exp_h, f"height {st['height']} != {exp_h}: {st}"
-    assert int(st["nb_frames"]) == exp_frames, f"nb_frames {st['nb_frames']} != {exp_frames}: {st}"
+    m_dup = re.search(r" dup=(\d+)", saved_line(log, path.name))  # 3K: empty 00dc chunks for VDs no encode caught
+    dup = int(m_dup.group(1)) if m_dup else 0
+    assert int(st["nb_frames"]) == exp_frames + dup, f"nb_frames {st['nb_frames']} != {exp_frames} + dup {dup}: {st}"
     cap, play = saved_fps(log, path.name)
     line = saved_line(log, path.name)
     assert " drop=0 " in line and "ERROR" not in line, f"{path.name}: frames dropped in an unloaded run: {line}"
