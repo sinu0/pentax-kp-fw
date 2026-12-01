@@ -819,6 +819,7 @@ static int get_lv_frame_src(lv_frame_src_t *out) {
 static uint32_t g_enc_to, g_enc_ovf, g_enc_bad;  /* failed encodes: no answer in 250 ms, too big/empty, no SOI */
 static uint32_t g_pink;  /* frames whose Y samples are all 0xFF: a buffer the ISP never wrote (KP self-check) */
 static uint32_t g_cpw_n, g_cpw_sum, g_cpw_max, g_cpw_to;  /* rotating slots: waits for ColorProcess idle (ms), timeouts */
+static uint32_t g_k3_seen, g_k3_chk, g_k3_unk, g_k3_late, g_k3_lag_sum, g_k3_lag_max;  /* 3K timed start: VD timed while the codec ran / by a recent read, skipped (time unknown, VD went by), detection lag ms */
 
 static uint32_t hw_jpeg_submit(const lv_frame_src_t *src, uint32_t out_w, uint32_t out_h, uint8_t *dst) {
     if (!dst || !g_eflg_ok || out_w < 64u || out_h < 64u) return 0u;
@@ -1489,6 +1490,7 @@ static void record_avi_session(void) {
     r->burst = burst;
     g_enc_to = g_enc_ovf = g_enc_bad = g_pink = 0u;
     g_cpw_n = g_cpw_sum = g_cpw_max = g_cpw_to = 0u;
+    g_k3_seen = g_k3_chk = g_k3_unk = g_k3_late = g_k3_lag_sum = g_k3_lag_max = 0u;
     uint32_t missed = 0u;               /* sensor frames that came and went between two encodes */
     uint32_t enc_n = 0u, enc_ms_sum = 0u, enc_max = 0u, sub_ms_sum = 0u;
     uint32_t pend_n = 0u, pend_t = 0u;  /* encoded frame waiting to be stored (in g_jpg_buf[pend_k]) */
@@ -1568,13 +1570,14 @@ static void record_avi_session(void) {
             /* KP 1b7d6ce: the codec often ends just before the next VD, so requiring a VD seen while idle or during
              * the encode skipped every other frame (11.3 fps); a change found <= 8 ms after an unchanged read is late
              * by at most that, which only starts the codec later (still before the next frame's write reaches it) */
-            if (seen_v == src.vsync && dv == 1u) t_vd = seen_t;                 /* seen while the codec ran */
-            else if (!first && dv == 1u && now - t_chk <= 8u) t_vd = now;        /* read unchanged <= 8 ms ago */
-            else { seen_v = 0xFFFFFFFFu; continue; }                            /* time unknown: next VD */
+            if (seen_v == src.vsync && dv == 1u) { t_vd = seen_t; g_k3_seen++; } /* seen while the codec ran */
+            else if (!first && dv == 1u && now - t_chk <= 8u) { t_vd = now; g_k3_chk++; } /* read unchanged <= 8 ms ago */
+            else { seen_v = 0xFFFFFFFFu; g_k3_unk++; continue; }                /* time unknown: next VD */
             seen_v = 0xFFFFFFFFu;
+            g_k3_lag_sum += now - t_vd; if (now - t_vd > g_k3_lag_max) g_k3_lag_max = now - t_vd;
             while (api->ticks_ms() - t_vd < k3_d) api->sleep_ms(1);
             if (!get_lv_frame_src(&src) || src.is_fullres != full0 || src.w < out_w || src.h < out_h) { why = "src"; break; }
-            if (src.vsync != last_vsync) continue;                              /* a VD went by meanwhile: too late */
+            if (src.vsync != last_vsync) { g_k3_late++; continue; }             /* a VD went by meanwhile: too late */
         } else if (src.is_fullres) {  /* wait (bounded) for ColorProcess idle: rotating slots then take the slot before the bank;
             * still LV's only slot 0 is rewritten every frame, and encoding from the VD on tore the frame where the codec
             * overtook ColorProcess (KP MJP_0048: seam at 48% height). After idle the codec (~7 ms) stays ahead of the next write. */
@@ -1706,7 +1709,7 @@ static void record_avi_session(void) {
     uint32_t mbps_x10 = udiv32(udiv32(movi_bytes, 1024u) * 10u, cap_ms);
     uint32_t avg_enc = enc_n ? udiv32(enc_ms_sum, enc_n) : 0u;
 
-    char line[256];
+    char line[320];  /* the SAVED line reaches ~290 with the k3 field */
     char *p = put_s(line, "[MJPEG] SAVED ");
     p = put_s(p, path);
     p = put_s(p, " "); p = put_u(p, out_w); p = put_s(p, "x"); p = put_u(p, out_h);
@@ -1724,6 +1727,11 @@ static void record_avi_session(void) {
     if (g_cpw_n) {  /* rotating slots: ColorProcess idle wait avg/max ms and timeouts */
         p = put_s(p, " cpw="); p = put_u(p, udiv32(g_cpw_sum, g_cpw_n)); p = put_s(p, "/"); p = put_u(p, g_cpw_max);
         p = put_s(p, "/to"); p = put_u(p, g_cpw_to);
+    }
+    if (g_k3_seen + g_k3_chk + g_k3_unk) {  /* 3K timed start: VDs timed (codec watch / recent read), skipped, lag */
+        p = put_s(p, " k3="); p = put_u(p, g_k3_seen); p = put_s(p, "/"); p = put_u(p, g_k3_chk);
+        p = put_s(p, "/unk"); p = put_u(p, g_k3_unk); p = put_s(p, "/late"); p = put_u(p, g_k3_late);
+        p = put_s(p, "/lag"); p = put_u(p, udiv32(g_k3_lag_sum, g_k3_seen + g_k3_chk + 1u)); p = put_s(p, ":"); p = put_u(p, g_k3_lag_max);
     }
     p = put_s(p, " drop="); p = put_u(p, dropped);
     p = put_s(p, " miss="); p = put_u(p, missed);
