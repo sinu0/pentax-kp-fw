@@ -592,7 +592,7 @@ static void sensor_diag(uint32_t t0, uint32_t v0) {
     p = put_s(p, " kind="); p = put_u(p, *(const volatile uint8_t *)(lv + 0x7DBu));
     p = put_s(p, " zoom="); p = put_u(p, *(const volatile uint16_t *)(lv + 0x94B8u));
     p = put_s(p, " vd/s*10="); p = put_u(p, dt ? udiv32(dv * 10000u, dt) : 0u);
-    uint32_t dbg = *(const volatile uint32_t *)(((uint32_t (*)(void))FW_LV_FACTORY)() + 0x14u);
+    uint32_t dfac = ((uint32_t (*)(void))FW_LV_FACTORY)(), dbg = ram_ptr(dfac) ? *(const volatile uint32_t *)(dfac + 0x14u) : 0u;
     if (ram_ptr(dbg)) {  /* eDebugLV on:index as the firmware has it now */
         p = put_s(p, " dbg="); p = put_u(p, *(const volatile uint8_t *)(dbg + 0x0Fu));
         p = put_s(p, ":"); p = put_u(p, *(const volatile uint32_t *)(dbg + 0x10u));
