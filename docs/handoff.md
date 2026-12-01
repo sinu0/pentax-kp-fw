@@ -268,6 +268,8 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [x] KP (owner): 3K tear check: a fast pan in preset 3 (ColorProcess status stays busy in mode 0x24, so the idle wait times out at 40 ms every frame; check frames for a seam), and the preset 5 pan for the still-LV tear fix (not recorded yet) — done 2026-12-01: 3K 24p pan `MJP_0058` 24.00 fps, no seam, no duplicates (wait cut to 12 ms in 3K); still-LV preset 5 `MJP_0052` `cpw=7/10/to0`
 - [x] MJPEG: rename preset 3 to "3K 15p" (KP runs 0x24 at 15.0 fps, not 7.5) and set its target/play rate to 15 — done: presets 3 = 3K 15p, 11 = 3:2 22p, 12 = 24p (merge of mjpeg-3k-alt)
 - [ ] KP (owner): 3K 3:2 22p after the 12 ms wait (expect ~22 fps), then `3k_mode=30` (line time -29%, riskiest; needs MJPEG.INI on the card)
+- [ ] KP (owner): 3K 24p pan after the timed start (`1b7d6ce`): no mid-frame seam, `cap=` ~24, log line `3K timed start: VD + 28 ms`
+- [ ] MJPEG (owner, later): easier mode setup: pick preset/quality in the launcher's own menu or a Pentax menu entry instead of GREEN cycling and MJPEG.INI
 - [ ] MJPEG (idea, owner's word first): eDebugLV index 0 = drive mode 0x21, 6000x4000 at 5 Hz, for a 3840x2160 1:1 crop preset (frames over the 1 MiB JPEG buffer need a bigger one)
 - [ ] KP (owner): run the 5 steps of mjpeg-video.md "Sensor drive modes in still LV" with the `lv-sensor-modes` MJPEG.KPHB and copy the `[MJPEG] sensor` lines of MJPEG.LOG into that doc
 - [ ] If the KP diag shows `hd=540 vd=1334` but `vd/s*10` stays ~600: trace how the SG shadow (`ssd+0x90`, `FUN_409fceac`/`FUN_409fbc84`) reaches the hardware
