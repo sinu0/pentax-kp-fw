@@ -148,7 +148,7 @@ static const mjpeg_preset_t PRESETS[N_PRESETS] = {
     /*  9 */ { "360p200 SloMo",     640u,  368u, 2000u, 24u,  38u, 0x13u, 0u,  0u, 1u },
     /* 10 */ { "HW Bench",            0u,    0u,    0u,  0u,   0u, 0x06u, 0u,  0u, 0u },
     /* 11 */ { "3K 3:2 22p",       2992u, 2000u,  224u, 22u, 560u, 0x24u, 1u,  6u, 0u },
-    /* 12 */ { "3K 16:9 24p",      2992u, 1680u,  240u, 24u, 480u, 0x24u, 1u,  6u, 0u },
+    /* 12 */ { "3K 16:9 24p",      2992u, 1680u,  240u, 24u, 400u, 0x24u, 1u,  6u, 0u },
 };
 
 /* --- Globals --- */
@@ -1615,6 +1615,7 @@ static void record_avi_session(void) {
     uint32_t missed = 0u;               /* sensor frames that came and went between two encodes */
     uint32_t enc_n = 0u, enc_ms_sum = 0u, enc_max = 0u, sub_ms_sum = 0u, ci_ms_sum = 0u;
     uint32_t pend_n = 0u, pend_t = 0u;  /* encoded frame waiting to be stored (in g_jpg_buf[pend_k]) */
+    uint32_t pend_v = 0u, dups = 0u;     /* its VD; 3K: copies written for VDs no encode caught (constant frame rate) */
     uint32_t k = 0u, pend_k = 0u;
     uint32_t last_vsync = 0xFFFFFFFFu;
     const uint32_t full0 = src.is_fullres;  /* the source kind the clip started on */
@@ -1739,6 +1740,10 @@ static void record_avi_session(void) {
             cache_inv_dma((uint32_t)g_jpg_buf[pend_k], pend_n);
             ci_ms_sum += api->ticks_ms() - tci;
             full = !store_frame(g_jpg_buf[pend_k], pend_n, pend_t);
+            /* 3K: the VDs between that frame and this one got no encode (stalls up to ~85 ms on the KP); writing the
+             * frame again for each keeps the clip at the sensor rate, a constant 23.976 for editors */
+            uint32_t gap = k3_d ? ((last_vsync - pend_v - 1u) & 0xFFFFu) : 0u;
+            for (uint32_t i = 0u; i < gap && i < 24u && !full; i++, dups++) full = !store_frame(g_jpg_buf[pend_k], pend_n, pend_t);
             pend_n = 0u;
         }
         uint32_t now = api->ticks_ms();
@@ -1767,7 +1772,7 @@ static void record_avi_session(void) {
         enc_ms_sum += te;
         if (te > enc_max) enc_max = te;
         if (jlen) {
-            pend_n = jlen; pend_t = te0; pend_k = k;
+            pend_n = jlen; pend_t = te0; pend_k = k; pend_v = last_vsync;
             k ^= 1u;
         }
         if (full) { why = "full"; break; }
@@ -1874,6 +1879,7 @@ static void record_avi_session(void) {
         p = put_s(p, " k3="); p = put_u(p, g_k3_seen); p = put_s(p, "/"); p = put_u(p, g_k3_chk);
         p = put_s(p, "/unk"); p = put_u(p, g_k3_unk); p = put_s(p, "/late"); p = put_u(p, g_k3_late);
         p = put_s(p, "/lag"); p = put_u(p, udiv32(g_k3_lag_sum, g_k3_seen + g_k3_chk + 1u)); p = put_s(p, ":"); p = put_u(p, g_k3_lag_max);
+        p = put_s(p, " dup="); p = put_u(p, dups);
     }
     p = put_s(p, " drop="); p = put_u(p, dropped);
     p = put_s(p, " miss="); p = put_u(p, missed);
