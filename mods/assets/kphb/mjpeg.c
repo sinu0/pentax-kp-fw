@@ -1503,9 +1503,11 @@ static void record_avi_session(void) {
      * at VD + (last row read) x (row time) - 8 ms the codec, even at its fastest, stays behind the write and is done
      * before the next frame's write reaches it. Row time = 2 XHS of hd clocks at 72.115 MHz. Only from a VD whose
      * time is known to ~1 ms (seen while idle or while the codec ran); else that frame is skipped. */
-    uint32_t k3_d = 0u, t_vd = 0u, t_chk = 0u, seen_v = 0xFFFFFFFFu, seen_t = 0u;  /* t_chk: last ms the counter read unchanged */
+    /* t_chk: last ms the counter read unchanged; t_vd_us: the VD time used, us since t_start */
+    uint32_t k3_d = 0u, k3_per_us = 0u, k3_have = 0u, t_vd_us = 0u, t_chk = 0u, seen_v = 0xFFFFFFFFu, seen_t = 0u;
     if (pr->use_debug_lv && src.still) {
-        uint32_t hd = g_ssd19_slot ? g_sync19_custom.hd : 758u;
+        uint32_t hd = g_ssd19_slot ? g_sync19_custom.hd : 758u, vd = g_ssd19_slot ? g_sync19_custom.vd : 6348u;
+        k3_per_us = udiv32(hd * vd * 200u, 14423u);  /* frame period: hd x vd / 72.115 MHz */
         uint32_t rows = (((src.h - out_h) >> 1) & ~1u) + out_h;
         uint32_t ms = udiv32(rows * 2u * hd, 72115u);  /* time to write the last row read: rows x 2 XHS x hd / 72.115 MHz */
         k3_d = ms > 20u ? ms - 8u : 12u;
@@ -1516,6 +1518,7 @@ static void record_avi_session(void) {
         log_append(line);
     }
     uint32_t t_start = api->ticks_ms();
+    t_chk = t_start;
     uint32_t t_hud = t_start;
     uint32_t t_lv = t_start;
     uint32_t raw_was_down = 1u; /* wait for RAW release before allowing RAW stop */
@@ -1570,12 +1573,21 @@ static void record_avi_session(void) {
             /* KP 1b7d6ce: the codec often ends just before the next VD, so requiring a VD seen while idle or during
              * the encode skipped every other frame (11.3 fps); a change found <= 8 ms after an unchanged read is late
              * by at most that, which only starts the codec later (still before the next frame's write reaches it) */
-            if (seen_v == src.vsync && dv == 1u) { t_vd = seen_t; g_k3_seen++; } /* seen while the codec ran */
-            else if (!first && dv == 1u && now - t_chk <= 8u) { t_vd = now; g_k3_chk++; } /* read unchanged <= 8 ms ago */
-            else { seen_v = 0xFFFFFFFFu; g_k3_unk++; continue; }                /* time unknown: next VD */
+            /* KP f5b803d (k3=25/281/unk186): the JPEG's cache sync after the codec often hid the VD for > 8 ms. Now:
+             * the last VD time + dv periods, clamped into (last unchanged read, now] where this VD surely was; the
+             * clamp keeps a period error from adding up. A late "now" only starts the codec later (safe side). */
+            uint32_t now_us = (now - t_start) * 1000u, lo_us = (t_chk - t_start) * 1000u;
+            if (seen_v == src.vsync && dv == 1u) { t_vd_us = (seen_t - t_start) * 1000u; g_k3_seen++; } /* seen while the codec ran */
+            else if (k3_have || (!first && now - t_chk <= 8u)) {
+                uint32_t pred = k3_have ? t_vd_us + dv * k3_per_us : now_us;
+                t_vd_us = pred < lo_us ? lo_us : (pred > now_us ? now_us : pred);
+                g_k3_chk++;
+            } else { seen_v = 0xFFFFFFFFu; g_k3_unk++; continue; }              /* first VD, time unknown: next one */
+            k3_have = 1u;
             seen_v = 0xFFFFFFFFu;
-            g_k3_lag_sum += now - t_vd; if (now - t_vd > g_k3_lag_max) g_k3_lag_max = now - t_vd;
-            while (api->ticks_ms() - t_vd < k3_d) api->sleep_ms(1);
+            uint32_t lag = udiv32(now_us - t_vd_us, 1000u);
+            g_k3_lag_sum += lag; if (lag > g_k3_lag_max) g_k3_lag_max = lag;
+            while ((api->ticks_ms() - t_start) * 1000u < t_vd_us + k3_d * 1000u) api->sleep_ms(1);
             if (!get_lv_frame_src(&src) || src.is_fullres != full0 || src.w < out_w || src.h < out_h) { why = "src"; break; }
             if (src.vsync != last_vsync) { g_k3_late++; continue; }             /* a VD went by meanwhile: too late */
         } else if (src.is_fullres) {  /* wait (bounded) for ColorProcess idle: rotating slots then take the slot before the bank;
