@@ -9,14 +9,15 @@ const chunk = (id, data) => [...tag(id), ...le(data.length), ...data, ...(data.l
 const list = (type, data, size = 4 + data.length) => [...tag("LIST"), ...le(size), ...tag(type), ...data];
 
 // the recorder's layout: hdrl (avih, strl/strh), JUNK, movi with odd-sized frames, idx1
-function avi({ frames, rate = 60000, scale = 1000, moviSize, idx = true }) {
+function avi({ frames, rate = 60000, scale = 1000, moviSize, idx = true, vprp }) {
   const avih = new Array(56).fill(0);
   avih.splice(0, 4, ...le(Math.round(1e9 / rate)));
   avih.splice(32, 8, ...le(640), ...le(368));
   const strh = new Array(56).fill(0);
   strh.splice(0, 4, ...tag("vids"));
   strh.splice(20, 8, ...le(scale), ...le(rate));
-  const hdrl = list("hdrl", [...chunk("avih", avih), ...list("strl", chunk("strh", strh))]);
+  const props = vprp ? chunk("vprp", [...new Array(20).fill(0), vprp[1] & 255, vprp[1] >> 8, vprp[0] & 255, vprp[0] >> 8, ...new Array(44).fill(0)]) : [];
+  const hdrl = list("hdrl", [...chunk("avih", avih), ...list("strl", [...chunk("strh", strh), ...props])]);
   const movi = list("movi", frames.flatMap((f) => chunk("00dc", f)), moviSize);
   const body = [...tag("AVI "), ...hdrl, ...chunk("JUNK", new Array(30).fill(0)), ...movi, ...(idx ? chunk("idx1", new Array(16 * frames.length).fill(0)) : [])];
   return new Uint8Array([...tag("RIFF"), ...le(body.length), ...body]).buffer;
@@ -43,6 +44,11 @@ test("parseAvi: refuses other files and files without frames; a half chunk is dr
   assert.throws(() => parseAvi(avi({ frames: [] })), /no video frames/);
   const b = avi({ frames: F, idx: false });
   assert.equal(parseAvi(b.slice(0, b.byteLength - 3)).frames.length, 2);
+});
+
+test("parseAvi: display aspect from vprp (x in the high word), none without it", () => {
+  assert.equal(parseAvi(avi({ frames: F, vprp: [3, 2] })).aspect, 1.5);
+  assert.equal(parseAvi(avi({ frames: F })).aspect, 0);
 });
 
 test("isVideo", () => {

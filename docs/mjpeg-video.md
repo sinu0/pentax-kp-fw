@@ -320,6 +320,13 @@ KP test (owner present; RAM only, no .text patch in this preset: two heap fields
 - HUD (branch): while recording a 100+ fps preset, the status line shows `AE N frames: more light/lv_cap=1` when the LV AE integrates over N frames (FEVD+0x18 SVR = N - 1), i.e. the clip runs at 1/N of the rate.
 - KP test: preset 5/6 clips: frame sizes near target (MB/s ~ target x fps), `enc=` (bigger output may take longer), `drop=`/`wmax=` with ~2-3x the card rate, `fail=` overflow count, and a look at the picture against an emu-level1 clip.
 
+### Still LV: torn frames and squeezed aspect (branch `mjpeg-slots`, 2026-12-01)
+
+- [KP] `MJP_0048` (owner's "3K" try: preset 3 clamped to the 2000x800 still-LV source, `sensor mode=6`, so not 3K, and not 2K either: 800 real lines): a horizontal seam at ~48% height, the upper part one frame newer than the lower; and the picture looks stretched sideways.
+- Tear [code + KP frame]: still LV has one Ch0 slot (0), rewritten every frame. The app encoded from the VD on, while ColorProcess was already writing; the faster codec overtook it at the seam. Fix: the CP-idle wait (status 0x20060004 bits 0-3) now also runs for slot 0, bounded at 40 ms with 1 ms sleeps (rotating slots keep the 12 ms spin); after idle the ~7 ms encode stays ahead of the next frame's write. `cpw=` in SAVED now also covers still LV. [QEMU] the status reads 0, so this is a KP-only check.
+- Aspect [KP frame]: the still-LV source is the whole 3:2 sensor area at any size; 2000x800 has pixels 0.6 wide. The AVI header now has an OpenDML `vprp` chunk (strl 0xD4..0x11F, JUNK from 0x120) with the display aspect `(w*3*src_h) : (h*2*src_w)` (2000x800 -> 3:2, the 1920x800 crop -> 36:25); movie LV stays square (unknown). ffprobe of a header from the app's own code: SAR 3:5, DAR 3:2. Studio's clip player draws frames at that aspect (`parseAvi().aspect`). Old clips have no vprp: `ffmpeg -i MJP_0048.AVI -vf scale=iw:ih*5/3,setsar=1 out.mp4`.
+- KP check: preset 5 or the 2000x800 source, pan quickly: no seam; `cpw=` avg/max under ~16 ms and `to0`; the clip plays at 3:2 in Studio and VLC.
+
 ### KP test (owner present, one LV entry per step, bright light, M mode 1/250 s or shorter)
 
 1. Preset 5 (stock, no write): expect `mode=6 sync=10 hd=758 vd=1586 ... vd/s*10=~600`. Confirms the pointer chain and the counter.
