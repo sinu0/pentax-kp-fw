@@ -1546,7 +1546,10 @@ static void record_avi_session(void) {
         if (src.is_fullres) {  /* wait (bounded) for ColorProcess idle: rotating slots then take the slot before the bank;
             * still LV's only slot 0 is rewritten every frame, and encoding from the VD on tore the frame where the codec
             * overtook ColorProcess (KP MJP_0048: seam at 48% height). After idle the codec (~7 ms) stays ahead of the next write. */
-            uint32_t tw = api->ticks_ms(), lim = src.rot ? 12u : 40u;
+            /* 3K (eDebugLV, mode 0x24): the status bits rarely clear (KP: to57/61 at 15p) and the 40 ms wait plus a
+             * 21-31 ms encode held 22/24p to 15-20 fps; 12 ms after the VD the codec starts behind ColorProcess and,
+             * not much faster, does not overtake it [G, KP pan check pending] */
+            uint32_t tw = api->ticks_ms(), lim = (src.rot || PRESETS[g_preset].use_debug_lv) ? 12u : 40u;
             while ((R(0x20060004u) & 0xFu) && api->ticks_ms() - tw < lim) { if (!src.rot) api->sleep_ms(1); }
             uint32_t dw = api->ticks_ms() - tw;
             g_cpw_n++; g_cpw_sum += dw; if (dw > g_cpw_max) g_cpw_max = dw;
