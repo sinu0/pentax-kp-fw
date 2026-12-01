@@ -140,7 +140,7 @@ static const mjpeg_preset_t PRESETS[N_PRESETS] = {
     /*  9 */ { "360p200 SloMo",     640u,  368u, 2000u, 24u,  38u, 0x13u, 0u,  0u, 1u },
     /* 10 */ { "HW Bench",            0u,    0u,    0u,  0u,   0u, 0x06u, 0u,  0u, 0u },
     /* 11 */ { "3K 3:2 22p",       2992u, 2000u,  224u, 22u, 560u, 0x24u, 1u,  6u, 0u },
-    /* 12 */ { "3K 16:9 24p",      2992u, 1680u,  240u, 24u, 480u, 0x24u, 1u,  6u, 0u },
+    /* 12 */ { "3K 16:9 24p",      2992u, 1680u,  240u, 24u, 400u, 0x24u, 1u,  6u, 0u },
 };
 
 /* --- Globals --- */
