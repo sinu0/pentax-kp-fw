@@ -362,6 +362,8 @@ KP test (owner present; RAM only, no .text patch in this preset: two heap fields
 
 Merged into emu-level1 on 2026-12-01 with the presets renamed to a safe ladder for the KP: 3 = 15p (stock SG timing), 11 = 3:2 22p (stock line time, less V-blank), 12 = 24p (line time -6.6%); 30p only through `3k_mode=30`. The KP-checked parts of branch `mjpeg-3k` (refusal of a fake 3K, `armed live=`, `dbg=on:idx`) stay.
 
+KP ladder (owner, 2026-12-01) `[KP]`: every tier runs on the sensor with a clean picture: 15p `vd/s*10=148` (`MJP_0053`, 14.99 fps), 3:2 22p `vd/s*10=226` (`MJP_0054`), 24p `vd/s*10=235..247` (`MJP_0056`/`0057`). With the 40 ms ColorProcess wait the app kept 22p/24p at 15-20 fps (`enc` 21-31 ms under the faster readout); with the 3K wait cut to 12 ms (`c8dcf6c`) 24p records at the full rate: `MJP_0058` 2992x1680 **24.00 fps**, 579 frames, enc 17 ms (max 21), 11.3 MB/s, `drop=0 pink=0`, `cpw=11/39/to574`; frames of a hand-held pan are sequential (no duplicates) and show no seam. One 22p LV entry logged `vd/s*10=640998` (a counter glitch, no clip). 22p after the wait change and 30p (`3k_mode=30`) are not tried yet.
+
 Full-width APS-C (1.0× crop, square pixels) 3K via factory sensor drive mode `0x24` (`eDebugLiveViewMode = 6`, `GetCycleFieldUniversal` = `0x13`, `ImageSensorDriver::SetupRegister(7)`, `Bayer 13` = `3000×2000` pitch `0x0BE0`, `SynchronousSignalDriver` sync entry `0x19`) — **100% pure RAM data writes, zero `.text` patches, zero L1 I-cache risk**.
 
 ### Firmware findings `[code]`
