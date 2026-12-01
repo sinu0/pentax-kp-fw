@@ -591,6 +591,7 @@ typedef struct {
     uint32_t vsync;
     uint8_t  is_fullres;
     uint8_t  rot;         /* Ch0 rotates over the 4 slots (movie / remote LV, drive modes 0x10..0x17) */
+    uint8_t  still;       /* still LV: the source is the whole 3:2 sensor area, squeezed (2000x800: pixels 0.6 wide) */
 } lv_frame_src_t;
 
 static int get_lv_frame_src(lv_frame_src_t *out) {
@@ -635,6 +636,7 @@ static int get_lv_frame_src(lv_frame_src_t *out) {
                     out->vsync      = *(const volatile uint16_t *)(lv + 0x7E8u);
                     out->is_fullres = 1u;
                     out->rot        = (uint8_t)rot;
+                    out->still      = !*(const volatile uint8_t *)(lv + 0x959Cu) && !*(const volatile uint8_t *)(lv + 0x7DBu);
                     return 1;
                 }
             }
@@ -886,6 +888,26 @@ static char *put_fps(char *p, uint32_t fx1000) {
     return put_u(p, c);
 }
 
+/* Display aspect of the clip (vprp dwFrameAspectRatio), set at REC START; 0 = square pixels */
+static uint32_t g_dar_x, g_dar_y;
+
+static uint32_t gcd32(uint32_t a, uint32_t b) {
+    while (b) { uint32_t r = a - udiv32(a, b) * b; a = b; b = r; }
+    return a;
+}
+
+/* Still LV shows the whole 3:2 sensor area in any source size, so a w x h crop of a sw x sh source is
+ * (w * 3 * sh) : (h * 2 * sw) on screen (2000x800 -> 3:2). Movie LV: unknown, left square. */
+static void set_clip_aspect(const lv_frame_src_t *src, uint32_t w, uint32_t h) {
+    g_dar_x = g_dar_y = 0u;
+    if (!src->still || !src->is_fullres) return;
+    uint32_t x = w * 3u * src->h, y = h * 2u * src->w, g = gcd32(x, y);
+    if (!g) return;
+    x = udiv32(x, g); y = udiv32(y, g);
+    while (x > 0xFFFFu || y > 0xFFFFu) { x >>= 1; y >>= 1; }  /* approximate a ratio that does not reduce */
+    if (x && y) { g_dar_x = x; g_dar_y = y; }
+}
+
 /* fps_x1000: playback rate (dwRate / dwScale = fps_x1000 / 1000) */
 static void build_avi_header(uint8_t *hdr, uint32_t w, uint32_t h, uint32_t fps_x1000,
                              uint32_t total_frames, uint32_t max_frame_bytes,
@@ -910,12 +932,12 @@ static void build_avi_header(uint8_t *hdr, uint32_t w, uint32_t h, uint32_t fps_
     put_le32(hdr + 0x04u, riff_sz);
     put_4cc(hdr + 0x08u, 'A', 'V', 'I', ' ');
 
-    /* LIST hdrl (0x0C .. 0xDB -> size = 0xC8 = 200 bytes including "hdrl") */
-    /* avih: 8 + 56 = 64 B (0x18..0x57)
-     * LIST strl: 12 + strh(64) + strf(48) = 124 B (0x58..0xD3)
-     * hdrl total after LIST+size: 4 + 64 + 124 = 192 B (0x14..0xD3) */
+    /* LIST hdrl (0x0C .. 0x11F)
+     * avih: 8 + 56 = 64 B (0x18..0x57)
+     * LIST strl: 12 + strh(64) + strf(48) + vprp(76) = 200 B (0x58..0x11F)
+     * hdrl total after LIST+size: 4 + 64 + 200 = 268 B (0x14..0x11F) */
     put_4cc(hdr + 0x0Cu, 'L', 'I', 'S', 'T');
-    put_le32(hdr + 0x10u, 192u);
+    put_le32(hdr + 0x10u, 268u);
     put_4cc(hdr + 0x14u, 'h', 'd', 'r', 'l');
 
     /* avih (0x18, 56 bytes payload) */
@@ -932,9 +954,9 @@ static void build_avi_header(uint8_t *hdr, uint32_t w, uint32_t h, uint32_t fps_
     put_le32(hdr + 0x40u, w);
     put_le32(hdr + 0x44u, h);
 
-    /* LIST strl (0x58, size = 4 + 64 + 48 = 116) */
+    /* LIST strl (0x58, size = 4 + 64 + 48 + 76 = 192) */
     put_4cc(hdr + 0x58u, 'L', 'I', 'S', 'T');
-    put_le32(hdr + 0x5Cu, 116u);
+    put_le32(hdr + 0x5Cu, 192u);
     put_4cc(hdr + 0x60u, 's', 't', 'r', 'l');
 
     /* strh (0x64, 56 bytes payload) */
@@ -968,9 +990,29 @@ static void build_avi_header(uint8_t *hdr, uint32_t w, uint32_t h, uint32_t fps_
     put_4cc(hdr + 0xBCu, 'M', 'J', 'P', 'G');
     put_le32(hdr + 0xC0u, w * h * 3u);  /* biSizeImage */
 
-    /* JUNK chunk from 0xD4 to 0xFF3 -> total bytes = 0xFF4 - 0xD4 = 0xF20 (payload = 0xF18 = 3864) */
-    put_4cc(hdr + 0xD4u, 'J', 'U', 'N', 'K');
-    put_le32(hdr + 0xD8u, 0x0FF4u - 0x00DCu);
+    /* vprp (0xD4, OpenDML video properties, 68 B payload): the display aspect, read by ffmpeg/VLC and Studio */
+    {
+        uint32_t ax = g_dar_x, ay = g_dar_y, g = gcd32(w, h);
+        if (!ax || !ay) { ax = g ? udiv32(w, g) : w; ay = g ? udiv32(h, g) : h; }
+        while (ax > 0xFFFFu || ay > 0xFFFFu) { ax >>= 1; ay >>= 1; }
+        put_4cc(hdr + 0xD4u, 'v', 'p', 'r', 'p');
+        put_le32(hdr + 0xD8u, 68u);
+        put_le32(hdr + 0xE4u, udiv32(fps_x1000 + 500u, 1000u)); /* dwVerticalRefreshRate (format/standard 0: unknown) */
+        put_le32(hdr + 0xE8u, w);                               /* dwHTotalInT */
+        put_le32(hdr + 0xECu, h);                               /* dwVTotalInLines */
+        put_le32(hdr + 0xF0u, (ax << 16) | ay);                 /* dwFrameAspectRatio: x in the high word */
+        put_le32(hdr + 0xF4u, w);                               /* dwFrameWidthInPixels */
+        put_le32(hdr + 0xF8u, h);                               /* dwFrameHeightInLines */
+        put_le32(hdr + 0xFCu, 1u);                              /* nbFieldPerFrame */
+        put_le32(hdr + 0x100u, h);                              /* field: CompressedBMHeight, Width, ValidBMHeight, Width */
+        put_le32(hdr + 0x104u, w);
+        put_le32(hdr + 0x108u, h);
+        put_le32(hdr + 0x10Cu, w);                              /* offsets 0x110..0x11F stay 0 */
+    }
+
+    /* JUNK chunk from 0x120 to 0xFF3 -> payload = 0xFF4 - 0x128 */
+    put_4cc(hdr + 0x120u, 'J', 'U', 'N', 'K');
+    put_le32(hdr + 0x124u, 0x0FF4u - 0x0128u);
 
     /* LIST movi header at 0xFF4..0xFFF */
     put_4cc(hdr + 0xFF4u, 'L', 'I', 'S', 'T');
@@ -1275,6 +1317,7 @@ static void record_avi_session(void) {
     uint32_t play_x1000 = (uint32_t)pr->play_fps * 1000u;
 
     /* Write placeholder 4096-byte RIFF/AVI header */
+    set_clip_aspect(&src, out_w, out_h);
     build_avi_header(g_avi_hdr, out_w, out_h, play_x1000, 0u, target_bytes, 0u, 0u);
     g_ring_head = g_ring_tail = 0u;
     g_wr_err = 0u;
@@ -1347,9 +1390,11 @@ static void record_avi_session(void) {
             if (d > 1u && d < 0x8000u) missed += d - 1u;  /* a backward step is a counter reset, not 65k frames */
         }
         last_vsync = src.vsync;
-        if (src.rot) {  /* rotating slots: wait (bounded) for ColorProcess idle, then take the slot before the bank */
-            uint32_t tw = api->ticks_ms();
-            while ((R(0x20060004u) & 0xFu) && api->ticks_ms() - tw < 12u) {}
+        if (src.is_fullres) {  /* wait (bounded) for ColorProcess idle: rotating slots then take the slot before the bank;
+            * still LV's only slot 0 is rewritten every frame, and encoding from the VD on tore the frame where the codec
+            * overtook ColorProcess (KP MJP_0048: seam at 48% height). After idle the codec (~7 ms) stays ahead of the next write. */
+            uint32_t tw = api->ticks_ms(), lim = src.rot ? 12u : 40u;
+            while ((R(0x20060004u) & 0xFu) && api->ticks_ms() - tw < lim) { if (!src.rot) api->sleep_ms(1); }
             uint32_t dw = api->ticks_ms() - tw;
             g_cpw_n++; g_cpw_sum += dw; if (dw > g_cpw_max) g_cpw_max = dw;
             if (R(0x20060004u) & 0xFu) g_cpw_to++;

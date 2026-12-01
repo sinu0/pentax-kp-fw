@@ -261,9 +261,9 @@ async function showVideo(f) {
     const bmp = await createImageBitmap(new Blob([new Uint8Array(buf, o, n)], { type: "image/jpeg" })).catch(() => null);
     if (vplay !== me || !bmp) return;
     me.drawn = true;
-    cv.width = bmp.width;
-    cv.height = bmp.height;
-    cv.getContext("2d").drawImage(bmp, 0, 0);
+    cv.width = bmp.width; // a squeezed source (still-LV 2000x800 is 3:2 on screen) is stretched back to its display aspect
+    cv.height = a.aspect ? Math.round(bmp.width / a.aspect) : bmp.height;
+    cv.getContext("2d").drawImage(bmp, 0, 0, cv.width, cv.height);
     bmp.close();
     label.textContent = `${k + 1} / ${a.frames.length} · ${+a.fps.toFixed(2)} fps`;
   };
