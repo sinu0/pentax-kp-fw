@@ -10,11 +10,11 @@
  * Writes standard playable RIFF/AVI (MJPG + idx1) clips to C:\KPHB\MJPEG\MJP_NNNN.AVI
  * and telemetry / benchmark results to C:\KPHB\MJPEG.LOG. Zero NAND writes.
  *
- * 10 factory-calibrated IMX271 sensor presets + built-in HW JPEG & SD benchmark:
+ * 12 factory-calibrated IMX271 sensor presets + built-in HW JPEG & SD benchmark:
  *   0: 2K 24p Cinema      (2000x1120 @ 23.98p, sensor 0x01)
  *   1: 2K 3:2 OpenGate    (2000x1328 @ 29.97p, sensor 0x07)
  *   2: 2.5K Scope 1:1     (2560x1088 @ 30.00p, sensor 0x09 6000x1200 unbinned)
- *   3: 3K 2x2 Bin         (2992x1680 @  7.49p, eDebugLV=6 -> 0x24 3000x2000)
+ *   3: 3K 16:9 15p        (2992x1680 @ 14.99p, eDebugLV=6 -> 0x24 3000x2000, stock SG timing, div fix; KP-proven 15 fps)
  *   4: 1080p50 True Full  (1920x1088 @ 50.00p, sensor 0x10 2000x1334 @ 50Hz)
  *   5: 1080p60 Scope      (1920x800  @ 59.98p, sensor 0x06 stock LV 60Hz, zero .text patch)
  *   6: 720p100 Slow-Mo    (1280x720  @ 100.0p, sensor 0x11 CAF 100Hz -> 24p 4.2x)
@@ -22,20 +22,26 @@
  *   8: 480p200 Slow-Mo    (848x480   @ 200.3p, sensor 0x13 CAF 200Hz -> 24p 8.3x)
  *   9: 360p200 Slow-Mo    (640x368   @ 200.3p, sensor 0x13 CAF 200Hz -> 24p 8.3x)
  *  10: HW Bench           (measures real HW JPEG ms/frame & SD MB/s on KP)
+ *  11: 3K 3:2 22p         (2992x2000 @ 22.44p, eDebugLV=6 -> 0x24, stock line time 758, V-blank trimmed)
+ *  12: 3K 16:9 24p        (2992x1680 @ 23.98p, eDebugLV=6 -> 0x24, line time 708 (-6.6%); 30p only via 3k_mode=30)
  *
  * Controls in Live View (Mode 3):
  *   - GREEN (alone): cycle preset (re-enter LV for a new sensor drive mode)
  *   - RAW / Fx1:     start / stop MJPEG AVI recording (or run HW Bench)
  *
  * Optional C:\KPHB\MJPEG.INI:
- *   preset=0..10           (or preset=bench)
+ *   preset=0..12           (or preset=bench)
  *   quality_pct=50..150    (scales target KB/frame, default 100)
  *   slowmo_out_fps=0|24|30 (AVI playback fps for slow-mo presets 6..9; default 24)
  *   max_frames=N           (auto-stop after N frames; 0 = manual stop)
  *   override_sensor=1|0    (apply preset sensor drive mode on next LV entry; default 1)
  *   burst_s=0..60          (slow-mo presets 6..9: record N s into RAM, then write the AVI; 0 = stream; default 3)
  *   ring_mb=8..256         (RAM between the capture and the card writer task, 4 blocks; default 32)
- *   lv_cap=0|1             (100/150 Hz presets: cap the LV AE exposure to one frame, so the sensor drops no VD)
+ *   lv_cap=0|1             (100/150/200 Hz & 3K presets: cap the LV AE exposure to one frame, so no dropped VDs)
+ *   3k_mode=0|stock|15|22|24|30 (3K sync 0x19 tier: 0=preset default, stock=untouched, 15=AE-fixed 758x6348,
+ *                                22=stock XHS 758x4240, 24=708x4248 Cinema, 30=540x4456 HS)
+ *   3k_hd=450..1620        (optional custom XHS clocks for 3K sync 0x19; 0=from 3k_mode)
+ *   3k_vd=4060..9000       (optional custom VD XHS ticks for 3K sync 0x19; 0=from 3k_mode)
  */
 #include <stdint.h>
 #include "kphb_api.h"
@@ -98,7 +104,7 @@
 #define HUD_H     74u
 
 /* Memory budgets (allocated from 946 MB Pool 0) */
-#define JPG_MAX_BYTES   (1024u * 1024u)       /* 1 MiB DMA buffer for single JPEG frame */
+#define JPG_MAX_BYTES   (2u * 1024u * 1024u)  /* 2 MiB DMA buffer for single JPEG frame (headroom for 6 MP 3K) */
 #define WRITE_BUF_SIZE  (2u * 1024u * 1024u)  /* 2 MiB sequential SD staging buffer */
 #define AVI_HDR_SIZE    4096u                 /* sector-aligned RIFF/AVI header */
 #define MAX_FRAMES      36000u                /* up to 36k frames per AVI clip */
@@ -119,13 +125,13 @@ typedef struct {
 } mjpeg_preset_t;
 
 #define PRESET_BENCH 10u
-#define N_PRESETS    11u
+#define N_PRESETS    13u
 
 static const mjpeg_preset_t PRESETS[N_PRESETS] = {
     /*  0 */ { "2K 24p Cinema",    2000u, 1120u,  240u, 24u, 320u, 0x01u, 0u,  0u, 0u },
     /*  1 */ { "2K 3:2 OpenGate",  2000u, 1328u,  300u, 30u, 320u, 0x07u, 0u,  0u, 0u },
     /*  2 */ { "2.5K Scope 1:1",   2560u, 1088u,  300u, 30u, 360u, 0x09u, 0u,  0u, 0u },
-    /*  3 */ { "3K 2x2 Bin 7.5p",  2992u, 1680u,   75u,  8u, 450u, 0x24u, 1u,  6u, 0u },
+    /*  3 */ { "3K 16:9 15p",      2992u, 1680u,  150u, 15u, 480u, 0x24u, 1u,  6u, 0u },
     /*  4 */ { "1080p50 True",     1920u, 1088u,  500u, 50u, 220u, 0x10u, 0u,  0u, 0u },
     /*  5 */ { "1080p60 Scope",    1920u,  800u,  600u, 60u, 180u, 0x06u, 0u,  0u, 0u },
     /*  6 */ { "720p100 SloMo",    1280u,  720u, 1000u, 24u, 110u, 0x11u, 0u,  0u, 1u },
@@ -133,6 +139,8 @@ static const mjpeg_preset_t PRESETS[N_PRESETS] = {
     /*  8 */ { "480p200 SloMo",     848u,  480u, 2000u, 24u,  55u, 0x13u, 0u,  0u, 1u },
     /*  9 */ { "360p200 SloMo",     640u,  368u, 2000u, 24u,  38u, 0x13u, 0u,  0u, 1u },
     /* 10 */ { "HW Bench",            0u,    0u,    0u,  0u,   0u, 0x06u, 0u,  0u, 0u },
+    /* 11 */ { "3K 3:2 22p",       2992u, 2000u,  224u, 22u, 560u, 0x24u, 1u,  6u, 0u },
+    /* 12 */ { "3K 16:9 24p",      2992u, 1680u,  240u, 24u, 480u, 0x24u, 1u,  6u, 0u },
 };
 
 /* --- Globals --- */
@@ -140,6 +148,7 @@ static const kphb_api_t *api;
 static uint32_t g_rw_base = RAM_RW_FALLBACK;
 static uint32_t g_patched_sensor_word = 0u; /* non-zero if 0x406795CC currently patched */
 static uint8_t  g_debug_lv_armed = 0u;      /* eDebugLV index + 1 while the app holds the flag */
+static uint8_t  g_lvbm_restore_pending = 0u; /* FUN_4054d118 permanently raises lvbm dims under eDebugLV */
 
 /* HW JPEG encoder state */
 static uint32_t g_eflg[4];
@@ -177,6 +186,9 @@ static uint32_t g_max_frames    = 0u;
 static uint32_t g_override_sens = 1u;
 static uint32_t g_ring_mb       = 32u;
 static uint32_t g_burst_s       = 3u;     /* slow-mo presets: seconds into RAM, then to the card; 0 = stream */
+static uint32_t g_3k_mode       = 0u;     /* 0=preset default, 1=stock(untouched), 15/22/24/30=tuned sync 0x19 */
+static uint32_t g_3k_hd         = 0u;     /* optional custom XHS clocks for 3K sync 0x19 (450..1620) */
+static uint32_t g_3k_vd         = 0u;     /* optional custom VD XHS ticks for 3K sync 0x19 (4060..9000) */
 
 /* Last status line for OSD0 */
 static char g_status[64];
@@ -352,11 +364,27 @@ static void log_append(const char *msg);
 /* docs/mjpeg-video.md "Sensor drive modes in still LV": SetupLiveView picks still drive mode 6, which programs the
  * SynchronousSignalDriver with sync entry 0xA (HD 758 clk x 1586 lines = 60 Hz). Modes 0x11/0x12 use the same sensor
  * readout and Bayer window with entries 0xF/0x10 (540 x 1334 = 100 Hz, 540 x 888 = 150 Hz). Pointing entry 0xA at
- * 0xF/0x10 gives 100/150 Hz in still LV by a heap data write: no .text patch, so no I-cache question. */
+ * 0xF/0x10 gives 100/150 Hz in still LV by a heap data write: no .text patch, so no I-cache question.
+ *
+ * Real 3K (mode 0x24 = eDebugLiveViewMode 6, RO=7, 3000x2000 2x2 binned full APS-C, sync entry 0x19):
+ * Stock sync[0x19] is {hd=1516, 100, div=2, vd=3174, half=1586, alt=1032}: FUN_409f9b30 writes SG_HD = 1516/2-1 = 757
+ * and FUN_409f9d28 writes SG_VD = 3174*2-1 = 6347 (already 14.99 Hz!), while FUN_409fa130 double-counts div=2 into
+ * 133.45 ms (7.49 Hz) and FUN_409f9fc0 clamps SHR at 3174 (half the frame!). Normalizing sync[0x19] to div=1 fixes both
+ * LV AE and SHR, and trimming the 1122 wasted V-blanking lines (active+OPB = 2052 lines = 4104 XHS ticks) yields:
+ *   - 15p: hd=758, vd=6348 (100% stock SG timing, AE/SHR fixed) -> 14.99 fps
+ *   - 22p: hd=758, vd=4240 (100% stock XHS=758, +68 lines blanking) -> 22.44 fps
+ *   - 24p: hd=708, vd=4248 (-6.6% XHS, +72 lines blanking) -> 23.98 fps Cinema
+ *   - 30p: hd=540, vd=4456 (stock HS XHS=540, +176 lines blanking, 2.82/3.76 px/clk) -> 29.97 fps
+ * All pure RAM data writes (zero .text patch, zero I-cache risk). */
 #define SSD_SYNC_STILL 0x0Au
-static uint32_t g_ssd_slot = 0u;   /* &ssd->sync[0xA] while redirected */
-static uint32_t g_ssd_orig = 0u;   /* its stock pointer */
-static uint32_t g_ic_sled  = 0u;   /* I-cache eviction stubs (pool block, never freed) */
+#define SSD_SYNC_3K    0x19u
+typedef struct { uint16_t hd, pulse, div, vd, half, alt; } ssd_sync_entry_t;
+static uint32_t g_ssd_slot   = 0u;   /* &ssd->sync[0xA] while redirected */
+static uint32_t g_ssd_orig   = 0u;   /* its stock pointer */
+static uint32_t g_ssd19_slot = 0u;   /* &ssd->sync[0x19] while redirected for 3K */
+static uint32_t g_ssd19_orig = 0u;   /* its stock pointer */
+static ssd_sync_entry_t g_sync19_custom;
+static uint32_t g_ic_sled    = 0u;   /* I-cache eviction stubs (pool block, never freed) */
 
 static int ram_ptr(uint32_t p) { return p >= RAM_BASE && p < 0x80000000u && !(p & 3u); }
 
@@ -393,6 +421,46 @@ static int redirect_still_sync(uint32_t src_id, uint32_t hd, uint32_t lines) {
     g_ssd_orig = orig;
     *(volatile uint32_t *)slot = src;
     return 1;
+}
+
+/* Redirect ssd->sync[0x19] (mode 0x24 = 3000x2000) to g_sync19_custom (div=1, XHS=hd, VD=vd XHS ticks). */
+static int redirect_3k_sync(uint32_t hd, uint32_t vd) {
+    uint32_t ssd = sync_driver();
+    if (!ssd) return 0;
+    uint32_t slot = ssd + 0x14u + SSD_SYNC_3K * 4u;
+    uint32_t orig = *(const volatile uint32_t *)slot;
+    if (!sync_entry_is(orig, 0x5ECu, 0xC66u)) return 0;
+    vd &= ~1u;
+    g_sync19_custom.hd    = (uint16_t)hd;
+    g_sync19_custom.pulse = 100u;
+    g_sync19_custom.div   = 1u;
+    g_sync19_custom.vd    = (uint16_t)vd;
+    g_sync19_custom.half  = (uint16_t)((vd >> 1) & ~1u);
+    /* alt = round(hd * 49090 / 72115), matches FUN_409fa06c (516 for 758, 368 for 540, 482 for 708) */
+    g_sync19_custom.alt   = (uint16_t)udiv32(hd * 49090u + 36057u, 72115u);
+    __asm__ volatile("dmb" : : : "memory");
+    g_ssd19_slot = slot;
+    g_ssd19_orig = orig;
+    *(volatile uint32_t *)slot = (uint32_t)&g_sync19_custom;
+    return 1;
+}
+
+/* FUN_4054d118 overwrites lvbm+0x118/11a/120/122 from 6080x1334 to 6096x4144 (202 MB YCC) whenever eDebugLiveViewMode
+ * is on and never restores them. Reset to stock 6080x1334 once LV buffers are freed (lvbm+0x181 == 0). */
+static void lvbm_restore_if_idle(void) {
+    if (!g_lvbm_restore_pending || g_debug_lv_armed) return;
+    uint32_t fac = ((uint32_t (*)(void))FW_LV_FACTORY)();
+    uint32_t lvbm = fac ? *(const volatile uint32_t *)(fac + 0x1Cu) : 0u;
+    if (!ram_ptr(lvbm) || *(const volatile uint8_t *)(lvbm + 0x181u)) return;
+    if (*(const volatile uint16_t *)(lvbm + 0x118u) != 0x17D0u || *(const volatile uint16_t *)(lvbm + 0x11Au) != 0x1030u) {
+        g_lvbm_restore_pending = 0u;  /* not the debug size: nothing to put back */
+        return;
+    }
+    *(volatile uint16_t *)(lvbm + 0x118u) = 0x17C0u;
+    *(volatile uint16_t *)(lvbm + 0x11Au) = 0x0536u;
+    *(volatile uint16_t *)(lvbm + 0x120u) = 0x17C0u;
+    *(volatile uint16_t *)(lvbm + 0x122u) = 0x0536u;
+    g_lvbm_restore_pending = 0u;
 }
 
 /* The A9 L1 I-cache (32 KB, 4-way, 32 B lines, index VA[12:5]) is never invalidated for us (USR mode, no firmware
@@ -469,19 +537,16 @@ static void restore_sensor_mode(void) {
             *(volatile uint32_t *)(lvs + 0x10u) = 0u;
         }
         g_debug_lv_armed = 0u;
-        /* FUN_4054D118 set the YCC slot size to 6096x4144 and nothing sets it back (6080x1334 comes from
-         * LiveViewBufferManager::Initialize 0x4054CD7C at boot only): every later LV entry would take 4 x 50 MB slots,
-         * 137 MB less for bursts and stills. Not under a running LV session (app stopped in 3K LV): the big size
-         * then stays until power-off. */
-        volatile uint16_t *d = (volatile uint16_t *)(*(const volatile uint32_t *)(fac + 0x1Cu) + 0x118u);
-        if (ram_ptr((uint32_t)d) && !lv_session_live() && d[0] == 0x17D0u && d[1] == 0x1030u) {
-            d[0] = d[4] = 0x17C0u;   /* +0x118, +0x120 */
-            d[1] = d[5] = 0x536u;    /* +0x11A, +0x122 */
-        }
+        g_lvbm_restore_pending = 1u;
+        lvbm_restore_if_idle();
     }
     if (g_ssd_slot) {
         *(volatile uint32_t *)g_ssd_slot = g_ssd_orig;
         g_ssd_slot = 0u;
+    }
+    if (g_ssd19_slot) {
+        *(volatile uint32_t *)g_ssd19_slot = g_ssd19_orig;
+        g_ssd19_slot = 0u;
     }
     if (g_patched_sensor_word) {
         patch_fw_u32(FW_SELECT_SENSOR_MOV, g_patched_sensor_word, FW_SELECT_STOCK_WORD);
@@ -492,7 +557,7 @@ static void restore_sensor_mode(void) {
 
 static void apply_preset_sensor_mode(uint32_t pid) {
     restore_sensor_mode();
-    if (!g_override_sens || pid >= PRESET_BENCH) return;
+    if (!g_override_sens || pid == PRESET_BENCH || pid >= N_PRESETS) return;
     const mjpeg_preset_t *pr = &PRESETS[pid];
     if (pr->use_debug_lv) {
         uint32_t fac = ((uint32_t (*)(void))FW_LV_FACTORY)();
@@ -503,13 +568,34 @@ static void apply_preset_sensor_mode(uint32_t pid) {
                 *(volatile uint32_t *)(lvs + 0x10u) = (uint32_t)pr->debug_lv_idx;
                 *(volatile uint8_t *)(lvs + 0x0Fu)  = 1u;
                 g_debug_lv_armed = (uint8_t)(pr->debug_lv_idx + 1u);
-                api->printf("[MJPEG] sensor eDebugLV=%u (mode 0x%x)\n",
-                            (uint32_t)pr->debug_lv_idx, (uint32_t)pr->sensor_mode);
                 /* live=1: SetupLiveView already ran for this LV session; the mode starts at the next LV entry */
                 char line[96], *p = put_s(line, "[MJPEG] eDebugLV=");
                 p = put_u(p, pr->debug_lv_idx); p = put_s(p, " armed, LV session live="); p = put_u(p, live);
                 p = put_s(p, " gui="); p = put_u(p, get_gui_mode()); p = put_s(p, "\r\n");
                 log_append(line);
+                g_lvbm_restore_pending = 0u;
+                /* Tune sync[0x19] for mode 0x24 unless 3k_mode=stock (1) */
+                uint32_t mode = g_3k_mode ? g_3k_mode : (pr->cap_fps_x10 >= 290u ? 30u : pr->cap_fps_x10 >= 240u ? 24u : pr->cap_fps_x10 >= 220u ? 22u : 15u);
+                uint32_t hd = 0u, vd = 0u;
+                if (mode == 15u)      { hd = 758u; vd = 6348u; }
+                else if (mode == 22u) { hd = 758u; vd = 4240u; }
+                else if (mode == 24u) { hd = 708u; vd = 4248u; }
+                else if (mode == 30u) { hd = 540u; vd = 4456u; }
+                if (g_3k_hd >= 450u && g_3k_hd <= 1620u) hd = g_3k_hd;
+                if (g_3k_vd >= 4060u && g_3k_vd <= 9000u) vd = g_3k_vd;
+                if (hd && vd) {
+                    if (redirect_3k_sync(hd, vd))
+                        api->printf("[MJPEG] sensor eDebugLV=%u (mode 0x%x) sync 0x19 -> %ux%u (div=1, alt=%u)\n",
+                                    (uint32_t)pr->debug_lv_idx, (uint32_t)pr->sensor_mode,
+                                    (uint32_t)g_sync19_custom.hd, (uint32_t)g_sync19_custom.vd,
+                                    (uint32_t)g_sync19_custom.alt);
+                    else
+                        api->printf("[MJPEG] sensor eDebugLV=%u (mode 0x%x) sync 0x19 not found\n",
+                                    (uint32_t)pr->debug_lv_idx, (uint32_t)pr->sensor_mode);
+                } else {
+                    api->printf("[MJPEG] sensor eDebugLV=%u (mode 0x%x) sync 0x19 stock\n",
+                                (uint32_t)pr->debug_lv_idx, (uint32_t)pr->sensor_mode);
+                }
             }
         }
     } else if (pr->sensor_mode == 0x11u || pr->sensor_mode == 0x12u) {
@@ -537,8 +623,8 @@ static uint32_t lv_vsync(void) {
 /* One line per LV entry to MJPEG.LOG: what the sensor really runs (drive mode, sync entry, SG timing, VD rate since
  * the sample (t0, v0)). No sleep here: the main loop must keep seeing key edges. */
 /* --- LV exposure cap (lv_cap=1, docs/mjpeg-video.md "Why still LV tops out at 50/s") ---
- * With the 100/150 Hz sync redirect or a 200 Hz drive mode (sync ids 0xE..0x11) the LV AE may integrate over 2-3
- * frames (SVR >= 1) and the sensor drops VDs.
+ * With the 100/150 Hz sync redirect, 200 Hz drive mode (sync 0xE..0x11), or 3K mode 0x24 (sync 0x19, SetupAeConfig
+ * iVar7=6) the LV AE may integrate over 2-6 frames (SVR >= 1) and the sensor drops VDs.
  * LVA+0x6810 (AE max exposure us, VD x 6 from SetupAeConfig) = one VD (+0x6848). RAM only; SetupAeConfig rewrites it
  * at every LV entry, so leaving LV needs no restore (and the LV factory must not be called outside LV: it crashed QEMU
  * later in rel_mpl).
@@ -548,16 +634,16 @@ static uint32_t g_cap_lva, g_cap_lva_orig;  /* the LVA patched and its old max *
 
 static void lv_cap_apply(void) {
     if (!g_lv_cap) return;
-    if (!g_ssd_slot) {  /* no 100/150 Hz redirect: a high-rate drive mode (200 Hz preset: mode 0x13, sync 0x11) */
+    if (!g_ssd_slot && !g_ssd19_slot) {  /* no redirect: high-rate drive modes (0xE..0x11) or stock 3K (0x19) */
         uint32_t ssd = sync_driver();
         uint32_t sid = ssd ? *(const volatile uint8_t *)(ssd + 0x80u) : 0u;
-        if (sid < 0x0Eu || sid > 0x11u) return;
+        if ((sid < 0x0Eu || sid > 0x11u) && sid != SSD_SYNC_3K) return;
     }
     uint32_t lv = lv_service(), lva = ram_ptr(lv) ? *(const volatile uint32_t *)(lv + 0xAA4u) : 0u;
     if (!ram_ptr(lva)) return;
     uint32_t vd = *(const volatile uint32_t *)(lva + 0x6848u);
     volatile uint32_t *mx = (volatile uint32_t *)(lva + 0x6810u);
-    if (vd < 2000u || vd > 20000u || *mx == vd) return;
+    if (vd < 2000u || vd > 100000u || *mx == vd) return;
     if (g_cap_lva != lva) {  /* first write this LV session: only onto SetupAeConfig's VD x N (N 2..8) */
         uint32_t m = *mx;
         if (m < 2u * vd || m > 8u * vd) return;
@@ -581,7 +667,7 @@ static void sensor_diag(uint32_t t0, uint32_t v0) {
     uint32_t fevd = *(const volatile uint32_t *)(lv + 0xA38u);
     uint32_t sg = *(const volatile uint32_t *)(ssd + 0x90u);
     uint32_t dt = api->ticks_ms() - t0, dv = (*(const volatile uint16_t *)(lv + 0x7E8u) - v0) & 0xFFFFu;
-    char line[200], *p = line;
+    char line[224], *p = line;
     p = put_s(p, "[MJPEG] sensor mode="); p = put_u(p, *(const volatile uint32_t *)(fevd + 0x20u));
     p = put_s(p, " sync="); p = put_u(p, *(const volatile uint8_t *)(ssd + 0x80u));
     if (ram_ptr(sg)) {
@@ -1110,7 +1196,8 @@ static void run_hw_benchmark(void) {
         { 1920u, 1088u, 220u },
         { 2000u, 1120u, 320u },
         { 2560u, 1088u, 360u },
-        { 2992u, 1680u, 450u },
+        { 2992u, 1680u, 480u },
+        { 2992u, 2000u, 560u },
     };
     lv_frame_src_t src;
     if (!get_lv_frame_src(&src)) {
@@ -1128,7 +1215,7 @@ static void run_hw_benchmark(void) {
     uint32_t best_w = 0u, best_h = 0u, best_ms10 = 0u;
     for (uint32_t c = 0u; c < sizeof(CASES) / sizeof(CASES[0]); c++) {
         if (CASES[c].w > src.w || CASES[c].h > src.h) continue;
-        g_jpg_q = 900u;
+        g_jpg_q = ((uint32_t)CASES[c].w * (uint32_t)CASES[c].h >= 4000000u) ? 820u : 900u;
         uint32_t t0 = api->ticks_ms();
         uint32_t ok = 0u, bytes_sum = 0u;
         for (uint32_t i = 0u; i < 6u; i++) {
@@ -1360,7 +1447,7 @@ static void record_avi_session(void) {
             return;
         }
     } else {
-        for (uint32_t bs = udiv32(g_ring_mb << 20, RING_BLKS); !g_ring && bs >= 2u * JPG_MAX_BYTES; bs >>= 1) {
+        for (uint32_t bs = udiv32(g_ring_mb << 20, RING_BLKS); !g_ring && bs >= JPG_MAX_BYTES; bs >>= 1) {
             g_ring = (uint8_t *)api->alloc(bs * RING_BLKS);
             g_blk_size = bs;
         }
@@ -1395,7 +1482,7 @@ static void record_avi_session(void) {
         return;
     }
 
-    g_jpg_q = 900u;
+    g_jpg_q = (out_w * out_h >= 4000000u) ? 820u : 900u;
     rec_t *r = &g_rec;
     mem_zero(r, sizeof(*r));
     r->cur = g_ring;
@@ -1481,7 +1568,7 @@ static void record_avi_session(void) {
         uint32_t now = api->ticks_ms();
         if (now - t_hud >= 250u) {
             uint32_t dt = (now > t_start) ? (now - t_start) : 1u;
-            if (pr->cap_fps_x10 >= 1000u) {  /* 100+ fps: the LV AE integrating over N frames (SVR) divides the rate */
+            if (pr->cap_fps_x10 >= 1000u || pr->use_debug_lv) {  /* 100+ fps & 3K: LV AE integrating over N frames (SVR) divides the rate */
                 uint32_t lvs = lv_service(), fe = ram_ptr(lvs) ? *(const volatile uint32_t *)(lvs + 0xA38u) : 0u;
                 uint32_t svr = ram_ptr(fe) ? *(const volatile uint16_t *)(fe + 0x18u) : 0u;
                 char *q = put_s(g_status, path + 14);
@@ -1659,6 +1746,18 @@ static void load_config(void) {
                 } else if (str_eq(p, "ring_mb")) {
                     uint32_t v = parse_u32(val);
                     if (v >= 8u && v <= 256u) g_ring_mb = v;
+                } else if (str_eq(p, "3k_mode")) {
+                    if (str_eq(val, "stock")) g_3k_mode = 1u;
+                    else {
+                        uint32_t v = parse_u32(val);
+                        if (v == 0u || v == 15u || v == 22u || v == 24u || v == 30u) g_3k_mode = v;
+                    }
+                } else if (str_eq(p, "3k_hd")) {
+                    uint32_t v = parse_u32(val);
+                    if (v == 0u || (v >= 450u && v <= 1620u)) g_3k_hd = v;
+                } else if (str_eq(p, "3k_vd")) {
+                    uint32_t v = parse_u32(val);
+                    if (v == 0u || (v >= 4060u && v <= 9000u)) g_3k_vd = v;
                 } else if (str_eq(p, "override_sensor")) {
                     g_override_sens = parse_u32(val) ? 1u : 0u;
                 }
@@ -1715,6 +1814,7 @@ void app_main(const kphb_api_t *a) {
                 apply_preset_sensor_mode(g_preset);
                 sensor_pending = 0u;
             }
+            lvbm_restore_if_idle();
             uint32_t g_down = api->key_is_down(KPHB_KEY_GREEN) && !api->key_is_down(KPHB_KEY_INFO);
             if (g_down && !green_was) {
                 g_preset = (g_preset + 1u) % N_PRESETS;

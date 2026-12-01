@@ -60,7 +60,7 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
 | 0 | `2K 24p Cinema` | `0x01` | `2000×1126` | `2000×1120` | 24.0 fps | 24 fps | ~320 KB (~7.7 MB/s) |
 | 1 | `2K 3:2 30p OpenGate` | `0x07` | `2000×1334` | `2000×1328` | 30.0 fps | 30 fps | ~300 KB (~9.0 MB/s) |
 | 2 | `2.5K Scope 1:1 30p` | `0x09` | `6000×1200` | `2560×1088` | 30.0 fps | 30 fps | ~360 KB (~10.8 MB/s) |
-| 3 | `3K 2x2 Bin 7.5p` | `0x24` (`eDebugLV=6`) | `3000×2000` | `2992×1680` | 7.5 fps | 8 fps | ~450 KB (~3.4 MB/s) |
+| 3 | `3K 16:9 15p` | `0x24` (`eDebugLV=6`, sync `0x19` stock timing, div=1) | `3000×2000` | `2992×1680` | 14.99 fps (KP) | 15 fps | ~480 KB (~7.2 MB/s) |
 | 4 | `1080p50 True` | `0x10` | `2000×1334` | `1920×1088` | 50.0 fps | 50 fps | ~220 KB (~11.0 MB/s) |
 | 5 | `1080p60 Scope (stock)` | `0x06` (zero patch) | `2000×800` | `1920×800` | 60.0 fps | 60 fps | ~180 KB (~10.8 MB/s) |
 | 6 | `720p100 Slow-Mo` | `0x11` | `2000×800` | `1280×720` | 100.0 fps | 24 fps (4.2× slow) | ~110 KB (~11.0 MB/s) |
@@ -68,6 +68,8 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
 | 8 | `480p200 Slow-Mo` | `0x13` | `2000×572` | `848×480` | 200.3 fps | 24 fps (8.3× slow) | ~55 KB (~11.0 MB/s) |
 | 9 | `360p200 Slow-Mo` | `0x13` | `2000×572` | `640×368` | 200.3 fps | 24 fps (8.3× slow) | ~38 KB (~7.6 MB/s) |
 | 10 | `HW Bench (JPEG+SD)` | `0x06` (zero patch) | active LV | all `<= src` | bench | — | logs to `MJPEG.LOG` |
+| 11 | `3K 3:2 22p` | `0x24` (`eDebugLV=6`, sync `0x19` 758x4240) | `3000×2000` | `2992×2000` | 22.44 fps | 22 fps | ~560 KB (~12.6 MB/s) |
+| 12 | `3K 16:9 24p` | `0x24` (`eDebugLV=6`, sync `0x19` 708x4248) | `3000×2000` | `2992×1680` | 23.98 fps | 24 fps | ~480 KB (~11.5 MB/s) |
 
 > **Real-world FPS note:** Actual sustained capture FPS on the KP is bounded by `min(sensor_fps, 1000 / hw_jpeg_ms, sd_MB_s / target_MB_per_frame)`. Run **Preset 10 (`HW Bench`)** first on the real KP to measure both hardware bottlenecks before tuning `quality_pct`.
 
@@ -355,4 +357,59 @@ KP test (owner present; RAM only, no .text patch in this preset: two heap fields
 - Model (`kp-stub-liveview.c`): 0x20061200..0x200612FF plain storage; at each VSYNC, Ch0 of a +0x441 recipe is written only into the bank YWBANK bits 4-5 name (the bank the LV task programmed after the previous VSYNC, i.e. the one this frame's ColorProcess run uses); the other three keep older frames. Then the LV task wakes and programs the next bank, so once it has run, the newest complete frame is `(bank - 1) & 3`, which is what branch `mjpeg-slots` reads. Still LV is unchanged (bank 0 only). Bank addresses 0x20061240..4C = the LV buffer manager's 4 slots.
 - [QEMU] `test_qemu_liveview.py` `movie_banks`: movie standby with a 60 fps `testsrc2` source, guest stopped 3 times: the 4 slots (from 0x20061240..4C) hold 4 different frames each time and the YWBANK Ch0 bank moves; `EnableOutputCh2` no longer asserts. Before the model all 4 slots got every frame (identical).
 - What the model does not cover: ColorProcess status 0x20060004 (busy bits 0-3) still reads 0, so the branch's CP-idle wait (`cpw=`) returns at once in QEMU and the race "app reads YWBANK before the LV task rewrote it" gives the previous frame (a duplicate, not pink). The frame lands at the VSYNC, not at CP done. Remote LV (types 1/4) and drive modes 0x10..0x17 use the same +0x441 path [code] but were not run here.
+
+## Real 3K (`3000×2000` 2×2 binned, branch `mjpeg-3k-alt`, 2026-12-01) `[code]` `[QEMU]`
+
+Merged into emu-level1 on 2026-12-01 with the presets renamed to a safe ladder for the KP: 3 = 15p (stock SG timing), 11 = 3:2 22p (stock line time, less V-blank), 12 = 24p (line time -6.6%); 30p only through `3k_mode=30`. The KP-checked parts of branch `mjpeg-3k` (refusal of a fake 3K, `armed live=`, `dbg=on:idx`) stay.
+
+Full-width APS-C (1.0× crop, square pixels) 3K via factory sensor drive mode `0x24` (`eDebugLiveViewMode = 6`, `GetCycleFieldUniversal` = `0x13`, `ImageSensorDriver::SetupRegister(7)`, `Bayer 13` = `3000×2000` pitch `0x0BE0`, `SynchronousSignalDriver` sync entry `0x19`) — **100% pure RAM data writes, zero `.text` patches, zero L1 I-cache risk**.
+
+### Firmware findings `[code]`
+
+1. **Stock `sync[0x19]` is already 14.99 Hz in hardware, with a firmware `div = 2` bug in LV AE & SHR:**
+   - `FUN_409f92c4` allocates `ssd->sync[0x19]` (`ssd + 0x78`) as `{ hd = 1516 (0x5EC), pulse = 100, div = 2, vd = 3174 (0xC66), half = 1586 (0x632), alt = 1032 (0x408) }` — the only sync entry in the entire firmware with `div = 2`.
+   - `FUN_409f9b30` writes `SG_HD = hd / div - 1 = 757` (`758` clocks = `10.511 µs` per XHS, identical to stock mode 6), and `FUN_409f9d28` writes `SG_VD = vd * div - 1 = 6347` (`6348` XHS ticks = `66.726 ms` = **14.99 Hz**, not 7.49 Hz).
+   - However, `FUN_409fa130` (`GetAnySycSignalVSyncTimeUs`) multiplies `alt / 49.09 MHz` (`21.022 µs`, already 2 XHS) by `vd * div` (`6348`), double-counting `div = 2` into `133,452 µs` (7.49 Hz). Simultaneously, `FUN_409f9fc0` returns `vd = 3174`, so `FUN_409d03c4` clamps `SHR <= 3172` (half the frame; `SetSHR` shifts right by 1 to `<= 1586` output lines).
+   - Normalizing `sync[0x19]` to **`div = 1`** (`{ hd = XHS, 100, div = 1, vd = VD_XHS, half = VD_XHS/2, alt = round(XHS * 49090 / 72115) }`) programs the **bit-for-bit identical** `SG_HD` and `SG_VD` hardware registers while fixing both `GetAnySycSignalVSyncTimeUs` and `SetSHR` across the full exposure range (`4..VD_XHS-2` -> `2..VD_XHS/2-1` output lines).
+2. **1122 lines of wasted vertical blanking + 47% SLVS-EC horizontal headroom:**
+   - `Bayer 13` (`3000×2000`) has `2000` active lines + `20` V-blank + `12` OPB + `20` offset = `~2052` output rows (`4104` XHS ticks at 2 XHS/row). Stock `vd = 3174` (`6348` XHS) pads `1122` empty lines.
+   - `ImageSensorDriver::SetupRegister(7)` differs from `SetupRegister(4)` (100/150 Hz LV) in only 2 of 87 registers (`0x017 = 0x0C`, `0x420 = 0x7E`), and 8-lane SLVS-EC is proven up to `3.76 px/clk` (`2032 / 540` in 100 Hz LV and `6088 / 1620` in mode `0x09`). `Bayer 13` (`3044` raw px/line) at `XHS = 758` (`1516` clk/row) uses only `2.01 px/clk`, at `XHS = 708` (`1416` clk/row) uses `2.15 px/clk`, and at stock high-speed `XHS = 540` (`1080` clk/row) uses `2.82 px/clk` (25% below the proven SLVS-EC ceiling).
+3. **`LiveViewBufferManager` (`FUN_4054d118`) permanent 202 MB overwrite fixed:**
+   - Entering LV with `eDebugLiveViewMode` on overwrites `lvbm + 0x118/0x11A/0x120/0x122` from `6080×1334` (`0x17C0 × 0x0536`, 65 MB YCC) to `6096×4144` (`0x17D0 × 0x1030`, 202 MB YCC), and `FUN_4054ce04` never restores them. The app now restores `0x17C0 / 0x0536` once LV buffers are freed (`lvbm + 0x181 == 0`) after leaving a 3K preset.
+4. **Why `eDebugLiveViewMode = 6` is kept instead of patching `SelectSensorDriveMode`:**
+   - Zero `.text` patch / I-cache risk; disables ColorProcess Ch1 sub-image (`SetupDevelopmentDestinationCh1` `bVar15 = 0`, avoiding downscale asserts and saving ISP bandwidth); selects `recipe + 0x38d = 1` in `SetupResizeProcessConfig` for >2000 px LCD resize; and picks DPC tables `0x10/0x11` in `FUN_4054d118`.
+5. **LV AE `lv_cap=1` & JPEG buffer headroom:**
+   - `SetupAeConfig` sets `iVar7 = 6` (up to 6 VDs) for mode `0x24`. `lv_cap_apply()` now also caps `sync 0x19` (`vd` upper bound raised to `100000 µs`), and the recording HUD warns on `SVR >= 1` in 3K presets.
+   - `JPG_MAX_BYTES` raised `1 MiB -> 2 MiB` so detailed 5–6 MP 3K frames never overflow the codec DMA buffer; initial Q starts at `820` for >4 MP outputs.
+
+### 3K timing tiers (`MJPEG.INI`: `3k_mode`, `3k_hd`, `3k_vd`)
+
+| `3k_mode` | `SG_HD` (`XHS`) | `SG_VD` (XHS) | Output lines (+blank) | Exact HW & AE FPS | SLVS px/clk | Notes |
+|---|---|---|---|---|---|---|
+| `stock` | `758` | `6348` | `3174` (+1122) | `14.99` (AE `7.49`) | `2.01 / 3.76` | Untouched Ricoh `sync[0x19]` control |
+| `15` | `758` | `6348` | `3174` (+1122) | **14.99 fps** | `2.01 / 3.76` | Preset 3; 100% stock SG timing, fixes AE/SHR `div=2` bug (KP: 15 fps measured) |
+| `22` | `758` | `4240` | `2120` (+68) | **22.44 fps** | `2.01 / 3.76` | Preset 11 (`2992×2000`); 100% stock `XHS=758`, trims wasted V-blanking |
+| `24` | `708` | `4248` | `2124` (+72) | **23.98 fps** | `2.15 / 3.76` | Preset 12 (`2992×1680`); not KP-tested |
+| `30` | `540` | `4456` | `2228` (+176) | **29.97 fps** | `2.82 / 3.76` | `3k_mode=30` only (no preset); stock HS `XHS=540`, line time -29%: riskiest |
+
+Optional `3k_hd=<450..1620>` and `3k_vd=<4060..9000>` allow bisecting the IMX271 `RO=7` hardware timing limits directly via `MJPEG.INI` without recompiling.
+
+### QEMU verification `[QEMU]`
+
+`tests/test_qemu_mjpeg.py` (all pass, zero firmware asserts/aborts, zero decode errors, zero flat frames):
+- Preset 3 (`3K 16:9 24p`): `sensor mode=36 sync=25 hd=708 vd=4248 dbg=1,6`, `lvae svr=0 shr=3228 ... lva[8]=41706 lvcap=1 max=vd`, `2992×1680` valid AVI.
+- Preset 4 (`1080p50 True`, right after Preset 3): `LiveViewBufferManager` slots restored to stock `6080×1334` (`9.26 MB`, not stuck at `25+ MB`).
+- Preset 11 (`3K 3:2 OpenGate`): `2992×2000` full 3:2 sensor valid AVI.
+- Preset 12 (`3K 16:9 30p`): `sensor mode=36 sync=25 hd=540 vd=4456 dbg=1,6`, `lvae` VD `~33.4 ms`, `lvcap=1 max=vd`, `2992×1680` valid AVI.
+
+### KP hardware test ladder (owner present, RAM-only, start on status screen before LV)
+
+Copy `mjpeg.kphb` from branch `mjpeg-3k-alt`, set `lv_cap=1` in `C:\KPHB\MJPEG.INI`, always select preset **before entering still LV**:
+1. **Baseline (`preset=3`, `3k_mode=15`)**: verify `sensor mode=36 sync=25 hd=758 vd=6348 dbg=1,6 vd/s*10=~150`, `SRC:3000x2000` on HUD, clean LCD preview, proper exposure, `2992×1680` clip (`cpw=`, `enc=`, `pink=0`).
+2. **Stock-XHS speedup (`preset=3`, `3k_mode=22`)**: verify `hd=758 vd=4240 vd/s*10=~224`, check bottom of frame for any line truncation and `cpw=` + `enc=` against the `44.6 ms` frame budget.
+3. **24p Cinema (`preset=3`, `3k_mode=24`, default)**: verify `hd=708 vd=4248 vd/s*10=~240`, `cap=~24.0fps`, `drop=0`, no tear on a pan.
+4. **3K 3:2 OpenGate (`preset=11`, `3k_mode=24`)**: verify `2992×2000` full-sensor 3:2 clip, `enc=` and `drop=0`.
+5. **3K 30p (`preset=12`, `3k_mode=30`)**: test whether IMX271 `RO=7` accepts stock HS `XHS=540` (`vd=4456`, `vd/s*10=~300`); if `RO=7` rejects `540` or ColorProcess+JPEG exceeds `33.3 ms`, bisect `3k_hd` between `540` and `708` in `MJPEG.INI`.
+6. **Exit check**: leave LV, cycle to Preset 5 (`1080p60`), enter LV and verify `LV slots` returned to stock 65 MB and normal still capture works.
+
 

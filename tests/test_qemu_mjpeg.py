@@ -237,7 +237,7 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
     # 3. Preset 2: 2.5K Scope 1:1 unbinned (mode 0x09 -> 6000x1200 -> 2560x1088 @ 30p)
     test_preset(2, 0xE3A04009, 2, "2.5K Scope 1:1", 2560, 1088, None)
 
-    # 4. Preset 3: 3K 2x2 Bin (eDebugLV=6 -> mode 0x24 -> 3000x2000 -> 2992x1680 @ 8p, stock insn).
+    # 4. Preset 3: 3K 16:9 15p (eDebugLV=6 -> mode 0x24 -> 3000x2000 -> 2992x1680, stock SG timing with div=1).
     #    Picked inside LV first: SetupLiveView has already run, so the sensor keeps its mode and RAW records nothing
     #    (KP: such a "3K" clip was the stock 2000x800 frame); after LV is left and entered again it is real 3K.
     cycle_presets(1)
@@ -247,12 +247,16 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
     assert q.wait(r"\[MJPEG\] REC refused: sensor mode 9, preset 3 needs 36", 5000, at), q.text()[-1500:]
     assert not (sd / "KPHB/MJPEG/MJP_0003.AVI").exists()
     print("  ok  3K picked inside LV: no clip until LV is entered again")
-    test_preset(0, 0xE3A04006, 3, "3K 2x2 Bin", 2992, 1680, None, r"sensor mode=36 sync=25 hd=758 vd=63(46|48|50) .* dbg=1:6")
+    test_preset(0, 0xE3A04006, 3, "3K 16:9 15p", 2992, 1680, None, r"sensor mode=36 sync=25 hd=758 vd=63(46|48|50) .* dbg=1:6")
     armed = re.findall(r"\[MJPEG\] eDebugLV=6 armed, LV session live=(\d)", (sd / "KPHB/MJPEG.LOG").read_text())
     assert armed == ["0"], armed  # written once, after the LV session ended
 
-    # 5. Preset 4: 1080p50 True (mode 0x10 -> 2000x1334 -> 1920x1088 @ 50p)
+    # 5. Preset 4: 1080p50 True (mode 0x10 -> 2000x1334 -> 1920x1088 @ 50p); also proves lvbm restored from 6096x4144
+    at_p4 = len(q.log)
     test_preset(1, 0xE3A04010, 4, "1080p50 True", 1920, 1088, None)
+    m_slot = re.search(r"LV slots [0-9a-fx ]+\(\+(\d+)\)", q.text()[at_p4:])
+    assert m_slot and int(m_slot.group(1)) < 12_000_000, f"lvbm not restored after 3K: {m_slot and m_slot.group(0)}"
+    print(f"  ok  LiveViewBufferManager restored to stock 6080x1334 slots after 3K ({m_slot.group(1)} B)")
 
     # 6. Preset 6: 720p100 Slow-Mo (stock mode 6, sync entry 0xA -> 0xF: 540 x 1334 = 100 Hz, no .text patch)
     # vd: the display phase lock (FUN_409fa2b4) toggles VD by 2 lines now that the stub's VSYNC follows the SG (KP: 890 for 888)
@@ -283,18 +287,30 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
     assert "JPEG 1920x800:" in log_text, log_text
     assert "SD write:" in log_text, log_text
     print("  ok  HW Bench logged JPEG timings and SD write speed to MJPEG.LOG")
+
+    # 9. Preset 11: 3K 3:2 22p (2992x2000 @ 22.44p, stock line time 758, V-blank trimmed)
+    test_preset(1, 0xE3A04006, 7, "3K 3:2 22p", 2992, 2000, None, r"sensor mode=36 sync=25 hd=758 vd=42(40|42) .* dbg=1:6")
+
+    # 10. Preset 12: 3K 16:9 24p (2992x1680 @ 23.98p, line time 708, vd=4248)
+    test_preset(1, 0xE3A04006, 8, "3K 16:9 24p", 2992, 1680, None, r"sensor mode=36 sync=25 hd=708 vd=42(48|50) .* dbg=1:6")
+
+    log_text = (sd / "KPHB/MJPEG.LOG").read_text()
     lvae = re.search(r"\[MJPEG\] lvae svr=\d+ shr=\d+ lva=(\d+,){9}\d+", log_text)  # the LV AE line after each sensor line
     assert lvae, log_text[-1500:]
     print(f"  ok  {lvae.group(0)}")
-    # lv_cap=1 on the 100 Hz (redirect) and 200 Hz (mode 0x13) presets: the LV AE's max exposure is one VD
+    # Check 3K AE VD times: 22p ~44560 us and 24p ~41710 us (the firmware's div=2 double count gave 133452 us)
+    assert re.search(r"\[MJPEG\] lvae .* lva=\d+,\d+,\d+,\d+,41\d{3},\d+,\d+,\d+,41\d{3},\d+ lvcap=1 max=vd", log_text), log_text[-2500:]
+    assert re.search(r"\[MJPEG\] lvae .* lva=\d+,\d+,\d+,\d+,44\d{3},\d+,\d+,\d+,44\d{3},\d+ lvcap=1 max=vd", log_text), log_text[-2500:]
+    print("  ok  3K LV AE VD time exact (22p ~44.6ms, 24p ~41.7ms) with lv_cap=1 max=vd")
+    # lv_cap=1 on the 3K (x3), 100 Hz (redirect) and 200 Hz (mode 0x13) presets
     capped = re.findall(r"\[MJPEG\] lvae .* lvcap=1 max=vd", log_text)
-    assert len(capped) >= 2, re.findall(r"\[MJPEG\] lvae.*", log_text)
-    print(f"  ok  lv_cap=1: LV AE max exposure capped to one frame in {len(capped)} high-rate LV entries")
-    # Only the 3K entry has the debug mode's 6096x4144 YCC slots (48 MB apart); leaving the preset gives the slot
+    assert len(capped) >= 5, re.findall(r"\[MJPEG\] lvae.*", log_text)
+    print(f"  ok  lv_cap=1: LV AE max exposure capped to one frame in {len(capped)} high-rate/3K LV entries")
+    # Only the 3K entries have the debug mode's 6096x4144 YCC slots (48 MB apart); leaving the preset gives the slot
     # size back (the firmware never does), so the later LV entries have 6080x1334 slots (15 MB) again
     slots = [[int(x, 16) for x in m.split(",")] for m in re.findall(r"\[MJPEG\] yw .* slots=([0-9a-f,]{35})", log_text)]
     gaps = [min(abs(a - b) for a, b in zip(s, s[1:])) >> 20 for s in slots]
-    assert gaps.count(48) == 1 and gaps[-1] == 15 and len(gaps) >= 3, gaps
+    assert gaps.count(48) == 3 and gaps[gaps.index(48) + 1] == 15, gaps  # the run ends in 3K LV
     print(f"  ok  LV slot size back to stock after the 3K preset (slot gaps MB per LV entry: {gaps})")
 
     # 6. Exit LV and stop [MJPEG Video] cleanly; verify stock instruction restored
@@ -333,11 +349,11 @@ def run_ring_burst_steps(q: Session, sd: Path, clip: Path) -> None:
     q.run(800)
     at = len(q.log)
     q.press("raw", 150)
-    assert q.wait(r"\[MJPEG\] SAVED C:\\KPHB\\MJPEG\\MJP_0007\.AVI", 180_000, at), q.text()[-2500:]
-    avi = sd / "KPHB/MJPEG/MJP_0007.AVI"
+    assert q.wait(r"\[MJPEG\] SAVED C:\\KPHB\\MJPEG\\MJP_0009\.AVI", 180_000, at), q.text()[-2500:]
+    avi = sd / "KPHB/MJPEG/MJP_0009.AVI"
     st = verify_avi(avi, 1920, 800, 400, None, q.text())
     assert int(re.search(r" blk=(\d+)", saved_line(q.text(), avi.name)).group(1)) > 4, "ring did not wrap"
-    print(f"  ok  MJP_0007.AVI (1080p60, writer task): 400 frames @ {st['r_frame_rate']}, "
+    print(f"  ok  MJP_0009.AVI (1080p60, writer task): 400 frames @ {st['r_frame_rate']}, "
           f"{avi.stat().st_size} B, {saved_line(q.text(), avi.name).split(' drop=')[1]}")
 
     # 8. RAM burst (Preset 9, 360p200 slow-mo, burst_s=2) in the same live view (GREEN x4: 5 -> 9; the source
@@ -371,23 +387,23 @@ def run_ring_burst_steps(q: Session, sd: Path, clip: Path) -> None:
         print(f"  ok  {name} (burst, {how}): 640x368 {st['nb_frames']} frames @ 24 fps, {line.split(' f=')[1][:22]}, "
               f"pool free {after} restored")
 
-    burst_clip(8, "stops after burst_s=2", "time")
-    burst_clip(9, "shutter half press mid-burst", "shutter", lambda: q.press("sws", 150))
+    burst_clip(10, "stops after burst_s=2", "time")
+    burst_clip(11, "shutter half press mid-burst", "shutter", lambda: q.press("sws", 150))
 
     # The lever mid-burst (KP: the LCD-plane fallback source, "vsync" = ms tick, kept a junk clip going at ~500 fps
     # until the block was full): the clip ends on LV or on the source change, with sane frame counts
-    q.run(1000)  # let clip 9's half press settle: a RAW press while it does is swallowed (failed once)
+    q.run(1000)  # let clip 11's half press settle: a RAW press while it does is swallowed (failed once)
     at_rec = len(q.log)
     q.press("raw", 150)
     assert q.wait(r"REC START .* burst=1x", 5000, at_rec), q.text()[-2500:]
     q.run(700)
     q.hold("live", False)
-    assert q.wait(r"\[MJPEG\] SAVED C:\\KPHB\\MJPEG\\MJP_0010\.AVI", 60_000, at_rec), q.text()[-2500:]
-    line = saved_line(q.text(), "MJP_0010.AVI")
+    assert q.wait(r"\[MJPEG\] SAVED C:\\KPHB\\MJPEG\\MJP_0012\.AVI", 60_000, at_rec), q.text()[-2500:]
+    line = saved_line(q.text(), "MJP_0012.AVI")
     frames = int(re.search(r" f=(\d+)", line)[1])
     assert re.search(r" stop=(lv|src)\b", line) and 0 < frames < 200, line
-    verify_avi(sd / "KPHB/MJPEG/MJP_0010.AVI", 640, 368, None, 24, q.text())
-    print(f"  ok  MJP_0010.AVI (burst, lever leaves LV): {frames} frames, {line.split(' stop=')[1]}")
+    verify_avi(sd / "KPHB/MJPEG/MJP_0012.AVI", 640, 368, None, 24, q.text())
+    print(f"  ok  MJP_0012.AVI (burst, lever leaves LV): {frames} frames, {line.split(' stop=')[1]}")
     assert q.wait(r"New Mode Id 1$", 10_000, at_rec), q.text()[-1500:]
     q.run(500)
     at = len(q.log)
