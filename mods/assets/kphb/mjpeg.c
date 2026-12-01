@@ -1495,6 +1495,24 @@ static void record_avi_session(void) {
     uint32_t k = 0u, pend_k = 0u;
     uint32_t last_vsync = 0xFFFFFFFFu;
     const uint32_t full0 = src.is_fullres;  /* the source kind the clip started on */
+    /* 3K (mode 0x24, still LV): ColorProcess writes slot 0 line by line through almost the whole frame (24p: ~40 of
+     * 41.7 ms), so it is never idle; the codec reads about twice as fast, so started early it overtook the write and
+     * the seam floated around mid-frame (KP MJP_0058, rows 800-920 of 1680 with a 12 ms start). Timed start instead:
+     * at VD + (last row read) x (row time) - 8 ms the codec, even at its fastest, stays behind the write and is done
+     * before the next frame's write reaches it. Row time = 2 XHS of hd clocks at 72.115 MHz. Only from a VD whose
+     * time is known to ~1 ms (seen while idle or while the codec ran); else that frame is skipped. */
+    uint32_t k3_d = 0u, t_vd = 0u, polled = 0u, seen_v = 0xFFFFFFFFu, seen_t = 0u;
+    if (pr->use_debug_lv && src.still) {
+        uint32_t hd = g_ssd19_slot ? g_sync19_custom.hd : 758u;
+        uint32_t rows = (((src.h - out_h) >> 1) & ~1u) + out_h;
+        uint32_t ms = udiv32(rows * 2u * hd, 72115u);  /* time to write the last row read: rows x 2 XHS x hd / 72.115 MHz */
+        k3_d = ms > 20u ? ms - 8u : 12u;
+        if (k3_d > 40u) k3_d = 40u;
+        char line[96], *q = put_s(line, "[MJPEG] 3K timed start: VD + ");
+        q = put_u(q, k3_d); q = put_s(q, " ms (rows "); q = put_u(q, rows); q = put_s(q, ", hd "); q = put_u(q, hd);
+        put_s(q, ")\r\n");
+        log_append(line);
+    }
     uint32_t t_start = api->ticks_ms();
     uint32_t t_hud = t_start;
     uint32_t t_lv = t_start;
@@ -1535,6 +1553,7 @@ static void record_avi_session(void) {
          * that encoded junk at ~500 fps and starved the GUI until the burst was full */
         if (!get_lv_frame_src(&src) || src.is_fullres != full0 || src.w < out_w || src.h < out_h) { why = "src"; break; }
         if (src.vsync == last_vsync) {  /* a ring index change is a recipe handout, not a frame */
+            polled = 1u;
             api->sleep_ms(1);
             continue;
         }
@@ -1542,14 +1561,21 @@ static void record_avi_session(void) {
             uint32_t d = (src.vsync - last_vsync) & 0xFFFFu;
             if (d > 1u && d < 0x8000u) missed += d - 1u;  /* a backward step is a counter reset, not 65k frames */
         }
+        uint32_t first = last_vsync == 0xFFFFFFFFu, dv = (src.vsync - last_vsync) & 0xFFFFu;
         last_vsync = src.vsync;
-        if (src.is_fullres) {  /* wait (bounded) for ColorProcess idle: rotating slots then take the slot before the bank;
+        if (k3_d) {
+            uint32_t now = api->ticks_ms();
+            if (polled && !first && dv == 1u) t_vd = now;                       /* seen within ~1 ms while idle */
+            else if (seen_v == src.vsync && dv == 1u) t_vd = seen_t;            /* seen while the codec ran */
+            else { polled = 0u; seen_v = 0xFFFFFFFFu; continue; }               /* time unknown: next VD */
+            polled = 0u; seen_v = 0xFFFFFFFFu;
+            while (api->ticks_ms() - t_vd < k3_d) api->sleep_ms(1);
+            if (!get_lv_frame_src(&src) || src.is_fullres != full0 || src.w < out_w || src.h < out_h) { why = "src"; break; }
+            if (src.vsync != last_vsync) continue;                              /* a VD went by meanwhile: too late */
+        } else if (src.is_fullres) {  /* wait (bounded) for ColorProcess idle: rotating slots then take the slot before the bank;
             * still LV's only slot 0 is rewritten every frame, and encoding from the VD on tore the frame where the codec
             * overtook ColorProcess (KP MJP_0048: seam at 48% height). After idle the codec (~7 ms) stays ahead of the next write. */
-            /* 3K (eDebugLV, mode 0x24): the status bits rarely clear (KP: to57/61 at 15p) and the 40 ms wait plus a
-             * 21-31 ms encode held 22/24p to 15-20 fps; 12 ms after the VD the codec starts behind ColorProcess and,
-             * not much faster, does not overtake it [G, KP pan check pending] */
-            uint32_t tw = api->ticks_ms(), lim = (src.rot || PRESETS[g_preset].use_debug_lv) ? 12u : 40u;
+            uint32_t tw = api->ticks_ms(), lim = src.rot ? 12u : 40u;
             while ((R(0x20060004u) & 0xFu) && api->ticks_ms() - tw < lim) { if (!src.rot) api->sleep_ms(1); }
             uint32_t dw = api->ticks_ms() - tw;
             g_cpw_n++; g_cpw_sum += dw; if (dw > g_cpw_max) g_cpw_max = dw;
@@ -1582,6 +1608,14 @@ static void record_avi_session(void) {
             t_hud = now;
         }
 
+        if (k3_d && jcs) {  /* 3K: watch for the next VD while the codec runs, to time the next start */
+            uint32_t tc = api->ticks_ms();
+            while (!g_jcs_done && api->ticks_ms() - tc < 250u) {
+                uint32_t v = lv_vsync();
+                if (v != last_vsync && seen_v == 0xFFFFFFFFu) { seen_v = v; seen_t = api->ticks_ms(); }
+                api->sleep_ms(1);
+            }
+        }
         uint32_t jlen = jcs ? hw_jpeg_wait(jcs, g_jpg_buf[k], target_bytes) : 0u;
         uint32_t te = api->ticks_ms() - te0;
         enc_n++;
