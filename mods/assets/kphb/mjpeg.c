@@ -42,6 +42,8 @@
  *                                22=stock XHS 758x4240, 24=708x4248 Cinema, 30=540x4456 HS)
  *   3k_hd=450..1620        (optional custom XHS clocks for 3K sync 0x19; 0=from 3k_mode)
  *   3k_vd=4060..9000       (optional custom VD XHS ticks for 3K sync 0x19; 0=from 3k_mode)
+ *   3k_rot=0|1             (3K 4-slot rotating Ch0 via CreateRecipeSequence type 2; 0=1-slot RAM-only default,
+ *                           1=4-slot rotating, eliminates 28 ms timed wait & gives 125 ms tear-free window)
  */
 #include <stdint.h>
 #include "kphb_api.h"
@@ -52,6 +54,9 @@
 #define FW_LVBM_RING_IDX     0x410037DCu  /* AllocRecipeBuffer(2) active ring index (0..3) */
 #define FW_SELECT_SENSOR_MOV 0x406795CCu  /* SelectSensorDriveMode: mov r4, #6 (0xE3A04006) */
 #define FW_SELECT_STOCK_WORD 0xE3A04006u
+#define FW_CREATE_REC_MOV2   0x4067495Cu  /* CreateRecipeSequence: movne r5, #2 (0x13A05002 -> 0xE3A05002 = 4-slot) */
+#define FW_CREATE_REC_STOCK  0x13A05002u
+#define FW_CREATE_REC_ROT    0xE3A05002u
 
 #define FW_GET_BACKEND_PIPE  0x403F1800u  /* GetBackendPipeline() -> *(+0x18) = JpegCodecPipeService* */
 #define FW_JCS_ENCODE        0x40508AC4u  /* JpegCodecService::EncodeProcess(jcs, listener, cfg) */
@@ -74,7 +79,10 @@
 #define FW_GUI_ACTIVE_MODE   0x406ED14Cu  /* uint32_t GuiModeManager::GetActiveModeId(mgr) */
 
 #define FW_PL310_BASE        0xF8102000u
-#define FW_PL310_CLEAN_INV   0x403124A0u
+#define FW_PL310_CLEAN_INV   0x403124A0u  /* bare way-by-way clean+inv (no spinlock) */
+#define FW_L2_CLEAN_INV_ALL  0x40982A88u  /* thread-safe per-way PL310 clean+inv all 8 ways (svc #7 + HW spinlock) */
+#define FW_L2_INV_RANGE      0x40982AECu  /* thread-safe PL310 invalidate PA range (0x770) */
+#define FW_L2_CLEAN_INV_RNG  0x40982BBCu  /* thread-safe PL310 clean+inv PA range (0x7F0) */
 #define RAM_BASE             0x40000000u
 #define RAM_RO_END           0x41000000u
 #define RAM_RW_MMU_VA        0xB0000000u
@@ -147,6 +155,7 @@ static const mjpeg_preset_t PRESETS[N_PRESETS] = {
 static const kphb_api_t *api;
 static uint32_t g_rw_base = RAM_RW_FALLBACK;
 static uint32_t g_patched_sensor_word = 0u; /* non-zero if 0x406795CC currently patched */
+static uint32_t g_patched_3k_rot = 0u;      /* non-zero if 0x4067495C patched to 4-slot recipe type 2 */
 static uint8_t  g_debug_lv_armed = 0u;      /* eDebugLV index + 1 while the app holds the flag */
 static uint8_t  g_lvbm_restore_pending = 0u; /* FUN_4054d118 permanently raises lvbm dims under eDebugLV */
 
@@ -177,6 +186,7 @@ static uint32_t *g_idx_off = (uint32_t *)0;
 static uint32_t *g_idx_len = (uint32_t *)0;
 static uint32_t *g_osd_fb  = (uint32_t *)0;
 static uint8_t   g_avi_hdr[AVI_HDR_SIZE];
+static uint32_t  g_blk_size;            /* active ring block size (0 outside recording) */
 
 /* Configuration */
 static uint32_t g_preset        = 0u;
@@ -189,6 +199,7 @@ static uint32_t g_burst_s       = 3u;     /* slow-mo presets: seconds into RAM, 
 static uint32_t g_3k_mode       = 0u;     /* 0=preset default, 1=stock(untouched), 15/22/24/30=tuned sync 0x19 */
 static uint32_t g_3k_hd         = 0u;     /* optional custom XHS clocks for 3K sync 0x19 (450..1620) */
 static uint32_t g_3k_vd         = 0u;     /* optional custom VD XHS ticks for 3K sync 0x19 (4060..9000) */
+static uint32_t g_3k_rot        = 0u;     /* 1 = 4-slot rotating Ch0 in 3K (CreateRecipeSequence type 2) */
 
 /* Last status line for OSD0 */
 static char g_status[64];
@@ -199,23 +210,49 @@ static void mem_zero(void *dst, uint32_t n) {
     while (n--) *p++ = 0u;
 }
 
-/* Word copy for a word-aligned src (the codec buffer); dst is a movi chunk, 4- or 2-aligned (RIFF pads to even).
- * No unaligned word access: dst % 4 == 2 merges two source words per store. */
+/* Fast burst copy for word-aligned src (the codec buffer); dst is a movi chunk, 4- or 2-aligned (RIFF pads to even).
+ * Uses 8-word (32 B = 1 cache line) LDMIA/STMIA bursts when 4-aligned, and 4-word unrolled shift-merge when 2-aligned. */
 static void mem_copy(void *dst, const void *src, uint32_t n) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
     if (!((uint32_t)s & 3u) && n >= 8u) {
-        const uint32_t *ws = (const uint32_t *)s;
         if (!((uint32_t)d & 3u)) {
+            if (n >= 32u) {
+                uint32_t cnt = n >> 5;
+                __asm__ volatile(
+                    "1:\n\t"
+                    "ldmia %1!, {r3, r4, r5, r6}\n\t"
+                    "stmia %0!, {r3, r4, r5, r6}\n\t"
+                    "ldmia %1!, {r3, r4, r5, r6}\n\t"
+                    "stmia %0!, {r3, r4, r5, r6}\n\t"
+                    "subs  %2, %2, #1\n\t"
+                    "bne   1b\n\t"
+                    : "+r"(d), "+r"(s), "+r"(cnt)
+                    :
+                    : "r3", "r4", "r5", "r6", "memory", "cc");
+                n &= 31u;
+            }
+            const uint32_t *ws = (const uint32_t *)s;
             uint32_t *wd = (uint32_t *)d;
             for (; n >= 4u; n -= 4u) *wd++ = *ws++;
             d = (uint8_t *)wd;
             s = (const uint8_t *)ws;
         } else if (((uint32_t)d & 3u) == 2u) {
+            const uint32_t *ws = (const uint32_t *)s;
             uint32_t w = *ws++;
             *(uint16_t *)d = (uint16_t)w;  /* now dst is word-aligned, w's high half pending */
             uint32_t *wd = (uint32_t *)(d + 2u);
-            for (n -= 4u; n >= 4u; n -= 4u) {
+            for (n -= 4u; n >= 16u; n -= 16u) {
+                uint32_t a = ws[0], b = ws[1], c = ws[2], e = ws[3];
+                ws += 4;
+                wd[0] = (w >> 16) | (a << 16);
+                wd[1] = (a >> 16) | (b << 16);
+                wd[2] = (b >> 16) | (c << 16);
+                wd[3] = (c >> 16) | (e << 16);
+                wd += 4;
+                w = e;
+            }
+            for (; n >= 4u; n -= 4u) {
                 uint32_t nx = *ws++;
                 *wd++ = (w >> 16) | (nx << 16);
                 w = nx;
@@ -313,20 +350,45 @@ static void put_4cc(uint8_t *p, char a, char b, char c, char d) {
     p[0] = (uint8_t)a; p[1] = (uint8_t)b; p[2] = (uint8_t)c; p[3] = (uint8_t)d;
 }
 
-/* --- Cache maintenance & RW DRAM alias (matching agent.c / patcher.c) --- */
+/* --- Cache maintenance & RW DRAM alias (matching agent.c / patcher.c / fw 0x40a284e0) ---
+ * Cortex-A9 L1 DCache = 32 KB (1024 lines), PL310 L2 = 256 KB (8 ways).
+ * Above 32 KB, way-based L2 (8 writes via fw thread-safe 0x40982A88) + set/way L1 (svc #10) is ~30x faster
+ * than per-line MVA/PA loops (15,360 iterations for 480 KB JPEG took ~8-10 ms on KP!) and holds the HW spinlock. */
 static void cache_sync_range(uint32_t addr, uint32_t len) {
-    register uint32_t r0 __asm__("r0") = addr;
-    register uint32_t r1 __asm__("r1") = len;
-    __asm__ volatile("svc #13" : "+r"(r0), "+r"(r1) : : "r2", "r3", "ip", "lr", "memory", "cc");
-    if (*(const volatile uint32_t *)(FW_PL310_BASE + 0x000u) != 0u) {
-        volatile uint32_t *clean_inv_pa = (volatile uint32_t *)(FW_PL310_BASE + 0x7F0u);
-        volatile uint32_t *cache_sync   = (volatile uint32_t *)(FW_PL310_BASE + 0x730u);
-        uint32_t p = addr & ~31u;
-        uint32_t end = (addr + len + 31u) & ~31u;
-        for (; p < end; p += 32u) *clean_inv_pa = p;
-        *cache_sync = 0u;
+    if (!len) return;
+    if (len >= 32768u) {
+        __asm__ volatile("svc #10" : : : "r0", "r1", "r2", "r3", "ip", "lr", "memory", "cc");
+        if (*(const volatile uint32_t *)(FW_PL310_BASE + 0x000u) != 0u)
+            ((void (*)(void))FW_L2_CLEAN_INV_ALL)();
         __asm__ volatile("dsb" : : : "memory");
+        return;
     }
+    register uint32_t r0 __asm__("r0") = addr & ~31u;
+    register uint32_t r1 __asm__("r1") = len + (addr & 31u);
+    __asm__ volatile("svc #13" : "+r"(r0), "+r"(r1) : : "r2", "r3", "ip", "lr", "memory", "cc");
+    if (*(const volatile uint32_t *)(FW_PL310_BASE + 0x000u) != 0u)
+        ((void (*)(uint32_t, uint32_t))FW_L2_CLEAN_INV_RNG)(addr, len);
+    __asm__ volatile("dsb" : : : "memory");
+}
+
+/* DMA -> CPU invalidation (g_jpg_buf, y_unwritten): L2 FIRST, then L1 (matches fw 0x40a28624, prevents A9 speculative
+ * prefetch from pulling stale L2 lines into L1). Never drops dirty data of other tasks: >= 32 KB uses L2 clean+inv
+ * all ways + L1 clean+inv all; < 32 KB uses L2 inv range + L1 inv range (svc #11). */
+static void cache_inv_dma(uint32_t addr, uint32_t len) {
+    if (!len) return;
+    if (len >= 32768u) {
+        if (*(const volatile uint32_t *)(FW_PL310_BASE + 0x000u) != 0u)
+            ((void (*)(void))FW_L2_CLEAN_INV_ALL)();
+        __asm__ volatile("svc #10" : : : "r0", "r1", "r2", "r3", "ip", "lr", "memory", "cc");
+        __asm__ volatile("dsb" : : : "memory");
+        return;
+    }
+    if (*(const volatile uint32_t *)(FW_PL310_BASE + 0x000u) != 0u)
+        ((void (*)(uint32_t, uint32_t))FW_L2_INV_RANGE)(addr, len);
+    register uint32_t r0 __asm__("r0") = addr & ~31u;
+    register uint32_t r1 __asm__("r1") = len + (addr & 31u);
+    __asm__ volatile("svc #11" : "+r"(r0), "+r"(r1) : : "r2", "r3", "ip", "lr", "memory", "cc");
+    __asm__ volatile("dsb" : : : "memory");
 }
 
 static void init_rw_alias(void) {
@@ -465,20 +527,24 @@ static void lvbm_restore_if_idle(void) {
 
 /* The A9 L1 I-cache (32 KB, 4-way, 32 B lines, index VA[12:5]) is never invalidated for us (USR mode, no firmware
  * SVC), so a patched .text word is only fetched if its line is not cached. Evict it: run 64 `bx lr` stubs at the same
- * VA modulo 8 KB (random replacement leaves the old line with p = 0.75^64). */
+ * VA modulo 8 KB (random replacement leaves the old line with p = 0.75^64). Keeps an 8 KB-aligned sled base so any
+ * number of distinct VAs (SelectSensorDriveMode + CreateRecipeSequence) evict their own exact I-cache set. */
 static void icache_evict(uint32_t va) {
     if (!g_ic_sled) {
-        /* shortcut: the 520 KB block is never freed (code ran there), one per app start; fine for a test app */
-        uint32_t raw = (uint32_t)api->alloc(0x2000u * 65u);
+        /* shortcut: the 528 KB block is never freed (code ran there), one per app start; fine for a test app */
+        uint32_t raw = (uint32_t)api->alloc(0x2000u * 66u);
         if (!raw) return;
-        uint32_t base = ((raw + 0x1FFFu) & ~0x1FFFu) + (va & 0x1FE0u);
+        g_ic_sled = (raw + 0x1FFFu) & ~0x1FFFu;
+    }
+    uint32_t base = g_ic_sled + (va & 0x1FE0u);
+    if (*(const volatile uint32_t *)base != 0xE12FFF1Eu ||
+        *(const volatile uint32_t *)(base + 63u * 0x2000u) != 0xE12FFF1Eu) {
         for (uint32_t i = 0u; i < 64u; i++) {
             *(volatile uint32_t *)(base + i * 0x2000u) = 0xE12FFF1Eu; /* bx lr */
             cache_sync_range(base + i * 0x2000u, 4u);
         }
-        g_ic_sled = base;
     }
-    for (uint32_t i = 0u; i < 64u; i++) ((void (*)(void))(g_ic_sled + i * 0x2000u))();
+    for (uint32_t i = 0u; i < 64u; i++) ((void (*)(void))(base + i * 0x2000u))();
     __asm__ volatile("dsb\n\tisb" : : : "memory");
 }
 
@@ -548,6 +614,11 @@ static void restore_sensor_mode(void) {
         *(volatile uint32_t *)g_ssd19_slot = g_ssd19_orig;
         g_ssd19_slot = 0u;
     }
+    if (g_patched_3k_rot) {
+        patch_fw_u32(FW_CREATE_REC_MOV2, g_patched_3k_rot, FW_CREATE_REC_STOCK);
+        icache_evict(FW_CREATE_REC_MOV2);
+        g_patched_3k_rot = 0u;
+    }
     if (g_patched_sensor_word) {
         patch_fw_u32(FW_SELECT_SENSOR_MOV, g_patched_sensor_word, FW_SELECT_STOCK_WORD);
         icache_evict(FW_SELECT_SENSOR_MOV);
@@ -568,10 +639,18 @@ static void apply_preset_sensor_mode(uint32_t pid) {
                 *(volatile uint32_t *)(lvs + 0x10u) = (uint32_t)pr->debug_lv_idx;
                 *(volatile uint8_t *)(lvs + 0x0Fu)  = 1u;
                 g_debug_lv_armed = (uint8_t)(pr->debug_lv_idx + 1u);
+                if (g_3k_rot) {
+                    if (patch_fw_u32(FW_CREATE_REC_MOV2, FW_CREATE_REC_STOCK, FW_CREATE_REC_ROT)) {
+                        icache_evict(FW_CREATE_REC_MOV2);
+                        g_patched_3k_rot = FW_CREATE_REC_ROT;
+                    }
+                }
                 /* live=1: SetupLiveView already ran for this LV session; the mode starts at the next LV entry */
                 char line[96], *p = put_s(line, "[MJPEG] eDebugLV=");
                 p = put_u(p, pr->debug_lv_idx); p = put_s(p, " armed, LV session live="); p = put_u(p, live);
-                p = put_s(p, " gui="); p = put_u(p, get_gui_mode()); p = put_s(p, "\r\n");
+                p = put_s(p, " gui="); p = put_u(p, get_gui_mode());
+                if (g_patched_3k_rot) p = put_s(p, " rot4=1");
+                p = put_s(p, "\r\n");
                 log_append(line);
                 g_lvbm_restore_pending = 0u;
                 /* Tune sync[0x19] for mode 0x24 unless 3k_mode=stock (1) */
@@ -618,6 +697,27 @@ static void apply_preset_sensor_mode(uint32_t pid) {
 static uint32_t lv_vsync(void) {
     uint32_t lv = lv_service();
     return ram_ptr(lv) ? *(const volatile uint16_t *)(lv + 0x7E8u) : 0u;
+}
+
+/* Block until LiveViewService+0x7E8 changes from last_v via the firmware's VSYNC EventFlag (lv+0x9848 bit 4,
+ * TA_WMUL, set in VSYNC ISR FUN_406710D0). Never clears bit 4 (FUN_40671E48 reads it). Returns 1 if WaitOr_2 woke
+ * directly on a fresh VSYNC ISR (so ticks_ms() is within <1 ms of the true VSYNC), 0 on stale bit / fallback sleep. */
+static int lv_wait_vsync(uint32_t last_v, uint32_t *t_chk_out) {
+    uint32_t lv = lv_service();
+    if (ram_ptr(lv) && *(const volatile int32_t *)(lv + 0x984Cu) > 0) {
+        uint32_t ptn = 0u;
+        if (((uint32_t (*)(void *, uint32_t, uint32_t *, int))FW_EFLG_WAIT_OR)((void *)(lv + 0x9848u), 4u, &ptn, 50) &&
+            *(const volatile uint16_t *)(lv + 0x7E8u) != last_v) {
+            return 1;
+        }
+        /* Stale bit 4 (our pri-10 task ran before LV task cleared it) or 50 ms timeout: yield 1 ms */
+        if (t_chk_out) *t_chk_out = api->ticks_ms();
+        api->sleep_ms(1);
+        return 0;
+    }
+    if (t_chk_out) *t_chk_out = api->ticks_ms();
+    api->sleep_ms(1);
+    return 0;
 }
 
 /* One line per LV entry to MJPEG.LOG: what the sensor really runs (drive mode, sync entry, SG timing, VD rate since
@@ -683,6 +783,7 @@ static void sensor_diag(uint32_t t0, uint32_t v0) {
         p = put_s(p, " dbg="); p = put_u(p, *(const volatile uint8_t *)(dbg + 0x0Fu));
         p = put_s(p, ":"); p = put_u(p, *(const volatile uint32_t *)(dbg + 0x10u));
     }
+    p = put_s(p, " f4c="); p = put_u(p, *(const volatile uint8_t *)(lv + 0xF4Cu));
     p = put_s(p, "\r\n");
     log_append(line);
     /* LV AE as sent to the sensor (docs/mjpeg-video.md "Why still LV tops out at 50/s"): SVR >= 1 = integration over
@@ -772,7 +873,8 @@ static int get_lv_frame_src(lv_frame_src_t *out) {
                 uint32_t fevd = *(const volatile uint32_t *)(lv + 0xA38u);
                 uint32_t mode = ram_ptr(fevd) ? *(const volatile uint8_t *)(fevd + 0x20u) : 0u;
                 uint32_t rot = *(const volatile uint8_t *)(lv + 0x959Cu) || (*(const volatile uint8_t *)(lv + 0x7DBu) & 2u) ||
-                               (mode >= 0x10u && mode <= 0x17u);
+                               (mode >= 0x10u && mode <= 0x17u) ||
+                               (g_patched_3k_rot && *(const volatile uint8_t *)(lv + 0xF4Cu) == 0u);
                 uint32_t slot = rot ? ((R(0x20061210u) >> 4) + 3u) & 3u : 0u;
                 (void)ridx;
                 uint32_t yb = *(const volatile uint32_t *)(lvbm + 0x4Cu + slot * 4u);
@@ -851,7 +953,8 @@ static uint32_t hw_jpeg_submit(const lv_frame_src_t *src, uint32_t out_w, uint32
     *(uint16_t *)(cfg + 0x12u) = (uint16_t)out_w;
     *(uint16_t *)(cfg + 0x14u) = (uint16_t)out_h;
     *(uint16_t *)(cfg + 0x16u) = 4u;
-    g_jcs_cfg[6] = JPG_MAX_BYTES;
+    uint32_t max_jpg = (g_blk_size && g_blk_size < JPG_MAX_BYTES) ? (g_blk_size - 64u) : JPG_MAX_BYTES;
+    g_jcs_cfg[6] = max_jpg;
     g_jcs_cfg[8] = g_jpg_q;
     cfg[0x24u] = 0u;    /* full resolution (no 1/2 downscale) */
     cfg[0x25u] = 0u;
@@ -894,7 +997,9 @@ static uint32_t q_next(uint32_t q, uint32_t got, uint32_t target) {
     return want > q ? q + ((want - q + 1u) >> 1) : q - ((q - want + 1u) >> 1);
 }
 
-/* Wait for the frame hw_jpeg_submit started; its JPEG byte count, or 0. */
+/* Wait for the frame hw_jpeg_submit started; its JPEG byte count, or 0.
+ * Only invalidates the first 32 B cache line here to verify SOI (0xFF 0xD8); the caller runs cache_inv_dma() on the
+ * full JPEG payload while the NEXT frame encodes in hardware (zero critical-path cache-sync latency!). */
 static uint32_t hw_jpeg_wait(uint32_t jcs, const uint8_t *dst, uint32_t target_bytes) {
     uint32_t ptn = 0u;
     ((uint32_t (*)(void *, uint32_t, uint32_t *, int))FW_EFLG_WAIT_OR)(g_eflg, 1u, &ptn, 250);
@@ -907,7 +1012,7 @@ static uint32_t hw_jpeg_wait(uint32_t jcs, const uint8_t *dst, uint32_t target_b
         g_jpg_q = (g_jpg_q > 260u) ? (g_jpg_q - 160u) : 100u;
         return 0u;
     }
-    cache_sync_range((uint32_t)dst, n);
+    cache_inv_dma((uint32_t)dst, 32u);
     /* Verify SOI marker (0xFF 0xD8) */
     if (n < 4u || dst[0] != 0xFFu || dst[1] != 0xD8u) { g_enc_bad++; return 0u; }
 
@@ -921,7 +1026,9 @@ static uint32_t hw_jpeg_wait(uint32_t jcs, const uint8_t *dst, uint32_t target_b
 static uint32_t hw_jpeg_encode_crop(const lv_frame_src_t *src, uint32_t out_w, uint32_t out_h,
                                     uint32_t target_bytes) {
     uint32_t jcs = hw_jpeg_submit(src, out_w, out_h, g_jpg_buf[0]);
-    return jcs ? hw_jpeg_wait(jcs, g_jpg_buf[0], target_bytes) : 0u;
+    uint32_t n = jcs ? hw_jpeg_wait(jcs, g_jpg_buf[0], target_bytes) : 0u;
+    if (n) cache_inv_dma((uint32_t)g_jpg_buf[0], n);
+    return n;
 }
 
 /* --- OSD0 compact HUD --- */
@@ -1287,15 +1394,15 @@ static void pool_info(uint32_t *free_total, uint32_t *largest) {
 }
 
 /* --- Card writer task fed by a ring of large blocks: capture never waits for the card --- */
-#define RING_BLKS  4u                  /* power of 2 */
-#define WR_STACK   0x2000u
-#define WR_PRI     15                  /* above the GUI (16), so a busy GUI does not starve the card */
-#define CAP_PRI    10                  /* recording loop: it sleeps in the codec and frame waits */
+#define RING_BLKS      8u              /* power of 2 (32 MiB / 8 = 4 MiB blocks: 7 blocks cushion while 1 writes) */
+#define WR_CHUNK_BYTES (1u << 20)      /* 1 MiB chunks (>= fw 0x40a28514 1 MiB fast L2-way-clean threshold) */
+#define WR_STACK       0x2000u
+#define WR_PRI         15              /* above the GUI (16), so a busy GUI does not starve the card */
+#define CAP_PRI        10              /* recording loop: it sleeps in the codec and frame waits */
 
 typedef struct { uint32_t tskatr, exinf, task, itskpri, stksz, stk; } t_ctsk_t;
 
 static uint8_t *g_ring;                /* RING_BLKS blocks of g_blk_size bytes */
-static uint32_t g_blk_size;
 static volatile uint32_t g_blk_len[RING_BLKS];
 static volatile uint32_t g_ring_head, g_ring_tail;  /* blocks handed to the writer / written by it */
 static volatile uint32_t g_wr_fh, g_wr_run, g_wr_err, g_wr_alive, g_wr_max_ms;
@@ -1309,8 +1416,19 @@ static void writer_task(uint32_t exinf) {
         __asm__ volatile("dmb" : : : "memory");
         uint32_t i = g_ring_tail & (RING_BLKS - 1u);
         if (!g_wr_err) {
+            const uint8_t *base = g_ring + i * g_blk_size;
+            uint32_t rem = g_blk_len[i], off = 0u;
             uint32_t t0 = api->ticks_ms();
-            if (!api->file_write(g_wr_fh, g_ring + i * g_blk_size, g_blk_len[i])) g_wr_err = 1u;
+            /* Slice into [1 MiB, 2 MiB) writes: every full-block write stays >= 1 MiB (fw 0x40a28514 uses 8-way PL310
+             * clean instead of IRQ-disabled per-line range clean), while yielding 1 ms between slices so SD DMA never
+             * saturates the DDR bus across multiple 3K frame periods. */
+            while (rem > 0u && !g_wr_err) {
+                uint32_t n = (rem >= 2u * WR_CHUNK_BYTES) ? WR_CHUNK_BYTES : rem;
+                if (!api->file_write(g_wr_fh, base + off, n)) g_wr_err = 1u;
+                off += n;
+                rem -= n;
+                if (rem > 0u && g_wr_run) api->sleep_ms(1u);
+            }
             uint32_t dt = api->ticks_ms() - t0;
             if (dt > g_wr_max_ms) g_wr_max_ms = dt;
         }
@@ -1403,7 +1521,7 @@ static int y_unwritten(const lv_frame_src_t *s) {
     static const uint8_t fx[5] = { 2, 1, 3, 1, 3 }, fy[5] = { 2, 1, 1, 3, 3 };  /* quarters of w and h */
     for (uint32_t i = 0u; i < 5u; i++) {
         uint32_t a = (s->y_base + (s->h * fy[i] >> 2) * s->pitch + (s->w * fx[i] >> 2)) & ~3u;
-        cache_sync_range(a, 4u);
+        cache_inv_dma(a, 4u);
         if (*(const volatile uint32_t *)a != 0xFFFFFFFFu) return 0;
     }
     return 1;
@@ -1448,7 +1566,10 @@ static void record_avi_session(void) {
             return;
         }
     } else {
-        for (uint32_t bs = udiv32(g_ring_mb << 20, RING_BLKS); !g_ring && bs >= JPG_MAX_BYTES; bs >>= 1) {
+        uint32_t min_bs = (out_w * out_h >= 4000000u) ? JPG_MAX_BYTES : (1u << 20);
+        uint32_t bs = udiv32(g_ring_mb << 20, RING_BLKS);
+        if (bs < min_bs) bs = min_bs;
+        for (; !g_ring && bs >= min_bs; bs >>= 1) {
             g_ring = (uint8_t *)api->alloc(bs * RING_BLKS);
             g_blk_size = bs;
         }
@@ -1492,20 +1613,18 @@ static void record_avi_session(void) {
     g_cpw_n = g_cpw_sum = g_cpw_max = g_cpw_to = 0u;
     g_k3_seen = g_k3_chk = g_k3_unk = g_k3_late = g_k3_lag_sum = g_k3_lag_max = 0u;
     uint32_t missed = 0u;               /* sensor frames that came and went between two encodes */
-    uint32_t enc_n = 0u, enc_ms_sum = 0u, enc_max = 0u, sub_ms_sum = 0u;
+    uint32_t enc_n = 0u, enc_ms_sum = 0u, enc_max = 0u, sub_ms_sum = 0u, ci_ms_sum = 0u;
     uint32_t pend_n = 0u, pend_t = 0u;  /* encoded frame waiting to be stored (in g_jpg_buf[pend_k]) */
     uint32_t k = 0u, pend_k = 0u;
     uint32_t last_vsync = 0xFFFFFFFFu;
     const uint32_t full0 = src.is_fullres;  /* the source kind the clip started on */
-    /* 3K (mode 0x24, still LV): ColorProcess writes slot 0 line by line through almost the whole frame (24p: ~40 of
-     * 41.7 ms), so it is never idle; the codec reads about twice as fast, so started early it overtook the write and
-     * the seam floated around mid-frame (KP MJP_0058, rows 800-920 of 1680 with a 12 ms start). Timed start instead:
-     * at VD + (last row read) x (row time) - 8 ms the codec, even at its fastest, stays behind the write and is done
-     * before the next frame's write reaches it. Row time = 2 XHS of hd clocks at 72.115 MHz. Only from a VD whose
-     * time is known to ~1 ms (seen while idle or while the codec ran); else that frame is skipped. */
+    /* 3K (mode 0x24, 1-slot still LV): ColorProcess writes slot 0 line by line through almost the whole frame (24p:
+     * ~40 of 41.7 ms), so it is never idle; timed start at VD + (last row read) x (row time) - 8 ms keeps the codec
+     * behind the write and done before the next frame's write reaches it. When 4-slot rotating 3K (3k_rot=1, src.rot=1)
+     * is active, k3_d = 0 and the codec starts immediately on the completed slot (YWBANK - 1) & 3! */
     /* t_chk: last ms the counter read unchanged; t_vd_us: the VD time used, us since t_start */
     uint32_t k3_d = 0u, k3_per_us = 0u, k3_have = 0u, t_vd_us = 0u, t_chk = 0u, seen_v = 0xFFFFFFFFu, seen_t = 0u;
-    if (pr->use_debug_lv && src.still) {
+    if (pr->use_debug_lv && src.still && !src.rot) {
         uint32_t hd = g_ssd19_slot ? g_sync19_custom.hd : 758u, vd = g_ssd19_slot ? g_sync19_custom.vd : 6348u;
         k3_per_us = udiv32(hd * vd * 200u, 14423u);  /* frame period: hd x vd / 72.115 MHz */
         uint32_t rows = (((src.h - out_h) >> 1) & ~1u) + out_h;
@@ -1558,8 +1677,15 @@ static void record_avi_session(void) {
          * that encoded junk at ~500 fps and starved the GUI until the burst was full */
         if (!get_lv_frame_src(&src) || src.is_fullres != full0 || src.w < out_w || src.h < out_h) { why = "src"; break; }
         if (src.vsync == last_vsync) {  /* a ring index change is a recipe handout, not a frame */
-            t_chk = api->ticks_ms();
-            api->sleep_ms(1);
+            if (src.is_fullres) {
+                if (lv_wait_vsync(last_vsync, &t_chk) && k3_d) {
+                    uint32_t vnow = lv_vsync();
+                    if (vnow != last_vsync) { seen_v = vnow; seen_t = api->ticks_ms(); }
+                }
+            } else {
+                t_chk = api->ticks_ms();
+                api->sleep_ms(1);
+            }
             continue;
         }
         if (src.is_fullres && last_vsync != 0xFFFFFFFFu) {
@@ -1570,14 +1696,8 @@ static void record_avi_session(void) {
         last_vsync = src.vsync;
         if (k3_d) {
             uint32_t now = api->ticks_ms();
-            /* KP 1b7d6ce: the codec often ends just before the next VD, so requiring a VD seen while idle or during
-             * the encode skipped every other frame (11.3 fps); a change found <= 8 ms after an unchanged read is late
-             * by at most that, which only starts the codec later (still before the next frame's write reaches it) */
-            /* KP f5b803d (k3=25/281/unk186): the JPEG's cache sync after the codec often hid the VD for > 8 ms. Now:
-             * the last VD time + dv periods, clamped into (last unchanged read, now] where this VD surely was; the
-             * clamp keeps a period error from adding up. A late "now" only starts the codec later (safe side). */
             uint32_t now_us = (now - t_start) * 1000u, lo_us = (t_chk - t_start) * 1000u;
-            if (seen_v == src.vsync && dv == 1u) { t_vd_us = (seen_t - t_start) * 1000u; g_k3_seen++; } /* seen while the codec ran */
+            if (seen_v == src.vsync && dv == 1u) { t_vd_us = (seen_t - t_start) * 1000u; g_k3_seen++; } /* exact ISR or watch */
             else if (k3_have || (!first && now - t_chk <= 8u)) {
                 uint32_t pred = k3_have ? t_vd_us + dv * k3_per_us : now_us;
                 t_vd_us = pred < lo_us ? lo_us : (pred > now_us ? now_us : pred);
@@ -1585,35 +1705,44 @@ static void record_avi_session(void) {
             } else { seen_v = 0xFFFFFFFFu; g_k3_unk++; continue; }              /* first VD, time unknown: next one */
             k3_have = 1u;
             seen_v = 0xFFFFFFFFu;
-            uint32_t lag = udiv32(now_us - t_vd_us, 1000u);
+            uint32_t lag = (now_us > t_vd_us) ? udiv32(now_us - t_vd_us, 1000u) : 0u;
             g_k3_lag_sum += lag; if (lag > g_k3_lag_max) g_k3_lag_max = lag;
-            while ((api->ticks_ms() - t_start) * 1000u < t_vd_us + k3_d * 1000u) api->sleep_ms(1);
+            uint32_t tgt_ms = t_start + udiv32(t_vd_us + k3_d * 1000u + 500u, 1000u);
+            while ((int32_t)(tgt_ms - api->ticks_ms()) > 0) {
+                uint32_t dms = tgt_ms - api->ticks_ms();
+                api->sleep_ms(dms > 10u ? 10u : dms);
+            }
             if (!get_lv_frame_src(&src) || src.is_fullres != full0 || src.w < out_w || src.h < out_h) { why = "src"; break; }
             if (src.vsync != last_vsync) { g_k3_late++; continue; }             /* a VD went by meanwhile: too late */
         } else if (src.is_fullres) {  /* wait (bounded) for ColorProcess idle: rotating slots then take the slot before the bank;
             * still LV's only slot 0 is rewritten every frame, and encoding from the VD on tore the frame where the codec
             * overtook ColorProcess (KP MJP_0048: seam at 48% height). After idle the codec (~7 ms) stays ahead of the next write. */
             uint32_t tw = api->ticks_ms(), lim = src.rot ? 12u : 40u;
-            while ((R(0x20060004u) & 0xFu) && api->ticks_ms() - tw < lim) { if (!src.rot) api->sleep_ms(1); }
+            while ((R(0x20060004u) & 0xFu) && api->ticks_ms() - tw < lim) {
+                if (!src.rot || pr->use_debug_lv) api->sleep_ms(1);
+            }
             uint32_t dw = api->ticks_ms() - tw;
             g_cpw_n++; g_cpw_sum += dw; if (dw > g_cpw_max) g_cpw_max = dw;
             if (R(0x20060004u) & 0xFu) g_cpw_to++;
             if (!get_lv_frame_src(&src) || src.is_fullres != full0 || src.w < out_w || src.h < out_h) { why = "src"; break; }
         }
-        if (src.is_fullres && y_unwritten(&src)) g_pink++;
+        if (src.is_fullres && (enc_n < 8u || !(enc_n & 63u)) && y_unwritten(&src)) g_pink++;
 
         uint32_t te0 = api->ticks_ms();
         uint32_t jcs = hw_jpeg_submit(&src, out_w, out_h, g_jpg_buf[k]);
         sub_ms_sum += api->ticks_ms() - te0;  /* codec mutex wait + setup */
 
-        /* While the codec runs: store the previous frame and draw the HUD */
+        /* While the codec runs in HW: invalidate & store the previous frame (0 ms critical-path cache sync!) and HUD */
         int full = 0;
         if (pend_n) {
+            uint32_t tci = api->ticks_ms();
+            cache_inv_dma((uint32_t)g_jpg_buf[pend_k], pend_n);
+            ci_ms_sum += api->ticks_ms() - tci;
             full = !store_frame(g_jpg_buf[pend_k], pend_n, pend_t);
             pend_n = 0u;
         }
         uint32_t now = api->ticks_ms();
-        if (now - t_hud >= 250u) {
+        if (now - t_hud >= 500u) {
             uint32_t dt = (now > t_start) ? (now - t_start) : 1u;
             if (pr->cap_fps_x10 >= 1000u || pr->use_debug_lv) {  /* 100+ fps & 3K: LV AE integrating over N frames (SVR) divides the rate */
                 uint32_t lvs = lv_service(), fe = ram_ptr(lvs) ? *(const volatile uint32_t *)(lvs + 0xA38u) : 0u;
@@ -1626,17 +1755,13 @@ static void record_avi_session(void) {
             t_hud = now;
         }
 
-        if (k3_d && jcs) {  /* 3K: watch for the next VD while the codec runs, to time the next start */
-            uint32_t tc = api->ticks_ms();
-            while (!g_jcs_done && api->ticks_ms() - tc < 250u) {
-                uint32_t v = lv_vsync();
-                if (v == last_vsync) t_chk = api->ticks_ms();
-                else if (seen_v == 0xFFFFFFFFu) { seen_v = v; seen_t = api->ticks_ms(); }
-                api->sleep_ms(1);
-            }
-            if (lv_vsync() == last_vsync) t_chk = api->ticks_ms();
+        if (k3_d && jcs) {  /* check VD edge right before blocking on g_eflg (zero sleep_ms(1) polling jitter!) */
+            uint32_t v = lv_vsync();
+            if (v == last_vsync) t_chk = api->ticks_ms();
+            else if (seen_v == 0xFFFFFFFFu) { seen_v = v; seen_t = api->ticks_ms(); }
         }
         uint32_t jlen = jcs ? hw_jpeg_wait(jcs, g_jpg_buf[k], target_bytes) : 0u;
+        if (k3_d && lv_vsync() == last_vsync) t_chk = api->ticks_ms();
         uint32_t te = api->ticks_ms() - te0;
         enc_n++;
         enc_ms_sum += te;
@@ -1648,7 +1773,10 @@ static void record_avi_session(void) {
         if (full) { why = "full"; break; }
         if (g_max_frames && r->frames + (pend_n ? 1u : 0u) >= g_max_frames) { why = "max"; break; }
     }
-    if (pend_n && !store_frame(g_jpg_buf[pend_k], pend_n, pend_t)) why = "full";
+    if (pend_n) {
+        cache_inv_dma((uint32_t)g_jpg_buf[pend_k], pend_n);
+        if (!store_frame(g_jpg_buf[pend_k], pend_n, pend_t)) why = "full";
+    }
     uint32_t frames = r->frames, movi_bytes = r->movi_bytes, max_frame_sz = r->max_frame;
     uint32_t t_first = r->t_first, t_last = r->t_last, dropped = r->dropped;
 
@@ -1676,6 +1804,7 @@ static void record_avi_session(void) {
     }
     api->free(g_ring);
     g_ring = (uint8_t *)0;
+    g_blk_size = 0u;
     uint32_t pool_free1 = 0u, pool_big1 = 0u;
     pool_info(&pool_free1, &pool_big1);
     {
@@ -1721,7 +1850,7 @@ static void record_avi_session(void) {
     uint32_t mbps_x10 = udiv32(udiv32(movi_bytes, 1024u) * 10u, cap_ms);
     uint32_t avg_enc = enc_n ? udiv32(enc_ms_sum, enc_n) : 0u;
 
-    char line[320];  /* the SAVED line reaches ~290 with the k3 field */
+    char line[336];  /* the SAVED line reaches ~300 with the ci= and k3= fields */
     char *p = put_s(line, "[MJPEG] SAVED ");
     p = put_s(p, path);
     p = put_s(p, " "); p = put_u(p, out_w); p = put_s(p, "x"); p = put_u(p, out_h);
@@ -1733,6 +1862,7 @@ static void record_avi_session(void) {
     p = put_s(p, "MB/s enc="); p = put_u(p, avg_enc);
     p = put_s(p, "ms max="); p = put_u(p, enc_max);
     p = put_s(p, " sub="); p = put_u(p, enc_n ? udiv32(sub_ms_sum, enc_n) : 0u);
+    p = put_s(p, " ci="); p = put_u(p, enc_n ? udiv32(ci_ms_sum, enc_n) : 0u);
     p = put_s(p, " fail="); p = put_u(p, g_enc_to); p = put_s(p, "/"); p = put_u(p, g_enc_ovf);
     p = put_s(p, "/"); p = put_u(p, g_enc_bad);
     p = put_s(p, " pink="); p = put_u(p, g_pink);
@@ -1820,6 +1950,8 @@ static void load_config(void) {
                 } else if (str_eq(p, "3k_vd")) {
                     uint32_t v = parse_u32(val);
                     if (v == 0u || (v >= 4060u && v <= 9000u)) g_3k_vd = v;
+                } else if (str_eq(p, "3k_rot")) {
+                    g_3k_rot = parse_u32(val) ? 1u : 0u;
                 } else if (str_eq(p, "override_sensor")) {
                     g_override_sens = parse_u32(val) ? 1u : 0u;
                 }

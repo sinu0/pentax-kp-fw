@@ -410,6 +410,44 @@ def run_ring_burst_steps(q: Session, sd: Path, clip: Path) -> None:
     toggle_app(q)
     assert q.wait(r"\[MJPEG\] stopped", 5000, at), q.text()[-1500:]
 
+    # 9. 4-slot rotating 3K (3k_rot=1: CreateRecipeSequence type 2 at 0x4067495C -> Ch0 rotates across all 4 slots,
+    #    f4c=0, rot=1, zero 28 ms timed wait, zero tear/seam across 3 full frames = 125 ms)
+    (sd / "KPHB/MJPEG.INI").write_text("preset=12\r\nmax_frames=6\r\n3k_rot=1\r\nlv_cap=1\r\n", newline="")
+    at = len(q.log)
+    toggle_app(q)
+    assert q.wait(r"\[MJPEG\] started preset=12", 5000, at), q.text()[-1500:]
+    q.run(500)
+    q.press("menu", 150)
+    q.run(500)
+    w_rot = read_u32(q, 0x4067495C)
+    assert w_rot == 0xE3A05002, f"3k_rot=1 did not patch 0x4067495C: 0x{w_rot:08x}"
+    print(f"  ok  3k_rot=1 patched CreateRecipeSequence 0x4067495C -> 0x{w_rot:08x}")
+    at = len(q.log)
+    q.hold("live")
+    assert q.wait(r"New Mode Id 3$", 20_000, at), q.text()[-2000:]
+    assert q.wait(r"\[MJPEG\] yw ctl=", 15_000, at), q.text()[-2000:]
+    log_tail = (sd / "KPHB/MJPEG.LOG").read_text()[-1500:]
+    assert re.search(r"sensor mode=36 sync=25 hd=708 vd=42(48|50) .* dbg=1:6 f4c=0", log_tail), log_tail
+    print("  ok  3K 4-slot rotating active in LV: mode=36 sync=25 hd=708 vd=4248 dbg=1:6 f4c=0")
+    at_rec = len(q.log)
+    q.press("raw", 150)
+    assert q.wait(r"REC START .* 2992x1680 \(src 3000x2000 rot 1\)", 10_000, at_rec), q.text()[-2500:]
+    assert q.wait(r"\[MJPEG\] SAVED C:\\KPHB\\MJPEG\\MJP_0013\.AVI", 60_000, at_rec), q.text()[-2500:]
+    avi = sd / "KPHB/MJPEG/MJP_0013.AVI"
+    line = saved_line(q.text(), "MJP_0013.AVI")
+    assert "k3=" not in line and "pink=0" in line, line  # rotating 4-slot uses cpw=, NOT 1-slot k3= timed start!
+    st = verify_avi(avi, 2992, 1680, 6, None, q.text())
+    print(f"  ok  MJP_0013.AVI (3K 24p 4-slot rot=1): 2992x1680 6 frames @ {st['r_frame_rate']}, {avi.stat().st_size} B, {line.split(' enc=')[1]}")
+    q.hold("live", False)
+    assert q.wait(r"New Mode Id 1$", 10_000, len(q.log)), q.text()[-1500:]
+    q.run(500)
+    at = len(q.log)
+    toggle_app(q)
+    assert q.wait(r"\[MJPEG\] stopped", 5000, at), q.text()[-1500:]
+    w_rest = read_u32(q, 0x4067495C)
+    assert w_rest == 0x13A05002, f"0x4067495C not restored on stop: 0x{w_rest:08x}"
+    print(f"  ok  Clean stop restored CreateRecipeSequence 0x4067495C -> 0x{w_rest:08x}")
+
     no_firmware_errors(q)
 
 

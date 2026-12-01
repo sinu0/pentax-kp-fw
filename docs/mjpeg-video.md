@@ -416,4 +416,41 @@ Copy `mjpeg.kphb` from branch `mjpeg-3k-alt`, set `lv_cap=1` in `C:\KPHB\MJPEG.I
 5. **3K 30p (`preset=12`, `3k_mode=30`)**: test whether IMX271 `RO=7` accepts stock HS `XHS=540` (`vd=4456`, `vd/s*10=~300`); if `RO=7` rejects `540` or ColorProcess+JPEG exceeds `33.3 ms`, bisect `3k_hd` between `540` and `708` in `MJPEG.INI`.
 6. **Exit check**: leave LV, cycle to Preset 5 (`1080p60`), enter LV and verify `LV slots` returned to stock 65 MB and normal still capture works.
 
+## 3K 24p bottleneck analysis & fixes (branch `mjpeg-3k-perf`, 2026-12-01) `[code]` `[QEMU]`
+
+Why `MJP_0066`/`0067` (480 KB target, 24p timed start at `VD + 28 ms`) averaged **21.1 fps** (`enc=20 ms avg / 59 max`, `k3=60/444/unk1/late14/lag5:85`) — and how to reach full **24.00 fps without shrinking JPEG quality**:
+
+### Root causes & fixes
+
+1. **Synchronous 15,360-iteration L1+PL310 cache sync in `hw_jpeg_wait()` (~7–10 ms/frame on critical path, lockless PL310 race) `[code]`:**
+   - `cache_sync_range(dst, 480 KB)` ran `svc #13` for 15,360 MVA iterations on a **32 KB L1 cache** (1,024 lines) plus 15,360 lockless MMIO writes to `PL310+0x7F0` on a **256 KB PL310 L2** (8 ways) synchronously inside `hw_jpeg_wait()` — delaying VD detection past 8 ms on 186/490 frames (`f5b803d`) and adding ~8 ms to `enc` (`lag=5 ms avg`).
+   - **Fix:** `cache_inv_dma()` uses the firmware's own thread-safe L2-first order (`0x40a284e0` architecture): for `>= 32 KB`, calls **`0x40982A88`** (per-way PL310 clean+inv all 8 ways with `svc #7` + HW spinlock `0x40342190` — 8 MMIO writes, ~0.25 ms) followed by **`svc #10`** (L1 clean+inv all 32 KB, 1,024 lines); for `< 32 KB`, **`0x40982AEC`** (thread-safe PL310 inv range) + **`svc #11`** (L1 inv range).
+   - **Zero critical-path latency:** `hw_jpeg_wait()` now invalidates only **32 B** (1 cache line) for SOI verification (`0xFF 0xD8`); full `cache_inv_dma(g_jpg_buf[pend_k], pend_n)` runs **in parallel while the next frame encodes in HW JPEG** (logged as `ci=` in `SAVED`).
+
+2. **Monolithic 8 MiB `file_write()` bursts causing 59 ms `enc` / 85 ms `lag` stalls `[code]`:**
+   - `RING_BLKS = 4` (`32 MiB / 4 = 8 MiB` blocks) handed 8 MiB to `api->file_write()` in one call; firmware's cache dispatcher `0x40a284e0` switches from IRQ-disabled per-line PL310 clean (`0x40982B54`, `svc #7` across the entire loop) to 8-way PL310 clean (`0x40982A24`) at **`>= 0x100000` (1 MiB)** (`0x40a28514`).
+   - **Fix:** `RING_BLKS` raised to **8** (`4 MiB` blocks, 7-block cushion); `writer_task()` slices writes into **`[1 MiB, 2 MiB)`** chunks (every full-block slice stays `>= 1 MiB` so it hits the fast 8-way clean path, with a 1 ms yield between slices so SD DMA never starves DDR across multiple frames).
+
+3. **`sleep_ms(1)` VSYNC & JPEG polling jitter + per-frame overhead `[code]`:**
+   - Replaced `sleep_ms(1)` frame polling with the firmware's **VSYNC `EventFlag` (`lv + 0x9848` bit 4, TA_WMUL, never cleared)** via `lv_wait_vsync()`, waking directly on the VSYNC ISR pass (0 ms polling lag).
+   - Removed the 3K `while (!g_jcs_done) sleep_ms(1)` polling loop; `hw_jpeg_wait()` blocks directly on `g_eflg` (`WaitOr_2`).
+   - Upgraded `mem_copy()` to 8-word (`32 B`) `ldmia/stmia` bursts (4-aligned) and 4-word unrolled shift-merge (2-aligned).
+   - Sampled `y_unwritten()` (5× cache invalidates) on frames `0..7` and every 64th frame instead of every frame; throttled recording `hud_draw()` (213 KB `dcache_clean`) from 250 ms to 500 ms.
+
+4. **4-slot rotating 3K (`3k_rot=1` in `MJPEG.INI`, eliminates the 28 ms single-slot wait completely) `[code]` `[QEMU]`:**
+   - In still LV (`CreateRecipeSequence` `0x406748D0`), recipe type 0 sets `recipe+0x440 = 1` (single-slot direct line-by-line Ch0 into slot 0, forcing a 28 ms timed wait out of 41.7 ms).
+   - Patching `0x4067495C` (`movne r5, #2` `0x13A05002` -> `mov r5, #2` `0xE3A05002`, with multi-VA `icache_evict` fix and clean restore on exit) switches 3K into the firmware's own **4-slot rotating recipe type 2** (`recipe+0x440 = 0`, `lv+0xF4C = 0`, Ch0 rotates over all 4 already-allocated 3K `lvbm` slots via `YWBANK`, LCD resize reads `recipe+0x58` with `recipe+0x38d = 1`, Ch1 disabled under `eDebugLV`).
+   - `get_lv_frame_src()` verifies `*(uint8_t *)(lv + 0xF4C) == 0` as ground truth: when active (`rot=1`), `k3_d = 0` (codec starts immediately at VSYNC on completed slot `(YWBANK - 1) & 3` with a **3-frame / 125 ms tear-free window**); if not active (`f4c=1`), it falls back automatically to the optimized 1-slot `k3_d` path.
+   - Default remains `3k_rot=0` (100% pure RAM, zero `.text` patches) so fixes #1–#3 can be validated on KP first, then `3k_rot=1` tested via `MJPEG.INI`.
+
+### QEMU verification (`tests/test_qemu_mjpeg.py`) `[QEMU]`
+- All 13 clips (`MJP_0001..0013`) + `test_kphb_build.py` pass with zero firmware asserts/aborts:
+  - 1-slot 3K 15p/22p/24p (`3k_rot=0`), 400-frame ring wrap across 8 blocks (`blk=39, miss=0, drop=0`), RAM bursts, clean restores.
+  - 4-slot rotating 3K 24p (`3k_rot=1`, `MJP_0013.AVI`): `0x4067495C -> 0xe3a05002`, `sensor mode=36 sync=25 hd=708 vd=4248 dbg=1:6 f4c=0`, `REC START ... rot 1`, 6 valid `2992×1680` frames (`pink=0, ci=0, cpw=0/0/to0`, no `k3=` timed wait), clean restore `0x4067495C -> 0x13a05002`.
+
+### KP test steps (2-step comparison at full 480 KB quality)
+1. **Default (`3k_rot=0`, zero `.text` patch, full 480 KB target)** — Preset 12 (`3K 16:9 24p`), `lv_cap=1`: check `MJPEG.LOG` for `enc=` drop (~20 ms -> ~11–13 ms), `ci=0`, `lag=0..1`, `cap=` ~23.9–24.0 fps, `miss=0`, no seam.
+2. **4-slot rotating 3K (`3k_rot=1` in `MJPEG.INI`)** — Preset 12 (`3K 16:9 24p`, then Preset 11 `3K 3:2 22p` and `3k_mode=30`): verify `f4c=0`, `rot 1`, `pink=0`, `cpw=` small, no seam on a fast pan, and full sensor FPS at 480–560 KB/frame.
+
+
 
