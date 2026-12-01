@@ -65,7 +65,7 @@ export function showError(msg) {
 const OK_TOAST = {
   "/api/shoot": (j) => (j.file ? `Shot saved: ${j.file.split("\\").pop()}` : ""),
   "/api/af": (_, b) => (b.on ? "AF on" : "AF released"),
-  "/api/focus": (j, b) => `Focus ${b.steps > 0 ? "+" : ""}${b.steps} (position ${j.pos ?? "?"})`,
+  "/api/focus": (j, b) => (j.moved === false ? `Focus not moved: ${j.note}` : `Focus ${b.steps > 0 ? "+" : ""}${b.steps} (position ${j.pos ?? "?"})`),
   "/api/dial": (_, b) => `Dial ${b.dial} ${b.val}`,
   "/api/download": (j) => `Downloaded to ${j.local}`,
   "/api/rate": () => "Rating saved",
@@ -105,7 +105,8 @@ export async function api(path, body, { method, quiet } = {}) {
 let keyChain = Promise.resolve();
 export const sendKey = (body) => (keyChain = keyChain.then(() => api("/api/key", body)));
 const q = (path) => encodeURIComponent(path);
-export const thumbUrl = (path, size) => (S.demo ? S.demo.thumbUrl(path) : `/api/thumb?path=${q(path)}${size ? `&size=${size}` : ""}`);
+// `bytes` (the listed size) keys the caches: a new photo under an old camera path (card formatted) is another URL
+export const thumbUrl = (path, size) => (S.demo ? S.demo.thumbUrl(path) : `/api/thumb?path=${q(path)}${size ? `&size=${size}` : ""}${files.get(path)?.size ? `&bytes=${files.get(path).size}` : ""}`);
 export const camFileUrl = (path) => (S.demo ? S.demo.camFileUrl(path) : `/api/file?path=${q(path)}`);
 export const localUrl = (local) => (S.demo ? S.demo.localUrl(local) : `/${local.split("/").map(q).join("/")}`);
 
@@ -139,8 +140,17 @@ export async function download(path) {
   return j.local;
 }
 
-// The sidecar lives next to the downloaded file, so rating downloads first.
-export async function rate(path, patch) {
+// The sidecar lives next to the downloaded file, so rating downloads first. One call per photo at a time: `p` then `4`
+// within one round trip built both bodies from the same old record, and the second sent pick:null over the pick.
+const rateQueue = new Map();
+export function rate(path, patch) {
+  const done = (rateQueue.get(path) ?? Promise.resolve()).then(() => rateNow(path, patch));
+  const tail = done.catch(() => false);
+  rateQueue.set(path, tail);
+  tail.then(() => { if (rateQueue.get(path) === tail) rateQueue.delete(path); });
+  return done;
+}
+async function rateNow(path, patch) {
   const local = await download(path);
   if (!local) return false;
   const r = { rating: 0, pick: null, ...ratings.get(path), ...patch };

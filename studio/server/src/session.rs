@@ -287,8 +287,14 @@ impl Sessions {
 
     /// `local` when it is one of `current_files`.
     pub fn current_file(&self, local: &str) -> Result<PathBuf> {
-        let f = self.current_files().into_iter().find(|f| f.0 == local);
-        f.map(|f| f.1).ok_or_else(|| Error::Refused(format!("not a file of the current session: {local:?}")))
+        let f = {
+            let (name, m) = &*self.cur.lock().unwrap();
+            local
+                .strip_prefix(&format!("session/{name}/"))
+                .filter(|r| r.split('/').all(|p| safe_name(p).is_ok()) && m.files.values().any(|x| x == r))
+                .map(|r| self.dir.join(name).join(r))
+        };
+        f.filter(|p| p.is_file()).ok_or_else(|| Error::Refused(format!("not a file of the current session: {local:?}")))
     }
 
     /// The current session's copy of a camera file, when it is downloaded.
@@ -296,6 +302,21 @@ impl Sessions {
         let (name, m) = &*self.cur.lock().unwrap();
         let rel = m.files.get(&norm_cam_path(cam))?;
         self.dir.join(name).join(rel).is_file().then(|| format!("session/{name}/{rel}"))
+    }
+
+    /// `cam` now names another photo: its old local file stays in the index under `cam#old-N` (the client list and
+    /// annotations keep it), and a new download of `cam` takes a new name.
+    pub fn forget(&self, cam: &str) {
+        let key = norm_cam_path(cam);
+        let files = &mut self.cur.lock().unwrap().1.files;
+        // the whole old shot: its RAW+JPEG twin too, else the new photo would pair with the old one's stem
+        let stem = key.rsplit_once('.').map_or(key.clone(), |k| format!("{}.", k.0));
+        let old: Vec<String> = files.keys().filter(|k| **k == key || (k.starts_with(&stem) && !k[stem.len()..].contains(['\\', '#']))).cloned().collect();
+        for k in old {
+            let rel = files.remove(&k).unwrap();
+            let n = (1..).find(|n| !files.contains_key(&format!("{k}#old-{n}"))).unwrap();
+            files.insert(format!("{k}#old-{n}"), rel);
+        }
     }
 
     /// Where a new download of `cam` goes: the name it got before (a failed write), the same stem
@@ -312,7 +333,7 @@ impl Sessions {
             let cur = self.cur.lock().unwrap();
             let (t, files) = (&cur.1.template, &cur.1.files);
             let twin = key.rsplit_once('.').map(|k| format!("{}.", k.0));
-            t.contains("{lens}") && !files.contains_key(&key) && !files.keys().any(|k| twin.as_ref().is_some_and(|t| k.starts_with(t.as_str()) && !k[t.len()..].contains('\\')))
+            t.contains("{lens}") && !files.contains_key(&key) && !files.keys().any(|k| twin.as_ref().is_some_and(|t| k.starts_with(t.as_str()) && !k[t.len()..].contains(['\\', '#'])))
         };
         let lens_named = exif.and_then(|e| e["lens_type"].as_str()).filter(|_| need_lens).and_then(crate::files::lens_name);
         let mut cur = self.cur.lock().unwrap();
@@ -323,7 +344,7 @@ impl Sessions {
             r.clone()
         } else {
             let twin = key.rsplit_once('.').map(|k| format!("{}.", k.0));
-            let twin = m.files.iter().find(|(k, _)| twin.as_ref().is_some_and(|t| k.starts_with(t.as_str()) && !k[t.len()..].contains('\\')));
+            let twin = m.files.iter().find(|(k, _)| twin.as_ref().is_some_and(|t| k.starts_with(t.as_str()) && !k[t.len()..].contains(['\\', '#'])));
             let (rel_dir, stem) = match twin {
                 Some((_, r)) => {
                     let (d, f) = r.rsplit_once('/').unwrap_or(("Captures", r));
@@ -416,6 +437,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert_eq!(std::fs::read(&want).unwrap(), b"raw", "{}", s2.info());
+        let _ = (std::fs::remove_dir_all(&d), std::fs::remove_dir_all(&t)); // /tmp is RAM here
     }
 
     #[test]
@@ -455,6 +477,14 @@ mod tests {
         assert_eq!(s2.local_of("C:\\DCIM\\100PENTX\\IMGP0001.PEF"), None);
         s2.select("Shoot1").unwrap();
         assert_eq!(s2.info()["name"], "Shoot1");
+        // a new photo on the same camera path (card formatted): forgotten, it gets a new name, the old file stays
+        s2.forget("C:\\DCIM\\100PENTX\\IMGP0001.PEF");
+        assert_eq!(s2.local_of("C:\\DCIM\\100PENTX\\IMGP0001.PEF"), None);
+        assert!(s2.current_files().iter().any(|f| f.0 == l1), "the old photo stays in the session");
+        let (l5, _) = s2.target("C:\\DCIM\\100PENTX\\IMGP0001.PEF", None).unwrap();
+        assert_ne!(l5, l1);
+        // a fresh name, not the old shot's stem (neither its own #old entry nor its old JPEG twin)
+        assert!(!l5.contains("Shoot1_LookA_0001"), "{l5}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

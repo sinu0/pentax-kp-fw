@@ -97,6 +97,21 @@ pub enum Spec {
 pub const EV_COMP: u32 = 0x2d;
 pub const EV_STEPS: u32 = 0x173;
 
+/// Result of one focus drive: `TooSmall` is the firmware's `result : 1` (under ~6 lens pulses, kaf: ~17 steps).
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Drive {
+    Moved,
+    NoLv,
+    TooSmall,
+}
+
+pub const TOO_SMALL: &str = "step too small for this lens";
+
+/// Whether the agent's `shell camctl_drivefocus` answer carries the firmware's `result : 1` (refused as too small).
+fn too_small(out: &str) -> bool {
+    out.contains("result : 1")
+}
+
 /// The 0x2d code of `clicks` EV steps (1/`per_ev` EV each) from 0, as the camera rounds it (1/3: 64, 61, 59, 56).
 pub fn ev_code(clicks: i32, per_ev: i32) -> u8 {
     (64 - (clicks as f64 * 8.0 / per_ev as f64).round() as i32) as u8
@@ -357,6 +372,9 @@ impl Ctl {
             let _ = hub.run(|c| c.cmd(&["release swr".into(), "release sws".into()])).await;
         }
         hub.shooting.store(false, Relaxed);
+        // every shot sequence ends with swr and sws up, also a half press /api/af held: State.held must say so
+        hub.held.lock().unwrap().retain(|k| k != "sws" && k != "swr");
+        hub.state.send_modify(|_| ());
         r?;
         // the file shows up once it is written; look for up to 8 s (3 s missed it once in QEMU on a busy host)
         let mut found = Vec::new();
@@ -416,16 +434,39 @@ impl Ctl {
         Ok(())
     }
 
-    pub async fn focus(&self, steps: i32) -> Result<()> {
+    /// `camctl_drivefocus`; false when the camera surely did not move: the firmware drives only in live view
+    /// (GuiApp `FUN_404989fc`, docs/af-loop-model.md 4.1), elsewhere it answers at once without a drive.
+    pub async fn focus(&self, steps: i32) -> Result<Drive> {
         if steps == 0 {
-            return Ok(());
+            return Ok(Drive::Moved);
         }
-        let out = self.hub.run(move |c| c.cmd(&[format!("shell camctl_drivefocus {steps}")])).await?;
+        let (out, mode) = self.hub.run(move |c| Ok((c.cmd(&[format!("shell camctl_drivefocus {steps}")])?, c.gui_mode().ok()))).await?;
         if out.contains(" err") {
             return Err(Error::Ptp(format!("camera: {}", out.trim())));
         }
+        // the mode read right after the drive (the status tick can be a second old); unknown counts as moved
+        let moved = mode.is_none_or(|m| matches!(m, 3 | 12)) || self.hub.demo;
+        if !moved {
+            return Ok(Drive::NoLv);
+        }
+        if too_small(&out) {
+            return Ok(Drive::TooSmall); // focus_pos stays, so a pull's next tick carries this step on
+        }
         self.hub.focus_pos.fetch_add(steps, Relaxed);
-        Ok(())
+        Ok(Drive::Moved)
+    }
+
+    fn lv_needed() -> Error {
+        Error::Refused("focus stack/pull needs live view: the camera drives focus only there".into())
+    }
+
+    /// Moves focus for a job; fails the job when the camera did not move (live view left).
+    async fn drive(&self, steps: i32) -> Result<()> {
+        match self.focus(steps).await? {
+            Drive::Moved => Ok(()),
+            Drive::NoLv => Err(Self::lv_needed()),
+            Drive::TooSmall => Err(Error::Refused(TOO_SMALL.into())),
+        }
     }
 
     pub fn list(&self) -> Vec<JobInfo> {
@@ -444,6 +485,12 @@ impl Ctl {
         let (kind, total) = spec.check()?;
         if matches!(spec, Spec::Stack { .. } | Spec::Interval { .. } | Spec::Hdr { .. }) {
             self.shoot_allowed()?;
+        }
+        if matches!(spec, Spec::Stack { .. } | Spec::Pull { .. })
+            && !self.hub.demo
+            && self.hub.state.borrow().gui_mode.is_some_and(|m| !matches!(m, 3 | 12))
+        {
+            return Err(Self::lv_needed());
         }
         let mut cancel = self.cancel.lock().unwrap();
         if cancel.is_some() {
@@ -505,18 +552,18 @@ impl Ctl {
                     let f = self.shoot(None).await?;
                     done(i + 1, f.unwrap_or_else(|| "no new file".into()));
                     if i + 1 < frames && !cancel.load(Relaxed) {
-                        self.focus(step).await?;
+                        self.drive(step).await?;
                         moved += step;
                         self.sleep(Duration::from_millis(settle_ms as u64), cancel).await;
                     }
                 }
                 if ret {
-                    self.focus(-moved).await?;
+                    let _ = self.focus(-moved).await; // best effort: a refusal here must not fail a finished stack
                 }
             }
             Spec::Pull { from, to, duration_s, ease: kind } => {
                 let pos = self.hub.focus_pos.load(Relaxed);
-                self.focus(from - pos).await?;
+                self.drive(from - pos).await?;
                 let n = ((duration_s * 10.0) as i32).max(1);
                 let t0 = Instant::now();
                 for k in 1..=n {
@@ -524,7 +571,10 @@ impl Ctl {
                         break;
                     }
                     let target = from + ((to - from) as f64 * ease(kind.as_deref(), k as f64 / n as f64)).round() as i32;
-                    self.focus(target - self.hub.focus_pos.load(Relaxed)).await?;
+                    // a step the lens refuses as too small is no error: focus_pos stays and the next tick sends more
+                    if self.focus(target - self.hub.focus_pos.load(Relaxed)).await? == Drive::NoLv {
+                        return Err(Self::lv_needed());
+                    }
                     let due = t0 + Duration::from_secs_f64(duration_s * k as f64 / n as f64);
                     self.sleep(due.saturating_duration_since(Instant::now()), cancel).await;
                 }
@@ -556,7 +606,10 @@ impl Ctl {
                         if cancel.load(Relaxed) {
                             break;
                         }
-                        self.ev_to(t, per_ev).await?;
+                        {
+                            let _one = self.shot.lock().await; // the dial clicks must not land on a preset push's control panel
+                            self.ev_to(t, per_ev).await?;
+                        }
                         let f = self.shoot(None).await?;
                         done(i as u32 + 1, format!("{:+} EV: {}", ev[i], f.unwrap_or_else(|| "no new file".into())));
                     }
@@ -564,7 +617,10 @@ impl Ctl {
                 }
                 .await;
                 // the original compensation comes back whatever happened (hdr_plan checked it is on a step)
-                let back = self.ev_to(ev_clicks(orig, per_ev).unwrap_or(0), per_ev).await;
+                let back = {
+                    let _one = self.shot.lock().await;
+                    self.ev_to(ev_clicks(orig, per_ev).unwrap_or(0), per_ev).await
+                };
                 r.and(back)?;
             }
         }
@@ -577,7 +633,7 @@ impl Ctl {
         // the KP drops dial clicks now and then (a large change stopped 2 clicks short), so read back and turn again
         for _ in 0..3 {
             let code = self.hub.run(|c| c.setting_get(EV_COMP)).await?;
-            let cur = ev_clicks(code, per_ev).ok_or_else(|| Error::Ptp(format!("hdr: EV compensation code {code} is not on a step")))?;
+            let cur = ev_clicks(code, per_ev).ok_or_else(|| Error::Ptp(format!("EV compensation: code {code} is not on a step")))?;
             if cur == clicks {
                 return Ok(());
             }
@@ -593,7 +649,7 @@ impl Ctl {
         }
         let (now, want) = (self.hub.run(|c| c.setting_get(EV_COMP)).await?, ev_code(clicks, per_ev));
         if now != want {
-            return Err(Error::Ptp(format!("hdr: EV compensation code {now}, wanted {want} (the dial did not take)")));
+            return Err(Error::Ptp(format!("EV compensation: code {now}, wanted {want} (the EV button + rear dial did not take)")));
         }
         Ok(())
     }
@@ -624,6 +680,14 @@ impl Ctl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn too_small_parse() {
+        // the agent's real answer (QEMU, live view): the firmware's printf output follows `rc`
+        assert!(too_small("shell rc 0\r\nregist controller\r\nunregist controller\r\nresult : 1drivefocus complete.\n"));
+        assert!(!too_small("shell rc 0\r\nregist controller\r\nresult : 0drivefocus complete.\n"));
+        assert!(!too_small("shell rc 0\r\n"));
+    }
 
     #[test]
     fn job_specs() {
@@ -682,6 +746,10 @@ mod tests {
         assert!(usb.shoot_allowed().is_err());
         let interval: Spec = serde_json::from_str(r#"{"type": "interval", "every_s": 5, "frames": 3}"#).unwrap();
         assert!(matches!(usb.start(interval), Err(Error::Refused(_))));
+        // focus jobs need live view when the mode is known
+        let pull: Spec = serde_json::from_str(r#"{"type": "pull", "from": 0, "to": 9, "duration_s": 1}"#).unwrap();
+        usb.hub.state.send_modify(|s| s.gui_mode = Some(1));
+        assert!(matches!(usb.start(pull), Err(Error::Refused(m)) if m.contains("live view")));
         usb.allow_shoot.store(true, Relaxed);
         assert!(usb.shoot_allowed().is_ok());
         assert!(ctl("emu").shoot_allowed().is_ok() && ctl("demo").shoot_allowed().is_ok());

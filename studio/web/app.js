@@ -124,7 +124,7 @@ function banner() {
   b.hidden = !at.length && !camDown;
   if (b.hidden) return;
   const s = Math.max(0, Math.ceil((Math.min(...at) - Date.now()) / 1000));
-  b.textContent = at.length ? `Server connection lost: ${Object.keys(retryAt).join(", ")} — reconnecting${s ? ` in ${s} s` : "…"}` : "Camera disconnected — reconnecting…";
+  b.textContent = at.length ? `Server connection lost: ${Object.keys(retryAt).join(", ")} — reconnecting${s ? ` in ${s} s` : "…"}` : `Camera disconnected${S.state?.error ? `: ${S.state.error}` : ""} — reconnecting…`; // the server says why (e.g. no emulator link)
 }
 setInterval(banner, 500);
 on("state", banner);
@@ -137,7 +137,7 @@ function reconnecting(name, connect, n) {
 let evTries = 0, feedTries = 0;
 function connectEvents() {
   const ws = new WebSocket(wsUrl("/ws/events"));
-  ws.onopen = () => { evTries = 0; delete retryAt.events; banner(); };
+  ws.onopen = () => { evTries = 0; delete retryAt.events; banner(); emit({ type: "reconnected" }); }; // events missed while down: views re-read
   ws.onmessage = (m) => {
     try { emit(JSON.parse(m.data)); } catch (err) { showError(`/ws/events: ${err.message}`); }
   };
@@ -154,17 +154,18 @@ function feedSend(msg) {
   if (S.demo) S.demo.feed(msg);
   else if (feed?.readyState === WebSocket.OPEN) feed.send(JSON.stringify(msg));
 }
-function sendFeedCtl() {
+let lastFrame = { mode: null, t: -1e9 }; // the newest frame's GUI mode: /ws/events can lag /ws/feed (a paused feed's is stale)
+function sendFeedCtl(mode = performance.now() - lastFrame.t < 1000 ? lastFrame.mode : S.state?.gui_mode) { // onFrame passes its frame's mode: the state socket can lag it
   const lvOpt = view.jpeg ? LV_JPEG : view.half ? LV_HALF : 0;
-  const inLv = S.state?.gui_mode === 3 || S.state?.gui_mode === 12; // the OSD choice; the picture follows lvPic (setState, onFrame)
+  const inLv = mode === 3 || mode === 12; // the OSD choice; the picture follows lvPic (setState, onFrame)
   const base = S.tab === "body" ? FEED_FLAGS.lvosd
     : view.layer === "hud" ? (inLv ? FEED_FLAGS.clean : FEED_FLAGS.lvosd)
     : FEED_FLAGS[view.layer];
   feedSend({ flags: lvPic ? base | lvOpt : base & ~1 }); // the picture only in live view and movie; elsewhere the OSD alone
   feedSend({ pause: !(FEED_TABS.includes(S.tab) || S.sweeping) || document.hidden }); // no USB frame polling while nobody looks
 }
-document.addEventListener("visibilitychange", sendFeedCtl);
-on("sweep", sendFeedCtl); // the focus sweep reads live-view frames on the Automation tab
+document.addEventListener("visibilitychange", () => sendFeedCtl());
+on("sweep", () => sendFeedCtl()); // the focus sweep reads live-view frames on the Automation tab
 
 // ---- frames ----
 const tel = { frames: 0, bytes: 0, hits: 0, t0: performance.now(), lastErr: "", n: 0, sharp: null };
@@ -193,12 +194,13 @@ function onFrame(buf) {
   }
   if (f.lv) sweepFrame(f.lv);
   if (f.lv && S.tab === "studio") scopesFrame(f.lv, view); // own ~10 Hz throttle
+  lastFrame = { mode: f.guiMode, t: performance.now() };
   const inLv = f.guiMode === 3 || f.guiMode === 12;
   if (inLv !== lvNow) { lvNow = inLv; markLayer(); }
   const k = 2 * inLv + trackLv(f.guiMode);
   if (k !== lastHudInLv) {
     lastHudInLv = k;
-    sendFeedCtl();
+    sendFeedCtl(f.guiMode);
   }
   updateHud(!!f.lv && f.guiMode === 3);
   if (f.lv) aids.frame();
@@ -515,7 +517,8 @@ function setExposure(e, fromEvent = false) {
 }
 on("exposure", (e) => { if (!e._local) setExposure(e, true); });
 async function pollExposure() {
-  if (!document.hidden && FEED_TABS.includes(S.tab)) setExposure(await api("/api/exposure", undefined, { quiet: true }));
+  // no camera: no poll (it answered 503 every second while the camera was off or the emulator stopped)
+  if (!document.hidden && FEED_TABS.includes(S.tab) && S.state?.connected) setExposure(await api("/api/exposure", undefined, { quiet: true }));
   setTimeout(pollExposure, 1000);
 }
 
@@ -676,9 +679,17 @@ on("job", (e) => {
   showFocus();
 });
 
-let afOn = false;
+let afOn = false, afBusy = false;
 const setAf = (v) => { afOn = v; $("#hud-af").hidden = !v; for (const x of $$("[data-af]")) x.setAttribute("aria-pressed", v); };
-for (const b of $$("[data-af]")) b.onclick = async () => { if (await api("/api/af", { on: !afOn })) setAf(!afOn); };
+for (const b of $$("[data-af]")) b.onclick = async () => { // one call at a time: a double click sent on:true twice
+  if (afBusy) return;
+  afBusy = true;
+  const v = !afOn;
+  if (await api("/api/af", { on: v })) setAf(v);
+  afBusy = false;
+};
+// the server's held keys are the truth (a reconnect, a release by the last client's goodbye or a shot)
+on("state", (s) => { if (s.connected && !afBusy && Array.isArray(s.held) && s.held.includes("sws") !== afOn) setAf(!afOn); });
 
 const shootBtn = $("#shoot");
 shootBtn.onclick = async () => {

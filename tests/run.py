@@ -11,10 +11,12 @@ Turbo (default): the tests in TURBO get KP_TURBO=K, so their waits marked `turbo
 after a boot) run guest time K times faster (emu/targets/qemu.py Session); --no-turbo runs everything in real time, which
 a periodic run must do so that turbo does not hide a timing bug."""
 import argparse
+import contextlib
 import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -49,9 +51,15 @@ def last_seconds():
 def run_one(name, env, turbo=None):
     t0 = time.monotonic()
     k = TURBO.get(name, 1) if turbo is None else turbo if name in TURBO else 1
-    env = {**env, "KP_TURBO": str(k)}
     log = EXT / f"{name}.log"
-    with log.open("w") as out:
+    # its own TMPDIR, removed after it: a test stopped by the timeout (or killed) leaves its temp dirs in there,
+    # not in /tmp (RAM here; ~400 MB of kp-* dirs had piled up). Short name: QEMU unix sockets allow ~107 chars.
+    # the real path (a worktree's ext/ is a link to the main checkout's: much shorter); a parent still too long for
+    # the tests' own sockets below it gets no subdir
+    parent = os.path.realpath(env.get("TMPDIR") or tempfile.gettempdir())
+    with (tempfile.TemporaryDirectory(prefix="t-", dir=parent) if len(parent) < 60 else contextlib.nullcontext(parent)) as tmp, \
+            log.open("w") as out:
+        env = {**env, "KP_TURBO": str(k), "TMPDIR": tmp}
         try:
             rc = subprocess.run([sys.executable, "-I", str(ROOT / "tests" / f"{name}.py")], stdout=out,
                                 stderr=subprocess.STDOUT, env=env, cwd=ROOT, timeout=TIMEOUT_S).returncode
@@ -94,15 +102,26 @@ def main(argv):
     for name in names:
         if name in ALONE and opts.jobs > 1:
             done(*run_one(name, env, opts.turbo))
+    # a failure under -j N is often host load (timing-heavy tests under icount): run it once more alone, as
+    # docs/handoff.md asks; `ok*` = failed in parallel, passed alone (its first log kept as ext/NAME.load.log)
+    if opts.jobs > 1 and len(rows) > 1:
+        for name in [n for n, r, _ in rows if r == "FAIL" and n not in ALONE]:  # ALONE ones already ran alone
+            if (EXT / f"{name}.log").exists():
+                (EXT / f"{name}.log").replace(EXT / f"{name}.load.log")
+            print(f"rerun {name} alone", flush=True)
+            _, result, secs = run_one(name, env, opts.turbo)
+            rows = [(n, ("ok*" if result == "ok" else result) if n == name else r, secs if n == name else t) for n, r, t in rows]
+            print(f"{result:5} {name:30} {secs:6.1f} s (alone)", flush=True)
     rows.sort()
     wall = time.monotonic() - t0
     failed = [n for n, r, _ in rows if r == "FAIL"]
     table = [f"{'test':30} {'result':6} {'seconds':>7}", "-" * 45]
     table += [f"{n:30} {r:6} {s:7.1f}" for n, r, s in rows]
-    table += ["-" * 45, f"{len(rows)} tests, {sum(r == 'ok' for _, r, _ in rows)} ok, "
+    table += ["-" * 45, f"{len(rows)} tests, {sum(r in ('ok', 'ok*') for _, r, _ in rows)} ok, "
               f"{sum(r == 'skip' for _, r, _ in rows)} skipped, {len(failed)} failed; {wall:.0f} s wall, "
               f"{sum(s for *_, s in rows):.0f} s in tests, -j {opts.jobs}, "
-              f"{'no turbo' if opts.turbo == 1 else 'turbo'}" + (f"; failed: {' '.join(failed)}" if failed else "")]
+              f"{'no turbo' if opts.turbo == 1 else 'turbo'}" + (f"; failed: {' '.join(failed)}" if failed else "")
+              + "".join(f"; passed only alone: {n}" for n, r, _ in rows if r == "ok*")]
     print("\n" + "\n".join(table))
     REPORT.write_text("\n".join(table) + "\n")
     TIMES.write_text(json.dumps({**before, **{n: round(sec, 1) for n, _, sec in rows}}, indent=0, sort_keys=True))

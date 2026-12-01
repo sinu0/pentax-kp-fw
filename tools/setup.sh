@@ -11,13 +11,13 @@ missing=""
 for c in python3 git ffmpeg magick ninja pkg-config cc; do
     command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
 done
-for p in glib-2.0 pixman-1; do
+for p in glib-2.0 pixman-1 libjpeg; do
     pkg-config --exists "$p" 2>/dev/null || missing="$missing $p(dev)"
 done
 if [ -n "$missing" ]; then
     echo "missing:$missing"
-    echo "  Arch:   sudo pacman -S --needed python git ffmpeg imagemagick ninja pkgconf base-devel glib2 pixman gtk3"
-    echo "  Debian: sudo apt install python3-venv git ffmpeg imagemagick ninja-build pkg-config build-essential libglib2.0-dev libpixman-1-dev libgtk-3-dev"
+    echo "  Arch:   sudo pacman -S --needed python git ffmpeg imagemagick ninja pkgconf base-devel glib2 pixman gtk3 libjpeg-turbo"
+    echo "  Debian: sudo apt install python3-venv git ffmpeg imagemagick ninja-build pkg-config build-essential libjpeg-dev libglib2.0-dev libpixman-1-dev libgtk-3-dev"
     exit 1
 fi
 echo "ok  host tools"

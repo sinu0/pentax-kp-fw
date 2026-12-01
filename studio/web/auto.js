@@ -109,7 +109,7 @@ on("state", render);
 
 async function refresh() {
   const j = await api("/api/jobs", undefined, { quiet: true });
-  if (j) for (const x of j.jobs) jobs.set(x.id, x);
+  if (j) { jobs.clear(); for (const x of j.jobs) jobs.set(x.id, x); } // a restarted server knows none of the old ones
   render();
 }
 on("job", (e) => {
@@ -119,6 +119,7 @@ on("job", (e) => {
   if (!known && !job_type) refresh();
 });
 on("tab", (e) => { if (e.tab === "auto") { refresh(); forms.forEach(estimate); } });
+on("reconnected", refresh); // a job's `done` event sent while the socket was down would leave it "running" for good
 
 // ---- focus sweep: drive focus through +-range, record the focus map per position, propose the stack ----
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -410,8 +410,8 @@ static void run_stage4_dump(void) {
     int ok_b0 = (b0_pages > 0u) ? write_new_file("C:\\DUMP\\NAND_B0.BIN", blk_buf, blk_bytes) : 0;
 
     /* 2. Raw NAND blocks 1..strm_blocks (sram code + 16 MB compressed stream slot).
-     * Note: real KP Denali returns rc=-7 (bit 0 ECC fix) on pages with correctable bitflips
-     * while still transferring DMA data cleanly; never abort the stream dump on page rc. */
+     * Note: real KP Denali returns rc=-7 (INTR_STATUS bit 0, uncorrectable ECC) on some pages while still
+     * transferring the DMA data; never abort the stream dump on page rc (docs/recovery-plan.md "The real block 0"). */
     int ok_stm = 0;
     uint32_t stm_written = 0;
     if (strm_blocks > 0u && b0_pages > 0u) {

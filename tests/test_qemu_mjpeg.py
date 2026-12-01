@@ -223,7 +223,8 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
         assert q.wait(r"New Mode Id 3$", 25_000, at_lv), q.text()[-2000:]
         q.run(800)
         if diag:  # sensor_diag() line ~1.5 s after LV entry: what the sensor really runs
-            assert q.wait(diag, 8000, at_lv), q.text()[-2000:]
+            # 20 s: at 200 Hz under a -j 3 suite the guest took over 8 s to log it (passes alone in ~2 s)
+            assert q.wait(diag, 20_000, at_lv), q.text()[-2000:]
             print(f"  ok  {label}: sensor diag matches {diag!r}")
         at_rec = len(q.log)
         q.press("raw", 150)
@@ -243,10 +244,11 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
     test_preset(1, 0xE3A04010, 4, "1080p50 True", 1920, 1088, None)
 
     # 6. Preset 6: 720p100 Slow-Mo (stock mode 6, sync entry 0xA -> 0xF: 540 x 1334 = 100 Hz, no .text patch)
-    test_preset(2, 0xE3A04006, 5, "720p100 Slow-Mo", 1280, 720, 24, r"sensor mode=6 sync=10 hd=540 vd=1334 ")
+    # vd: the display phase lock (FUN_409fa2b4) toggles VD by 2 lines now that the stub's VSYNC follows the SG (KP: 890 for 888)
+    test_preset(2, 0xE3A04006, 5, "720p100 Slow-Mo", 1280, 720, 24, r"sensor mode=6 sync=10 hd=540 vd=133[46] ")
 
     # 7. Preset 8: 480p200 Slow-Mo (mode 0x13 -> 2000x572 -> 848x480 @ 24p slow-mo)
-    test_preset(2, 0xE3A04013, 6, "480p200 Slow-Mo", 848, 480, 24, r"sensor mode=19 sync=17 hd=540 vd=666 ")
+    test_preset(2, 0xE3A04013, 6, "480p200 Slow-Mo", 848, 480, 24, r"sensor mode=19 sync=17 hd=540 vd=66[68] ")
 
     # 8. Exit LV, switch to Preset 10 (HW Bench, stock mode 0x06), run benchmark
     q.hold("live", False)

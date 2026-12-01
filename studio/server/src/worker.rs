@@ -205,12 +205,18 @@ impl Hub {
     /// the camera is stuck in a call, and after CALL_TIMEOUT when the call does not come back; a
     /// call that waited past its deadline in the queue is dropped, never run late.
     pub async fn run<T: Send + 'static>(&self, f: impl FnOnce(&mut dyn Cam) -> Result<T> + Send + 'static) -> Result<T> {
-        if let Some(d) = self.busy_for().filter(|d| *d > STUCK) {
+        if let Some(d) = self.stuck() {
             return Err(Error::NoCamera(format!("camera not answering ({} s in one call)", d.as_secs())));
         }
         let (tx, rx) = oneshot::channel();
         let deadline = Instant::now() + CALL_TIMEOUT;
+        // 0 queued, 1 running, 2 given up: a call given up while queued behind a stuck one never runs
+        let phase = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let p = phase.clone();
         let job: Job = Box::new(move |cam| {
+            if p.compare_exchange(0, 1, Relaxed, Relaxed).is_err() {
+                return false;
+            }
             if Instant::now() > deadline {
                 let _ = tx.send(Err(Error::NoCamera("camera call timed out in the queue".into())));
                 return false;
@@ -222,8 +228,26 @@ impl Hub {
         });
         let stopped = || Error::NoCamera("camera worker stopped".into());
         self.jobs.send(job).map_err(|_| stopped())?;
-        match tokio::time::timeout(CALL_TIMEOUT, rx).await {
-            Ok(r) => r.map_err(|_| stopped())?,
+        let wait = async {
+            let mut rx = rx;
+            let mut tick = tokio::time::interval(Duration::from_millis(500));
+            loop {
+                tokio::select! {
+                    r = &mut rx => return r.map_err(|_| stopped())?,
+                    _ = tick.tick() => {
+                        // still queued behind a call stuck past STUCK: answer now (as a new call would) instead of
+                        // after CALL_TIMEOUT; a call of our own that runs long is waited for
+                        if let Some(d) = self.stuck() {
+                            if phase.compare_exchange(0, 2, Relaxed, Relaxed).is_ok() {
+                                return Err(Error::NoCamera(format!("camera not answering ({} s in one call)", d.as_secs())));
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        match tokio::time::timeout(CALL_TIMEOUT, wait).await {
+            Ok(r) => r,
             Err(_) => Err(Error::NoCamera(format!("camera did not answer in {} s", CALL_TIMEOUT.as_secs()))),
         }
     }
@@ -236,6 +260,11 @@ impl Hub {
         self.busy_since.store(0, Relaxed);
     }
 
+    /// How long the camera has been in one call, once that is past STUCK (calls are refused then).
+    pub fn stuck(&self) -> Option<Duration> {
+        self.busy_for().filter(|d| *d > STUCK)
+    }
+
     fn busy_for(&self) -> Option<Duration> {
         match self.busy_since.load(Relaxed) {
             0 => None,
@@ -246,10 +275,31 @@ impl Hub {
     /// Hold (`down`) or release a key and keep `held` in step.
     pub async fn key(&self, key: &str, down: bool) -> Result<String> {
         let line = format!("{} {key}", if down { "hold" } else { "release" });
-        let out = self.run(move |c| c.cmd(&[line])).await?;
-        let mut held = self.held.lock().unwrap();
-        if down { held.insert(key.into()) } else { held.remove(key) };
-        drop(held);
+        // a press is recorded before it is sent: the worker runs it even when this request is dropped (tab reload),
+        // and a key missing from `held` would never be released by the last client's goodbye
+        if let Some(d) = self.stuck() {
+            // refused before anything is sent: a press recorded now would show AF held once the camera answers again
+            return Err(Error::NoCamera(format!("camera not answering ({} s in one call)", d.as_secs())));
+        }
+        let fresh = down && self.held.lock().unwrap().insert(key.into());
+        if fresh {
+            self.state.send_modify(|_| ());
+        }
+        let out = match self.run(move |c| c.cmd(&[line])).await {
+            Ok(out) => out,
+            Err(e) => {
+                // "not answering" = refused or given up before it was sent: the key is not pressed
+                // (only a key this press added: an earlier press may still hold it)
+                if fresh && matches!(&e, Error::NoCamera(m) if m.starts_with("camera not answering")) {
+                    self.held.lock().unwrap().remove(key);
+                    self.state.send_modify(|_| ());
+                }
+                return Err(e);
+            }
+        };
+        if !down {
+            self.held.lock().unwrap().remove(key);
+        }
         self.state.send_modify(|_| ()); // State.held changed: tell /ws/events now, not at the next tick
         Ok(out)
     }
@@ -264,7 +314,13 @@ impl Hub {
         }
         // swr before sws, as a finger lifts
         let lines: Vec<String> = keys.iter().filter(|k| *k == "swr").chain(keys.iter().filter(|k| *k != "swr")).map(|k| format!("release {k}")).collect();
-        self.run(move |c| c.cmd(&lines)).await.map(|_| ())
+        let r = self.run(move |c| c.cmd(&lines)).await.map(|_| ());
+        if r.is_err() {
+            // not released (camera busy or gone): keep them, so the next goodbye or release tries again
+            self.held.lock().unwrap().extend(keys);
+            self.state.send_modify(|_| ());
+        }
+        r
     }
 }
 
@@ -362,6 +418,18 @@ pub fn run(hub: Arc<Hub>, jobs: mpsc::Receiver<Job>, mut connect: impl FnMut() -
     }
 }
 
+/// Leaves the busy state when dropped.
+struct Busy<'a>(&'a Hub);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.leave();
+    }
+}
+
+/// The shortest time between two LV frames the feed asks for (125 fps, above any KP LV rate).
+const MIN_LV_FRAME: Duration = Duration::from_millis(8);
+
 fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<()> {
     let lost = || Err(Error::Usb("link lost during a command".into()));
     let mut st = State {
@@ -381,6 +449,7 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
     let mut last_exp_push = Instant::now() - Duration::from_secs(1);
     let mut last_frame_exp = Instant::now() - Duration::from_secs(10);
     let mut no_lv = false;
+    let mut lv_wait: Option<Duration> = None;
     let mut next_temp = Instant::now();
     loop {
         while let Ok(job) = jobs.try_recv() {
@@ -395,9 +464,11 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
         let shooting = hub.shooting.load(Relaxed);
         let streaming_exp = now.duration_since(last_frame_exp) < Duration::from_secs(1);
         if now >= next_tick && !shooting {
+            // the whole tick is busy (status, log, exposure, temperatures, settings), so a hang in any of them is
+            // seen as stuck; the guard also clears it on an early return
             hub.enter();
+            let _busy = Busy(hub);
             let r = cam.status();
-            hub.leave();
             match r {
                 Ok(t) => {
                     if t.log_seq != log_seq {
@@ -543,7 +614,13 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
                     hub.frames.send_replace(Some(Arc::new(f)));
                     frame_err.clear();
                     if has_lv {
-                        continue; // the agent paces LV frames on the LCD's VSYNC
+                        // the agent waits for the next LV buffer only for HW JPEG (0x40); raw LV (flags 15, the default)
+                        // comes back as fast as it is copied, ~340 fps on QEMU, mostly repeats: at most one per MIN_LV_FRAME
+                        let left = MIN_LV_FRAME.saturating_sub(t0.elapsed());
+                        if left.is_zero() {
+                            continue;
+                        }
+                        lv_wait = Some(left);
                     }
                     // No LV (status screen, menus, a shot being saved): back-to-back polls (~300/s) kept a
                     // LV shot in mode 259 for 15+ s on the KP; pace them at ~25/s instead.
@@ -560,6 +637,7 @@ fn session(hub: &Hub, jobs: &mpsc::Receiver<Job>, cam: &mut dyn Cam) -> Result<(
         // idle (or a frame error): wait for a command, the status tick, or a feed client (100 ms)
         let wait = if shooting { Duration::from_millis(100) } else { next_tick.saturating_duration_since(Instant::now()) };
         let wait = wait.min(Duration::from_millis(if std::mem::take(&mut no_lv) { 40 } else { 100 }));
+        let wait = lv_wait.take().map_or(wait, |w| wait.min(w));
         match jobs.recv_timeout(wait) {
             Ok(job) => {
                 hub.enter();
@@ -601,6 +679,25 @@ mod tests {
         assert_eq!(mode_name(1), "StatusScreen");
         assert!(mode_name(36).contains("Highlight"), "{}", mode_name(36));
         assert_eq!(mode_name(9999), "Mode_9999");
+    }
+
+    #[tokio::test]
+    async fn key_down_is_held_even_when_the_request_is_dropped() {
+        let (hub, _jobs) = Hub::new(true, "demo"); // no worker: the call never answers
+        let h = hub.clone();
+        let t = tokio::spawn(async move { h.key("sws", true).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        t.abort(); // the tab reloaded
+        assert!(hub.held.lock().unwrap().contains("sws"));
+    }
+
+    #[tokio::test]
+    async fn release_all_keeps_keys_when_the_release_fails() {
+        let (hub, jobs) = Hub::new(true, "demo");
+        drop(jobs); // worker gone: run() fails
+        hub.held.lock().unwrap().insert("sws".into());
+        assert!(hub.release_all(&[]).await.is_err());
+        assert!(hub.held.lock().unwrap().contains("sws"));
     }
 
     #[test]

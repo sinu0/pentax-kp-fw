@@ -7,12 +7,13 @@ import { COLORS, COLOR_HEX } from "./client-logic.js";
 import { isVideo, parseAvi } from "./avi.js";
 
 export const selected = () => selB;
-let folder = null, list = [], side = false, selA = null, selB = null, compare = false, loaded = false;
+let folder = null, list = [], side = false, selA = null, selB = null, compare = false, loaded = false, loadTok = 0;
 const scores = new Map(); // path -> {sharp, hist} from the preview
 
 async function load(f) {
+  const t = ++loadTok;
   const g = await api(`/api/gallery${f ? `?folder=${encodeURIComponent(f)}` : ""}`);
-  if (!g) return;
+  if (!g || t !== loadTok) return; // a quicker second folder change: its answer wins
   loaded = true;
   folder = f || g.folders[0] || null;
   addFiles(g.files);
@@ -201,6 +202,7 @@ async function show() {
   if (f !== files.get(selB)) return; // selection moved on while scoring
   $("#g-sharp").textContent = sb ? sb.sharp.toFixed(1) : "—";
   if (sb) drawHist($("#g-hist"), sb.hist);
+  else { const h = $("#g-hist"); h.getContext("2d").clearRect(0, 0, h.width, h.height); }
   const label = (id, tag, p, s, other) => {
     const sharper = s && other && s.sharp > other.sharp;
     $(id).hidden = false;
@@ -242,6 +244,9 @@ async function showVideo(f) {
   btn.disabled = true;
   btn.textContent = "Play";
   label.textContent = "loading…";
+  const poster = new Image(); // the first frame (thumb) while the clip downloads
+  poster.onload = () => { if (vplay === me && !me.drawn) { cv.width = poster.naturalWidth; cv.height = poster.naturalHeight; cv.getContext("2d").drawImage(poster, 0, 0); } };
+  poster.src = thumbUrl(f.path, previewSize());
   const fail = (m) => { label.textContent = ""; showError(`${f.name}: ${m}`); };
   let buf;
   try { buf = await fetchRanges(url, f.size, () => vplay === me, (n) => { label.textContent = `loading ${Math.round((100 * n) / f.size)}%`; }); }
@@ -255,6 +260,7 @@ async function showVideo(f) {
     const { o, n } = a.frames[k];
     const bmp = await createImageBitmap(new Blob([new Uint8Array(buf, o, n)], { type: "image/jpeg" })).catch(() => null);
     if (vplay !== me || !bmp) return;
+    me.drawn = true;
     cv.width = bmp.width;
     cv.height = bmp.height;
     cv.getContext("2d").drawImage(bmp, 0, 0);
@@ -386,7 +392,7 @@ registerKeys("Gallery", [["S", "Side by side (A and B, one zoom and pan)"], ["�
 // keys as in Studio: 1-5 stars (the same number again clears), 0 clears, P pick, X reject
 addEventListener("keydown", (e) => {
   if (S.tab !== "gallery" || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
-  if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
+  if (e.target.closest?.("input, textarea, select, [contenteditable]") || document.querySelector("dialog[open]")) return;
   const k = e.key.toLowerCase();
   if (e.target.id !== "g-divider" && (k === "arrowleft" || k === "arrowright")) {
     const vis = list.filter(shown), cur = e.shiftKey ? selA : selB, i = vis.indexOf(cur), n = vis[Math.max(0, Math.min(vis.length - 1, (i < 0 ? 0 : i + (k === "arrowright" ? 1 : -1))))];

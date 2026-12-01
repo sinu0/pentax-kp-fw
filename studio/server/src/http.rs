@@ -123,6 +123,11 @@ fn state_json(app: &App, mut v: Value) -> Value {
     v["tether"] = json!({"on": app.ctl.tether.load(Relaxed), "auto_download": app.ctl.auto_download.load(Relaxed)});
     v["job"] = json!(app.ctl.list().into_iter().find(|j| j.state == "running"));
     v["session"] = app.ctl.sessions.info();
+    // the worker's own State waits for the stuck call (up to CALL_TIMEOUT): say now that the camera is not answering
+    if let Some(d) = app.hub.stuck() {
+        v["connected"] = false.into();
+        v["error"] = format!("camera not answering ({} s in one call)", d.as_secs()).into();
+    }
     v
 }
 
@@ -152,8 +157,11 @@ async fn key(State(app): S, b: Bytes) -> Result<Json<Value>> {
     }
     let B { key, ms, action } = body(&b)?;
     let ms = ms.unwrap_or(120);
-    if !KEYS.contains(&key.as_str()) || ms > 10_000 {
-        return Err(Error::Refused(format!("key: one of {} and ms <= 10000", KEYS.join(", "))));
+    if !KEYS.contains(&key.as_str()) {
+        return Err(Error::Refused(format!("key: {key:?} is not one of {}", KEYS.join(", "))));
+    }
+    if ms > 10_000 {
+        return Err(Error::Refused(format!("key: ms {ms} is over 10000")));
     }
     if key == "swr" {
         app.ctl.shoot_allowed()?; // a full press is a shot
@@ -177,6 +185,11 @@ async fn dial(State(app): S, b: Bytes) -> Result<Json<Value>> {
     if !["fd", "rd", "md", "sfd"].contains(&dial.as_str()) {
         return Err(Error::Refused("dial: fd, rd, md or sfd".into()));
     }
+    // fd/rd are clicks (a whole aperture or shutter range is < 40), md/sfd a position or 255 (give it back)
+    let ok = if dial == "fd" || dial == "rd" { val.abs() <= 50 } else { (0..=255).contains(&val) };
+    if !ok {
+        return Err(Error::Refused(format!("dial: {dial} {val} is out of range (fd/rd -50..50 clicks, md/sfd 0..255)")));
+    }
     agent(&app, vec![format!("dial {dial} {val}")]).await
 }
 
@@ -189,8 +202,13 @@ async fn focus(State(app): S, b: Bytes) -> Result<Json<Value>> {
     if steps.unsigned_abs() > 100_000 {
         return Err(Error::Refused("focus: |steps| <= 100000".into()));
     }
-    app.ctl.focus(steps).await?;
-    Ok(Json(json!({"ok": true, "pos": app.hub.focus_pos.load(Relaxed)})))
+    let d = app.ctl.focus(steps).await?;
+    let moved = d == crate::jobs::Drive::Moved;
+    let mut v = json!({"ok": true, "pos": app.hub.focus_pos.load(Relaxed), "moved": moved});
+    if !moved {
+        v["note"] = if d == crate::jobs::Drive::TooSmall { crate::jobs::TOO_SMALL } else { "the camera drives focus only in live view" }.into();
+    }
+    Ok(Json(v))
 }
 
 async fn af(State(app): S, b: Bytes) -> Result<Json<Value>> {
@@ -232,11 +250,18 @@ async fn trigger(State(app): S) -> Result<Json<Value>> {
     Ok(Json(json!({"ok": true, "file": file})))
 }
 
+/// 503 with the reason the camera is gone (as /api/state's `error` says), for calls that need it up front.
+fn connected(app: &App) -> Result<()> {
+    let st = app.hub.state.borrow();
+    if st.connected {
+        return Ok(());
+    }
+    Err(Error::NoCamera(format!("no camera: {}", st.error.as_deref().unwrap_or("not connected"))))
+}
+
 /// Shutter, aperture, ISO, EV, mode, battery as cached by the status tick (`null` where unknown).
 async fn exposure(State(app): S) -> Result<Json<Value>> {
-    if !app.hub.state.borrow().connected {
-        return Err(Error::NoCamera("no camera".into()));
-    }
+    connected(&app)?;
     let mut v = serde_json::to_value(&*app.hub.exposure.lock().unwrap()).unwrap();
     v["ok"] = true.into();
     Ok(Json(v))
@@ -268,7 +293,8 @@ async fn gallery(State(app): S, Query(q): Query<HashMap<String, String>>) -> Res
 
 async fn thumb(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<Response> {
     let size = q.get("size").and_then(|s| s.parse().ok());
-    let img = files::thumb(&app.hub, &app.root, &param(&q, "path")?, size).await?;
+    let bytes = q.get("bytes").and_then(|s| s.parse().ok());
+    let img = files::thumb(&app.hub, &app.root, &param(&q, "path")?, size, bytes).await?;
     let mime = if img.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" };
     Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "max-age=3600")], img).into_response())
 }
@@ -365,6 +391,7 @@ async fn jobs_list(State(app): S) -> Json<Value> {
 
 async fn jobs_start(State(app): S, b: Bytes) -> Result<Json<Value>> {
     let spec: Spec = body(&b)?;
+    connected(&app)?; // else the job starts and fails a moment later with the same news
     let id = app.ctl.start(spec)?;
     Ok(Json(json!({"ok": true, "id": id})))
 }
@@ -411,7 +438,7 @@ async fn ls(State(app): S, Query(q): Query<HashMap<String, String>>) -> Result<J
 }
 
 /// Inclusive (first, last) of a `Range: bytes=a-b` / `a-` / `-n` header in a file of `total` bytes, capped to RANGE_MAX.
-fn byte_range(h: &str, total: u64) -> Option<(u64, u64)> {
+pub(crate) fn byte_range(h: &str, total: u64) -> Option<(u64, u64)> {
     let (a, b) = h.strip_prefix("bytes=")?.split_once('-')?;
     let last = total.checked_sub(1)?;
     let (s, e) = if a.is_empty() { (total.saturating_sub(b.parse().ok()?), last) } else { (a.parse().ok()?, b.parse().map_or(last, |e: u64| e.min(last))) };
@@ -672,6 +699,9 @@ mod tests {
         assert_eq!(req(addr, "POST", "/api/key", r#"{"key":"menu","ms":10}"#).await.0, 200);
         assert_eq!(req(addr, "POST", "/api/dial", r#"{"dial":"fd","val":-1}"#).await.0, 200);
         assert_eq!(req(addr, "POST", "/api/dial", r#"{"dial":"td","val":1}"#).await.0, 400);
+        for b in [r#"{"dial":"fd","val":51}"#, r#"{"dial":"rd","val":-51}"#, r#"{"dial":"md","val":256}"#, r#"{"dial":"sfd","val":-1}"#] {
+            assert_eq!(req(addr, "POST", "/api/dial", b).await.0, 400, "{b}");
+        }
         assert_eq!(req(addr, "POST", "/api/focus", r#"{"steps":200}"#).await.0, 200);
         assert_eq!(req(addr, "POST", "/api/af", r#"{"on":true}"#).await.0, 200);
         let (c, b) = req(addr, "POST", "/api/cmd", r#"{"lines":["press live 0"]}"#).await;
@@ -693,9 +723,12 @@ mod tests {
         assert_eq!(req(addr, "GET", "/api/file?path=C:%5Cnope", "").await.0, 502);
         assert_eq!(req(addr, "GET", "/", "").await.0, 200);
 
-        // v2
+        // v2: a shot with the AF half press held releases it, and State.held says so
+        assert_eq!(req(addr, "POST", "/api/af", r#"{"on":true}"#).await.0, 200);
+        assert!(hub.held.lock().unwrap().contains("sws"));
         let (c, b) = req(addr, "POST", "/api/shoot", "{}").await;
         assert_eq!((c, b.contains(r#""ok":true"#), b.contains(r#""file":"#)), (200, true, true), "{b}");
+        assert!(hub.held.lock().unwrap().is_empty(), "{:?}", hub.held.lock().unwrap());
         let (c, b) = req(addr, "POST", "/api/trigger", "{}").await; // idle: same as /api/shoot
         assert_eq!((c, b.contains(r#""ok":true"#)), (200, true), "{b}");
         // a bounced footswitch: two triggers at once give one shot and one 409

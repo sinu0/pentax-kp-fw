@@ -4,8 +4,9 @@
  *
  * The CC builds its switch block from the key matrix (4 rows x 8 columns behind its port chip), two chip
  * ports (switch levels, lens contacts), the power monitor's switch levels (the SWITCH register, 0xD0004008),
- * SoC pins (kp-gpio) and the e-dials' click counters. The port chip is replaced by firmware hooks that call
- * kp_keys_port_read/write and kp_keys_edial_read (kp-ui.h). Every line is active low: a pressed key reads 0.
+ * SoC pins (kp-gpio) and the e-dials' click counters. The port chip is a CSIO slave on USIO ch1 (kp_keys_port_chip);
+ * the e-dials are read through a firmware hook (kp_keys_edial_read, kp-ui.h). Every line is active low: a pressed
+ * key reads 0.
  *
  * State, set at run time through QOM (QMP qom-set on /machine/kp-keys):
  *   keys      bit mask of pressed keys, bit i = i-th name of key-names; the camera starts with `main` down
@@ -13,7 +14,8 @@
  *   sfd       smart function dial, 0..7
  *   turn-fd, turn-rd, turn-sd   write: turn the front, rear or 3rd dial by N signed clicks.
  *             read: the clicks the CC has not fetched (fd, rd) or the 3rd dial's code index (sd)
- *   lens      none | ka | kaf | kaf:HEX (kaf with these 19 or 46 lens ROM bytes; the host reads them from a photo, cc_keys.py lens_arg)
+ *   lens      none | ka | kaf | kaf:HEX (kaf with these 19 or 46 lens ROM bytes, or 46 + the 64-byte lens page of MakerNote
+ *             tag 0x207 bytes 64..127; the host reads them from a photo, emu/kp/keys.py lens_arg)
  *   guest-ms  the guest clock in ms (read only; it stands still while a stub works on the host, see kp_time_stop)
  *   key-names comma-separated key names, in bit order (read only)
  *   matrix    rows 0..3 as the CC scans them, row 0 in the low byte; ports = port 1 | port 25 << 8;
@@ -70,6 +72,7 @@ static const uint8_t lens_port[] = { 0x17, 0x05, 0x0D };
 uint8_t kp_keys_kaf_rom[46] = {   /* the CC's own test ROM (0x400bb85c), f/1.4 KAF lens; `kaf:HEX` replaces it */
     0x18, 0xD4, 0x2D, 0xB5, 0x86, 0x03, 0x4F, 0x41, 0x51, 0x28, 0x89, 0x3C, 0x01, 0x11, 0xA6, 0xFB, 0x00, 0x00, 0x00,   /* 19..45 zero: byte 7 bit 5 clear, the CC never reads them */
 };
+uint8_t kp_keys_kaf_page[64];     /* lens command 0xc0 page (this + 0x114 block); zero unless `kaf:HEX` has 110 bytes */
 
 struct KpKeysState {
     SysBusDevice parent_obj;
@@ -80,6 +83,7 @@ struct KpKeysState {
     unsigned sd_idx;
     int64_t edial[2];         /* clicks the CC has not fetched */
     uint32_t selected;        /* port 7 as the CC last wrote it */
+    uint8_t chip_addr;        /* port chip: register of the next data byte, bit 7 = write */
     void (*rx_notify)(void *opaque);
     void *rx_opaque;
     /* keyboard */
@@ -179,20 +183,15 @@ static void set_down(KpKeysState *s, uint64_t down)
     }
 }
 
-void kp_keys_port_write(unsigned port, uint32_t clear, uint32_t set)
+static void port_write(KpKeysState *s, unsigned port, uint8_t value)
 {
-    if (the_keys && port == ROW_PORT) {
-        the_keys->selected = (the_keys->selected & ~clear) | set;
+    if (port == ROW_PORT) {
+        s->selected = value;
     }
 }
 
-bool kp_keys_port_read(unsigned port, uint8_t *byte)
+static bool port_read(KpKeysState *s, unsigned port, uint8_t *byte)
 {
-    KpKeysState *s = the_keys;
-
-    if (!s) {
-        return false;
-    }
     if (port == 0) {
         *byte = 0xFF;
         for (unsigned r = 0; r < 4; r++) {   /* two selected rows would short their columns together */
@@ -208,6 +207,29 @@ bool kp_keys_port_read(unsigned port, uint8_t *byte)
         return false;
     }
     return true;
+}
+
+/* The port chip, a CSIO slave on USIO ch1 (DpuDriver, CC and DC): a frame is an address byte (bit 7 = write), then
+ * one data byte per register from there up (GetMultipleReg). Ports the model does not know read 0. */
+uint8_t kp_keys_port_chip(void *opaque, uint8_t out, bool first)
+{
+    KpKeysState *s = the_keys;
+    uint8_t in = 0;
+
+    if (!s) {
+        return 0;
+    }
+    if (first) {
+        s->chip_addr = out;
+        return 0;
+    }
+    if (s->chip_addr & 0x80) {
+        port_write(s, s->chip_addr & 0x7F, out);
+    } else {
+        port_read(s, s->chip_addr, &in);
+    }
+    s->chip_addr++;   /* registers end at 0x1b: never carries into the write bit */
+    return in;
 }
 
 uint8_t kp_keys_edial_read(unsigned ch)
@@ -281,15 +303,16 @@ static void prop_set(Object *obj, Visitor *v, const char *name, void *opaque, Er
             return;
         }
         if (!strncmp(str, "kaf:", 4)) {
-            uint8_t rom[46] = {};
+            uint8_t rom[46 + 64] = {};
             unsigned k;
 
             for (k = 0; k < sizeof(rom) && sscanf(str + 4 + 2 * k, "%2hhx", &rom[k]) == 1; k++) {
             }
-            if ((k != 19 && k != 46) || str[4 + 2 * k]) {
-                error_setg(errp, "lens '%s': kaf: takes 38 or 92 hex digits", str);
+            if ((k != 19 && k != 46 && k != sizeof(rom)) || str[4 + 2 * k]) {
+                error_setg(errp, "lens '%s': kaf: takes 38, 92 or 220 hex digits", str);
             } else {
-                memcpy(kp_keys_kaf_rom, rom, sizeof(rom));
+                memcpy(kp_keys_kaf_rom, rom, sizeof(kp_keys_kaf_rom));
+                memcpy(kp_keys_kaf_page, rom + sizeof(kp_keys_kaf_rom), sizeof(kp_keys_kaf_page));
                 s->lens = 2;
             }
             g_free(str);

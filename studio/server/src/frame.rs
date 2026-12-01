@@ -131,7 +131,7 @@ pub fn rle_encode(raw: &[u8]) -> Option<Vec<u8>> {
 
 pub fn rle_decode(data: &[u8], npix: usize) -> Result<Vec<u8>, String> {
     let w: Vec<u32> = data.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
-    let (mut out, mut i) = (Vec::with_capacity(npix * 4), 0);
+    let (mut out, mut i) = (Vec::with_capacity((npix * 4).min(1 << 20)), 0); // the header decides npix: no huge up-front allocation
     while i < w.len() {
         let n = (w[i] & 0x7FFF_FFFF) as usize;
         if out.len() + 4 * n > npix * 4 {
@@ -250,13 +250,17 @@ pub fn compose(f: &Frame, osd: bool) -> Result<(usize, usize, Vec<u8>), String> 
         if w == 0 || h == 0 {
             continue; // an empty layer has nothing to blend (and would index an empty buffer)
         }
+        if w * h > 1 << 22 {
+            // an RLE run of 4 B could otherwise decode to GBs; 4 Mpx leaves room for an HDMI-sized layer (the LCD's is 0.35)
+            return Err(format!("OSD{i} {w}x{h} is too big"));
+        }
         let px = if o.rle { rle_decode(&o.data, w * h)? } else { o.data.clone() };
         if px.len() != w * h * 4 {
             return Err(format!("OSD{i} {w}x{h} does not match {} B", px.len()));
         }
         layers.push((w, h, px));
     }
-    let lv = (f.hdr[1] & 1 != 0).then(|| dims(f.hdr[4])).filter(|&(w, h)| w > 0 && f.lv.len() == w * h * 3 / 2);
+    let lv = (f.hdr[1] & 1 != 0).then(|| dims(f.hdr[4])).filter(|&(w, h)| w > 0 && w % 2 == 0 && h % 2 == 0 && f.lv.len() == w * h * 3 / 2); // NV12: odd sizes would read past the chroma
     let (w, h) = layers.first().map(|l| (l.0, l.1)).or(lv).ok_or("the frame has no LV and no OSD")?;
     let mut rgb = vec![0u8; w * h * 3];
     if let Some((lw, lh)) = lv {
@@ -303,6 +307,16 @@ pub fn screen_png(f: &Frame) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compose_skips_odd_nv12_sizes() {
+        let mut hdr = [0u32; 12];
+        (hdr[1], hdr[4]) = (1, (3 << 16) | 3); // 3x3 LV, 13 B would be "3*3*3/2"
+        let f = Frame { hdr, lv: vec![0; 13], wire_bytes: 0, wire_lv_bytes: 0, osd: [None, None], exposure: None };
+        assert!(compose(&f, false).is_err()); // no panic, the LV is not composed
+        let f = Frame { hdr: [0, 1, 0, 0, (2 << 16) | 2, 0, 0, 0, 0, 0, 0, 0], lv: vec![0; 6], ..f };
+        assert_eq!(compose(&f, false).unwrap().0, 2);
+    }
 
     #[test]
     fn header_pack_parse() {

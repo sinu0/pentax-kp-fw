@@ -75,6 +75,10 @@ void main() {
 export function createRenderer(canvas) {
   const gl = canvas.getContext("webgl2", { antialias: false });
   if (!gl) throw new Error("WebGL2 is not available in this browser");
+  // a GPU reset or driver drop takes the textures and program: without this the view stays black for good. Restoring
+  // means rebuilding every renderer with its LUT and reference, which a reload does (pagehide releases held keys).
+  canvas.addEventListener("webglcontextlost", (e) => e.preventDefault()); // ask the browser to restore it
+  canvas.addEventListener("webglcontextrestored", () => location.reload());
   const sh = (type, src) => {
     const s = gl.createShader(type);
     gl.shaderSource(s, src);
@@ -135,8 +139,9 @@ export function createRenderer(canvas) {
     // A parsed .cube ({ size, data: Float32Array 0..1 }) as an 8-bit 3D texture; null drops it.
     setLut(lut) {
       gl.activeTexture(gl.TEXTURE5);
-      lutN = lut ? lut.size : 1;
-      gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB8, lutN, lutN, lutN, 0, gl.RGB, gl.UNSIGNED_BYTE, lut ? Uint8Array.from(lut.data, (x) => Math.round(x * 255)) : new Uint8Array(3));
+      const n = lut ? lut.size : 1;
+      gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB8, n, n, n, 0, gl.RGB, gl.UNSIGNED_BYTE, lut ? Uint8Array.from(lut.data, (x) => Math.round(x * 255)) : new Uint8Array(3));
+      lutN = n; // after the upload: a throw (bad .cube length) keeps the old LUT's scale
     },
     // Reference image for onion skin / split (an <img> that has loaded), or null.
     setRef(img) {

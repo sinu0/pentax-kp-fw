@@ -256,7 +256,7 @@ pub async fn exif(hub: &Hub, path: &str) -> Result<Value> {
 }
 
 /// The first `00dc` chunk of an AVI that holds a whole JPEG (SOI first) inside `head`.
-fn avi_first_frame(head: &[u8]) -> Option<&[u8]> {
+pub(crate) fn avi_first_frame(head: &[u8]) -> Option<&[u8]> {
     let mut i = 0;
     while let Some(k) = head.get(i..).and_then(|h| h.windows(4).position(|w| w == b"00dc")) {
         let at = i + k;
@@ -275,9 +275,15 @@ const JPEG_HEAD: u64 = 64 << 10;
 /// `GET /api/thumb`: the embedded JPEG of a DNG/PEF, a JPEG or PNG as it is; cached on disk.
 /// `size` = the long side in px the client needs: the smallest embedded preview (a JPEG's Exif
 /// thumbnail) that is that big; none = the largest, the whole JPEG.
-pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>) -> Result<Vec<u8>> {
+/// `bytes`: the file's size from the listing, when the client knows it: part of the cache key, so a new photo under
+/// an old camera path (card formatted, numbering reset) does not get the old one's thumbnail.
+pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>, bytes: Option<u64>) -> Result<Vec<u8>> {
     let name = base_name(path)?;
-    let key = format!("{:08x}", crate::frame::hash(format!("{}|{size:?}", norm_cam_path(path)).as_bytes()));
+    let id = match bytes {
+        Some(b) => format!("{}|{size:?}|{b}", norm_cam_path(path)),
+        None => format!("{}|{size:?}", norm_cam_path(path)),
+    };
+    let key = format!("{:08x}", crate::frame::hash(id.as_bytes()));
     let cache = root.join("ext/studio-session/thumbs").join(format!("{key}.img"));
     if let Ok(b) = tokio::fs::read(&cache).await {
         return Ok(b);
@@ -315,11 +321,19 @@ pub async fn thumb(hub: &Hub, root: &Path, path: &str, size: Option<u64>) -> Res
     if !jpeg.starts_with(&[0xFF, 0xD8]) && !jpeg.starts_with(b"\x89PNG") {
         return Err(Error::Ptp(format!("{name}: the preview is not a JPEG")));
     }
-    if let Some(d) = cache.parent() {
-        let _ = std::fs::create_dir_all(d);
-        trim(d, THUMB_CACHE_MAX.saturating_sub(jpeg.len() as u64));
+    // only a whole image is kept: a JPEG still being written by the camera, or a short read, would be served for good
+    let body = &jpeg[..jpeg.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1)];
+    if jpeg.starts_with(b"\x89PNG") || body.ends_with(&[0xFF, 0xD9]) {
+        if let Some(d) = cache.parent() {
+            let _ = std::fs::create_dir_all(d);
+            trim(d, THUMB_CACHE_MAX.saturating_sub(jpeg.len() as u64));
+        }
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let tmp = cache.with_extension(format!("{}.part", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        if std::fs::write(&tmp, &jpeg).and_then(|()| std::fs::rename(&tmp, &cache)).is_err() {
+            let _ = std::fs::remove_file(&tmp); // a reader never sees half a file
+        }
     }
-    let _ = std::fs::write(&cache, &jpeg);
     Ok(jpeg)
 }
 
@@ -469,7 +483,13 @@ pub async fn download(hub: &Hub, sess: &Sessions, path: &str) -> Result<String> 
     base_name(path)?;
     let _one = sess.dl.lock().await;
     if let Some(l) = sess.local_of(path) {
-        return Ok(l);
+        // the same camera path can be a new photo (card formatted, numbering reset, another card): a size that differs
+        // from the local copy's gets a new local name instead of the old file; a camera that refuses the read keeps it
+        let local_len = sess.path(&l).ok().and_then(|f| std::fs::metadata(f).ok()).map(|m| m.len());
+        match read(hub, path, 0, 1).await {
+            Ok((_, total)) if Some(total) != local_len => sess.forget(path),
+            _ => return Ok(l),
+        }
     }
     // streamed in 16 MB pieces, so a clip of any size downloads without being held in memory
     let (head, total) = read(hub, path, 0, HEAD.max(CHUNK) as u64).await?;

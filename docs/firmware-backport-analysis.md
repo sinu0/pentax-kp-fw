@@ -177,3 +177,13 @@ All mods and apps below live in `.worktrees/fw-backport` (`fw-backport` branch),
 | 21 | **Hardware MJPEG Video** (`mjpeg.kphb`) | `0x49C00000` (`bg=1` LV recorder) | Custom — full-res `ColorProcess` NV12 + M-7M HW JPEG -> RIFF/AVI (`2K/2.5K/3K`, `1080p50/60`, `100/150/200 fps` slow-mo, HW bench; `docs/mjpeg-video.md`) | QEMU 6 sensor mode families + HW bench + `ffprobe`/`ffmpeg` decode (`test_qemu_mjpeg.py`) |
 
 - **2021–2025 Lens Table Audit**: Verified binary-identical `caf_tbl1`/`caf_tbl2`/`wobble` tables between KP v1.31 and KF v1.33 (Dec 2025); post-2017 pulse-lens default CAF speeds are already tunable via `movie_af_speed` / `lv_af_speed` (Section 3.4).
+
+## 6. Zero-flash entry on the K-1 Mark II (static check, 2026-12-01)
+
+Checked in K-1 II v2.51 `main.bin` (`fwdc240b.bin`, unpacked with `tools/fw_compare.py unpack-m7m`); nothing run, no K-1 II tested.
+
+- `DEVELOP.MOD` keys: Key A and Key B are byte-identical to the KP's (K-1 II `0x40a3ba95` / `0x40a3ba9f`).
+- Mode-set file: the same `%08ld.%03ld` name from the (project, EXIF id) words: K-1 II (0x255, 0x13240) gives `00078400.597` (KP `00078380.581`).
+- `SCRIPT_EN_MODE`, `DEBUG_MODE`, `C:\script`, `startup.ttl`, `sendln`, `mpause` are present; the shell table `A:\cmd_dc.txt` has `SYS_reg` 0x408bb294, `SYS_mm` 0x408bb94c, `SYS_rcf` 0x408bbcfc, `SYS_rcftb` 0x408bbd6c.
+- The start-up gate (KP `FUN_404e1770` = K-1 II `0x406daf44`) is instruction for instruction the same, except the door switch ID: `0x34` on the KP, `0x32` on the K-1 II. That `0x32` is the K-1 II card door is likely, not proven.
+- So the entry path exists. What has to be ported: `loader_ram.bin` and the KPHB API (the KP firmware addresses in `CMD.TXT`, `startup.ttl`, the SVC/cache calls and the app API), plus `tools/zeroflash_sd.py` (file name, addresses).

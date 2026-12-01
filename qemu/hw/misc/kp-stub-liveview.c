@@ -1,10 +1,14 @@
 /*
- * Live view (port of emu/soc/stubs/liveview.py): sensor VSYNC (0x2004002C enable / 0x20040030 status, GIC 65) every
- * 33.3 ms while live view runs, ColorProcess frame done (0x20061080 / 0x20061084, GIC 81) 5 ms later, the two
+ * Live view (port of emu/soc/stubs/liveview.py): sensor VSYNC (0x2004002C enable / 0x20040030 status, GIC 65) at the
+ * rate the firmware programs into the sync generator (see sg_period: 59.98 Hz in still LV, 29.97 Hz in 30p movie
+ * standby) while live view runs, ColorProcess frame done (0x20061080 / 0x20061084, GIC 81) 5 ms later, the two
  * unmodelled hardware waits skipped, and the ring buffers of the live-view recipe filled from kp-framesrc.
+ * The ColorProcess write unit (0x20061200: YWCTL +4, YWBANK +0x10, Ch0 bank addresses +0x40..) is plain storage; the
+ * Ch0 bank it names is the one ring slot a VSYNC fills (see fill_recipe).
  * The AF detect unit (CProAfDetectUnit, 0x20042000) gets per-area focus values from the same frames at every VSYNC,
  * so the DC's contrast-AF search (ContrastAfService) runs on them: see af_stats(). The PrePro AE/AWB unit's statistics
- * go to the AE buffer, so the live-view AE closes its loop: see ae_stats().
+ * go to the AE buffer, so the live-view AE closes its loop: see ae_stats(). After writing its values the AF unit raises
+ * its frame interrupt (GIC 64): see af_irq().
  * The file is named kp-stub-* so that tools/qemu/build.sh builds it with the hooks (ARM CPU state).
  */
 #include "qemu/osdep.h"
@@ -28,6 +32,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(KpLiveView, KP_LIVEVIEW)
 #define POLL_HW    0x40671D60   /* busy-poll of ColorProcess status 0x20060004 */
 #define CAF_RESULT 0x405C7C60   /* ContrastAfService (this): search result, +0xbf90 set -> +0x154 = 1 in focus, else 2 */
 #define AE_CONVERT 0x4057E72C   /* raw AE/AWB statistics -> Y/R/G/B planes (messages 0x608001 and 0x608002) */
+#define SG_SET_HD 0x409FC370    /* SG (PPU PWM register driver) setter: HD period - 1 at +0x64 */
+#define SG_SET_VD 0x409FC3A0    /* SG setter: VD lines - 1 at +0x6A */
+#define YW_BASE 0x20061200      /* ColorProcess write unit (ColorProcessWriteUnit, base 0x20061000 + 0x200) */
+#define YW_SIZE 0x100
 #define AF_BASE 0x20042000      /* AF detect unit: control, windows; results at +0x400 + 0x80 i */
 #define AF_SIZE 0x1600
 #define AF_AREAS 35             /* ContrastAfService reads +0xac of them (FUN_405c787c) */
@@ -35,7 +43,14 @@ OBJECT_DECLARE_SIMPLE_TYPE(KpLiveView, KP_LIVEVIEW)
 
 #define IRQ_VSYNC 65
 #define IRQ_CP 81
-#define VSYNC_NS (1000000000 / 30)
+#define IRQ_AF 64
+#define PRE_SUM 0x20040018      /* PrePro interrupt summary (FUN_406fc0bc reads it; bit 16: AF unit) */
+/* [code] SynchronousSignalDriver (FUN_409f92c4 table, FUN_409fa06c line time = entry[5] / 49.09 MHz) gives
+ * 758 x 1586 = 16.67 ms for still LV (sync 0xA): an SG clock of 72.115 MHz. KP: 59.97 fps (MJPEG preset 5) there,
+ * 99.5 fps at 540 x 1334 (docs/mjpeg-video.md). */
+#define SG_HZ 72115000ULL
+#define SG_HD 757               /* stock still LV (mode 6, sync 0xA) until the firmware programs the SG */
+#define SG_VD 1585
 #define CP_DELAY_NS 5000000
 #define FIRST_TICK_NS 10000000
 #define VSYNC_MASK 0x1111
@@ -47,15 +62,19 @@ OBJECT_DECLARE_SIMPLE_TYPE(KpLiveView, KP_LIVEVIEW)
 struct KpLiveView {
     SysBusDevice parent_obj;
     KpRegs vsync_regs, cp_regs;
-    qemu_irq vsync_irq, cp_irq;
+    qemu_irq vsync_irq, cp_irq, af_irq;
     uint32_t vsync_en, vsync_st, cp_en, cp_st;
+    uint16_t sg_hd, sg_vd;           /* last HD / VD the firmware wrote to the SG (minus 1) */
+    uint64_t vsync_ns;               /* the VSYNC period they give */
     QEMUTimer *vsync_timer, *cp_timer;
     bool running;
     uint32_t recipes[MAX_RECIPES];   /* recipes whose ring buffers are fed */
     int nrecipes;
     GBytes *filled[MAX_RECIPES][2];  /* last frame written per recipe and channel */
+    GBytes *in_bank[MAX_RECIPES][4]; /* last frame written per Ch0 bank of a 4-bank recipe */
+    KpRegs yw_regs;
     int fw[MAX_RECIPES][2], fh[MAX_RECIPES][2];
-    KpRegs af_regs;
+    KpRegs af_regs, sum_regs;
     double af_d;                     /* defocus at the previous VSYNC: the frame whose values come out now */
     uint32_t lva;                    /* LiveViewServiceAeAfAwb, from the first frame displayed */
     uint32_t ae_gain, ae_k;          /* LV gain LVA+0x6870 (Q13) at the last conversion, calibration K */
@@ -91,6 +110,41 @@ static void w_cp_st(void *o, hwaddr off, uint64_t v)
     }
 }
 
+/*
+ * The AF unit's frame interrupt, factor 0x8000000f (docs/af-loop-model.md 4): GIC 64 -> ISR FUN_406fc0bc, which reads
+ * the summary 0x20040018 (mask 0x50000), then AFINTFLG +0x14 bit 0 (FUN_405f16b0), writes 1 to it (FUN_405f16c0, the
+ * only write to it in the firmware) and dispatches if AFINTENB +0x10 bit 0 (FUN_405f16a0; FUN_405f1694 writes it).
+ * So the flag latches whatever the enable (the ISR tests both), a written 1 clears it, the line is flag & enable.
+ * [G] the summary shows flag & enable at bit 16 (the ISR's other AF-path bit 18 is the AE/AWB unit's +0xa4 flag).
+ */
+static void af_irq(KpLiveView *s)
+{
+    qemu_set_irq(s->af_irq, s->af_regs.v[0x14] & s->af_regs.v[0x10] & 1);
+}
+
+static void w_af_enb(void *o, hwaddr off, uint64_t v)
+{
+    KpLiveView *s = KP_LIVEVIEW(o);
+
+    s->af_regs.v[0x10] = v;
+    af_irq(s);
+}
+
+static void w_af_flg(void *o, hwaddr off, uint64_t v)
+{
+    KpLiveView *s = KP_LIVEVIEW(o);
+
+    s->af_regs.v[0x14] &= ~v;
+    af_irq(s);
+}
+
+static uint64_t r_pre_sum(void *o, hwaddr off)
+{
+    KpLiveView *s = KP_LIVEVIEW(o);
+
+    return (s->af_regs.v[0x14] & s->af_regs.v[0x10] & 1) << 16;
+}
+
 static const KpReg vsync_table[] = {
     { 0x0, "VSYNC_EN", .read = r_vsync_en, .write = w_vsync_en },
     { 0x4, "VSYNC_ST", .read = r_vsync_st, .write = w_vsync_st },
@@ -99,7 +153,15 @@ static const KpReg cp_table[] = {
     { 0x0, "CP_IEN", .read = r_cp_en, .write = w_cp_en },
     { 0x4, "CP_IST", .read = r_cp_st, .write = w_cp_st },
 };
+static const KpReg yw_table[] = {
+    { 0x0, "YW", .count = YW_SIZE / 4 },   /* plain storage: the driver only read-modify-writes it (FUN_4037D558..) */
+};
+static const KpReg sum_table[] = {
+    { 0x0, "PRE_SUM", .read = r_pre_sum, .write = kp_write_ignore },
+};
 static const KpReg af_table[] = {
+    { 0x10, "AFINTENB", .write = w_af_enb },
+    { 0x14, "AFINTFLG", .write = w_af_flg },
     { 0x0, "AF", .count = AF_SIZE / 4 },   /* plain storage; af_stats() writes the results */
 };
 
@@ -170,6 +232,8 @@ static void af_stats(KpLiveView *s)
         res[0x28] = MIN(sh * g * n, UINT32_MAX);
         res[0x34] = MIN(sv * g * n, UINT32_MAX);
     }
+    s->af_regs.v[0x14] |= 1;   /* frame done: raised with this VSYNC */
+    af_irq(s);
 }
 
 /*
@@ -257,19 +321,25 @@ static void fill_recipe(KpLiveView *s, ARMCPU *cpu, int idx)
             s->reported = g_strdup(kp_framesrc_error(fs));
             kp_log("liveview: %s\n", s->reported);
         }
-        if (frame && frame != s->filled[idx][ch]) {
+        /* Ch0 of a 4-bank recipe (+0x441: bank mode 3, SetupDevelopmentDestinationCh0 0x409C7708) goes to the one bank
+         * YWBANK bits 4-5 name. The LV task rewrites them after each VSYNC for the next frame (FUN_409575D4 ->
+         * FUN_4037DAA0, bank = recipe+0x74): 0 in still and magnified LV (+0x440), 0..3 in turn in movie LV and drive
+         * modes 0x10..0x17. The other banks keep older frames or stay unwritten, as on the KP.
+         * shortcut: Ch1 and single-buffer recipes get the frame in every bank (their bank is not modelled) */
+        uint8_t ring = 0;
+        kp_read(cpu, recipe + 0x441, &ring, 1);
+        int one = ch == 0 && ring ? (s->yw_regs.v[0x10] >> 4) & 3 : -1;
+        if (frame && frame != (one < 0 ? s->filled[idx][ch] : s->in_bank[idx][one])) {
             g_autofree uint8_t *luma = g_malloc0((size_t)p * h);
             g_autofree uint8_t *chroma = g_malloc0((size_t)p * (h / rows));
 
             kp_planes(g_bytes_get_data(frame, NULL), w, h, p, rows, luma, chroma);
-            /* Still LV (recipe type 0, +0x440 set): ColorProcess Ch0 always writes bank 0 (SetupDevelopmentDestinationCh0
-             * 0x409C7708), the other three stay unwritten as on the KP, so a reader of the wrong bank fails in QEMU too.
-             * shortcut: otherwise which bank the firmware processes next is unknown; all get the frame */
-            uint8_t still = 0;
-            kp_read(cpu, recipe + 0x440, &still, 1);
-            for (int i = 0; i < (ch == 0 && still ? 1 : 4); i++) {
+            for (int i = 0; i < 4; i++) {
                 uint32_t addr[2];
 
+                if (one >= 0 && i != one) {
+                    continue;
+                }
                 kp_read(cpu, recipe + chan[ch].base + 12 * i, addr, 8);
                 if (addr[0] && addr[1]) {
                     kp_write(cpu, le32_to_cpu(addr[0]), luma, (size_t)p * h);
@@ -278,6 +348,12 @@ static void fill_recipe(KpLiveView *s, ARMCPU *cpu, int idx)
             }
             if (!s->filled[idx][ch]) {
                 kp_log("liveview: filled %dx%d from %s\n", w, h, kp_framesrc_spec(fs));
+            }
+            if (one >= 0) {
+                if (s->in_bank[idx][one]) {
+                    g_bytes_unref(s->in_bank[idx][one]);
+                }
+                s->in_bank[idx][one] = g_bytes_ref(frame);
             }
         }
         if (s->filled[idx][ch]) {
@@ -309,8 +385,8 @@ static void vsync_tick(void *opaque)
     if (s->vsync_en & 1) {
         qemu_set_irq(s->vsync_irq, 1);
     }
-    timer_mod(s->cp_timer, now + CP_DELAY_NS);
-    timer_mod(s->vsync_timer, now + VSYNC_NS);
+    timer_mod(s->cp_timer, now + MIN(CP_DELAY_NS, s->vsync_ns / 2));   /* done before the next VSYNC at 200 Hz too */
+    timer_mod(s->vsync_timer, now + s->vsync_ns);
 }
 
 static void cp_done(void *opaque)
@@ -323,6 +399,45 @@ static void cp_done(void *opaque)
     s->cp_st |= CP_DONE;
     if (s->cp_en & CP_DONE) {
         qemu_set_irq(s->cp_irq, 1);
+    }
+}
+
+/* The sensor frame rate follows the SG's HD x VD, whatever sets them: SelectSensorDriveMode's sync id (FUN_409f9b30,
+ * FUN_409f9d28), a longer VD for the LV AE (FUN_409fa27c) or the display phase lock's 2-line toggle (FUN_409fa2b4).
+ * shortcut: no SVR (an LV exposure over several VDs makes the KP's sensor skip VDs); QEMU's LV AE keeps svr=0. */
+static void sg_period(KpLiveView *s)
+{
+    /* 2 ms .. 1 s: a transient 0 written while HD or VD is reprogrammed would re-arm the tick every ~13 ns */
+    s->vsync_ns = MIN(MAX((uint64_t)(s->sg_hd + 1) * (s->sg_vd + 1) * 1000000000ULL / SG_HZ, 2000000), 1000000000);
+}
+
+static bool on_sg_hd(ARMCPU *cpu, void *opaque)
+{
+    KpLiveView *s = opaque;
+
+    s->sg_hd = kp_arg(cpu, 1);
+    sg_period(s);
+    return false;
+}
+
+static bool on_sg_vd(ARMCPU *cpu, void *opaque)
+{
+    KpLiveView *s = opaque;
+
+    s->sg_vd = kp_arg(cpu, 1);
+    sg_period(s);
+    return false;
+}
+
+static void forget_frames(KpLiveView *s)
+{
+    for (int i = 0; i < MAX_RECIPES; i++) {
+        for (int ch = 0; ch < 2; ch++) {
+            g_clear_pointer(&s->filled[i][ch], g_bytes_unref);
+        }
+        for (int b = 0; b < 4; b++) {
+            g_clear_pointer(&s->in_bank[i][b], g_bytes_unref);
+        }
     }
 }
 
@@ -361,11 +476,7 @@ static bool on_stop(ARMCPU *cpu, void *opaque)
     /* the session's buffers go back to the pool: feeding them later overwrote whatever got them next (an app's
      * ring, a pool block header: rel_mpl data abort in test_qemu_mjpeg); the next session's recipes are set up anew */
     s->nrecipes = 0;
-    for (int i = 0; i < MAX_RECIPES; i++) {
-        for (int ch = 0; ch < 2; ch++) {
-            g_clear_pointer(&s->filled[i][ch], g_bytes_unref);
-        }
-    }
+    forget_frames(s);
     return false;
 }
 
@@ -408,15 +519,14 @@ static void liveview_reset(void *opaque)
     timer_del(s->cp_timer);
     s->running = false;
     s->vsync_en = s->vsync_st = s->cp_en = s->cp_st = 0;
+    s->sg_hd = SG_HD, s->sg_vd = SG_VD;
+    sg_period(s);
     s->nrecipes = 0;
     s->lva = s->ae_gain = s->ae_settled = 0;
-    for (int i = 0; i < MAX_RECIPES; i++) {
-        for (int ch = 0; ch < 2; ch++) {
-            g_clear_pointer(&s->filled[i][ch], g_bytes_unref);
-        }
-    }
+    forget_frames(s);
     qemu_set_irq(s->vsync_irq, 0);
     qemu_set_irq(s->cp_irq, 0);
+    qemu_set_irq(s->af_irq, 0);
 }
 
 static void liveview_realize(DeviceState *dev, Error **errp)
@@ -427,8 +537,11 @@ static void liveview_realize(DeviceState *dev, Error **errp)
     kp_regs_realize(sbd, &s->vsync_regs, "kp-lv-vsync", s, vsync_table, ARRAY_SIZE(vsync_table), 8);
     kp_regs_realize(sbd, &s->cp_regs, "kp-lv-cp", s, cp_table, ARRAY_SIZE(cp_table), 8);
     kp_regs_realize(sbd, &s->af_regs, "kp-lv-af", s, af_table, ARRAY_SIZE(af_table), AF_SIZE);
+    kp_regs_realize(sbd, &s->yw_regs, "kp-lv-yw", s, yw_table, ARRAY_SIZE(yw_table), YW_SIZE);
+    kp_regs_realize(sbd, &s->sum_regs, "kp-lv-presum", s, sum_table, ARRAY_SIZE(sum_table), 4);
     sysbus_init_irq(sbd, &s->vsync_irq);
     sysbus_init_irq(sbd, &s->cp_irq);
+    sysbus_init_irq(sbd, &s->af_irq);
     s->vsync_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, vsync_tick, s);
     s->cp_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cp_done, s);
     qemu_register_reset(liveview_reset, s);
@@ -436,6 +549,7 @@ static void liveview_realize(DeviceState *dev, Error **errp)
     object_property_add_uint32_ptr(OBJECT(dev), "ae-gain", &s->ae_gain, OBJ_PROP_FLAG_READ);
     object_property_add_uint8_ptr(OBJECT(dev), "ae-settled", &s->ae_settled, OBJ_PROP_FLAG_READ);
     object_property_add_uint32_ptr(OBJECT(dev), "ae-k", &s->ae_k, OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint64_ptr(OBJECT(dev), "vsync-ns", &s->vsync_ns, OBJ_PROP_FLAG_READ);
 }
 
 static void liveview_class_init(ObjectClass *oc, const void *data)
@@ -468,8 +582,11 @@ void kp_stub_liveview_init(void)
     sysbus_mmio_map_overlap(sbd, 0, 0x2004002C, 1);
     sysbus_mmio_map_overlap(sbd, 1, 0x20061080, 1);
     sysbus_mmio_map_overlap(sbd, 2, AF_BASE, 1);
+    sysbus_mmio_map_overlap(sbd, 3, YW_BASE, 1);
+    sysbus_mmio_map_overlap(sbd, 4, PRE_SUM, 1);
     sysbus_connect_irq(sbd, 0, kp_irq(IRQ_VSYNC));
     sysbus_connect_irq(sbd, 1, kp_irq(IRQ_CP));
+    sysbus_connect_irq(sbd, 2, kp_irq(IRQ_AF));
     kp_hook(SETUP_DEV, KP_DC, on_setup_dev, KP_LIVEVIEW(dev));
     kp_hook(LV_START, KP_DC, on_start, KP_LIVEVIEW(dev));
     kp_hook(LV_STOP, KP_DC, on_stop, KP_LIVEVIEW(dev));
@@ -478,4 +595,6 @@ void kp_stub_liveview_init(void)
     kp_hook(POLL_HW, KP_DC, skip, NULL);
     kp_hook(CAF_RESULT, KP_DC, caf_result, NULL);
     kp_hook(AE_CONVERT, KP_DC, ae_stats, KP_LIVEVIEW(dev));
+    kp_hook(SG_SET_HD, KP_DC, on_sg_hd, KP_LIVEVIEW(dev));
+    kp_hook(SG_SET_VD, KP_DC, on_sg_vd, KP_LIVEVIEW(dev));
 }

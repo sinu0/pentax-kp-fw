@@ -75,9 +75,10 @@ def main():
                 q.wait(r"New Mode Id 1$", 3_000, at)   # the menu closes some guest time after the agent's reply
                 assert modes(q, at)[-2:] == [74, 1], modes(q, at)
                 menu_twice(q, "after agent press menu")   # the agent's press did not leave MENU masked
-        files = sorted(p.name for p in sd.rglob("IMGP*"))
-        assert files == ["IMGP0001.JPG", "IMGP0002.JPG"], files
-    print(f"qemu shutter ok: agent keys 259 -> 4 -> 1 in {ag_ms} guest ms (QEMU keys {hw_ms}), 2 files, keys work after")
+        files = sorted(f"{p.parent.name}/{p.name}" for p in sd.rglob("IMGP*"))
+        # one folder, as on the KP: a folder dated other than the clock's day made every shot open a new one (kp-stub-files FAT_DATE)
+        assert files == ["100_0101/IMGP0001.JPG", "100_0101/IMGP0002.JPG"], files
+    print(f"qemu shutter ok: agent keys 259 -> 4 -> 1 in {ag_ms} guest ms (QEMU keys {hw_ms}), 2 files in one folder, keys work after")
 
 
 if __name__ == "__main__":

@@ -10,3 +10,5 @@ emu/kp/kp_rear.jpg
 camera-backup/
 mods/assets/kphb/doom/build/
 studio/server/target/
+# Doom build: GPL doomgeneric, built locally by mods/assets/kphb/doom/build_doom.py
+mods/assets/kphb/doom.kphb

@@ -1,5 +1,5 @@
 """Live view JPEG from the hardware encoder (docs/lv-jpeg.md), over the emulator
-link (qemu/hw/misc/kp-hostlink.c; the JPEG stub encodes with ImageMagick).
+link (qemu/hw/misc/kp-hostlink.c; the JPEG stub encodes with libjpeg).
 - Lever live view (StartLiveView kind 0) runs no JPEG encode.
 - (a) Stock vendor path: SetPentaxVendorMode(0xD, 78380, 1, 0, 0) -> GUI mode 0; SetDevicePropValue(0xD035, u8 1)
   -> SetCameraMode 6 -> mode 14 (WLanLiveViewMode, remote LV); GetLiveViewFrameData 0x9006 returns bare JPEG frames;
@@ -14,6 +14,7 @@ transaction; every frame post (event 0x2000) ends a batch with result 0 and the 
 clears the vendor flag (PtpCameraModeControl +0x18) -> 0x9006 answers 0x2017. The test sets the flag again before each
 0x9006. Real USB goes through that loop with each transaction (not checked on the KP).
 """
+import os
 import re
 import struct
 import sys
@@ -124,6 +125,12 @@ def cc_hint(q):
         if "AF_PWM_OFF_ERROR" in q.text() else ""
 
 
+def load_hint():
+    """Lever LV under MTTCG on a loaded host: the DC's 60 Hz LV pipeline starves the GUI, mode 3 may never come (not a model bug)."""
+    la, n = os.getloadavg()[0], os.cpu_count() or 1
+    return f"; host load {la:.0f} on {n} CPUs (docs/qemu-plan.md 'Lever LV under host load')" if la > n / 2 else ""
+
+
 def encodes(q):
     return sum(1 for _, line in q.log if "jpeg: encoded" in line)
 
@@ -144,7 +151,7 @@ def main():
 
                 before = encodes(q)
                 cam.kphb_cmd(["hold live"])
-                assert mode_after(q, cam, 3, 8000) == 3, "lever live view did not start" + cc_hint(q)
+                assert mode_after(q, cam, 3, 8000) == 3, "lever live view did not start" + cc_hint(q) + load_hint()
                 q.run(2000)
                 assert encodes(q) == before, "lever live view ran the JPEG encoder"
                 lvs = find_lvs(cam)

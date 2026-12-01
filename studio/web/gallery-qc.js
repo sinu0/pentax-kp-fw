@@ -124,6 +124,7 @@ function refresh() {
   pins();
 }
 img.addEventListener("load", () => { work = null; refresh(); });
+img.addEventListener("error", () => { work = null; cv.hidden = true; box.querySelectorAll(".qc-pin").forEach((n) => n.remove()); pinBody.replaceChildren(); });
 new ResizeObserver(() => layout()).observe(wrap);
 on("tab", () => refresh());
 
@@ -158,7 +159,7 @@ wrap.addEventListener("dblclick", (e) => { if (!st.pinMode && !e.target.closest(
 registerKeys("Gallery", [["F", "Focus mask (green); the slider sets the threshold"], ["E", "Clipping warning (red highlights, blue shadows)"], ["C", "Colour pins: click the picture, up to 4"], ["Space", "1:1 zoom on the pointer (double click does the same)"]]);
 addEventListener("keydown", (e) => {
   if (S.tab !== "gallery" || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
-  if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
+  if (e.target.closest?.("input, textarea, select, [contenteditable]") || document.querySelector("dialog[open]")) return;
   const k = e.key.toLowerCase();
   if (k === " ") { if (e.target.closest("button, a, [role=slider]") || wrap.hidden) return; e.preventDefault(); zoom1(last); return; }
   const b = { f: bF, e: bE, c: bP }[k];

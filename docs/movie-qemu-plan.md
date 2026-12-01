@@ -71,7 +71,7 @@ Pieces:
 3. **Stream source**, in two steps:
    - Canned: x264 output made once per size and fps (`ffmpeg ... -c:v libx264 -bf 0 -f h264`), replayed NAL by NAL. No ffmpeg at run time, deterministic, but bitrate is fixed.
    - Live: one persistent `ffmpeg -f rawvideo -pix_fmt nv12 -i - -c:v libx264 -preset ultrafast -tune zerolatency -bf 0 -g GOP -b:v TARGET -maxrate MAX -bufsize MAX -f h264 -` child, fed with the converted frames. Parsing Annex B into NALs is about 40 lines (normalize 3-byte start codes to 4). The house pattern is `kp-framesrc.c` (child plus reader threads) and `kp_time_stop()` around the host work.
-4. **VSYNC period** from the movie fps (enum at MovieService +0x4d0: 24, 25, 30, 50, 60 with 1001 divisors) in `kp-stub-liveview.c`, which is fixed at 30 fps today.
+4. **VSYNC period**: done (2026-11-30) without the movie fps enum: `kp-stub-liveview.c` takes the period from the HD x VD the firmware writes to the sync generator (SG setters 0x409FC370 / 0x409FC3A0, 72.115 MHz), so each sensor drive mode runs at its own rate (still LV 59.98 Hz, 758 x 3174 lines = 29.97 Hz).
 5. **Movie LV buffers**: `LiveViewBufferManager::AllocateMovieBuffer` 0x4054db6c, `LiveViewService::SetupMovieConfig`. The existing ring-buffer fill may need a movie recipe (frame size, format). [G]
 6. **Audio** (stage 4): a hook on `FUN_4055ecf0` that fills the buffer (silence, a tone or a WAV) and raises the 0x93 done path every 30 ms; play (0x4055ee40, GIC 145, QEMU audio voice) is done in `kp-stub-audio.c`.
 7. **Card capacity**: `CAPACITY` hook in `kp-stub-files.c` returns a fixed 1 GB, half free. Movie time on screen and the budget use it. It needs real numbers (a property) for the limit tests.
@@ -117,6 +117,7 @@ Each stage ends with a test `tests/test_qemu_movie_*.py` in the style of `test_q
 ### Stage 5: movie AF (1 day)
 
 - `LiveViewUiState::StartContrastAfMovieRec` 0x406cd8c4 and the movie contrast AF in the DC (`docs/af.md`) run on the existing AF detect unit (`kp-stub-liveview.c`, `AF_BASE` 0x20042000), so mostly this needs the movie frame cadence from stage 2.
+- Also needed (2026-11-30, `docs/af-loop-model.md` 4): the AF detect unit's frame interrupt (factor 0x8000000f: GIC 64, summary 0x20040018 bit 16, AFINTFLG 0x20042014 bit 0 write-1-to-clear, AFINTENB 0x20042010 bit 0). Movie AF with a scan-engine lens waits for it every frame. Done 2026-11-30: `kp-stub-liveview.c` `af_irq` raises it with every VSYNC that writes AF values (`docs/af.md`, scan-engine run).
 - Test `test_qemu_movie_af.py`: record with AF-C on, move `/machine/kp-af target` mid-clip, assert the log shows a contrast-AF search during recording and that it ends in focus; the file is still valid; the AF speed-cap and wobble mods (`docs/af.md`) change the search time as in `test_qemu_lv_af.py`.
 
 ### Stage 6: overheat and RAM (1 to 2 days)

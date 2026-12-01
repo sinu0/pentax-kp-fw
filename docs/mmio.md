@@ -227,7 +227,7 @@ A register is listed here when the firmware went on after the model answered as 
 | 0x36000000 | SD host, SDHCI layout | +0x2c bit 1 (internal clock stable) must follow bit 0; +0x24 bit 17 (card state stable) must be set. With bit 16 clear the firmware sees no card and goes on. The software reset bits 24..26 of +0x2c are polled until they clear (0x4036ee08). The firmware's driver also writes F_SDH30 / bridge words +0x100, +0x200 (RSTX), +0x204, +0x208, +0x210, +0x220, +0x230 once at init (unmodelled: reads 0, writes dropped, harmless); never +0x158; never tests +0x24 bit 19 (debug log only); details in `docs/linux-m10v-compare.md` |
 | 0x3f000000 | NAND glue block | +0x00: bits 8 and 16 must follow enable bit 0, in both directions. `main` sets +0x40 bit 7 |
 | 0x32800000 | NAND flash controller | +0x410 interrupt status, write 1 to clear: bit 13 = reset complete, bit 3 = timeout, polled after power-up |
-| 0x2c090000 +0x10·ch, ch = 0..5 | USIO serial channels (`dd_uart.c` asserts ch < 6); ch 5 = debug UART | bytes: +0 SMR (bits 7..5 mode, 2 = CSIO), +1 SCR (bit 4 RIE, bit 3 TIE, bit 1 RXE, bit 0 TXE), +3 SSR (bit 2 RDRF, bit 1 TDRE, bit 0 TBI; write bit 7 clears errors), +4 RDR/TDR (16 bit), +6 BGR (0x6cf), +0xc FCR0, +0xd FCR1 (bit 2 FDRQ, bit 1 FTIE). See "Debug UART" below |
+| 0x2c090000 +0x10·ch, ch = 0..5 | USIO serial channels (`dd_uart.c` asserts ch < 6); ch 5 = debug UART | bytes: +0 SMR (bits 7..5 mode, 2 = CSIO), +1 SCR (bit 7 UPCL, bit 4 RIE, bit 3 TIE, bit 2 TBIE, bit 1 RXE, bit 0 TXE), +3 SSR (bit 2 RDRF, bit 1 TDRE, bit 0 TBI; write bit 7 clears errors), +4 RDR/TDR (16 bit), +6 BGR (0x6cf), +0xc FCR0, +0xd FCR1 (bit 2 FDRQ, bit 1 FTIE). See "Debug UART" and "USIO channels 0..4" below |
 | 0x200c0000 / 0x200c2000 | display and OSD layer | 720x480, stride 0xb40 |
 
 Debug print state at 0x41026540 (filled by `Log_Prepare`, 0x407422fc, on the camera; by the emulator's baseline stubs otherwise):
@@ -249,6 +249,25 @@ Verified in the level-2 emulator (`emu/soc/devices/usio.py`); the shell answers 
 - Firmware logging reaches the UART only after `Log::Log_Prepare` (0x407422fc, called by the Log task) when +0x2a of the state above is 1; the emulator sets +0x2a = 1 and +0x25 = 0 at its return (0x40742388). Lines start with ANSI colour codes and `[DP]`, `[DW]`, `[DD]` + system time + task name.
 - The shell reads serial input only when the debug setting checked by 0x405e6e78 is on: byte +0x64 == 1 of the config object, or its +0x1c object's +0x28 == 0x5aa5a55a (0x40416ee0). Otherwise it logs `Serial Input is disabled!` and ignores the UART.
 
+### USIO channels 0..4
+
+Read from the disassembly (2026-11-30). The CC (`FUN_4003a2d8`) and the DC (`FUN_40a4474c`) build the same five channel objects (vtable 0x4011ae80, ISR `FUN_4003a914`; register pointers +0x1c SCR, +0x20 SMR, +0x24 SSR, +0x28 ESCR, +0x2c DR, +0x30 BGR, +0x34 FCR (16 bit), +0x38 FBYTE): driver id 0xf5 + ch, and `InterruptServer::AttachInterrupt` of **GIC 162 + 2·ch and 163 + 2·ch**, both to the one ISR, which sorts the cause by SCR and SSR itself (so which of the two is RX does not matter). `kp.c` wires them as RX, TX.
+
+| ch | user (driver id) | how | in QEMU |
+|---|---|---|---|
+| 0 | CC lens contacts (`FUN_4002e568`, `FUN_4003ecac`, KAF ROM `FUN_4003ef84`) | CSIO, polled | clocks in 0; KAF ROM hooks (`kp-stub-keys.c`) |
+| 1 | CC and DC port chip (`DpuDriver`, DC `DpuDriver_2`; chip select through the driver's +0x58 object, inter-core arbitration `FUN_4002c3f0`); CC PPU (`AfPPUDriver`, FIFO) | CSIO, polled | port chip = slave `kp_keys_port_chip`; PPU faked at `ExecuteComm` |
+| 2 | DC RX113 (`CpuCommunication`) and SRIC (`SricCommunication`) | RIE / TIE interrupts | faked at `Transact` / `SricSio` (`kp-stub-rx113.c`, `kp-stub-sric.c`) |
+| 3 | CC AF sensor M100 (`AfDriver`) | CSIO, polled through FBYTE2 (`AfSensorSio` 0x4009bbd4); FRIIE set, no RIE | clocks in 0, FBYTE2 counted |
+| 4 | DC `PPUControlSpiDriver` | DMA, RIE / TIE | faked at `TransmitDataQueue` (`kp-stub-ppu.c`) |
+
+Port chip protocol (`DpuDriver::GetReg` / `ClearSetRegBit` / `GetMultipleReg` / `SetMultipleReg`): per transfer the driver sets the channel up again (SMR, SCR), then sends an address byte (bit 7 = write; registers 0..0x1b), then one byte per register from there up; a read sends 0 and takes the byte clocked in. Before each byte it sets SCR.UPCL.
+
+Bits no driver needs, so `kp-usio.c` leaves them out:
+- SCR.TBIE (bit 2): never set. The only writers are clears (`FUN_4034e380`, and SCR = 0 / 0x80 at set-up); the ISR tests it and `FUN_4003accc` reads it for an error log.
+- SCR.UPCL (bit 7): written before every port-chip byte and at set-up; every driver reads RDR after each byte, so RDRF never needs the reset.
+- FCR0 FCL1 / FCL2 (bits 2, 3): FIFO clear at set-up (`dd_uart` init writes FCR0 = 0x0c on ch5; `FUN_4003afa4` from the AF sensor init `FUN_4005eed4` on ch3 and the CC PPU `FUN_400758e4` / `FUN_40076374` on ch1). `AfSensorSio` reads every byte it clocks, so the FBYTE2 count is 0 there anyway; the PPU transfer itself is faked.
+
 Unicorn behaviour the emulator depends on (2.1.4):
 - MMIO must be mapped with `mmio_map` and read 0. Lazily mapped RAM there would hang the PL310 poll.
 - Writing memory does not invalidate translated code. `Emu.patch` calls `ctl_remove_cache`; a plain `Emu.write` over code that already ran has no effect.
@@ -264,8 +283,8 @@ Unicorn behaviour the emulator depends on (2.1.4):
 | 0x200C0000 / 0x200C4000 | display interfaces HDMI / LCD: main layer +0, output +0x1000, OSD0 +0x2000, OSD1 +0x3000; vsync GIC 77 / 76 (flag bit 16) | `devices/disp.py` |
 | 0x200D0000 | rectangle fill/copy engine (`TransRectService`), completion GIC 90 | `stubs/dma.py` |
 | 0x24138000 | JPEG codec, completion GIC 68 | `stubs/jpeg.py` |
-| 0xD0004000 | power monitor: +0x04 wake cause bits 8..12, +0x0C backup magic 0x3215 | `devices/pmon.py` |
-| 0xD0004008 | switch levels: bit 0 main, bit 1 half press (0 = on) | `devices/cc_keys.py` |
+| 0xD0004000 | power monitor: +0x00 ShutDown (bit 3 off, bit 2 restart), +0x04 wake cause bits 12..8 and off status bits 4..0, +0x0C..+0x1C backup words (+0x0C magic 0x3215, +0x10 0x1235); bit order of every field: RTC, SW3, SW2, SW1, SW0 (`docs/soc.md` "0xD0004008 switch levels") | `kp-pmon.c` |
+| 0xD0004008 | switch levels (0 = on): bit 0 SW0 main, bit 1 SW1 half press, bit 2 SW2, bit 3 SW3, bit 4 RTC | `kp-keys.c` |
 | 0xFFF50000 | IPCU: 8 mailboxes at +0x100 + 0x80·n, GIC 48 + unit (DC 0, CC 2), +0x900 taken bitmap; mailbox 2 = inter-core lock | `devices/cc_ipcu.py` |
 | 0x2C090030 +0xE | USIO ch3 FBYTE (FIFO byte counts), CC AF-sensor link | `devices/usio.py` |
 | GPIO P4.1 / P3.7 / P6.2 | mechanics: mirror up, mirror down, shutter charge (rest: 1 / 0 / 0) | `devices/gpio.py` |

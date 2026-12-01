@@ -5,7 +5,8 @@
  * Channel 5 is the debug UART: what the firmware sends goes to the chardev
  * (-serial); bytes from the chardev arrive in RDR. A channel in CSIO mode (SMR
  * bits 7..5 = 2, and channel 3, the CC's AF sensor link) is full duplex: every
- * byte it sends clocks in a 0 byte, counted in FBYTE2.
+ * byte it sends clocks in a byte from the channel's slave (kp_usio_set_slave;
+ * the board puts the port chip on ch1), or 0 without one, counted in FBYTE2.
  *
  * Byte registers per channel: +0 SMR, +1 SCR, +2 ESCR, +3 SSR, +4 RDR/TDR
  * (16 bit), +6 BGR, +0xc FCR0, +0xd FCR1, +0xe FBYTE1/FBYTE2.
@@ -15,7 +16,9 @@
  * A written byte occupies the transmitter for one character time at 115200
  * baud, or until the next status read; then TDRE and TBI are set and, with TIE
  * or FTIE on, the TX line is raised until disabled. Two lines per channel:
- * irq[2*ch] receive, irq[2*ch+1] transmit; the board wires channel 5 only.
+ * irq[2*ch] receive, irq[2*ch+1] transmit.
+ * Not modelled, no driver needs them (docs/mmio.md): SCR UPCL and TBIE, FCR0
+ * FCL1/FCL2 (FIFO clear), FCR1 FRIIE.
  *
  * Firmware hook (not here): the Python model also pokes the firmware's log
  * state at Log_Prepare's return so that printf reaches this UART.
@@ -28,6 +31,7 @@
 #include "qom/object.h"
 #include "hw/core/irq.h"
 #include "kp-regs.h"
+#include "kp-ui.h"
 
 #define TYPE_KP_USIO "kp-usio"
 OBJECT_DECLARE_SIMPLE_TYPE(KpUsioState, KP_USIO)
@@ -52,6 +56,9 @@ typedef struct KpUsioChannel {
     int rdr;         /* received byte waiting (RDRF), or -1 */
     uint32_t fifo_rx;
     QEMUTimer *timer;
+    KpUsioSlave *slave;
+    void *slave_opaque;
+    bool first;      /* CSIO: the next byte starts a slave transfer */
 } KpUsioChannel;
 
 struct KpUsioState {
@@ -86,6 +93,14 @@ static void usio_control(void *opaque, hwaddr off, uint64_t value)
 
     s->regs.v[off] = value;
     update(s, off >> 4);
+}
+
+static void usio_mode(void *opaque, hwaddr off, uint64_t value)
+{
+    KpUsioState *s = opaque;
+
+    s->regs.v[off] = value;
+    s->c[off >> 4].first = true;   /* the drivers set the mode up for every transfer */
 }
 
 static uint64_t usio_status(void *opaque, hwaddr off)
@@ -141,9 +156,10 @@ static void usio_transmit(void *opaque, hwaddr off, uint64_t value)
     c->unread = true;
     update(s, c->ch);
     timer_mod(c->timer, kp_now_ns() + BYTE_NS);
-    /* ch3 runs clocked too; its SMR mode reads otherwise. No slave behind it. */
+    /* ch3 runs clocked too; its SMR mode reads otherwise. */
     if ((s->regs.v[c->ch * 0x10] >> 5) == CSIO || c->ch == AF_SENSOR) {
-        c->rdr = 0;
+        c->rdr = c->slave ? c->slave(c->slave_opaque, byte, c->first) : 0;
+        c->first = false;
         c->fifo_rx++;
     }
     if (c->ch == UART) {
@@ -174,7 +190,7 @@ static void rx_receive(void *opaque, const uint8_t *buf, int size)
 }
 
 static const KpReg usio_table[] = {
-    { 0x0, "SMR", .count = CHANNELS, .step = 0x10 },
+    { 0x0, "SMR", .count = CHANNELS, .step = 0x10, .write = usio_mode },
     { 0x1, "SCR", .count = CHANNELS, .step = 0x10, .write = usio_control },
     { 0x2, "ESCR", .count = CHANNELS, .step = 0x10 },
     { 0x3, "SSR", .count = CHANNELS, .step = 0x10, .read = usio_status,
@@ -202,6 +218,14 @@ static void kp_usio_realize(DeviceState *dev, Error **errp)
     }
     qemu_chr_fe_set_handlers(&s->chr, rx_can_receive, rx_receive, NULL, NULL,
                              s, NULL, true);
+}
+
+void kp_usio_set_slave(DeviceState *usio, int ch, KpUsioSlave *xfer, void *opaque)
+{
+    KpUsioChannel *c = &KP_USIO(usio)->c[ch];
+
+    c->slave = xfer;
+    c->slave_opaque = opaque;
 }
 
 static const Property kp_usio_props[] = {

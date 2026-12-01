@@ -14,6 +14,8 @@ mod mode_names;
 mod ptp;
 mod session;
 mod xmp;
+#[cfg(test)]
+mod robust;
 mod smartsave;
 mod temp;
 mod v4l2;
@@ -109,6 +111,19 @@ async fn main() {
     let ctl = jobs::Ctl::new(hub.clone(), root, sessions);
     ctl.allow_shoot.store(allow_shoot, std::sync::atomic::Ordering::Relaxed);
     tokio::spawn(ctl.clone().tether_loop());
+    let h = hub.clone();
+    tokio::spawn(async move {
+        // a stuck call changes nothing in the worker's State: push /ws/events when it starts and ends being stuck
+        let mut was = false;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let now = h.stuck().is_some();
+            if now != was {
+                h.state.send_modify(|_| ());
+                was = now;
+            }
+        }
+    });
     if let Some(p) = v4l2 {
         v4l2::start(hub.clone(), p, v4l2_osd);
     }

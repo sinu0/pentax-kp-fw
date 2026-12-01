@@ -139,12 +139,12 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
         shutil.copy2(KPHB_DIR / "focstack.kphb", sd / "KPHB/APPS/FOCSTACK.KPHB")
         shutil.copy2(KPHB_DIR / "mjpeg.kphb", sd / "KPHB/APPS/MJPEG.KPHB")
         ini = APPS_INI
-        if DOOM_WAD.exists():
+        if DOOM_WAD.exists() and (KPHB_DIR / "doom.kphb").exists():   # doom.kphb: built locally (GPL doomgeneric)
             shutil.copy2(KPHB_DIR / "doom.kphb", sd / "KPHB/APPS/DOOM.KPHB")
             shutil.copy2(DOOM_WAD, sd / "KPHB/DOOM1.WAD")
         else:
             ini = ini[ini.index("[Hello]"):]
-            print(f"no {DOOM_WAD}: Doom left out")
+            print(f"no {DOOM_WAD} or doom.kphb (mods/assets/kphb/doom/build_doom.py): Doom left out")
         (sd / "KPHB/APPS.INI").write_text(ini, newline="")
         if mods:   # the loader runs PATCHER.KPHB at every boot while MODS.INI exists
             shutil.copy2(KPHB_DIR / "patcher.kphb", sd / "KPHB/PATCHER.KPHB")
