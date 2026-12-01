@@ -139,7 +139,7 @@ static const mjpeg_preset_t PRESETS[N_PRESETS] = {
 static const kphb_api_t *api;
 static uint32_t g_rw_base = RAM_RW_FALLBACK;
 static uint32_t g_patched_sensor_word = 0u; /* non-zero if 0x406795CC currently patched */
-static uint8_t  g_debug_lv_armed = 0u;
+static uint8_t  g_debug_lv_armed = 0u;      /* eDebugLV index + 1 while the app holds the flag */
 
 /* HW JPEG encoder state */
 static uint32_t g_eflg[4];
@@ -414,6 +414,52 @@ static void icache_evict(uint32_t va) {
     __asm__ volatile("dsb\n\tisb" : : : "memory");
 }
 
+/* --- eDebugLiveViewMode (preset 3, docs/mjpeg-video.md "True 3K") ---
+ * LiveViewDebugService (factory+0x14): +0xF on, +0x10 index (6 -> drive mode 0x24, 3000x2000). Only the shell command
+ * `VIEW_Mode m` writes them in the firmware. SetupLiveView reads them once per LV session (drive mode, 6096x4144
+ * buffers), so a write while an LV session is set up does nothing until LV is left and entered again. */
+#define DEBUG_LV_HINT "3K: leave LV, enter still LV again"
+static uint8_t  g_debug_lv_lost;  /* the flag was found cleared and written again (logged once) */
+static uint32_t get_gui_mode(void);
+
+/* LiveViewBufferManager+0x181: LV buffers allocated (FUN_4054D118 sets it, FUN_4054CE04 clears it) = an LV session is
+ * set up, whatever GUI mode is on top */
+static int lv_session_live(void) {
+    uint32_t fac = ((uint32_t (*)(void))FW_LV_FACTORY)(), lvbm = fac ? *(const volatile uint32_t *)(fac + 0x1Cu) : 0u;
+    return ram_ptr(lvbm) && *(const volatile uint8_t *)(lvbm + 0x181u) != 0u;
+}
+
+/* The drive mode the sensor runs (FrontEndViewDriver+0x20), 0 without one */
+static uint32_t sensor_mode_now(void) {
+    uint32_t lv = lv_service(), fevd = ram_ptr(lv) ? *(const volatile uint32_t *)(lv + 0xA38u) : 0u;
+    return ram_ptr(fevd) ? *(const volatile uint32_t *)(fevd + 0x20u) : 0u;
+}
+
+/* In LV: 1 = the preset needs an eDebugLV drive mode and the sensor runs another one (the flag came after this LV
+ * session's SetupLiveView, or the preset was picked in LV): a clip would only crop the stock 2000x800 frame. */
+static int debug_lv_not_active(void) {
+    const mjpeg_preset_t *pr = &PRESETS[g_preset];
+    return pr->use_debug_lv && g_override_sens && sensor_mode_now() != pr->sensor_mode;
+}
+
+/* Main loop: the flag must still be there at the next LV entry. Nothing in the firmware clears it [code]; if the KP
+ * does, this writes it again and says so in MJPEG.LOG. */
+static void debug_lv_keep(void) {
+    if (!g_debug_lv_armed) return;
+    uint32_t fac = ((uint32_t (*)(void))FW_LV_FACTORY)(), lvs = fac ? *(const volatile uint32_t *)(fac + 0x14u) : 0u;
+    if (!ram_ptr(lvs)) return;
+    uint32_t on = *(const volatile uint8_t *)(lvs + 0x0Fu), idx = *(const volatile uint32_t *)(lvs + 0x10u);
+    if (on == 1u && idx == g_debug_lv_armed - 1u) return;
+    *(volatile uint32_t *)(lvs + 0x10u) = g_debug_lv_armed - 1u;
+    *(volatile uint8_t *)(lvs + 0x0Fu)  = 1u;
+    if (!g_debug_lv_lost) {
+        char line[96], *p = put_s(line, "[MJPEG] eDebugLV was reset (on=");
+        p = put_u(p, on); p = put_s(p, " idx="); p = put_u(p, idx); p = put_s(p, "), written again\r\n");
+        log_append(line);
+        g_debug_lv_lost = 1u;
+    }
+}
+
 static void restore_sensor_mode(void) {
     uint32_t fac = ((uint32_t (*)(void))FW_LV_FACTORY)();
     if (fac && g_debug_lv_armed) {
@@ -423,6 +469,15 @@ static void restore_sensor_mode(void) {
             *(volatile uint32_t *)(lvs + 0x10u) = 0u;
         }
         g_debug_lv_armed = 0u;
+        /* FUN_4054D118 set the YCC slot size to 6096x4144 and nothing sets it back (6080x1334 comes from
+         * LiveViewBufferManager::Initialize 0x4054CD7C at boot only): every later LV entry would take 4 x 50 MB slots,
+         * 137 MB less for bursts and stills. Not under a running LV session (app stopped in 3K LV): the big size
+         * then stays until power-off. */
+        volatile uint16_t *d = (volatile uint16_t *)(*(const volatile uint32_t *)(fac + 0x1Cu) + 0x118u);
+        if (ram_ptr((uint32_t)d) && !lv_session_live() && d[0] == 0x17D0u && d[1] == 0x1030u) {
+            d[0] = d[4] = 0x17C0u;   /* +0x118, +0x120 */
+            d[1] = d[5] = 0x536u;    /* +0x11A, +0x122 */
+        }
     }
     if (g_ssd_slot) {
         *(volatile uint32_t *)g_ssd_slot = g_ssd_orig;
@@ -444,11 +499,17 @@ static void apply_preset_sensor_mode(uint32_t pid) {
         if (fac) {
             uint32_t lvs = *(const volatile uint32_t *)(fac + 0x14u);
             if (lvs) {
+                uint32_t live = (uint32_t)lv_session_live();
                 *(volatile uint32_t *)(lvs + 0x10u) = (uint32_t)pr->debug_lv_idx;
                 *(volatile uint8_t *)(lvs + 0x0Fu)  = 1u;
-                g_debug_lv_armed = 1u;
+                g_debug_lv_armed = (uint8_t)(pr->debug_lv_idx + 1u);
                 api->printf("[MJPEG] sensor eDebugLV=%u (mode 0x%x)\n",
                             (uint32_t)pr->debug_lv_idx, (uint32_t)pr->sensor_mode);
+                /* live=1: SetupLiveView already ran for this LV session; the mode starts at the next LV entry */
+                char line[96], *p = put_s(line, "[MJPEG] eDebugLV=");
+                p = put_u(p, pr->debug_lv_idx); p = put_s(p, " armed, LV session live="); p = put_u(p, live);
+                p = put_s(p, " gui="); p = put_u(p, get_gui_mode()); p = put_s(p, "\r\n");
+                log_append(line);
             }
         }
     } else if (pr->sensor_mode == 0x11u || pr->sensor_mode == 0x12u) {
@@ -531,6 +592,11 @@ static void sensor_diag(uint32_t t0, uint32_t v0) {
     p = put_s(p, " kind="); p = put_u(p, *(const volatile uint8_t *)(lv + 0x7DBu));
     p = put_s(p, " zoom="); p = put_u(p, *(const volatile uint16_t *)(lv + 0x94B8u));
     p = put_s(p, " vd/s*10="); p = put_u(p, dt ? udiv32(dv * 10000u, dt) : 0u);
+    uint32_t dbg = *(const volatile uint32_t *)(((uint32_t (*)(void))FW_LV_FACTORY)() + 0x14u);
+    if (ram_ptr(dbg)) {  /* eDebugLV on:index as the firmware has it now */
+        p = put_s(p, " dbg="); p = put_u(p, *(const volatile uint8_t *)(dbg + 0x0Fu));
+        p = put_s(p, ":"); p = put_u(p, *(const volatile uint32_t *)(dbg + 0x10u));
+    }
     p = put_s(p, "\r\n");
     log_append(line);
     /* LV AE as sent to the sensor (docs/mjpeg-video.md "Why still LV tops out at 50/s"): SVR >= 1 = integration over
@@ -1594,6 +1660,7 @@ void app_main(const kphb_api_t *a) {
     uint32_t diag_t0 = 0u, diag_v0 = 0u;  /* vsync sample 1.5 s after LV entry; the diag line 1 s later */
     while (!api->stop_requested()) {
         int lv = in_liveview();
+        debug_lv_keep();
         if (!lv) {
             lv_since = 0u;
             g_cap_lva = 0u;  /* SetupAeConfig rewrites the max at the next LV entry */
@@ -1644,6 +1711,10 @@ void app_main(const kphb_api_t *a) {
                 put_s(g_status, "Running HW Bench...");
                 hud_draw(1, has_src ? &src : (lv_frame_src_t *)0, 0u, 0u, 0u, 0u);
                 run_hw_benchmark();
+            } else if (debug_lv_not_active()) {  /* no clip that only crops the stock frame (KP: a "3K" of 2000x800) */
+                put_s(g_status, DEBUG_LV_HINT);
+                api->printf("[MJPEG] REC refused: sensor mode %u, preset %u needs %u: leave LV and enter it again\n",
+                            sensor_mode_now(), g_preset, (uint32_t)PRESETS[g_preset].sensor_mode);
             } else {
                 record_avi_session();
             }
@@ -1656,6 +1727,8 @@ void app_main(const kphb_api_t *a) {
 
         uint32_t now = api->ticks_ms();
         if (!osd_on || (now - last_hud >= 500u)) {
+            if (debug_lv_not_active()) put_s(g_status, DEBUG_LV_HINT);
+            else if (str_eq(g_status, DEBUG_LV_HINT)) g_status[0] = 0;
             hud_draw(0, has_src ? &src : (lv_frame_src_t *)0, 0u, 0u, 0u, 0u);
             osd_on = 1;
             last_hud = now;

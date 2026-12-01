@@ -237,8 +237,19 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
     # 3. Preset 2: 2.5K Scope 1:1 unbinned (mode 0x09 -> 6000x1200 -> 2560x1088 @ 30p)
     test_preset(2, 0xE3A04009, 2, "2.5K Scope 1:1", 2560, 1088, None)
 
-    # 4. Preset 3: 3K 2x2 Bin (eDebugLV=6 -> mode 0x24 -> 3000x2000 -> 2992x1680 @ 8p, stock insn)
-    test_preset(1, 0xE3A04006, 3, "3K 2x2 Bin", 2992, 1680, None)
+    # 4. Preset 3: 3K 2x2 Bin (eDebugLV=6 -> mode 0x24 -> 3000x2000 -> 2992x1680 @ 8p, stock insn).
+    #    Picked inside LV first: SetupLiveView has already run, so the sensor keeps its mode and RAW records nothing
+    #    (KP: such a "3K" clip was the stock 2000x800 frame); after LV is left and entered again it is real 3K.
+    cycle_presets(1)
+    q.run(500)
+    at = len(q.log)
+    q.press("raw", 150)
+    assert q.wait(r"\[MJPEG\] REC refused: sensor mode 9, preset 3 needs 36", 5000, at), q.text()[-1500:]
+    assert not (sd / "KPHB/MJPEG/MJP_0003.AVI").exists()
+    print("  ok  3K picked inside LV: no clip until LV is entered again")
+    test_preset(0, 0xE3A04006, 3, "3K 2x2 Bin", 2992, 1680, None, r"sensor mode=36 sync=25 hd=758 vd=63(46|48|50) .* dbg=1:6")
+    armed = re.findall(r"\[MJPEG\] eDebugLV=6 armed, LV session live=(\d)", (sd / "KPHB/MJPEG.LOG").read_text())
+    assert armed == ["0"], armed  # written once, after the LV session ended
 
     # 5. Preset 4: 1080p50 True (mode 0x10 -> 2000x1334 -> 1920x1088 @ 50p)
     test_preset(1, 0xE3A04010, 4, "1080p50 True", 1920, 1088, None)
@@ -279,6 +290,12 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
     capped = re.findall(r"\[MJPEG\] lvae .* lvcap=1 max=vd", log_text)
     assert len(capped) >= 2, re.findall(r"\[MJPEG\] lvae.*", log_text)
     print(f"  ok  lv_cap=1: LV AE max exposure capped to one frame in {len(capped)} high-rate LV entries")
+    # Only the 3K entry has the debug mode's 6096x4144 YCC slots (48 MB apart); leaving the preset gives the slot
+    # size back (the firmware never does), so the later LV entries have 6080x1334 slots (15 MB) again
+    slots = [[int(x, 16) for x in m.split(",")] for m in re.findall(r"\[MJPEG\] yw .* slots=([0-9a-f,]{35})", log_text)]
+    gaps = [min(abs(a - b) for a, b in zip(s, s[1:])) >> 20 for s in slots]
+    assert gaps.count(48) == 1 and gaps[-1] == 15 and len(gaps) >= 3, gaps
+    print(f"  ok  LV slot size back to stock after the 3K preset (slot gaps MB per LV entry: {gaps})")
 
     # 6. Exit LV and stop [MJPEG Video] cleanly; verify stock instruction restored
     q.hold("live", False)
