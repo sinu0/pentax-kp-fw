@@ -26,7 +26,7 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
 | `0x11` | 4 | `2000 × 800` (`0x800`) | 15 | **100.00 fps** | Factory high-speed CAF 100 Hz readout |
 | `0x12` | 4 | `2000 × 800` (`0x800`) | 16 | **150.22 fps** | Factory high-speed CAF 150 Hz readout |
 | `0x13` | 6 | `2000 × 572` (`0x800`) | 17 | **200.30 fps** | Factory high-speed CAF 200 Hz readout |
-| `0x24` | 13 | `3000 × 2000` (`0xBE0`) | 25 | **7.49 fps** | 2×2 binned 6 MP readout via `eDebugLiveViewMode = 6` (pure RAM data write) |
+| `0x24` | 13 | `3000 × 2000` (`0xBE0`) | 25 | **7.49 or 14.99 fps** (see "True 3K") | 2×2 binned 6 MP readout via `eDebugLiveViewMode = 6` (pure RAM data write) |
 
 ## Pipeline Architecture `[code]` `[QEMU]`
 
@@ -118,7 +118,7 @@ All tests are RAM-only (zero NAND writes). Start from the safest zero-patch step
 2. **Step 2 — Zero-patch recording (`1080p60 Scope`, Preset 5):**
    - Uses stock LV mode `0x06` (`2000×800 @ 60 Hz`), zero `.text` patch. Record a 5 s clip with `RAW/Fx`, play `MJP_0001.AVI` on PC, check sustained `cap=` FPS in `MJPEG.LOG`.
 3. **Step 3 — Pure-RAM high-res (`3K 2x2 Bin`, Preset 3):**
-   - Uses `eDebugLiveViewMode = 6` (pure RAM data write, zero `.text` patch, zero I-cache risk). Verify `SRC:3000x2000` on HUD and `2992×1680` AVI playback.
+   - Uses `eDebugLiveViewMode = 6` (pure RAM data write, zero `.text` patch, zero I-cache risk). Start the app before LV is entered; verify `SRC:3000x2000` on HUD and `2992×1680` AVI playback (steps and expected log lines: "True 3K").
 4. **Step 4 — Sensor-mode presets (`2K 24p`, `1080p50 True`, `720p100`, `540p150`, `480p200`):**
    - **Important L1 I-cache tip:** On a fresh cold boot, start **MJPEG Video** and select the desired preset (or set `preset=0` / `6` / `8` in `MJPEG.INI`) **before entering Live View for the first time**. That way `SelectSensorDriveMode` (`0x406795CC`) is patched before the CPU caches the stock instruction in L1 I-cache.
    - Enter Live View, confirm `SRC:` on the OSD0 HUD (`2000×1126` for `2K 24p`, `2000×1334` for `1080p50`, `2000×800` for `720p100`/`540p150`, `2000×572` for `480p200`/`360p200`), record a 3–5 s clip, and check `MJPEG.LOG` + `ffprobe`.
@@ -217,6 +217,54 @@ Tags: [code] fw 1.31 disassembly/decompilation, [QEMU] gdb breakpoints and memor
 - [code] LiveViewState (`lv+0xA7C` = `factory+0x14`): +0xF on/off, +0x10 index (0..12 -> 0x21,0x19,0x1B,0x1D,0x1F,0x22,**0x24**,0x1A,0x1C,0x1E,0x23,0x18,0x20; > 15 logs "Error eDebugLiveViewMode Max"). Set by the LiveViewDebugService shell command `m` (`FUN_4098d54c`, "Fixed Sensor Mode %d %d"); cleared only by the constructor. Adjust bit 0x34 (`FUN_40728cc0`) forces it on with the index from adjust +0xCC.
 - [code] It is read on every SelectSensorDriveMode call (still, zoom 1x, kind 0/1), by the LV buffer setup `FUN_4054d118` (6096x4144 buffers; index 6 picks buffer ids 0x10/0x11), and it disables the normal display update in `FUN_40671aa8`. It takes effect at the next SetupLiveView, so it must be written before LV entry. [QEMU] 3K preset gives mode 0x24, 3000x2000.
 - The KP result (2000x1334) is not explained by the code path; see the diag line.
+
+### True 3K: preset 3, drive mode 0x24 (2026-12-01, branch `mjpeg-3k`; QEMU and static analysis, no KP run yet)
+
+Tags: [code] fw 1.31 disassembly/decompilation, [QEMU] gdb and memory reads on the `kp` machine, [KP log] the owner's `MJPEG.LOG` of 2026-11-30, [G] guess.
+
+What the firmware does with the flag:
+- [QEMU] With eDebugLV on=1, index=6 written before the lever goes to LV, `SetupLiveView` calls `SelectSensorDriveMode` once (lr 0x4067B70C, kind 0, zoom 0x100) and gets **0x24**; the buffer setup `FUN_4054D118` runs three times (twice as the allocation pre-check `LVS::fn_4067C7F4`, once in SetupLiveView) and sees the flag each time. Diag: `sensor mode=36 sync=25 hd=758 vd=6348`, Bayer table 13 = 3000x2000, pitch 3040, 4 YCC slots 50,524,160 B apart (6096x4144x2), UV plane at +0x1817700. The same after: app started from the launcher while the lever is at LV (the INFO key of GREEN+INFO puts the GUI in the control panel, mode 28, which ends the LV session; LV starts again on the way back), and after a stock LV session earlier in the boot.
+- [code] Nobody resets the flag. The object is `LiveViewDebugService` (factory+0x14 = `lv+0xA7C`, also held by LVA+0x3C and recipe+0x88; 0x18 bytes, constructor `FUN_4098CDF8`). Its fields are reached through its own methods (0x4098CD00..0x4098D800); the only one that writes +0xF/+0x10 is `FUN_4098D54C`, called only by the shell command `VIEW_Mode` (0x409F0000) [~90 %: an inlined setter elsewhere is not excluded]. So the app's write is the same as Ricoh's own `VIEW_Mode m 6`. [QEMU] gdb write watchpoints on +0xC..+0x13 over the app start, a 3K LV session with a half press (AF: SelectSensorDriveMode runs twice more, 0x24 each time) and a clip, playback, MENU and a second LV session: the app's two writes and nothing else.
+- [code] The flag is read only while an LV session is being set up (`SelectSensorDriveMode`, `FUN_4054D118`) and per frame for side effects (`FUN_40671AA8`, `FUN_40678D88`, sub-image off in `SetupDevelopmentDestinationCh1`: recipe+0x188 = 0). A write while a session is up changes nothing until LV is left and entered again. `FUN_40679814` (the still/movie re-select on `lv+0x7D4` bits 0/1) would pick 0x24 in a running session, but without `FUN_4054D118`, so with the 6080x1334 slots: not used.
+- [code] Movie LV never reads the flag (`SelectSensorDriveMode` with movie != 0 returns 1..5): 3K is still LV only.
+
+Why the KP's "3K" was 2000x800:
+- [KP log] `MJP_0048`: `sensor mode=6 sync=10 hd=758 vd=1586 kind=0 zoom=256`, slots 0xF78800 (16.2 MB) apart. Mode 6 and the 6080x1334 slots both mean the flag was 0 when that LV session was set up.
+- [code + QEMU] With the flag set, that outcome is impossible in the firmware's logic. So the flag was written after that session's SetupLiveView: the preset was picked with GREEN inside LV (the old build then recorded the stock frame and only said "Re-enter LV"), or the app was started while an LV session was up and the session was not restarted (for example started through the USB agent, not the launcher) [G, ~70 %]. Not excluded: something outside the firmware's LV code clears the flag on the KP [G]. The new log lines below tell these apart in one run.
+
+Other readouts wider than 2000 [code; Bayer sizes read in QEMU]:
+
+| eDebugLV index | mode | Bayer table: frame | sync entry (HD x VD, div) | rate |
+|---|---|---|---|---|
+| 6 | 0x24 | 13: 3000x2000, pitch 3040 | 0x19 (1516 x 3174, 2) | 7.49 Hz by the firmware's own VD time (`GetAnySycSignalVSyncTimeUs`: LVA+0x6848 = 133,447 us [QEMU]); 14.99 Hz if the SG counts as programmed (HD 758 x VD 6348, the way every div 1 mode counts) [G]. The KP's `vd/s*10` decides. |
+| 0 / 12 | 0x21 / 0x20 | 8 / 14: **6000x4000**, pitch 6080 | 0x13 (1620 x 8888, 1) | 5.0 Hz |
+| 11 | 0x18 | 1: 6000x1200 | 0x13 | 5.0 Hz |
+| 1, 2, 3, 4, 5, 7, 8, 10 | 0x19, 0x1B, 0x1D, 0x1F, 0x22, 0x1A, 0x1C, 0x23 | 2000 wide (x 1334, 800, 572, 160, 1334, 1126, 676, 1126) | 0x1A (758 x 3174) | 29.97 Hz |
+| 9 | 0x1E | none: `GetCaptureBayerParameterNumber` asserts | | do not use |
+
+- So the data-only choices above 2000 wide are 3000x2000 and 6000x4000 at 5 Hz (the 6096x4144 debug buffers are made for it; a 3840x2160 1:1 crop would be one preset line, not added). 6000x1200 at 30 Hz is mode 9 (preset 2, `2.5K Scope`): the 0x406795CC word patch, which the KP runs since the I-cache eviction ([KP log]: `mode=7 sync=12 vd/s*10=299` on preset 1).
+
+Buffers and codec for the 3000x2000 frame:
+- [QEMU] The app reads w/h/pitch 3000/2000/3040 from the active Bayer table, slot 0, UV offset `lvbm+0x108` = 6096x4144; the encode call gets pitch 3040, 2992x1680, Y start = slot + 160 lines (x offset 0); `MJP_0003` in `test_qemu_mjpeg` is 2992x1680 with the test picture in every frame. The LCD shows the picture and the HUD `SRC:3000x2000`.
+- [code] `JpegCodecService::EncodeProcess` has no size check: width/height/pitch go into 16-bit register fields (`FUN_403958FC`, `FUN_403954E8`, `FUN_403958A4`). The QEMU codec is libjpeg, so the real codec at 2992 wide is [G] (stills use the same service at 6000 wide). 2000x1328 took 10 ms on the KP; about 20 ms expected for 5 MP [G].
+- [code] `FUN_4054D118` in debug mode sets the YCC slot size `lvbm+0x118/0x11A/0x120/0x122` to 6096x4144 and nothing sets it back (6080x1334 comes from `LiveViewBufferManager::Initialize` 0x4054CD7C at boot): every later LV session would take 4 x 50.5 MB. [QEMU] IMAGE pool free in LV 601.9 MB stock, 465.3 MB in 3K. The app now writes 6080x1334 back when the preset is left and no LV session is up ([QEMU] the next LV entry has 16.2 MB slots again).
+- [code] LV entry waits for the buffers: `FUN_4063B514` polls `LVS::fn_4067C7F4` every 100 ms and SetupLiveView retries `FUN_4054D118` every 100 ms, both without a limit. If the KP's pool cannot give 4 x 50.5 MB blocks, LV never starts (a hang, power off).
+
+App changes (`mjpeg.c`, sensor-mode part and three main-loop calls):
+- RAW in a 3K preset whose mode the sensor does not run (`FrontEndViewDriver+0x20` != 0x24) records nothing; the HUD says `3K: leave LV, enter still LV again` for as long as that holds.
+- `MJPEG.LOG`: at arming `[MJPEG] eDebugLV=6 armed, LV session live=<0|1> gui=<mode>` (live = `lvbm+0x181`, LV buffers allocated); every `sensor` line ends with `dbg=<on>:<index>`; `[MJPEG] eDebugLV was reset (on=.. idx=..), written again` if the main loop ever finds the flag changed.
+
+KP test (owner present; RAM only, no .text patch in this preset: two heap fields, plus four u16 put back afterwards):
+1. Card with `MJPEG.KPHB` from `mjpeg-3k`, `MJPEG.INI`: `preset=3`. Lever at the viewfinder position, power on, start MJPEG Video in the launcher on the status screen, close the launcher and do not open it again before the clip ([QEMU] GREEN+INFO with GREEN down first moves the running app to preset 4).
+2. Lever to LV, bright scene. Expected: LV starts (maybe a little later than usual), HUD `MJPEG [3] 3K 2x2 Bin 7.5p` and `SRC:3000x2000`, a slow LCD picture (7.5 or 15 frames/s). No half press (AF changes the drive mode and a half press ends the clip).
+3. After 3 s press RAW, record 10 s, RAW again. Lever back, read `MJPEG.LOG`. Expected:
+   - `[MJPEG] eDebugLV=6 armed, LV session live=0 gui=28` (or `gui=1`: 28 is the control panel that INFO of GREEN+INFO opens)
+   - `[MJPEG] sensor mode=36 sync=25 hd=758 vd=6348 hs=1024 kind=0 zoom=256 vd/s*10=<about 75 or 150> dbg=1:6`
+   - `[MJPEG] yw ... slots=` four addresses 0x0302F000 apart
+   - `[MJPEG] SAVED ...MJP_NNNN.AVI 2992x1680 f=<75..150> ... pink=0`; look at frames of the clip (sharp, no seam, 3:2 scene cropped to 16:9).
+4. Then GREEN twice on the status screen (preset 5), lever to LV: `sensor mode=6 ... dbg=0:0` and `slots=` 0x00F78800 apart (the slot size is back).
+- What a failure means: `live=1` or the HUD hint: the flag came after LV entry, move the lever out and back. `mode=16`: the app is on preset 4 (the launcher was opened again). `mode=6 ... dbg=1:6` with `live=0`: the flag was there and SetupLiveView still chose 6, which the code does not allow (report it; the word patch `mov r4,#0x24` with the debug buffers would be the next try). `dbg=0:0` or `eDebugLV was reset`: something on the KP clears the flag. No LV picture and no HUD after 5 s: the buffer wait loop, power off.
+- Risks: a hang at LV entry (above); the LCD picture may freeze or look wrong, since the debug mode turns ColorProcess's sub-image off and skips `FUN_40671AA8` [G]; the LV AE gets a 0.8 s exposure limit (6 VDs), so dim light lowers the frame rate (`lvae svr`); stopping the app inside 3K LV leaves the 50 MB slot size until power-off (less pool, nothing else). No NAND write, no flash, no .text patch.
 
 ### 4. Minimal RAM-only 100 Hz (prototype in `mjpeg.c`)
 
