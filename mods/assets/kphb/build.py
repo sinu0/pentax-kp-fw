@@ -227,6 +227,8 @@ def link_app(objs: list[Path], load_addr: int, flags: int, stack_size: int, out:
 if __name__ == "__main__":
     build_loader()
     build_ram_loader()
+    # debug variant: writes C:\KPHB\LOADER.LOG (boot chain steps), no Stage 4 dump; copy it as LOADER.BIN to use it
+    build_ram_loader(defs=["-DKPHB_LOADER_LOG"], out=DIR / "loader_log.bin")
     if (DIR / "hello.c").exists():
         build_app("hello", [DIR / "hello.c"], SLOTS["hello"])
     if (DIR / "patcher.c").exists():

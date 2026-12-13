@@ -637,7 +637,15 @@ typedef struct {
 /* Read an app into memory and flush it for instruction fetch. 0 ok, -1 no file, -2 bad header/size/address. */
 static int load_kphb(const char *path, kphb_image_t *img) {
     uint32_t h = 0;
-    if (!api_file_open(path, KPHB_O_RDONLY, &h)) {
+    /* X.KPHB is tried as the 8.3 name X.KPH first: on a FAT32 card (the camera formats SDHC so) the firmware opens no
+     * long name, not even through its ~1 alias (KP, 2026-12-11). The 8.3 file wins over a stale long-name copy; the
+     * path keeps its .KPHB spelling as the module's identity (slots, logs). */
+    char alt[80];
+    uint32_t n = 0;
+    while (n < sizeof(alt) - 1u && (alt[n] = path[n]) != 0) n++;
+    alt[n] = 0;
+    if (n > 5u && alt[n - 5u] == '.' && alt[n - 1u] == 'B') alt[n - 1u] = 0;   /* else alt == path: opened twice */
+    if (!api_file_open(alt, KPHB_O_RDONLY, &h) && !api_file_open(path, KPHB_O_RDONLY, &h)) {
         return -1;
     }
 
@@ -673,7 +681,7 @@ static int load_kphb(const char *path, kphb_image_t *img) {
         }
         if (existing && is_active_base(existing[2])) {
             /* Never overwrite a currently running resident or background module in place */
-            g_kphb_api.printf("[KPHB] %s: module at 0x%08x is currently running\n", path, existing[2]);
+            g_kphb_api.printf("[KPHB] %s: 0x%08x running\n", path, existing[2]);
             api_file_close(h);
             return -3;
         }
@@ -734,7 +742,7 @@ static int load_kphb(const char *path, kphb_image_t *img) {
         if (stage) api_free(stage);
         if (raw) api_free((void *)raw);
         if (dyn_alloc) api_free((void *)base_va);
-        g_kphb_api.printf("[KPHB] %s: read or relocation table failed\n", path);
+        g_kphb_api.printf("[KPHB] %s: read/reloc failed\n", path);
         return -2;
     }
 
@@ -792,7 +800,7 @@ static int start_task(uint32_t task_fn, uint32_t exinf, uint32_t stksz, void **s
     ctsk.stksz   = stksz;
     ctsk.stk     = (uint32_t)stk;
     int tid = ((int (*)(const t_ctsk_t *))FW_ACRE_TSK)(&ctsk);
-    g_kphb_api.printf("[KPHB] started task tid=%d stk=0x%08x\n", tid, (uint32_t)stk);
+    g_kphb_api.printf("[KPHB] task %d stk 0x%08x\n", tid, (uint32_t)stk);
     if (tid <= 0) {
         api_free(stk);
         stk = (void *)0;
@@ -801,17 +809,58 @@ static int start_task(uint32_t task_fn, uint32_t exinf, uint32_t stksz, void **s
     return tid;
 }
 
+#ifdef KPHB_LOADER_LOG
+/* Debug build only (build.py also writes loader_log.bin; it leaves the Stage 4 dump out to fit 12 KB):
+ * C:\KPHB\LOADER.LOG, the boot chain step by step (printf only reaches the UART). Rewritten whole after every line,
+ * so a hang or crash still leaves the lines before it on the card. Line: tag, file name, two hex words. */
+#define LLOG_SIZE 1024u
+static char *g_llog;   /* a pool block, not a static array: loader_ram.bin must stay within 12 KB */
+static uint32_t g_llog_len;
+static void llog_hex(uint32_t v) {
+    g_llog[g_llog_len++] = ' ';
+    for (int i = 28; i >= 0; i -= 4) g_llog[g_llog_len++] = "0123456789abcdef"[(v >> i) & 15u];
+}
+static void llog(const char *tag, const char *path, uint32_t a, uint32_t b) {
+    if (!g_llog) g_llog = (char *)api_alloc(LLOG_SIZE);
+    if (!g_llog || g_llog_len + 64u > LLOG_SIZE) return;
+    for (; *tag; tag++) g_llog[g_llog_len++] = *tag;
+    if (path) {
+        const char *name = path;
+        for (const char *p = path; *p; p++) if (*p == '\\') name = p + 1;
+        g_llog[g_llog_len++] = ' ';
+        for (uint32_t n = 0; name[n] && n < 12u; n++) g_llog[g_llog_len++] = name[n];
+    }
+    llog_hex(a);
+    llog_hex(b);
+    g_llog[g_llog_len++] = '\r';
+    g_llog[g_llog_len++] = '\n';
+    write_new_file("C:\\KPHB\\LOADER.LOG", g_llog, g_llog_len);
+}
+#else
+#define llog(tag, path, a, b) ((void)0)
+#endif
+
 /* Load and start one app without waiting (boot: MENU.KPHB, PATCHER.KPHB, AUTOEXEC.BIN). 1 = it ran or started. */
 static int run_kphb(const char *path) {
     kphb_image_t img;
-    if (load_kphb(path, &img) != 0) return 0;
+    llog("load", path, api_ticks_ms(), 0u);
+    int rc = load_kphb(path, &img);
+    if (rc != 0) {
+        llog("fail", path, (uint32_t)rc, 0u);   /* -1 no file, -2 read/header/reloc/alloc, -3 pool/slot */
+        return 0;
+    }
+    llog("img", path, img.base, img.total);
+    llog("ent", path, img.entry, img.flags | img.stack << 8);
     if (img.flags & KPHB_FLAG_SYNC) {
         ((kphb_entry_fn)img.entry)(&g_kphb_api);
+        llog("ran", path, 0u, 0u);
         if (img.dyn_alloc) api_free((void *)img.base);
         return 1;
     }
     /* the task gets the API table as its argument (exinf) */
-    if (start_task(img.entry, (uint32_t)&g_kphb_api, img.stack, (void **)0) > 0) {
+    int tid = start_task(img.entry, (uint32_t)&g_kphb_api, img.stack, (void **)0);
+    llog("task", path, (uint32_t)tid, api_ticks_ms());
+    if (tid > 0) {
         resident_note(img.base);
         return 1;
     }
@@ -889,7 +938,7 @@ static int api_exec_kphb(const char *path) {
     int rc = load_kphb(path, &img);
     if (rc) return rc == -1 ? -2 : rc;
     if (!slot_ok(&img)) {
-        g_kphb_api.printf("[KPHB] %s: 0x%08x held other code this boot, power cycle first\n", path, img.base);
+        g_kphb_api.printf("[KPHB] %s: 0x%08x in use, power cycle\n", path, img.base);
         return -3;
     }
     if (img.flags & KPHB_FLAG_SYNC) {
@@ -983,7 +1032,23 @@ static int kphb_ram_main(int argc, char **argv) {
         resident_note(base);
     }
     g_kphb_api.printf("[KPHB] zero-flash RAM loader active (stock fw 1.31!) at 0x%08x\n", base);
+    llog("start", (const char *)0, base, api_ticks_ms());
+#ifndef KPHB_LOADER_LOG
     run_stage4_dump();
+#else
+    {   /* which names the firmware's open finds: 8.3 control, long name, generated short names, case */
+        static const char *const probe[] = {
+            "C:\\KPHB\\APPS.INI", "C:\\KPHB\\AGENT.KPHB", "C:\\KPHB\\AGENT~1.KPH", "C:\\KPHB\\AGENT.KPH",
+            "C:\\KPHB\\agent.kphb", "C:\\KPHB\\MENU~1.KPH", "C:\\KPHB\\APPS\\HELLO.KPHB", "C:\\KPHB\\APPS\\HELLO~1.KPH",
+        };
+        for (uint32_t i = 0; i < sizeof(probe) / sizeof(probe[0]); i++) {
+            uint32_t h = 0;
+            int ok = api_file_open(probe[i], KPHB_O_RDONLY, &h);
+            llog("open", probe[i], (uint32_t)ok, h);
+            if (ok) api_file_close(h);
+        }
+    }
+#endif
     if (file_exists("C:\\KPHB\\MODS.INI")) {
         run_kphb("C:\\KPHB\\PATCHER.KPHB");
     }
@@ -991,6 +1056,7 @@ static int kphb_ram_main(int argc, char **argv) {
     if (!run_kphb("C:\\KPHB\\MENU.KPHB")) {
         run_kphb("C:\\KPHB\\AUTOEXEC.BIN");
     }
+    llog("done", (const char *)0, api_ticks_ms(), 0u);
     return 0;
 }
 
@@ -1005,7 +1071,7 @@ int kphb_ram_entry(int argc, char **argv) {
     const uint32_t *rel = (const uint32_t *)__kphb_end;
     uint32_t base = rel[0] < size / 2u ? pool_block(size, &raw) : 0u;
     if (!base) {
-        g_kphb_api.printf("[KPHB] no pool block: the loader stays at 0x%08x\n", start);
+        g_kphb_api.printf("[KPHB] no pool block, loader at 0x%08x\n", start);
         return kphb_ram_main(0, argv);
     }
     for (uint32_t i = 0; i < size; i += 4u) *(volatile uint32_t *)(base + i) = *(const uint32_t *)(start + i);
