@@ -10,7 +10,7 @@ Usage:
     .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --mode hello
     .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --mode patcher
     .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --mode doom
-    .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --mode launcher [--mods]   (GREEN+INFO menu)
+    .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --mode launcher [--mods|--no-mods] [--films DIR]   (GREEN+INFO menu)
     .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --enable-script-mode
 """
 import argparse
@@ -20,6 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 KPHB_DIR = ROOT / "mods/assets/kphb"
 DOOM_WAD = ROOT / "ext/dl/doom1.wad"
+FILMS_DIR = ROOT / "ext/films"   # film looks + 3D LUTs (KPHB/...), local only: third-party LUT data, never committed
 DEVELOP_KEY_A = bytes.fromhex("07012c1f10031e16052d")
 
 # 48-byte fixed-width Shell command table for `SYS_rcf C:\KPHB\CMD.TXT` (matches A:\cmd_dc.txt format):
@@ -78,8 +79,37 @@ APPS_INI = (
 )
 
 
+def put_kphb(src: Path, dst: Path) -> None:
+    """Copy a KPHB binary to the card under its 8.3 name: X.KPHB is written as X.KPH. On a FAT32 card (the camera
+    formats SDHC cards so) the KP firmware opens no long file name, not even through its ~1 alias (2026-12-11). The
+    loader and the menu keep the .KPHB spelling in paths (APPS.INI, boot chain) and try X.KPH first. A stale long-name
+    copy is removed so the card has one version only."""
+    assert dst.suffix == ".KPHB", dst
+    dst.unlink(missing_ok=True)
+    shutil.copyfile(src, dst.with_suffix(".KPH"))   # copyfile: no macOS metadata, so fewer ._ files on the card
+
+
+def put_films(src: Path, sd: Path) -> None:
+    """Film looks and per-preset 3D LUTs: SRC/KPHB/{LOOK.BIN,FILMS.TXT,FILMS/Pnn.{LK,TN,LUT}} (kp2 tools/kpfilms.py
+    --luts plus hand-added LUTs). Film files on the card that SRC does not have are removed, so a preset has no stale
+    look. KPHB/LUT.OFF (the camera's 3D LUT master switch) is left alone."""
+    k = src / "KPHB"
+    files = [f for f in (k / "FILMS").glob("*") if f.suffix in (".LK", ".TN", ".LUT") and not f.name.startswith(".")]
+    assert files and (k / "LOOK.BIN").exists() and (k / "FILMS.TXT").exists(), f"incomplete film set in {src}"
+    dst = sd / "KPHB/FILMS"
+    dst.mkdir(parents=True, exist_ok=True)
+    for old in dst.glob("*"):
+        if old.suffix in (".LK", ".TN", ".LUT") and not old.name.startswith("."):
+            old.unlink()
+    for f in files:
+        shutil.copyfile(f, dst / f.name)
+    for name in ("LOOK.BIN", "FILMS.TXT"):
+        shutil.copyfile(k / name, sd / "KPHB" / name)
+    print(f"film looks + {sum(f.suffix == '.LUT' for f in files)} 3D LUTs from {src}")
+
+
 def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
-               enable_script_mode: bool = False, mods: bool = False) -> None:
+               enable_script_mode: bool = False, mods: bool | None = None, films: Path | None = None) -> None:
     sd.mkdir(parents=True, exist_ok=True)
     if enable_script_mode:
         (sd / "DEVELOP.MOD").write_bytes(DEVELOP_KEY_A)
@@ -96,9 +126,11 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
     (sd / "KPHB/CMD.TXT").write_text(CMD_TXT)
     shutil.copy2(loader, sd / "KPHB/LOADER.BIN")
 
+    had_patcher = any((sd / "KPHB" / n).exists() for n in ("PATCHER.KPH", "PATCHER.KPHB"))
     # Clean stale triggers from other modes
     (sd / "DUMP.REQ").unlink(missing_ok=True)
-    for stale in ("AUTOEXEC.BIN", "MENU.KPHB", "PATCHER.KPHB", "AGENT.KPHB"):   # MENU.KPHB wins over AUTOEXEC.BIN at boot
+    for stale in ("AUTOEXEC.BIN", "MENU.KPHB", "PATCHER.KPHB", "AGENT.KPHB",   # MENU wins over AUTOEXEC.BIN at boot
+                  "MENU.KPH", "PATCHER.KPH", "AGENT.KPH"):
         (sd / "KPHB" / stale).unlink(missing_ok=True)
 
     if mode == "dump":
@@ -110,6 +142,7 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
         print(f"prepared ZERO-FLASH hello.kphb card at {sd}")
     elif mode == "patcher":
         shutil.copy2(KPHB_DIR / "patcher.kphb", sd / "KPHB/AUTOEXEC.BIN")
+        (sd / "KPHB/MODS.OFF").unlink(missing_ok=True)
         if not (sd / "KPHB/MODS.INI").exists():
             (sd / "KPHB/MODS.INI").write_text(DEFAULT_MODS_INI)
         print(f"prepared ZERO-FLASH patcher.kphb + MODS.INI card at {sd}")
@@ -120,37 +153,49 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
         print(f"prepared ZERO-FLASH Doom card at {sd}")
     elif mode == "launcher":
         (sd / "KPHB/APPS").mkdir(exist_ok=True)
-        shutil.copy2(KPHB_DIR / "menu.kphb", sd / "KPHB/MENU.KPHB")
-        shutil.copy2(KPHB_DIR / "agent.kphb", sd / "KPHB/AGENT.KPHB")   # USB test agent: polls KPHB/AGENT.IN
-        shutil.copy2(KPHB_DIR / "hello.kphb", sd / "KPHB/APPS/HELLO.KPHB")
-        shutil.copy2(KPHB_DIR / "lvhist.kphb", sd / "KPHB/APPS/LVHIST.KPHB")
-        shutil.copy2(KPHB_DIR / "usbconn.kphb", sd / "KPHB/APPS/USBCONN.KPHB")
-        shutil.copy2(KPHB_DIR / "userbox.kphb", sd / "KPHB/APPS/USERBOX.KPHB")
-        shutil.copy2(KPHB_DIR / "starfwhm.kphb", sd / "KPHB/APPS/STARFWHM.KPHB")
-        shutil.copy2(KPHB_DIR / "tonecurve.kphb", sd / "KPHB/APPS/TONECURV.KPHB")
-        shutil.copy2(KPHB_DIR / "finefocus.kphb", sd / "KPHB/APPS/FINEFOC.KPHB")
-        shutil.copy2(KPHB_DIR / "fxhold.kphb", sd / "KPHB/APPS/FXHOLD.KPHB")
-        shutil.copy2(KPHB_DIR / "staraf.kphb", sd / "KPHB/APPS/STARAF.KPHB")
-        shutil.copy2(KPHB_DIR / "afhv.kphb", sd / "KPHB/APPS/AFHV.KPHB")
-        shutil.copy2(KPHB_DIR / "astro3.kphb", sd / "KPHB/APPS/ASTRO3.KPHB")
-        shutil.copy2(KPHB_DIR / "gradnd.kphb", sd / "KPHB/APPS/GRADND.KPHB")
-        shutil.copy2(KPHB_DIR / "astroproc.kphb", sd / "KPHB/APPS/ASTROPRC.KPHB")
-        shutil.copy2(KPHB_DIR / "lvtrack.kphb", sd / "KPHB/APPS/LVTRACK.KPHB")
-        shutil.copy2(KPHB_DIR / "focstack.kphb", sd / "KPHB/APPS/FOCSTACK.KPHB")
-        shutil.copy2(KPHB_DIR / "mjpeg.kphb", sd / "KPHB/APPS/MJPEG.KPHB")
+        put_kphb(KPHB_DIR / "menu.kphb", sd / "KPHB/MENU.KPHB")
+        put_kphb(KPHB_DIR / "agent.kphb", sd / "KPHB/AGENT.KPHB")   # USB test agent: polls KPHB/AGENT.IN
+        put_kphb(KPHB_DIR / "hello.kphb", sd / "KPHB/APPS/HELLO.KPHB")
+        put_kphb(KPHB_DIR / "lvhist.kphb", sd / "KPHB/APPS/LVHIST.KPHB")
+        put_kphb(KPHB_DIR / "usbconn.kphb", sd / "KPHB/APPS/USBCONN.KPHB")
+        put_kphb(KPHB_DIR / "userbox.kphb", sd / "KPHB/APPS/USERBOX.KPHB")
+        put_kphb(KPHB_DIR / "starfwhm.kphb", sd / "KPHB/APPS/STARFWHM.KPHB")
+        put_kphb(KPHB_DIR / "tonecurve.kphb", sd / "KPHB/APPS/TONECURV.KPHB")
+        put_kphb(KPHB_DIR / "finefocus.kphb", sd / "KPHB/APPS/FINEFOC.KPHB")
+        put_kphb(KPHB_DIR / "fxhold.kphb", sd / "KPHB/APPS/FXHOLD.KPHB")
+        put_kphb(KPHB_DIR / "staraf.kphb", sd / "KPHB/APPS/STARAF.KPHB")
+        put_kphb(KPHB_DIR / "afhv.kphb", sd / "KPHB/APPS/AFHV.KPHB")
+        put_kphb(KPHB_DIR / "astro3.kphb", sd / "KPHB/APPS/ASTRO3.KPHB")
+        put_kphb(KPHB_DIR / "gradnd.kphb", sd / "KPHB/APPS/GRADND.KPHB")
+        put_kphb(KPHB_DIR / "astroproc.kphb", sd / "KPHB/APPS/ASTROPRC.KPHB")
+        put_kphb(KPHB_DIR / "lvtrack.kphb", sd / "KPHB/APPS/LVTRACK.KPHB")
+        put_kphb(KPHB_DIR / "focstack.kphb", sd / "KPHB/APPS/FOCSTACK.KPHB")
+        put_kphb(KPHB_DIR / "mjpeg.kphb", sd / "KPHB/APPS/MJPEG.KPHB")
         ini = APPS_INI
         if DOOM_WAD.exists() and (KPHB_DIR / "doom.kphb").exists():   # doom.kphb: built locally (GPL doomgeneric)
-            shutil.copy2(KPHB_DIR / "doom.kphb", sd / "KPHB/APPS/DOOM.KPHB")
+            put_kphb(KPHB_DIR / "doom.kphb", sd / "KPHB/APPS/DOOM.KPHB")
             shutil.copy2(DOOM_WAD, sd / "KPHB/DOOM1.WAD")
         else:
             ini = ini[ini.index("[Hello]"):]
             print(f"no {DOOM_WAD} or doom.kphb (mods/assets/kphb/doom/build_doom.py): Doom left out")
         (sd / "KPHB/APPS.INI").write_text(ini, newline="")
-        if mods:   # the loader runs PATCHER.KPHB at every boot while MODS.INI exists
-            shutil.copy2(KPHB_DIR / "patcher.kphb", sd / "KPHB/PATCHER.KPHB")
-            if not (sd / "KPHB/MODS.INI").exists():
-                (sd / "KPHB/MODS.INI").write_text(DEFAULT_MODS_INI)
-        print(f"prepared ZERO-FLASH launcher card at {sd} (hold GREEN+INFO for the menu{', mods on' if mods else ''})")
+        # The patcher is always there so that the menu can switch the mods on. MODS.OFF is that switch: a card
+        # that gets the patcher for the first time starts off; later runs keep the choice unless --mods/--no-mods.
+        put_kphb(KPHB_DIR / "patcher.kphb", sd / "KPHB/PATCHER.KPHB")
+        if not (sd / "KPHB/MODS.INI").exists():
+            (sd / "KPHB/MODS.INI").write_text(DEFAULT_MODS_INI)
+        off = sd / "KPHB/MODS.OFF"
+        if mods is None:
+            mods = had_patcher and not off.exists()
+        if mods:
+            off.unlink(missing_ok=True)
+        else:
+            off.write_text("runtime mods off (launcher menu, Mods tab)\r\n")
+        if films:
+            put_films(films, sd)
+        else:
+            print("no film set: film looks and 3D LUTs left out")
+        print(f"prepared ZERO-FLASH launcher card at {sd} (hold GREEN+AF for the menu{', mods on' if mods else ', mods off'})")
     else:
         raise ValueError(f"unknown mode: {mode}")
 
@@ -159,12 +204,16 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("sd", type=Path, help="target SD card mount directory")
     ap.add_argument("--mode", choices=("dump", "hello", "patcher", "doom", "launcher"), default="dump")
-    ap.add_argument("--mods", action="store_true", help="launcher: also PATCHER.KPHB + MODS.INI (runtime mods at boot)")
+    ap.add_argument("--mods", action=argparse.BooleanOptionalAction, default=None,
+                    help="launcher: switch the runtime mods at boot on/off (default: off on a new card, else unchanged; "
+                         "also in the menu's Mods tab)")
+    ap.add_argument("--films", type=Path, help="launcher: film set directory (default ext/films when it exists)")
     ap.add_argument("--dump-req", help="override C:\\DUMP.REQ contents (e.g. '130\\r\\n' or '130 rom\\r\\n')")
     ap.add_argument("--enable-script-mode", action="store_true",
                     help="write DEVELOP.MOD + 00078380.581 to enable SCRIPT_EN_MODE + DEBUG_MODE once")
     opts = ap.parse_args()
-    prepare_sd(opts.sd, opts.mode, opts.dump_req, opts.enable_script_mode, opts.mods)
+    prepare_sd(opts.sd, opts.mode, opts.dump_req, opts.enable_script_mode, opts.mods,
+               opts.films or (FILMS_DIR if FILMS_DIR.exists() else None))
 
 
 if __name__ == "__main__":

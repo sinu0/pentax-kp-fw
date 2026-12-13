@@ -306,6 +306,18 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
     if (!api || api->version != KPHB_API_VER) return;
 
     uint32_t fh = 0, fsz = 0;
+    /* master switch (launcher menu, Mods tab): MODS.OFF on the card = apply nothing; no file = apply MODS.INI */
+    if (api->file_open("C:\\KPHB\\MODS.OFF", KPHB_O_RDONLY, &fh)) {
+        static const char off[] = "[PATCHER] C:\\KPHB\\MODS.OFF: mods off, nothing applied\r\n";
+        api->file_close(fh);
+        api->printf("%s", off);
+        api->file_delete("C:\\KPHB\\PATCHER.LOG");   /* no log of an earlier boot that reads as this one */
+        if (api->file_open("C:\\KPHB\\PATCHER.LOG", KPHB_O_CREATE, &fh)) {
+            api->file_write(fh, off, sizeof(off) - 1u);
+            api->file_close(fh);
+        }
+        return;
+    }
     if (!api->file_open("C:\\KPHB\\MODS.INI", KPHB_O_RDONLY, &fh)) {
         api->printf("[PATCHER] no C:\\KPHB\\MODS.INI, nothing to apply\n");
         return;
