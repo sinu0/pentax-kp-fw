@@ -41,7 +41,7 @@ def main():
                 inf = cam.kphb_info()
                 assert inf and inf["proto_ver"] == 2 and inf["send_buf_max"] >= 4 << 20, inf
                 names = {name for _, _, name in cam.kphb_fs_ls("C:\\KPHB")}
-                assert {"AGENT.KPHB", "HOSTLINK.ON", "APPS"} <= names, names
+                assert {"AGENT.KPH", "HOSTLINK.ON", "APPS"} <= names, names   # 8.3 name (tools/zeroflash_sd.py put_kphb)
 
                 got = cam.stock_get("DCIM/100PENTX/IMGP9999.PEF")
                 assert len(got) == len(big) and got == big, (len(got), len(big))

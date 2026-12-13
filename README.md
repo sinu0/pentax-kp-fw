@@ -78,10 +78,18 @@ The camera saves its own "script mode" setting and switches off. It is a camera 
 **Each time: the app card.**
 
 ```sh
-./kp card SD --mode launcher --mods     # the launcher, the apps, the USB agent and the runtime mods (MODS.INI)
+./kp card SD --mode launcher            # the launcher, the apps, the USB agent; runtime mods off (switch in the menu, or --mods)
 ```
 
-Put the card in and switch the camera on normally. Hold **GREEN + INFO** to open the launcher, which lists:
+**Launcher keys:** GREEN + AF opens it, **INFO switches tabs** (Apps, Mods, Info, Crash), up/down choose, OK runs or toggles, left/right change a value, MENU or ERASE closes it. Running overlay apps are marked `[x]`.
+
+**Film looks and 3D LUTs (optional).** The agent loads one film look per Custom Image preset, and optionally a residual 3D LUT on stills (Mods tab, row 3, "3D LUTs", or `KPHB/LUT.OFF`; about 4.4 s extra per shot). The Info tab lists which film each preset has. Looks need Shadow Correction on. Launcher cards get them when `ext/films/KPHB/` exists (`LOOK.BIN`, `FILMS.TXT`, `FILMS/`); no film or LUT data is part of this repository. The generator is `tools/kpfilms.py` in [KP-FW](https://github.com/t6n55-bot/KP-FW). `--films DIR` takes another set.
+
+**Look sets and strength (tried in QEMU only, not yet on a camera).** Mods tab, row 1 "Looks": `pentax` (the camera's own), `film` (`KPHB/FILMS` + `LOOK.BIN`), `modern`, `adobe` or `pentax kf` (folders `KPHB/MODERN`, `ADOBE`, `KF`); only sets present on the card are offered. Row 2 "Strength" (0 to 100 %) blends every stage from stock. The choice is kept in `KPHB/STYLE.CFG` (`<set> <strength>`; no file = `film 100`); a card that gets a `MODERN` folder for the first time starts with `modern 70`. Re-select the Custom Image after a change. The agent command is `style [stock|film|modern|adobe|kf [0..100]]`. No look data is part of this repository: `tools/build_looks.py` in KP-FW makes every set from your own files.
+
+**Menu look.** The default is the classic one. An empty file `KPHB/NEON.ON` on the card switches to a terminal-style neon look.
+
+Put the card in and switch the camera on normally. Hold **GREEN + AF** (the AF, AF mode or AF area button) to open the launcher; GREEN + INFO also works but the stock control panel opens too, which lists:
 
 - live-view histogram, zebra and tone curve;
 - Star AF and star FWHM;

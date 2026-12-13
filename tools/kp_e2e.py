@@ -179,7 +179,10 @@ def kphb_where():
 
 def module_intact(name, card_name):
     """The module's code in RAM equals its file on the card moved to where the loader put it (first 2 KB)."""
-    blob = card_file(f"C:\\KPHB\\{card_name}")
+    try:   # the card tool writes X.KPHB as the 8.3 name X.KPH (FAT32 cards on the KP open no long names)
+        blob = card_file(f"C:\\KPHB\\{card_name[:-1]}" if card_name.endswith(".KPHB") else f"C:\\KPHB\\{card_name}")
+    except Exception:
+        blob = card_file(f"C:\\KPHB\\{card_name}")
     link, size, flags = (int.from_bytes(blob[o:o + 4], "little") for o in (8, 12, 24))
     img = bytearray(blob[32:32 + size])
     load = link
@@ -345,7 +348,7 @@ def c_shot_lv_af():
 def c_menu():
     lv_off()
     need(state()["gui_mode"] == 1, "not on the status screen")
-    print("    Hold GREEN+INFO: the KPHB menu opens. INFO walks Apps, Mods, Info, Crash; MENU closes it.")
+    print("    Hold GREEN+AF (or GREEN+INFO): the KPHB menu opens. INFO walks Apps, Mods, Info, Crash; MENU closes it.")
     input("    Enter when done ")
     need(ask("Menu opened, the Info tab did not flicker, the Crash tab showed the last crash or 'no crash caught'?"),
          "launcher menu")

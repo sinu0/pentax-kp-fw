@@ -93,6 +93,7 @@ def agent(q, sd, line):
 def eye_af(tmp):
     """{stock, 1, 2: AF windows of a half press on the injected face}."""
     root, sd = kp_app.prepare("launcher", tmp)
+    (sd / "KPHB/MODS.OFF").unlink()   # the card starts with the mods switched off
     shutil.copy2(ROOT / "mods/assets/kphb/patcher.kphb", sd / "KPHB/PATCHER.KPHB")
     (sd / "KPHB/MODS.INI").write_text("eye_af_side=1\r\n")
     sock = tmp / "gdb"

@@ -319,6 +319,27 @@ static int addr_poke_ok(uint32_t a, uint32_t n, uint32_t flags) {
     return 0;
 }
 
+static int look_apply(const char *path);   /* LOOK.BIN engine, further down */
+static int look_sets_ready(void);
+#define TONE_PATH       "C:\\KPHB\\TONE.BIN"   /* 16385 x u16 LE = 32770 bytes */
+#define TONE_SLOT       0x41055678u
+#define TONE_VTABLE     0x40E12560u
+#define TONE_TABLE      0x40B90CACu
+#define TONE_N          16385u
+#define TONE_FLAG1      (0xC4u + 0x56u)
+#define TONE_FLAG2      (0x11Cu + 0x56u)
+static uint32_t tone_obj(void);   /* tone post-curve, further down */
+static int tone_flags(uint32_t P, int on);
+static int tone_table_inv(void);
+static int tone_table_file(const char *path);
+static int g_film_on, g_film_last, g_film_stock;   /* film looks, further down */
+static int rom_dump(uint32_t a, uint32_t n, uint32_t *first);   /* boot-ROM window reader, further down */
+static void lut_cmd(const char *a1, const char *a2);   /* residual 3D LUT on stills, further down */
+static void lut_boot(void);
+static void style_cmd(const char *a1, const char *a2);    /* look set + strength, further down */
+static int style_matrix(void);
+static void style_boot(void);
+
 /* --- Live firmware Log() ring mirror (reads stock ring at *(0x41026540 + 8), ZERO code patches!) --- */
 #define LOG_RING_SIZE  32768u
 #define LOG_RING_MASK  (LOG_RING_SIZE - 1u)
@@ -997,6 +1018,67 @@ static void run_line(char *line) {
                 out_hex(((const volatile uint8_t *)v)[i], 2);
             }
         }
+    } else if (streq(cmd, "romtail")) {
+        /* romtail [addr [len]]: copy boot-ROM bytes (0x12000000..0x12020000) to C:\ROMTAIL.BIN, 4 KiB at a time, each
+         * chunk appended before the next is read, so a bus hang keeps everything read before it. Read only. */
+        uint32_t ra = 0x12010000u, rn = 0x10000u, f4[4] = {0, 0, 0, 0};
+        if (*a1) number(a1, &ra);
+        if (*a2) number(a2, &rn);
+        if ((ra & 3u) || (rn & 3u) || !rn || ra < 0x12000000u || rn > 0x20000u || ra + rn > 0x12020000u) {
+            out("err range");
+        } else {
+            int rc = rom_dump(ra, rn, f4);
+            out(rc >= 0 ? "ok " : "err ");
+            out_sdec(rc);
+            out(" first");
+            for (int i = 0; i < 4; i++) { out(" "); out_hex(f4[i], 8); }
+        }
+    } else if (streq(cmd, "look")) {
+        /* look [path]: apply LOOK.BIN (or the named file) now; the boot path applies LOOK.BIN by itself: ok words N | err ... */
+        if (!look_sets_ready()) {
+            out("err sets not ready");
+        } else {
+            int cnt = look_apply(*a1 ? a1 : "C:\\KPHB\\LOOK.BIN");
+            if (cnt > 0) { out("ok words "); out_dec((uint32_t)cnt); } else out("err see LOOK.LOG");
+        }
+    } else if (streq(cmd, "style")) {
+        /* style [stock|film|modern|adobe|kf [strength 0..100]]: ok set S pct P; kept in C:\KPHB\STYLE.CFG */
+        style_cmd(a1, a2);
+    } else if (streq(cmd, "film")) {
+        /* film [reload]: ok on N preset P handled H stock S */
+        if (streq(a1, "reload")) g_film_last = -1;
+        out("ok on "); out_dec((uint32_t)g_film_on);
+        out(" preset "); out_dec(*(const volatile uint8_t *)0x410848F6u);
+        out(" handled "); out_sdec(g_film_last);
+        out(" stock "); out_dec((uint32_t)g_film_stock);
+    } else if (streq(cmd, "tone")) {
+        /* tone [on|off|inv|file [path]]: gamma post-curve, see tone_* below;
+         * reply ok f1 f2 T[1] T[16] T[16384] obj P g0 gamma0[1,8,16,32,64,128] | err ... */
+        uint32_t P = tone_obj();
+        int rc = 0;
+        if (!P) {
+            out("err obj");
+        } else {
+            if (streq(a1, "on") || streq(a1, "off")) rc = tone_flags(P, streq(a1, "on"));
+            else if (streq(a1, "inv")) rc = tone_table_inv();
+            else if (streq(a1, "file")) rc = tone_table_file(*a2 ? a2 : TONE_PATH);
+            else if (*a1) rc = -2;
+            if (rc == -2) out("err arg");
+            else if (rc < 0) out("err file");
+            else {
+                const volatile uint16_t *t = (const volatile uint16_t *)TONE_TABLE;
+                out("ok ");
+                out_hex(*(const volatile uint8_t *)(P + TONE_FLAG1), 2); out(" ");
+                out_hex(*(const volatile uint8_t *)(P + TONE_FLAG2), 2); out(" ");
+                out_dec(t[1]); out(" "); out_dec(t[16]); out(" "); out_dec(t[16384]);
+                const volatile uint8_t *g = (const volatile uint8_t *)(P + 0xE48u + 0x10u);   /* gamma0 of GammaService */
+                out(" obj "); out_hex(P, 8); out(" g0");
+                for (int i = 0; i < 6; i++) { out(" "); out_dec(g[(i == 0) ? 1 : (4u << i)]); }
+            }
+        }
+    } else if (streq(cmd, "lut")) {
+        /* lut [on|off|master on|off|file [path]|log|bench [rows]|swap 0|1|gate still|any]: see lut_* below */
+        lut_cmd(a1, a2);
     } else if (streq(cmd, "poke32") && number(a1, &v) && number(a2, &n)) {
         if ((v & 3u) != 0u || !addr_poke_ok(v, 4u, 2u)) {
             out("err range");
@@ -2646,6 +2728,720 @@ static void hostlink_tick(void) {
     }
 }
 
+/* Boot-ROM window reader: L1 entry 0x120 (VA = PA 0x12000000) exists on the KP with AP=00 (0x12004026). It is opened to
+ * AP=3 for the copy and put back after. No TLB maintenance from User mode; the entry was never accessed (same reasoning
+ * as init_rw_window()). A read the bus never answers hangs the camera (seen at 0xFFFE0000), so each 4 KiB chunk is
+ * appended to the card before the next is read. first[0] = old L1 entry, first[1..3] = first ROM words read. */
+#define ROMWIN_IX    0x120u
+#define ROM_OUT      "C:\\ROMTAIL.BIN"
+
+static int rom_dump(uint32_t a, uint32_t n, uint32_t *first) {
+    static uint32_t buf[1024];
+    volatile uint32_t *l1 = (volatile uint32_t *)api->mmu_l1_table;
+    if (!l1) return -1;
+    const uint32_t old = l1[ROMWIN_IX];
+    first[0] = old;
+    if ((old & 3u) != 2u || (old & 0xFFF00000u) != 0x12000000u) return -2;   /* not the expected section: do nothing */
+    l1[ROMWIN_IX] = old | 0xC00u;
+    api->dcache_clean((const void *)&l1[ROMWIN_IX], 4u);
+    __asm__ volatile("dsb\n\tisb" ::: "memory");
+    const volatile uint32_t *src = (const volatile uint32_t *)a;
+    for (int i = 1; i < 4; i++) first[i] = src[i - 1];
+    api->file_delete(ROM_OUT);
+    uint32_t done = 0;
+    int rc = 0;
+    while (done < n) {
+        uint32_t c = (n - done > sizeof(buf)) ? (uint32_t)sizeof(buf) : (n - done);
+        const volatile uint32_t *p = (const volatile uint32_t *)(a + done);
+        for (uint32_t i = 0; i < c / 4u; i++) buf[i] = p[i];
+        uint32_t h = 0;
+        if (!(api->file_open(ROM_OUT, KPHB_O_APPEND, &h) || api->file_open(ROM_OUT, KPHB_O_CREATE, &h))) { rc = -3; break; }
+        api->file_write(h, buf, c);
+        api->file_close(h);
+        done += c;
+        api->printf("[AGENT] romtail: %u / %u\n", done, n);
+    }
+    l1[ROMWIN_IX] = old;                                  /* put the entry back */
+    api->dcache_clean((const void *)&l1[ROMWIN_IX], 4u);
+    __asm__ volatile("dsb\n\tisb" ::: "memory");
+    return rc < 0 ? rc : (int)done;
+}
+
+/* --- Colour look: C:\KPHB\LOOK.BIN = "KLK1", u32 count, count x (u32 addr, u32 value), little endian ---
+ * Writes the multi-axis colour (MC) data the firmware refills the MC object from on every shot: the 12 sector
+ * matrices in ROM (0x40B9D358..) and the static parameter sets (MCB, MCID, tail table). Applied once, after the
+ * firmware has built the sets (they are rebuilt from ROM at boot and would overwrite an earlier write). RAM only:
+ * a power cycle without the file gives the stock look. Every record must lie inside the two windows below. */
+#define LOOK_PATH       "C:\\KPHB\\LOOK.BIN"
+#define LOOK_LOG        "C:\\KPHB\\LOOK.LOG"
+#define LOOK_MAGIC      0x314B4C4Bu     /* "KLK1" */
+#define LOOK_MAX        512u
+#define LOOK_MAT0       0x40B9D358u     /* 12 sector matrices, then the limits (12 x 6) */
+#define LOOK_MAT1       0x40B9D628u
+#define LOOK_SET0       0x41056928u     /* parameter sets 1, 2, 3 (0x70 B each) */
+#define LOOK_SET1       0x41056A78u
+#define LOOK_SET_RDY1   (0x41056928u + 0x58u)   /* S+0x58 = 0x41008D54 once the boot code has built set 1 */
+#define LOOK_SET_RDY2   (0x41056998u + 0x58u)
+#define LOOK_SET_PTR    0x41008D54u
+#define LOOK_CC0        0x40B76620u     /* Custom Image ROM matrices: 11 x 18 B at 0x40B76622 (read on preset select) */
+#define LOOK_CC1        0x40B766E8u
+
+static uint32_t g_look_buf[2u + 2u * LOOK_MAX];
+static int g_look_pending;
+static uint32_t g_look_t0;
+
+static int look_addr_ok(uint32_t a) {
+    if (a & 3u) return 0;
+    return (a >= LOOK_MAT0 && a < LOOK_MAT1) || (a >= LOOK_SET0 && a < LOOK_SET1) ||
+           (a >= LOOK_CC0 && a < LOOK_CC1);
+}
+
+static int look_sets_ready(void) {
+    return *(volatile uint32_t *)LOOK_SET_RDY1 == LOOK_SET_PTR && *(volatile uint32_t *)LOOK_SET_RDY2 == LOOK_SET_PTR;
+}
+
+static void look_log(const char *msg, uint32_t a, uint32_t b) {
+    char line[96];
+    uint32_t n = 0;
+    while (msg[n] && n < 60u) { line[n] = msg[n]; n++; }
+    const char *hx = "0123456789abcdef";
+    for (int k = 0; k < 2; k++) {
+        uint32_t v = k ? b : a;
+        line[n++] = ' ';
+        for (int i = 7; i >= 0; i--) line[n++] = hx[(v >> (4 * i)) & 15u];
+    }
+    line[n++] = '\n';
+    line[n] = 0;
+    api->printf("[AGENT] look: %s", line);
+    uint32_t h = 0;
+    if (api->file_open(LOOK_LOG, KPHB_O_APPEND, &h) || api->file_open(LOOK_LOG, KPHB_O_CREATE, &h)) {
+        api->file_write(h, line, n);
+        api->file_close(h);
+    }
+}
+
+/* returns the number of words written, or -1 (nothing written) */
+/* --- Look sets and strength (launcher menu rows, `style`) ---
+ * C:\KPHB\STYLE.CFG = "<set> <strength>\r\n", set = stock | film | modern | adobe | kf; no file = film 100 (what a card
+ * without the file always did). film = C:\KPHB\FILMS + LOOK.BIN, modern / adobe / kf = their own folder with Pnn.LK / .TN /
+ * .LUT and MATRIX.BIN (kp2 tools/kpsets.py), stock = the camera's own looks. Strength blends every stage from stock:
+ * matrix slots (from FILMS\STOCK.MX), hue sector matrices (from identity), tone table (from FILMS\STOCK.TN) and the
+ * 3D LUT's deltas. A matrix slot is read by the firmware when a preset is selected. */
+#define STYLE_CFG       "C:\\KPHB\\STYLE.CFG"
+#define STYLE_N         5u
+#define STYLE_STOCK     0u
+#define STYLE_FILM      1u
+static const char *const STYLE_NAME[STYLE_N] = { "stock", "film", "modern", "adobe", "kf" };
+static const char *const STYLE_DIR[STYLE_N]  = { "", "C:\\KPHB\\FILMS\\", "C:\\KPHB\\MODERN\\", "C:\\KPHB\\ADOBE\\",
+                                                "C:\\KPHB\\KF\\" };
+static uint32_t g_style = STYLE_FILM, g_pct = 100u;
+
+/* p: 40 bytes. The set's folder + name */
+static char *style_path(char *p, uint32_t set, const char *name) {
+    int n = 0;
+    for (const char *d = STYLE_DIR[set]; *d; d++) p[n++] = *d;
+    while (*name && n < 39) p[n++] = *name++;
+    p[n] = 0;
+    return p;
+}
+
+/* "Pnn.EXT" in the set's folder; ext is 2 or 3 chars */
+static char *style_preset(char *p, uint32_t set, uint32_t id, const char *ext) {
+    char name[8] = { 'P', (char)('0' + id / 10u), (char)('0' + id % 10u), '.', ext[0], ext[1], ext[2], 0 };
+    return style_path(p, set, name);
+}
+
+/* a + (b - a) * pct / 100, rounded */
+static int blend(int a, int b, int pct) {
+    int d = (b - a) * pct;
+    return a + (d >= 0 ? d + 50 : d - 50) / 100;
+}
+
+/* The 108 hue-sector words of the look in g_look_buf (n records) pulled towards identity; the diagonal takes the
+ * rounding so that each row keeps its blended sum. */
+static void look_blend_sectors(uint32_t n, int pct) {
+    for (uint32_t i = 0; i + 2u < n; i++) {
+        uint32_t a = g_look_buf[2u + 2u * i];
+        if (a < LOOK_MAT0 || a >= LOOK_MAT0 + 108u * 4u) continue;
+        uint32_t k = (a - LOOK_MAT0) / 4u;
+        if (k % 3u) continue;                                        /* first word of a row */
+        if (g_look_buf[2u + 2u * (i + 1u)] != a + 4u || g_look_buf[2u + 2u * (i + 2u)] != a + 8u) continue;
+        uint32_t diag = (k / 3u) % 3u;
+        int sum = 0, out_sum = 0, v[3];
+        for (uint32_t c = 0; c < 3u; c++) {
+            int w = (int)g_look_buf[3u + 2u * (i + c)];
+            v[c] = blend(c == diag ? 1024 : 0, w, pct);
+            sum += w;
+            out_sum += v[c];
+        }
+        v[diag] += blend(1024, sum, pct) - out_sum;
+        for (uint32_t c = 0; c < 3u; c++) g_look_buf[3u + 2u * (i + c)] = (uint32_t)v[c];
+    }
+}
+
+static int look_apply_pct(const char *path, int pct);
+static int look_apply(const char *path) { return look_apply_pct(path, 100); }
+
+static int look_apply_pct(const char *path, int pct) {
+    uint32_t h = 0, size = 0;
+    if (!api->file_open(path, KPHB_O_RDONLY, &h)) { look_log("cannot open file", 0, 0); return -1; }
+    api->file_size(h, &size);
+    if (size < 8u || size > sizeof(g_look_buf)) { api->file_close(h); look_log("bad size", size, 0); return -1; }
+    int ok = api->file_read(h, g_look_buf, size);
+    api->file_close(h);
+    if (!ok) { look_log("read failed", size, 0); return -1; }
+    uint32_t n = g_look_buf[1];
+    if (g_look_buf[0] != LOOK_MAGIC || n == 0u || n > LOOK_MAX || size != 8u + 8u * n) {
+        look_log("bad header", g_look_buf[0], n);
+        return -1;
+    }
+    for (uint32_t i = 0; i < n; i++) {          /* validate everything before the first write */
+        if (!look_addr_ok(g_look_buf[2u + 2u * i])) { look_log("address refused", g_look_buf[2u + 2u * i], i); return -1; }
+    }
+    if (pct != 100) look_blend_sectors(n, pct);
+    init_rw_window();
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t v = g_look_buf[2u + 2u * i], w = g_look_buf[3u + 2u * i];
+        uint32_t dst = (v >= RAM_BASE && v < RAM_RO_END) ? ((v - RAM_BASE) + g_rw_base) : v;
+        *(volatile uint32_t *)dst = w;
+        cache_sync_range(v, 4u);
+    }
+    return (int)n;
+}
+
+#define MX_WORDS        ((LOOK_CC1 - LOOK_CC0) / 4u)
+static uint32_t g_mx_stock[MX_WORDS], g_mx_set[MX_WORDS];
+
+/* the words of a KLK1 file that fall in the matrix window, into w[]; returns how many */
+static int mx_read(const char *path, uint32_t *w) {
+    uint32_t h = 0, size = 0;
+    if (!api->file_open(path, KPHB_O_RDONLY, &h)) return 0;
+    api->file_size(h, &size);
+    int ok = size >= 8u && size <= sizeof(g_look_buf) && api->file_read(h, g_look_buf, size);
+    api->file_close(h);
+    if (!ok || g_look_buf[0] != LOOK_MAGIC || size != 8u + 8u * g_look_buf[1]) return 0;
+    int got = 0;
+    for (uint32_t i = 0; i < g_look_buf[1]; i++) {
+        uint32_t a = g_look_buf[2u + 2u * i];
+        if (a < LOOK_CC0 || a >= LOOK_CC1 || (a & 3u)) continue;
+        w[(a - LOOK_CC0) / 4u] = g_look_buf[3u + 2u * i];
+        got++;
+    }
+    return got;
+}
+
+/* The Custom Image matrix slots of the current set at the current strength. Only slots the set changes (against
+ * FILMS\\STOCK.MX, the firmware's own) are written; the value such a slot held before the first write is kept and is
+ * what the strength blends from and what comes back when a set leaves the slot alone. So the patcher's matrix mods
+ * on other slots stay. Without STOCK.MX (a card from before the sets) the film set's LOOK.BIN is applied as it is. */
+static int16_t g_mx_orig[11][9];
+static uint32_t g_mx_mask;
+
+static int style_matrix(void) {
+    char p[40];
+    if (mx_read("C:\\KPHB\\FILMS\\STOCK.MX", g_mx_stock) != (int)MX_WORDS)
+        return g_style == STYLE_FILM ? look_apply(LOOK_PATH) : 0;
+    for (uint32_t i = 0; i < MX_WORDS; i++) g_mx_set[i] = g_mx_stock[i];
+    if (g_style == STYLE_FILM) mx_read(LOOK_PATH, g_mx_set);
+    else if (g_style != STYLE_STOCK) mx_read(style_path(p, g_style, "MATRIX.BIN"), g_mx_set);
+    const uint8_t *s = (const uint8_t *)g_mx_stock, *t = (const uint8_t *)g_mx_set;
+    init_rw_window();
+    volatile int16_t *live = (volatile int16_t *)((LOOK_CC0 + 2u - RAM_BASE) + g_rw_base);
+    for (uint32_t m = 0; m < 11u; m++) {
+        uint32_t at = 2u + 18u * m;                     /* the first slot is at LOOK_CC0 + 2 */
+        int changes = 0;
+        for (uint32_t b = 0; b < 18u; b++) changes |= s[at + b] != t[at + b];
+        if (!changes) {
+            if (g_mx_mask & (1u << m))
+                for (uint32_t k = 0; k < 9u; k++) live[9u * m + k] = g_mx_orig[m][k];
+            g_mx_mask &= ~(1u << m);
+            continue;
+        }
+        if (!(g_mx_mask & (1u << m)))
+            for (uint32_t k = 0; k < 9u; k++) g_mx_orig[m][k] = live[9u * m + k];
+        g_mx_mask |= 1u << m;
+        for (uint32_t row = 0; row < 3u; row++) {
+            int v[3], sum = 0, orig = 0;
+            for (uint32_t c = 0; c < 3u; c++) {
+                uint32_t k = 3u * row + c;
+                int b = (int16_t)(t[at + 2u * k] | (t[at + 2u * k + 1u] << 8));
+                v[c] = blend(g_mx_orig[m][k], b, (int)g_pct);
+                orig += g_mx_orig[m][k];
+                sum += b;
+            }
+            v[row] += blend(orig, sum, (int)g_pct) - (v[0] + v[1] + v[2]);   /* rounding goes to the diagonal */
+            for (uint32_t c = 0; c < 3u; c++) live[9u * m + 3u * row + c] = (int16_t)v[c];
+        }
+    }
+    cache_sync_range(LOOK_CC0, MX_WORDS * 4u);
+    return (int)MX_WORDS;
+}
+
+/* app_main loop: apply once as soon as the sets exist (give up after 30 s) */
+static void look_tick(void) {
+    if (!g_look_pending) return;
+    if (!look_sets_ready()) {
+        if (api->ticks_ms() - g_look_t0 > 30000u) { g_look_pending = 0; look_log("sets never ready", 0, 0); }
+        return;
+    }
+    g_look_pending = 0;
+    int n = style_matrix();
+    if (n > 0) look_log("applied words", (uint32_t)n, api->ticks_ms() - g_look_t0);
+}
+
+static void look_boot(void) {
+    uint32_t h = 0;
+    if (!api->file_open(LOOK_PATH, KPHB_O_RDONLY, &h)) return;
+    api->file_close(h);
+    g_look_t0 = api->ticks_ms();
+    g_look_pending = 1;
+}
+
+/* --- Tone post-curve (fw 1.31, Session 13u) ---
+ * 0x4032c848 builds the 8-bit gamma LUTs as min(255, src[k] >> 6), or min(255, T[src[k]] >> 6) through the ROM u16
+ * table T (16385 entries, 14-bit in and out) when byte +0x56 of the pass's parameter struct is set. The B2Y object
+ * (vtable 0x40E12560, singleton slot 0x41055678) holds pass 1 at +0xC4 (set 1) and pass 2 at +0x11C (set 2); the
+ * flags stay set across shots. RAM only: a power cycle restores the stock table and flags. */
+
+/* the B2Y object, or 0 if anything does not look like fw 1.31's */
+static uint32_t tone_obj(void) {
+    uint32_t P = *(const volatile uint32_t *)TONE_SLOT;
+    if (P < 0x42000000u || P >= 0x48000000u || (P & 3u)) return 0;
+    if (*(const volatile uint32_t *)P != TONE_VTABLE) return 0;
+    if (*(const volatile uint32_t *)(P + 0xC4u + 0x10u) != 0x41056928u) return 0;
+    if (*(const volatile uint32_t *)(P + 0x11Cu + 0x10u) != 0x41056998u) return 0;
+    return P;
+}
+
+static int tone_flags(uint32_t P, int on) {
+    *(volatile uint8_t *)(P + TONE_FLAG1) = on ? 1u : 0u;
+    *(volatile uint8_t *)(P + TONE_FLAG2) = on ? 1u : 0u;
+    cache_sync_range(P + TONE_FLAG1, TONE_FLAG2 - TONE_FLAG1 + 1u);
+    return 0;
+}
+
+static volatile uint16_t *tone_rw(void) {
+    init_rw_window();
+    return (volatile uint16_t *)((TONE_TABLE - RAM_BASE) + g_rw_base);
+}
+
+static int tone_table_inv(void) {
+    volatile uint16_t *t = tone_rw();
+    for (uint32_t i = 0; i < TONE_N; i++) t[i] = (uint16_t)(i < 16383u ? 16383u - i : 0u);
+    cache_sync_range(TONE_TABLE, TONE_N * 2u);
+    return 0;
+}
+
+/* whole file checked for size first; read in chunks through g_look_buf, so a short read leaves a partial table */
+static uint32_t g_tn_stock[1024];
+static int tone_table_file_pct(const char *path, int pct);
+static int tone_table_file(const char *path) { return tone_table_file_pct(path, 100); }
+
+/* pct < 100 blends from FILMS\STOCK.TN */
+static int tone_table_file_pct(const char *path, int pct) {
+    uint32_t h = 0, size = 0, done = 0, hs = 0, ssize = 0;
+    if (!api->file_open(path, KPHB_O_RDONLY, &h)) return -1;
+    api->file_size(h, &size);
+    if (size != TONE_N * 2u) { api->file_close(h); return -1; }
+    if (pct != 100) {
+        if (!api->file_open("C:\\KPHB\\FILMS\\STOCK.TN", KPHB_O_RDONLY, &hs)) { api->file_close(h); return -1; }
+        api->file_size(hs, &ssize);
+        if (ssize != size) { api->file_close(hs); api->file_close(h); return -1; }
+    }
+    volatile uint16_t *t = tone_rw();
+    while (done < size) {
+        uint32_t c = size - done;
+        if (c > 4096u) c = 4096u;
+        if (!api->file_read(h, g_look_buf, c)) break;
+        const uint16_t *s = (const uint16_t *)g_look_buf;
+        if (pct != 100) {
+            if (!api->file_read(hs, g_tn_stock, c)) break;
+            const uint16_t *b = (const uint16_t *)g_tn_stock;
+            for (uint32_t i = 0; i < c / 2u; i++) t[done / 2u + i] = (uint16_t)blend(b[i], s[i], pct);
+        } else {
+            for (uint32_t i = 0; i < c / 2u; i++) t[done / 2u + i] = s[i];
+        }
+        done += c;
+    }
+    api->file_close(h);
+    if (pct != 100) api->file_close(hs);
+    cache_sync_range(TONE_TABLE, TONE_N * 2u);
+    return done == size ? 0 : -1;
+}
+
+/* --- Film looks (Session 13x): one film per Custom Image preset ---
+ * C:\KPHB\FILMS\Pnn.LK (KLK1 words: MC sets + sector table) + Pnn.TN (tone table) for internal preset id nn (byte
+ * 0x410848F6, follows the menu at once), STOCK.LK + STOCK.TN for presets without files. Enabled when STOCK.TN exists
+ * at boot; the film matrices come from LOOK.BIN at boot (ROM slots, read when a preset is selected). The tone table
+ * reaches the JPEG only with Shadow Correction on. Built by kp2/tools/kpfilms.py. */
+#define FILM_ID         0x410848F6u
+#define FILM_STOCK_LK   "C:\\KPHB\\FILMS\\STOCK.LK"
+#define FILM_STOCK_TN   "C:\\KPHB\\FILMS\\STOCK.TN"
+static int g_film_on;
+static int g_film_last = -1;    /* preset id handled last, -1 = none yet */
+static int g_film_stock = 1;    /* the camera holds the stock look */
+static uint32_t g_film_t;
+/* No film work in the first seconds after start: a KP hung at power-on with the card in (2026-12-13), after the boot
+ * LOOK.BIN and before the first film was logged. Cause not proven. The step lines (id, ms) show where a hang stops. */
+#define FILM_DELAY_MS   5000u
+static uint32_t g_film_boot_t;
+
+static int file_present(const char *path) {
+    uint32_t h = 0;
+    if (!api->file_open(path, KPHB_O_RDONLY, &h)) return 0;
+    api->file_close(h);
+    return 1;
+}
+
+/* STYLE.CFG, before the look, film and LUT boots */
+static void style_boot(void) {
+    char b[24];
+    uint32_t h = 0, size = 0;
+    if (!api->file_open(STYLE_CFG, KPHB_O_RDONLY, &h)) return;
+    api->file_size(h, &size);
+    if (size >= sizeof(b)) size = sizeof(b) - 1u;
+    if (!api->file_read(h, b, size)) size = 0;
+    api->file_close(h);
+    b[size] = 0;
+    char *v = b;
+    while (*v && *v != ' ') v++;
+    if (*v) *v++ = 0;
+    for (uint32_t i = 0; i < STYLE_N; i++)
+        if (streq(b, STYLE_NAME[i])) g_style = i;
+    uint32_t pct = 0;
+    int digits = 0;
+    for (; *v >= '0' && *v <= '9' && digits < 3; v++, digits++) pct = pct * 10u + (uint32_t)(*v - '0');
+    if (digits) g_pct = pct > 100u ? 100u : pct;
+}
+
+static void film_boot(void) {
+    g_film_on = file_present(FILM_STOCK_TN);
+    g_film_boot_t = api->ticks_ms();
+}
+
+static void film_tick(void) {
+    if (!g_film_on || g_look_pending) return;          /* boot LOOK.BIN (matrices) first */
+    uint32_t now = api->ticks_ms();
+    if (now - g_film_boot_t < FILM_DELAY_MS) return;
+    if (now - g_film_t < 100u) return;
+    g_film_t = now;
+    if (!look_sets_ready()) return;
+    uint32_t id = *(const volatile uint8_t *)FILM_ID;
+    if (id > 99u || (int)id == g_film_last) return;
+    g_film_last = (int)id;
+    char lk[40], tn[40];
+    int styled = id < 100u && g_style != STYLE_STOCK && g_pct != 0u;
+    if (styled) {
+        style_preset(lk, g_style, id, "LK");
+        style_preset(tn, g_style, id, "TN");
+        styled = file_present(tn);
+    }
+    if (styled) {
+        look_log("film load id/ms", id, api->ticks_ms());
+        int n = look_apply_pct(lk, (int)g_pct);
+        look_log("film tone id/ms", id, api->ticks_ms());
+        int t = tone_table_file_pct(tn, (int)g_pct);
+        g_film_stock = 0;
+        look_log((n > 0 && t == 0) ? "film preset/words" : "film FAILED preset/words", id, (uint32_t)n);
+    } else if (!g_film_stock) {
+        look_log("stock load id/ms", id, api->ticks_ms());
+        int n = look_apply(FILM_STOCK_LK);
+        look_log("stock tone id/ms", id, api->ticks_ms());
+        int t = tone_table_file(FILM_STOCK_TN);
+        g_film_stock = (n > 0 && t == 0);
+        look_log(g_film_stock ? "stock preset/words" : "stock FAILED preset/words", id, (uint32_t)n);
+    } else {
+        look_log("no film id/ms", id, api->ticks_ms());
+    }
+}
+
+/* --- Residual 3D LUT on stills (fw 1.31, Session 16b/16c; kp2/tools/kplut.py writes LUT.BIN) ---
+ * One code word is changed, once per power cycle: the pass-1 `bl JpegEncodeProcess` (0x403b28e4) at 0x403b2b08 inside
+ * the 3-pass rate-control wrapper 0x403b2a9c becomes `bl` to a 2-word veneer in the zero cave (0x40F64964..0x41000000,
+ * unused; the agent's pool block is out of `bl` range), which jumps to lut_shim. The shim saves the arguments, runs
+ * lut_pre(source descriptor, destination, entry sp) and tail-calls the original with the stack untouched, so passes 2
+ * and 3 and the encode itself see the graded planes. Source descriptor: Y +4, C +8, w +0x10, h +0x12, pitch +0x14;
+ * destination sampling byte +0x10 (1 = 4:2:2, C = interleaved CbCr, same pitch, h rows). Each still encodes main,
+ * preview and thumbnail from three buffers filled before the first encode, so each is graded once, at its pass 1.
+ * `lut on|off` only flips g_lut_on: the patch stays. Without user-mode ICIALLU a rewritten code word can stay stale in
+ * the I-cache; with the patch kept for the whole power cycle a stale line means only a stock shot, never a jump into
+ * missing code. The wrapper's caller (its saved lr, entry sp + 0x54) gates the grading to the still path.
+ * RAM only: a power cycle restores everything. */
+#include "kplut.h"
+#define LUT_PATH        "C:\\KPHB\\LUT.BIN"
+/* Master switch (launcher menu row "3D LUTs", `lut master on|off`): this file on the card = LUT grading off, kept over
+ * power cycles; no file = on (the behaviour before the switch). The hook and the per-preset loads stay as they are, so
+ * switching back on needs no I-cache step and takes the current preset's LUT at once. */
+#define LUT_OFF_PATH    "C:\\KPHB\\LUT.OFF"
+#define LUT_SITE        0x403B2B08u   /* pass 1 `bl 0x403b28e4` in 0x403b2a9c */
+#define LUT_SITE_OLD    0xEBFFFF75u
+#define LUT_VENEER      0x40F80000u   /* zero cave */
+#define LUT_D2ML_LEN    0x1040u
+#define LUT_NEV         16u
+
+static kplut_table g_lut_tab;
+static uint8_t g_lut_raw[LUT_D2ML_LEN];
+static char g_lut_tag[8];
+static volatile uint32_t g_lut_master = 1u;
+static volatile uint32_t g_lut_on, g_lut_ready, g_lut_hooked, g_lut_swap, g_lut_gate_any;
+static volatile uint32_t g_lut_calls, g_lut_graded, g_lut_busy;
+static int g_lut_global, g_lut_presets, g_lut_last = -1;   /* boot: LUT.BIN loaded, FILMS\Pnn.LUT present; preset handled last */
+static uint32_t g_lut_t, g_lut_boot_t;
+#define LUT_DELAY_MS    5000u   /* no preset LUT load in the first seconds after start (as the films: unexplained power-on hang) */
+typedef struct { uint32_t lr, y, wh, pitch, samp, ms; } lut_ev_t;   /* ms bit 31 = graded */
+static lut_ev_t g_lut_ev[LUT_NEV];
+
+/* The still path: JpegPipeSrv message 0x00C00003 (handler 0x403b2c98) encodes main (flag +0x20, lr 0x403b2ed4), preview
+ * (+0x21, 0x403b3068) and thumbnail (0x403b30d4) of one shot, each from its own buffer (QEMU). Left out: 0x403b2de0
+ * (message 0x00C00001, the single-frame encode of live-view JPEG and the agent's fallback) and 0x403b2f84 (optional
+ * 4th image, flag +0x23, never seen; its source may be the main buffer, which would grade it twice). */
+static const uint32_t LUT_STILL_LR[] = { 0x403B2ED4u, 0x403B3068u, 0x403B30D4u };
+
+static int lut_gate_ok(uint32_t lr) {
+    if (g_lut_gate_any) return 1;
+    for (uint32_t i = 0; i < sizeof LUT_STILL_LR / sizeof LUT_STILL_LR[0]; i++)
+        if (lr == LUT_STILL_LR[i]) return 1;
+    return 0;
+}
+
+static int lut_buf_ok(uint32_t a, uint32_t len) {
+    return a >= 0x44000000u && a < 0x80000000u && len <= 0x80000000u - a;
+}
+
+/* Runs in the JpegPipeSrv task, on its stack: small frame, no file I/O, no allocation. */
+__attribute__((used)) void lut_pre(uint32_t desc, uint32_t dst, const uint32_t *sp) {
+    uint32_t lr = sp[0x54u / 4u];
+    uint32_t y = *(const volatile uint32_t *)(desc + 4u), c = *(const volatile uint32_t *)(desc + 8u);
+    uint32_t w = *(const volatile uint16_t *)(desc + 0x10u), h = *(const volatile uint16_t *)(desc + 0x12u);
+    uint32_t pitch = *(const volatile uint16_t *)(desc + 0x14u), samp = *(const volatile uint8_t *)(dst + 0x10u);
+    lut_ev_t *e = &g_lut_ev[g_lut_calls++ % LUT_NEV];
+    e->lr = lr; e->y = y; e->wh = w | (h << 16); e->pitch = pitch; e->samp = samp; e->ms = 0u;
+    g_lut_busy = 1u;                /* lut_load waits for 0 before it rewrites the table */
+    __sync_synchronize();
+    if (!g_lut_master || !g_lut_on || !g_lut_ready || samp != 1u || !lut_gate_ok(lr)) { g_lut_busy = 0u; return; }
+    uint32_t len = pitch * h;
+    if (!w || (w & 1u) || w > pitch || !h || !lut_buf_ok(y, len) || !lut_buf_ok(c, len)) { g_lut_busy = 0u; return; }
+    uint32_t t0 = api->ticks_ms();
+    cache_inv_dma_range(y, len);   /* the planes come from DMA; drop lines left from grading the last shot */
+    cache_inv_dma_range(c, len);
+    kplut_apply_422_fast((uint8_t *)y, (uint8_t *)c, (int)w, (int)h, (int)pitch, (int)pitch, &g_lut_tab, (int)g_lut_swap);
+    cache_sync_range(y, len);      /* L1 clean+invalidate, PL310 clean: the encoder reads DRAM */
+    cache_sync_range(c, len);
+    e->ms = (api->ticks_ms() - t0) | 0x80000000u;
+    g_lut_graded++;
+    __sync_synchronize();
+    g_lut_busy = 0u;
+}
+
+__attribute__((naked, target("arm"))) static void lut_shim(void) {
+    __asm__ volatile(
+        "push {r0-r4, lr}\n\t"     /* 24 bytes: sp stays 8-aligned */
+        "add r2, sp, #24\n\t"      /* sp at the original call */
+        "mov r0, r1\n\t"           /* source descriptor */
+        "ldr r1, [sp, #8]\n\t"     /* destination (saved r2) */
+        "bl lut_pre\n\t"
+        "pop {r0-r4, lr}\n\t"
+        "ldr pc, 1f\n\t"           /* JpegCodecPipeService::JpegEncodeProcess, lr = the wrapper's return */
+        "1: .word 0x403B28E4\n\t");
+}
+
+static int lut_install(void) {
+    if (g_lut_hooked) return 0;
+    init_rw_window();
+    volatile uint32_t *v = (volatile uint32_t *)((LUT_VENEER - RAM_BASE) + g_rw_base);
+    volatile uint32_t *s = (volatile uint32_t *)((LUT_SITE - RAM_BASE) + g_rw_base);
+    uint32_t bl = 0xEB000000u | (((LUT_VENEER - (LUT_SITE + 8u)) >> 2) & 0x00FFFFFFu);
+    if (!((v[0] == 0u && v[1] == 0u) || v[0] == 0xE51FF004u)) return -1;   /* cave not free */
+    if (*s != LUT_SITE_OLD && *s != bl) return -2;                          /* not fw 1.31's code */
+    v[1] = (uint32_t)lut_shim;
+    v[0] = 0xE51FF004u;            /* ldr pc, [pc, #-4] */
+    cache_sync_range(LUT_VENEER, 8u);
+    *s = bl;
+    cache_sync_range(LUT_SITE, 4u);
+    if (*(const volatile uint32_t *)LUT_SITE != bl) return -3;
+    g_lut_hooked = 1;
+    return 0;
+}
+
+static int lut_load(const char *path) {
+    uint32_t h = 0, size = 0, done = 0;
+    if (!api->file_open(path, KPHB_O_RDONLY, &h)) return -1;
+    api->file_size(h, &size);
+    if (size != LUT_D2ML_LEN) { api->file_close(h); return -2; }
+    g_lut_ready = 0;
+    __sync_synchronize();
+    for (int i = 0; g_lut_busy && i < 1000; i++) api->sleep_ms(10);   /* a still being graded keeps its table */
+    while (done < size) {
+        uint32_t n = size - done;
+        if (n > 4096u) n = 4096u;
+        if (!api->file_read(h, g_lut_raw + done, n)) break;
+        done += n;
+    }
+    api->file_close(h);
+    if (done != size) return -1;
+    if (g_lut_raw[0] != 'D' || g_lut_raw[1] != '2' || g_lut_raw[2] != 'M' || g_lut_raw[3] != 'L' || g_lut_raw[4] != 1u)
+        return -2;                 /* unknown layout: stays not ready (= identity) */
+    if (g_pct != 100u)
+        for (uint32_t i = 0x10u; i < 0x10u + 17u * 9u * 9u * 3u; i++)
+            g_lut_raw[i] = (uint8_t)(int8_t)blend(0, (int8_t)g_lut_raw[i], (int)g_pct);
+    kplut_prepare(&g_lut_tab, (const int8_t *)(g_lut_raw + 0x10u));
+    for (int i = 0; i < 7; i++) g_lut_tag[i] = (g_lut_raw[9 + i] >= 32 && g_lut_raw[9 + i] < 127) ? (char)g_lut_raw[9 + i] : 0;
+    g_lut_tag[7] = 0;
+    g_lut_ready = 1;
+    return 0;
+}
+
+/* time the kernel over `rows` rows of a 6016-wide 4:2:2 frame in a pool buffer (pitch 6144, as the camera's main) */
+static int lut_bench(uint32_t rows, uint32_t *ms) {
+    uint32_t pitch = 6144u, len = pitch * rows;
+    uint8_t *b = (uint8_t *)api->alloc(2u * len);
+    if (!b) return -1;
+    uint32_t r = 0x12345678u;
+    for (uint32_t i = 0; i < 2u * len; i += 4u) { r = r * 1664525u + 1013904223u; *(uint32_t *)(b + i) = r; }
+    uint32_t t0 = api->ticks_ms();
+    kplut_apply_422_fast(b, b + len, 6016, (int)rows, (int)pitch, (int)pitch, &g_lut_tab, 0);
+    *ms = api->ticks_ms() - t0;
+    api->free(b);
+    return 0;
+}
+
+static void lut_status(void) {
+    out(g_lut_on ? "ok on" : "ok off");
+    out(g_lut_master ? " master on" : " master off");
+    out(" hook "); out_dec(g_lut_hooked); out(" ready "); out_dec(g_lut_ready);
+    out(" tag "); out(g_lut_tag[0] ? g_lut_tag : "-");
+    out(" calls "); out_dec(g_lut_calls); out(" graded "); out_dec(g_lut_graded);
+    out(" swap "); out_dec(g_lut_swap); out(g_lut_gate_any ? " gate any" : " gate still");
+    out(" preset "); out_sdec(g_lut_last); out(g_lut_presets ? " per-preset" : "");
+}
+
+static void lut_cmd(const char *a1, const char *a2) {
+    int rc = 0;
+    uint32_t v = 0;
+    if (streq(a1, "on")) {
+        rc = lut_install();
+        if (rc == 0) g_lut_on = 1;
+    } else if (streq(a1, "off")) {
+        g_lut_on = 0;
+    } else if (streq(a1, "file")) {
+        rc = lut_load(*a2 ? a2 : LUT_PATH);
+        if (rc == 0) rc = lut_install();
+        else rc -= 10;
+    } else if (streq(a1, "master") && (streq(a2, "on") || streq(a2, "off"))) {
+        g_lut_master = streq(a2, "on");
+        if (g_lut_master) {
+            api->file_delete(LUT_OFF_PATH);
+        } else if (!file_present(LUT_OFF_PATH)) {
+            uint32_t h = 0;
+            if (api->file_open(LUT_OFF_PATH, KPHB_O_CREATE, &h)) {
+                api->file_write(h, "3D LUT grading off (launcher menu / agent `lut master`)\r\n", 57u);
+                api->file_close(h);
+            }
+        }
+    } else if (streq(a1, "swap") && number(a2, &v)) {
+        g_lut_swap = v ? 1u : 0u;
+    } else if (streq(a1, "gate") && (streq(a2, "any") || streq(a2, "still"))) {
+        g_lut_gate_any = streq(a2, "any");
+    } else if (streq(a1, "log")) {
+        out("ok");
+        uint32_t n = g_lut_calls, k = n < LUT_NEV ? n : LUT_NEV;
+        for (uint32_t i = n - k; i < n; i++) {
+            const lut_ev_t *e = &g_lut_ev[i % LUT_NEV];
+            out(" | lr "); out_hex(e->lr, 8); out(" "); out_dec(e->wh & 0xFFFFu); out("x"); out_dec(e->wh >> 16);
+            out(" p "); out_dec(e->pitch); out(" s "); out_dec(e->samp); out(" y "); out_hex(e->y, 8);
+            if (e->ms & 0x80000000u) { out(" graded ms "); out_dec(e->ms & 0x7FFFFFFFu); }
+        }
+        return;
+    } else if (streq(a1, "bench")) {
+        uint32_t rows = 64u, ms = 0;
+        if (*a2 && (!number(a2, &rows) || !rows || rows > 4000u)) { out("err arg"); return; }
+        if (lut_bench(rows, &ms) < 0) { out("err alloc"); return; }
+        out("ok bench 6016x"); out_dec(rows); out(" ms "); out_dec(ms);
+        return;
+    } else if (*a1) {
+        out("err arg");
+        return;
+    }
+    if (rc <= -10) { out(rc == -11 ? "err file" : "err d2ml"); return; }
+    if (rc < 0) { out("err hook "); out_sdec(rc); return; }
+    lut_status();
+}
+
+/* Per preset, as the film looks (same preset id byte): C:\KPHB\FILMS\Pnn.LUT for preset nn, else LUT.BIN for every
+ * preset, else off. The hook is patched at start (before the first still: I-cache) when any of these files exists.
+ * A preset change after `lut on|off|file` overrides that command. */
+static void lut_boot(void) {
+    char p[40];
+    g_lut_boot_t = api->ticks_ms();
+    g_lut_master = !file_present(LUT_OFF_PATH);
+    /* a LUT in any set: the hook is patched now (I-cache), whichever set is chosen */
+    for (uint32_t set = STYLE_FILM; set < STYLE_N && !g_lut_presets; set++)
+        for (uint32_t id = 0; id < 12u && !g_lut_presets; id++) g_lut_presets = file_present(style_preset(p, set, id, "LUT"));
+    g_lut_global = lut_load(LUT_PATH) == 0;
+    if (!g_lut_global && !g_lut_presets) return;
+    if (lut_install() != 0) { g_lut_global = g_lut_presets = 0; g_lut_ready = 0; return; }
+    g_lut_on = (uint32_t)(g_lut_global && g_style == STYLE_FILM && g_pct != 0u);   /* LUT.BIN belongs to film */
+    api->printf("[AGENT] lut hook at boot, global %d per-preset %d, tag %s\n", g_lut_global, g_lut_presets, g_lut_tag);
+}
+
+static int g_style_changed;
+
+static void lut_tick(void) {
+    if (!(g_lut_presets || (g_lut_global && g_style_changed)) || !g_lut_hooked) return;
+    uint32_t now = api->ticks_ms();
+    if (now - g_lut_boot_t < LUT_DELAY_MS) return;
+    if (now - g_lut_t < 100u) return;
+    g_lut_t = now;
+    uint32_t id = *(const volatile uint8_t *)FILM_ID;
+    if (id > 99u || (int)id == g_lut_last) return;
+    g_lut_last = (int)id;
+    char p[40];
+    int rc = -1;
+    if (g_style != STYLE_STOCK && g_pct != 0u) {
+        style_preset(p, g_style, id, "LUT");
+        if (file_present(p)) rc = lut_load(p);
+        else if (g_lut_global && g_style == STYLE_FILM) rc = lut_load(LUT_PATH);
+    }
+    g_lut_on = rc == 0;
+    look_log(rc == 0 ? "lut preset/tag0" : "lut off preset/rc", id, rc == 0 ? (uint32_t)(uint8_t)g_lut_tag[0] : (uint32_t)(-rc));
+}
+
+static void style_status(void) {
+    out("ok set "); out(STYLE_NAME[g_style]); out(" pct "); out_dec(g_pct);
+}
+
+static void style_cmd(const char *a1, const char *a2) {
+    if (!*a1) { style_status(); return; }
+    uint32_t set = STYLE_N, pct = g_pct;
+    for (uint32_t i = 0; i < STYLE_N; i++)
+        if (streq(a1, STYLE_NAME[i])) set = i;
+    if (set == STYLE_N || (*a2 && (!number(a2, &pct) || pct > 100u))) { out("err arg"); return; }
+    g_style = set;
+    g_pct = pct;
+    char b[24];
+    int n = 0;
+    for (const char *q = STYLE_NAME[set]; *q; q++) b[n++] = *q;
+    b[n++] = ' ';
+    if (pct >= 100u) b[n++] = '1';
+    if (pct >= 10u) b[n++] = (char)('0' + (pct / 10u) % 10u);
+    b[n++] = (char)('0' + pct % 10u);
+    b[n++] = '\r';
+    b[n++] = '\n';
+    uint32_t h = 0;
+    api->file_delete(STYLE_CFG);
+    if (api->file_open(STYLE_CFG, KPHB_O_CREATE, &h)) {
+        api->file_write(h, b, (uint32_t)n);
+        api->file_close(h);
+    }
+    /* take it over: the matrix slots on the next look tick, tone / hue / LUT on the next film and LUT ticks */
+    g_look_pending = 1;
+    g_look_t0 = api->ticks_ms();
+    g_film_last = -1;
+    g_lut_last = -1;
+    g_style_changed = 1;
+    style_status();
+}
+
 /* --- File-based command fallback (C:\KPHB\AGENT.IN -> C:\KPHB\AGENT.OUT) --- */
 static char cmdbuf[2048];
 
@@ -2902,6 +3698,10 @@ void app_main(const kphb_api_t *a) {
     jpg_buf_init();   /* allocate once at boot so it never splits Pool 0 mid-session during LV */
     g_hl_on = hostlink_enabled();
     exc_install();
+    style_boot();
+    look_boot();
+    film_boot();
+    lut_boot();
     uint32_t tick = 0;
     for (;;) {
         api->sleep_ms(50);
@@ -2911,6 +3711,9 @@ void app_main(const kphb_api_t *a) {
         diag_drain();
         crash_drain();
         process_rpc_if_pending();
+        look_tick();
+        film_tick();
+        lut_tick();
         dial_watch();
         usb_deferred_tick();
         if (g_hl_on) hostlink_tick();

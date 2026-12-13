@@ -35,6 +35,8 @@ AUDIO = ["-audiodev", f"{AUDIODEV},id=kp"]
 
 
 def _die_with_parent():
+    if sys.platform != "linux":  # prctl is Linux-only (macOS: no parent-death signal)
+        return
     import ctypes
     ctypes.CDLL(None).prctl(1, 9)  # PR_SET_PDEATHSIG, SIGKILL: QEMU never outlives its launcher, even after kill -9
 

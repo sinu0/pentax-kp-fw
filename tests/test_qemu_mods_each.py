@@ -29,6 +29,7 @@ def word(q, addr, size):
 
 def boot(key, line, base):
     root, sd = kp_app.prepare("launcher", base)
+    (sd / "KPHB/MODS.OFF").unlink()   # the card starts with the mods switched off
     mb = bytearray((root / "main.bin").read_bytes())
     for getter in DEBUG_MODE:
         struct.pack_into("<2I", mb, getter - 0x40000000, 0xE3A00001, 0xE12FFF1E)   # mov r0, #1; bx lr

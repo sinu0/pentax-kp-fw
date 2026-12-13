@@ -214,7 +214,7 @@ def main():
             print(f"mode dial: md 4 -> {exp}")
 
             code, ls = api.get("/api/ls?path=" + urllib.parse.quote("C:\\KPHB"))
-            assert code == 200 and "AGENT.KPHB" in {e["name"] for e in ls["entries"]}, ls
+            assert code == 200 and "AGENT.KPH" in {e["name"] for e in ls["entries"]}, ls
 
             # shoot: the feed pauses, the file comes back
             t0 = time.time()

@@ -590,17 +590,17 @@ pub async fn gallery(hub: &Hub, sess: &Sessions, folder: Option<String>) -> Resu
     Ok(json!({"ok": true, "folder": folder, "folders": folders, "files": files}))
 }
 
-/// What `./kp usb sync` copies (tools/kp_usb.py SYNC).
+/// What `./kp usb sync` copies (tools/kp_usb.py SYNC); 8.3 names, FAT32 cards on the KP open no long names.
 pub const SYNC: [(&str, &str); 9] = [
     ("loader_ram.bin", "C:\\KPHB\\LOADER.BIN"),
-    ("menu.kphb", "C:\\KPHB\\MENU.KPHB"),
-    ("agent.kphb", "C:\\KPHB\\AGENT.KPHB"),
-    ("patcher.kphb", "C:\\KPHB\\PATCHER.KPHB"),
-    ("hello.kphb", "C:\\KPHB\\APPS\\HELLO.KPHB"),
-    ("lvhist.kphb", "C:\\KPHB\\APPS\\LVHIST.KPHB"),
-    ("doom.kphb", "C:\\KPHB\\APPS\\DOOM.KPHB"),
-    ("usbconn.kphb", "C:\\KPHB\\APPS\\USBCONN.KPHB"),
-    ("mjpeg.kphb", "C:\\KPHB\\APPS\\MJPEG.KPHB"),
+    ("menu.kphb", "C:\\KPHB\\MENU.KPH"),
+    ("agent.kphb", "C:\\KPHB\\AGENT.KPH"),
+    ("patcher.kphb", "C:\\KPHB\\PATCHER.KPH"),
+    ("hello.kphb", "C:\\KPHB\\APPS\\HELLO.KPH"),
+    ("lvhist.kphb", "C:\\KPHB\\APPS\\LVHIST.KPH"),
+    ("doom.kphb", "C:\\KPHB\\APPS\\DOOM.KPH"),
+    ("usbconn.kphb", "C:\\KPHB\\APPS\\USBCONN.KPH"),
+    ("mjpeg.kphb", "C:\\KPHB\\APPS\\MJPEG.KPH"),
 ];
 
 /// `POST /api/sync`: each built file that differs on the card is written and read back;
