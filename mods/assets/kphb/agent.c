@@ -336,6 +336,9 @@ static int g_film_on, g_film_last, g_film_stock;   /* film looks, further down *
 static int rom_dump(uint32_t a, uint32_t n, uint32_t *first);   /* boot-ROM window reader, further down */
 static void lut_cmd(const char *a1, const char *a2);   /* residual 3D LUT on stills, further down */
 static void lut_boot(void);
+static void style_cmd(const char *a1, const char *a2);    /* look set + strength, further down */
+static int style_matrix(void);
+static void style_boot(void);
 
 /* --- Live firmware Log() ring mirror (reads stock ring at *(0x41026540 + 8), ZERO code patches!) --- */
 #define LOG_RING_SIZE  32768u
@@ -1038,6 +1041,9 @@ static void run_line(char *line) {
             int cnt = look_apply(*a1 ? a1 : "C:\\KPHB\\LOOK.BIN");
             if (cnt > 0) { out("ok words "); out_dec((uint32_t)cnt); } else out("err see LOOK.LOG");
         }
+    } else if (streq(cmd, "style")) {
+        /* style [stock|film|modern|adobe|kf [strength 0..100]]: ok set S pct P; kept in C:\KPHB\STYLE.CFG */
+        style_cmd(a1, a2);
     } else if (streq(cmd, "film")) {
         /* film [reload]: ok on N preset P handled H stock S */
         if (streq(a1, "reload")) g_film_last = -1;
@@ -2815,7 +2821,68 @@ static void look_log(const char *msg, uint32_t a, uint32_t b) {
 }
 
 /* returns the number of words written, or -1 (nothing written) */
-static int look_apply(const char *path) {
+/* --- Look sets and strength (launcher menu rows, `style`) ---
+ * C:\KPHB\STYLE.CFG = "<set> <strength>\r\n", set = stock | film | modern | adobe | kf; no file = film 100 (what a card
+ * without the file always did). film = C:\KPHB\FILMS + LOOK.BIN, modern / adobe / kf = their own folder with Pnn.LK / .TN /
+ * .LUT and MATRIX.BIN (kp2 tools/kpsets.py), stock = the camera's own looks. Strength blends every stage from stock:
+ * matrix slots (from FILMS\STOCK.MX), hue sector matrices (from identity), tone table (from FILMS\STOCK.TN) and the
+ * 3D LUT's deltas. A matrix slot is read by the firmware when a preset is selected. */
+#define STYLE_CFG       "C:\\KPHB\\STYLE.CFG"
+#define STYLE_N         5u
+#define STYLE_STOCK     0u
+#define STYLE_FILM      1u
+static const char *const STYLE_NAME[STYLE_N] = { "stock", "film", "modern", "adobe", "kf" };
+static const char *const STYLE_DIR[STYLE_N]  = { "", "C:\\KPHB\\FILMS\\", "C:\\KPHB\\MODERN\\", "C:\\KPHB\\ADOBE\\",
+                                                "C:\\KPHB\\KF\\" };
+static uint32_t g_style = STYLE_FILM, g_pct = 100u;
+
+/* p: 40 bytes. The set's folder + name */
+static char *style_path(char *p, uint32_t set, const char *name) {
+    int n = 0;
+    for (const char *d = STYLE_DIR[set]; *d; d++) p[n++] = *d;
+    while (*name && n < 39) p[n++] = *name++;
+    p[n] = 0;
+    return p;
+}
+
+/* "Pnn.EXT" in the set's folder; ext is 2 or 3 chars */
+static char *style_preset(char *p, uint32_t set, uint32_t id, const char *ext) {
+    char name[8] = { 'P', (char)('0' + id / 10u), (char)('0' + id % 10u), '.', ext[0], ext[1], ext[2], 0 };
+    return style_path(p, set, name);
+}
+
+/* a + (b - a) * pct / 100, rounded */
+static int blend(int a, int b, int pct) {
+    int d = (b - a) * pct;
+    return a + (d >= 0 ? d + 50 : d - 50) / 100;
+}
+
+/* The 108 hue-sector words of the look in g_look_buf (n records) pulled towards identity; the diagonal takes the
+ * rounding so that each row keeps its blended sum. */
+static void look_blend_sectors(uint32_t n, int pct) {
+    for (uint32_t i = 0; i + 2u < n; i++) {
+        uint32_t a = g_look_buf[2u + 2u * i];
+        if (a < LOOK_MAT0 || a >= LOOK_MAT0 + 108u * 4u) continue;
+        uint32_t k = (a - LOOK_MAT0) / 4u;
+        if (k % 3u) continue;                                        /* first word of a row */
+        if (g_look_buf[2u + 2u * (i + 1u)] != a + 4u || g_look_buf[2u + 2u * (i + 2u)] != a + 8u) continue;
+        uint32_t diag = (k / 3u) % 3u;
+        int sum = 0, out_sum = 0, v[3];
+        for (uint32_t c = 0; c < 3u; c++) {
+            int w = (int)g_look_buf[3u + 2u * (i + c)];
+            v[c] = blend(c == diag ? 1024 : 0, w, pct);
+            sum += w;
+            out_sum += v[c];
+        }
+        v[diag] += blend(1024, sum, pct) - out_sum;
+        for (uint32_t c = 0; c < 3u; c++) g_look_buf[3u + 2u * (i + c)] = (uint32_t)v[c];
+    }
+}
+
+static int look_apply_pct(const char *path, int pct);
+static int look_apply(const char *path) { return look_apply_pct(path, 100); }
+
+static int look_apply_pct(const char *path, int pct) {
     uint32_t h = 0, size = 0;
     if (!api->file_open(path, KPHB_O_RDONLY, &h)) { look_log("cannot open file", 0, 0); return -1; }
     api->file_size(h, &size);
@@ -2831,6 +2898,7 @@ static int look_apply(const char *path) {
     for (uint32_t i = 0; i < n; i++) {          /* validate everything before the first write */
         if (!look_addr_ok(g_look_buf[2u + 2u * i])) { look_log("address refused", g_look_buf[2u + 2u * i], i); return -1; }
     }
+    if (pct != 100) look_blend_sectors(n, pct);
     init_rw_window();
     for (uint32_t i = 0; i < n; i++) {
         uint32_t v = g_look_buf[2u + 2u * i], w = g_look_buf[3u + 2u * i];
@@ -2841,6 +2909,74 @@ static int look_apply(const char *path) {
     return (int)n;
 }
 
+#define MX_WORDS        ((LOOK_CC1 - LOOK_CC0) / 4u)
+static uint32_t g_mx_stock[MX_WORDS], g_mx_set[MX_WORDS];
+
+/* the words of a KLK1 file that fall in the matrix window, into w[]; returns how many */
+static int mx_read(const char *path, uint32_t *w) {
+    uint32_t h = 0, size = 0;
+    if (!api->file_open(path, KPHB_O_RDONLY, &h)) return 0;
+    api->file_size(h, &size);
+    int ok = size >= 8u && size <= sizeof(g_look_buf) && api->file_read(h, g_look_buf, size);
+    api->file_close(h);
+    if (!ok || g_look_buf[0] != LOOK_MAGIC || size != 8u + 8u * g_look_buf[1]) return 0;
+    int got = 0;
+    for (uint32_t i = 0; i < g_look_buf[1]; i++) {
+        uint32_t a = g_look_buf[2u + 2u * i];
+        if (a < LOOK_CC0 || a >= LOOK_CC1 || (a & 3u)) continue;
+        w[(a - LOOK_CC0) / 4u] = g_look_buf[3u + 2u * i];
+        got++;
+    }
+    return got;
+}
+
+/* The Custom Image matrix slots of the current set at the current strength. Only slots the set changes (against
+ * FILMS\\STOCK.MX, the firmware's own) are written; the value such a slot held before the first write is kept and is
+ * what the strength blends from and what comes back when a set leaves the slot alone. So the patcher's matrix mods
+ * on other slots stay. Without STOCK.MX (a card from before the sets) the film set's LOOK.BIN is applied as it is. */
+static int16_t g_mx_orig[11][9];
+static uint32_t g_mx_mask;
+
+static int style_matrix(void) {
+    char p[40];
+    if (mx_read("C:\\KPHB\\FILMS\\STOCK.MX", g_mx_stock) != (int)MX_WORDS)
+        return g_style == STYLE_FILM ? look_apply(LOOK_PATH) : 0;
+    for (uint32_t i = 0; i < MX_WORDS; i++) g_mx_set[i] = g_mx_stock[i];
+    if (g_style == STYLE_FILM) mx_read(LOOK_PATH, g_mx_set);
+    else if (g_style != STYLE_STOCK) mx_read(style_path(p, g_style, "MATRIX.BIN"), g_mx_set);
+    const uint8_t *s = (const uint8_t *)g_mx_stock, *t = (const uint8_t *)g_mx_set;
+    init_rw_window();
+    volatile int16_t *live = (volatile int16_t *)((LOOK_CC0 + 2u - RAM_BASE) + g_rw_base);
+    for (uint32_t m = 0; m < 11u; m++) {
+        uint32_t at = 2u + 18u * m;                     /* the first slot is at LOOK_CC0 + 2 */
+        int changes = 0;
+        for (uint32_t b = 0; b < 18u; b++) changes |= s[at + b] != t[at + b];
+        if (!changes) {
+            if (g_mx_mask & (1u << m))
+                for (uint32_t k = 0; k < 9u; k++) live[9u * m + k] = g_mx_orig[m][k];
+            g_mx_mask &= ~(1u << m);
+            continue;
+        }
+        if (!(g_mx_mask & (1u << m)))
+            for (uint32_t k = 0; k < 9u; k++) g_mx_orig[m][k] = live[9u * m + k];
+        g_mx_mask |= 1u << m;
+        for (uint32_t row = 0; row < 3u; row++) {
+            int v[3], sum = 0, orig = 0;
+            for (uint32_t c = 0; c < 3u; c++) {
+                uint32_t k = 3u * row + c;
+                int b = (int16_t)(t[at + 2u * k] | (t[at + 2u * k + 1u] << 8));
+                v[c] = blend(g_mx_orig[m][k], b, (int)g_pct);
+                orig += g_mx_orig[m][k];
+                sum += b;
+            }
+            v[row] += blend(orig, sum, (int)g_pct) - (v[0] + v[1] + v[2]);   /* rounding goes to the diagonal */
+            for (uint32_t c = 0; c < 3u; c++) live[9u * m + 3u * row + c] = (int16_t)v[c];
+        }
+    }
+    cache_sync_range(LOOK_CC0, MX_WORDS * 4u);
+    return (int)MX_WORDS;
+}
+
 /* app_main loop: apply once as soon as the sets exist (give up after 30 s) */
 static void look_tick(void) {
     if (!g_look_pending) return;
@@ -2849,7 +2985,7 @@ static void look_tick(void) {
         return;
     }
     g_look_pending = 0;
-    int n = look_apply(LOOK_PATH);
+    int n = style_matrix();
     if (n > 0) look_log("applied words", (uint32_t)n, api->ticks_ms() - g_look_t0);
 }
 
@@ -2897,21 +3033,38 @@ static int tone_table_inv(void) {
 }
 
 /* whole file checked for size first; read in chunks through g_look_buf, so a short read leaves a partial table */
-static int tone_table_file(const char *path) {
-    uint32_t h = 0, size = 0, done = 0;
+static uint32_t g_tn_stock[1024];
+static int tone_table_file_pct(const char *path, int pct);
+static int tone_table_file(const char *path) { return tone_table_file_pct(path, 100); }
+
+/* pct < 100 blends from FILMS\STOCK.TN */
+static int tone_table_file_pct(const char *path, int pct) {
+    uint32_t h = 0, size = 0, done = 0, hs = 0, ssize = 0;
     if (!api->file_open(path, KPHB_O_RDONLY, &h)) return -1;
     api->file_size(h, &size);
     if (size != TONE_N * 2u) { api->file_close(h); return -1; }
+    if (pct != 100) {
+        if (!api->file_open("C:\\KPHB\\FILMS\\STOCK.TN", KPHB_O_RDONLY, &hs)) { api->file_close(h); return -1; }
+        api->file_size(hs, &ssize);
+        if (ssize != size) { api->file_close(hs); api->file_close(h); return -1; }
+    }
     volatile uint16_t *t = tone_rw();
     while (done < size) {
         uint32_t c = size - done;
         if (c > 4096u) c = 4096u;
         if (!api->file_read(h, g_look_buf, c)) break;
         const uint16_t *s = (const uint16_t *)g_look_buf;
-        for (uint32_t i = 0; i < c / 2u; i++) t[done / 2u + i] = s[i];
+        if (pct != 100) {
+            if (!api->file_read(hs, g_tn_stock, c)) break;
+            const uint16_t *b = (const uint16_t *)g_tn_stock;
+            for (uint32_t i = 0; i < c / 2u; i++) t[done / 2u + i] = (uint16_t)blend(b[i], s[i], pct);
+        } else {
+            for (uint32_t i = 0; i < c / 2u; i++) t[done / 2u + i] = s[i];
+        }
         done += c;
     }
     api->file_close(h);
+    if (pct != 100) api->file_close(hs);
     cache_sync_range(TONE_TABLE, TONE_N * 2u);
     return done == size ? 0 : -1;
 }
@@ -2940,6 +3093,27 @@ static int file_present(const char *path) {
     return 1;
 }
 
+/* STYLE.CFG, before the look, film and LUT boots */
+static void style_boot(void) {
+    char b[24];
+    uint32_t h = 0, size = 0;
+    if (!api->file_open(STYLE_CFG, KPHB_O_RDONLY, &h)) return;
+    api->file_size(h, &size);
+    if (size >= sizeof(b)) size = sizeof(b) - 1u;
+    if (!api->file_read(h, b, size)) size = 0;
+    api->file_close(h);
+    b[size] = 0;
+    char *v = b;
+    while (*v && *v != ' ') v++;
+    if (*v) *v++ = 0;
+    for (uint32_t i = 0; i < STYLE_N; i++)
+        if (streq(b, STYLE_NAME[i])) g_style = i;
+    uint32_t pct = 0;
+    int digits = 0;
+    for (; *v >= '0' && *v <= '9' && digits < 3; v++, digits++) pct = pct * 10u + (uint32_t)(*v - '0');
+    if (digits) g_pct = pct > 100u ? 100u : pct;
+}
+
 static void film_boot(void) {
     g_film_on = file_present(FILM_STOCK_TN);
     g_film_boot_t = api->ticks_ms();
@@ -2955,14 +3129,18 @@ static void film_tick(void) {
     uint32_t id = *(const volatile uint8_t *)FILM_ID;
     if (id > 99u || (int)id == g_film_last) return;
     g_film_last = (int)id;
-    char lk[] = "C:\\KPHB\\FILMS\\P00.LK", tn[] = "C:\\KPHB\\FILMS\\P00.TN";
-    lk[15] = tn[15] = (char)('0' + id / 10u);
-    lk[16] = tn[16] = (char)('0' + id % 10u);
-    if (file_present(tn)) {
+    char lk[40], tn[40];
+    int styled = id < 100u && g_style != STYLE_STOCK && g_pct != 0u;
+    if (styled) {
+        style_preset(lk, g_style, id, "LK");
+        style_preset(tn, g_style, id, "TN");
+        styled = file_present(tn);
+    }
+    if (styled) {
         look_log("film load id/ms", id, api->ticks_ms());
-        int n = look_apply(lk);
+        int n = look_apply_pct(lk, (int)g_pct);
         look_log("film tone id/ms", id, api->ticks_ms());
-        int t = tone_table_file(tn);
+        int t = tone_table_file_pct(tn, (int)g_pct);
         g_film_stock = 0;
         look_log((n > 0 && t == 0) ? "film preset/words" : "film FAILED preset/words", id, (uint32_t)n);
     } else if (!g_film_stock) {
@@ -3103,6 +3281,9 @@ static int lut_load(const char *path) {
     if (done != size) return -1;
     if (g_lut_raw[0] != 'D' || g_lut_raw[1] != '2' || g_lut_raw[2] != 'M' || g_lut_raw[3] != 'L' || g_lut_raw[4] != 1u)
         return -2;                 /* unknown layout: stays not ready (= identity) */
+    if (g_pct != 100u)
+        for (uint32_t i = 0x10u; i < 0x10u + 17u * 9u * 9u * 3u; i++)
+            g_lut_raw[i] = (uint8_t)(int8_t)blend(0, (int8_t)g_lut_raw[i], (int)g_pct);
     kplut_prepare(&g_lut_tab, (const int8_t *)(g_lut_raw + 0x10u));
     for (int i = 0; i < 7; i++) g_lut_tag[i] = (g_lut_raw[9 + i] >= 32 && g_lut_raw[9 + i] < 127) ? (char)g_lut_raw[9 + i] : 0;
     g_lut_tag[7] = 0;
@@ -3189,27 +3370,24 @@ static void lut_cmd(const char *a1, const char *a2) {
 /* Per preset, as the film looks (same preset id byte): C:\KPHB\FILMS\Pnn.LUT for preset nn, else LUT.BIN for every
  * preset, else off. The hook is patched at start (before the first still: I-cache) when any of these files exists.
  * A preset change after `lut on|off|file` overrides that command. */
-static void lut_preset_path(char *p, uint32_t id) {   /* p: 22 bytes */
-    const char t[] = "C:\\KPHB\\FILMS\\P00.LUT";
-    for (int i = 0; i < 22; i++) p[i] = t[i];
-    p[15] = (char)('0' + id / 10u);
-    p[16] = (char)('0' + id % 10u);
-}
-
 static void lut_boot(void) {
-    char p[22];
+    char p[40];
     g_lut_boot_t = api->ticks_ms();
     g_lut_master = !file_present(LUT_OFF_PATH);
-    for (uint32_t id = 0; id < 16u && !g_lut_presets; id++) { lut_preset_path(p, id); g_lut_presets = file_present(p); }
+    /* a LUT in any set: the hook is patched now (I-cache), whichever set is chosen */
+    for (uint32_t set = STYLE_FILM; set < STYLE_N && !g_lut_presets; set++)
+        for (uint32_t id = 0; id < 12u && !g_lut_presets; id++) g_lut_presets = file_present(style_preset(p, set, id, "LUT"));
     g_lut_global = lut_load(LUT_PATH) == 0;
     if (!g_lut_global && !g_lut_presets) return;
     if (lut_install() != 0) { g_lut_global = g_lut_presets = 0; g_lut_ready = 0; return; }
-    g_lut_on = (uint32_t)g_lut_global;
+    g_lut_on = (uint32_t)(g_lut_global && g_style == STYLE_FILM && g_pct != 0u);   /* LUT.BIN belongs to film */
     api->printf("[AGENT] lut hook at boot, global %d per-preset %d, tag %s\n", g_lut_global, g_lut_presets, g_lut_tag);
 }
 
+static int g_style_changed;
+
 static void lut_tick(void) {
-    if (!g_lut_presets || !g_lut_hooked) return;
+    if (!(g_lut_presets || (g_lut_global && g_style_changed)) || !g_lut_hooked) return;
     uint32_t now = api->ticks_ms();
     if (now - g_lut_boot_t < LUT_DELAY_MS) return;
     if (now - g_lut_t < 100u) return;
@@ -3217,13 +3395,51 @@ static void lut_tick(void) {
     uint32_t id = *(const volatile uint8_t *)FILM_ID;
     if (id > 99u || (int)id == g_lut_last) return;
     g_lut_last = (int)id;
-    char p[22];
-    lut_preset_path(p, id);
+    char p[40];
     int rc = -1;
-    if (file_present(p)) rc = lut_load(p);
-    else if (g_lut_global) rc = lut_load(LUT_PATH);
+    if (g_style != STYLE_STOCK && g_pct != 0u) {
+        style_preset(p, g_style, id, "LUT");
+        if (file_present(p)) rc = lut_load(p);
+        else if (g_lut_global && g_style == STYLE_FILM) rc = lut_load(LUT_PATH);
+    }
     g_lut_on = rc == 0;
     look_log(rc == 0 ? "lut preset/tag0" : "lut off preset/rc", id, rc == 0 ? (uint32_t)(uint8_t)g_lut_tag[0] : (uint32_t)(-rc));
+}
+
+static void style_status(void) {
+    out("ok set "); out(STYLE_NAME[g_style]); out(" pct "); out_dec(g_pct);
+}
+
+static void style_cmd(const char *a1, const char *a2) {
+    if (!*a1) { style_status(); return; }
+    uint32_t set = STYLE_N, pct = g_pct;
+    for (uint32_t i = 0; i < STYLE_N; i++)
+        if (streq(a1, STYLE_NAME[i])) set = i;
+    if (set == STYLE_N || (*a2 && (!number(a2, &pct) || pct > 100u))) { out("err arg"); return; }
+    g_style = set;
+    g_pct = pct;
+    char b[24];
+    int n = 0;
+    for (const char *q = STYLE_NAME[set]; *q; q++) b[n++] = *q;
+    b[n++] = ' ';
+    if (pct >= 100u) b[n++] = '1';
+    if (pct >= 10u) b[n++] = (char)('0' + (pct / 10u) % 10u);
+    b[n++] = (char)('0' + pct % 10u);
+    b[n++] = '\r';
+    b[n++] = '\n';
+    uint32_t h = 0;
+    api->file_delete(STYLE_CFG);
+    if (api->file_open(STYLE_CFG, KPHB_O_CREATE, &h)) {
+        api->file_write(h, b, (uint32_t)n);
+        api->file_close(h);
+    }
+    /* take it over: the matrix slots on the next look tick, tone / hue / LUT on the next film and LUT ticks */
+    g_look_pending = 1;
+    g_look_t0 = api->ticks_ms();
+    g_film_last = -1;
+    g_lut_last = -1;
+    g_style_changed = 1;
+    style_status();
 }
 
 /* --- File-based command fallback (C:\KPHB\AGENT.IN -> C:\KPHB\AGENT.OUT) --- */
@@ -3482,6 +3698,7 @@ void app_main(const kphb_api_t *a) {
     jpg_buf_init();   /* allocate once at boot so it never splits Pool 0 mid-session during LV */
     g_hl_on = hostlink_enabled();
     exc_install();
+    style_boot();
     look_boot();
     film_boot();
     lut_boot();

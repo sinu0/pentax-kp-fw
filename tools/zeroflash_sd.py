@@ -90,22 +90,33 @@ def put_kphb(src: Path, dst: Path) -> None:
 
 
 def put_films(src: Path, sd: Path) -> None:
-    """Film looks and per-preset 3D LUTs: SRC/KPHB/{LOOK.BIN,FILMS.TXT,FILMS/Pnn.{LK,TN,LUT}} (kp2 tools/kpfilms.py
-    --luts plus hand-added LUTs). Film files on the card that SRC does not have are removed, so a preset has no stale
-    look. KPHB/LUT.OFF (the camera's 3D LUT master switch) is left alone."""
+    """Look sets: SRC/KPHB/{LOOK.BIN,FILMS.TXT,FILMS/} is the film set (kp2 tools/kpfilms.py --luts plus hand-added
+    LUTs), SRC/KPHB/{MODERN,ADOBE,KF}/ the other sets (kpsets.py). Look files on the card that SRC does not have are
+    removed, so a preset has no stale look. KPHB/LUT.OFF (the camera's 3D LUT master switch) is left alone; the chosen
+    set and strength (KPHB/STYLE.CFG) too, a card without one starts with modern at 70 (film at 100 without the set)."""
     k = src / "KPHB"
-    files = [f for f in (k / "FILMS").glob("*") if f.suffix in (".LK", ".TN", ".LUT") and not f.name.startswith(".")]
-    assert files and (k / "LOOK.BIN").exists() and (k / "FILMS.TXT").exists(), f"incomplete film set in {src}"
-    dst = sd / "KPHB/FILMS"
-    dst.mkdir(parents=True, exist_ok=True)
-    for old in dst.glob("*"):
-        if old.suffix in (".LK", ".TN", ".LUT") and not old.name.startswith("."):
+    kinds = (".LK", ".TN", ".LUT", ".MX", ".BIN", ".TXT")
+
+    def files_of(d):
+        return [f for f in d.glob("*") if f.suffix in kinds and not f.name.startswith(".")]
+
+    assert files_of(k / "FILMS") and (k / "LOOK.BIN").exists() and (k / "FILMS.TXT").exists(), f"incomplete film set in {src}"
+    for name in ("FILMS", "MODERN", "ADOBE", "KF"):
+        dst = sd / "KPHB" / name
+        for old in files_of(dst):
             old.unlink()
-    for f in files:
-        shutil.copyfile(f, dst / f.name)
+        files = files_of(k / name)
+        if not files:
+            continue
+        dst.mkdir(parents=True, exist_ok=True)
+        for f in files:
+            shutil.copyfile(f, dst / f.name)
+        print(f"{name.lower()} set: {len(files)} files, {sum(f.suffix == '.LUT' for f in files)} 3D LUTs")
     for name in ("LOOK.BIN", "FILMS.TXT"):
         shutil.copyfile(k / name, sd / "KPHB" / name)
-    print(f"film looks + {sum(f.suffix == '.LUT' for f in files)} 3D LUTs from {src}")
+    if (k / "MODERN").is_dir() and not (sd / "KPHB/STYLE.CFG").exists():
+        (sd / "KPHB/STYLE.CFG").write_text("modern 70\r\n", newline="")
+    print(f"looks from {src}")
 
 
 def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,

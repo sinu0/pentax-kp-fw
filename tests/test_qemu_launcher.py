@@ -20,7 +20,7 @@ BG, SEL, BAR = (0x16, 0x1E, 0x2A), (0xE8, 0x9B, 0x2C), (0x1C, 0x3F, 0x6B)   # me
 
 
 def n_mods():
-    """Rows in menu.c's MODS[] table (after the 3D LUTs row; the Save row comes after them)."""
+    """Rows in menu.c's MODS[] table (after the two look rows, 3D LUTs and mods at boot; Save comes after them)."""
     src = (ROOT / "mods/assets/kphb/menu.c").read_text()
     table = src[src.index("MODS[] = {"):]
     return table[:table.index("\n};")].count('\n    {"')
@@ -72,7 +72,26 @@ def main():
             mods_tab = q.screendump(Path(td) / "mods.png")[2]
             at_xy = [pixel(mods_tab, *xy) for xy in ((250, 40), (600, 64), (500, 420), (125, 40))]
             assert at_xy == [SEL, SEL, BG, BAR], f"Mods tab {at_xy}"
-            # first row: 3D LUTs, switched at once (KPHB/LUT.OFF + `lut master` for the agent in AGENT.IN)
+            # rows 1 and 2: the look set and its strength (KPHB/STYLE.CFG + `style` for the agent); this card has the
+            # film set only, so right goes film -> pentax -> film
+            def style(key, want):
+                at = len(q.log)
+                q.press(key, 120)
+                assert q.wait(rf"\[MENU\] looks {want} \(1\)", 3000, at), q.text()[-1500:]
+                assert q.wait(r"\[AGENT\] done", 3000, at), q.text()[-1500:]
+                assert (sd / "KPHB/STYLE.CFG").read_text().strip() == want
+                assert f"ok set {want.split()[0]} pct {want.split()[1]}" in (sd / "KPHB/AGENT.OUT").read_text()
+                q.run(500)
+            style("right", "stock 100")
+            style("right", "film 100")
+            q.press("down", 120)
+            q.run(150)
+            style("left", "film 90")
+            style("right", "film 100")
+            q.press("down", 120)
+            q.run(150)
+            mark = len(q.log)
+            # third row: 3D LUTs, switched at once (KPHB/LUT.OFF + `lut master` for the agent in AGENT.IN)
             q.press("ok", 120)
             assert q.wait(r"\[MENU\] 3D LUTs off \(1\)", 3000, mark), q.text()[-1500:]
             assert q.wait(r"\[AGENT\] done", 3000, mark), q.text()[-1500:]   # the resident agent took the command
@@ -83,7 +102,7 @@ def main():
             assert q.wait(r"\[MENU\] 3D LUTs on \(1\)", 3000, at), q.text()[-1500:]
             assert q.wait(r"\[AGENT\] done", 3000, at), q.text()[-1500:]
             assert not (sd / "KPHB/LUT.OFF").exists() and " master on" in (sd / "KPHB/AGENT.OUT").read_text()
-            # second row: mods at boot (KPHB/MODS.OFF); the card starts off, on, off, on
+            # fourth row: mods at boot (KPHB/MODS.OFF); the card starts off, on, off, on
             assert (sd / "KPHB/MODS.OFF").exists()
             q.press("down", 120)
             q.run(150)

@@ -7,7 +7,7 @@
  *   Apps tab: the entries of C:\KPHB\APPS.INI ([Name] / bin= / desc= / bg=1); OK runs one (api->exec_kphb) and
  *   comes back; a bg=1 app (an overlay) starts in the background instead (api->spawn_kphb) and OK again stops it.
  *   Its check box is filled while it runs.
- *   Mods tab: row 1 3D LUTs, row 2 mods at boot (KPHB/MODS.OFF = off), then the runtime mods of C:\KPHB\MODS.INI (patcher.kphb applies them at the next boot): OK turns one
+ *   Mods tab: row 1 the look set (pentax / film / modern / adobe / pentax kf), row 2 its strength, row 3 3D LUTs, row 4 mods at boot (KPHB/MODS.OFF = off), then the runtime mods of C:\KPHB\MODS.INI (patcher.kphb applies them at the next boot): OK turns one
  *   on/off, LEFT/RIGHT change its value, "Save" writes the file; lines it does not know (patch32=...) are kept.
  *   Info tab: board version, uptime, the film per Custom Image style (C:\KPHB\FILMS.TXT, in the order of the
  *   camera's Custom Image menu) and the keys held now (a live key tester).
@@ -292,12 +292,56 @@ static char films[N_STYLES][52];
 static uint8_t film_lut_only[N_STYLES];   /* the look is a 3D LUT alone ("(Adobe ..."): stock with LUTs off */
 static int n_films;                       /* -1: no FILMS.TXT on the card */
 
+/* --- look set and strength (agent `style`; KPHB\STYLE.CFG = "<set> <pct>", no file = film 100) --- */
+#define STYLE_CFG "C:\\KPHB\\STYLE.CFG"
+#define STYLE_N   5
+static const char *const STYLE_CFG_NAME[STYLE_N] = {"stock", "film", "modern", "adobe", "kf"};
+static const char *const STYLE_LABEL[STYLE_N] = {"pentax", "film", "modern", "adobe", "pentax kf"};
+static const char *const STYLE_LIST[STYLE_N] = {0, "C:\\KPHB\\FILMS.TXT", "C:\\KPHB\\MODERN\\FILMS.TXT",
+                                                "C:\\KPHB\\ADOBE\\FILMS.TXT", "C:\\KPHB\\KF\\FILMS.TXT"};
+static uint8_t style_set = 1, style_pct = 100, style_have[STYLE_N];
+
+static void load_style(void) {
+    char b[24];
+    uint32_t h = 0, size = 0;
+    style_set = 1;
+    style_pct = 100;
+    for (int i = 0; i < STYLE_N; i++) {   /* pentax needs no files; the others only with their list on the card */
+        style_have[i] = i == 0;
+        if (i && api->file_open(STYLE_LIST[i], KPHB_O_RDONLY, &h)) {
+            api->file_close(h);
+            style_have[i] = 1;
+        }
+    }
+    if (!api->file_open(STYLE_CFG, KPHB_O_RDONLY, &h)) return;
+    api->file_size(h, &size);
+    if (size >= sizeof(b)) size = sizeof(b) - 1u;
+    if (!api->file_read(h, b, size)) size = 0;
+    api->file_close(h);
+    b[size] = 0;
+    const char *v = b;
+    while (*v && *v != ' ') v++;
+    for (int i = 0; i < STYLE_N; i++)
+        if (str_eq_n(b, STYLE_CFG_NAME[i], (uint32_t)(v - b))) style_set = (uint8_t)i;
+    while (*v == ' ') v++;
+    uint32_t n = 0;
+    while (v[n] >= '0' && v[n] <= '9') n++;
+    if (n) {
+        int pct = parse_int(v, n);
+        style_pct = (uint8_t)(pct > 100 ? 100 : pct);
+    }
+}
+
 static void load_films(void) {
     static char buf[4096];
     uint32_t h = 0, size = 0;
     n_films = -1;
     for (int i = 0; i < N_STYLES; i++) films[i][0] = film_lut_only[i] = 0;
-    if (!api->file_open("C:\\KPHB\\FILMS.TXT", KPHB_O_RDONLY, &h)) return;
+    if (!style_set) {   /* pentax: every style is the camera's own */
+        n_films = 0;
+        return;
+    }
+    if (!api->file_open(STYLE_LIST[style_set], KPHB_O_RDONLY, &h)) return;
     api->file_size(h, &size);
     if (size > sizeof(buf) - 1u) size = sizeof(buf) - 1u;
     if (!api->file_read(h, buf, size)) size = 0;
@@ -434,6 +478,30 @@ static int set_lut(int on) {
     return ok;
 }
 
+/* 1 when the card file and the agent command were written. The agent takes it at once; the colour matrix of a
+ * Custom Image changes when the style is selected again. */
+static int set_style(int set, int pct) {
+    char cfg[24], cmd[32];
+    char *p = put_s(cfg, STYLE_CFG_NAME[set]);
+    *p++ = ' ';
+    p = put_u(p, (uint32_t)pct);
+    put_s(p, "\r\n");
+    p = put_s(cmd, "style ");
+    p = put_s(p, STYLE_CFG_NAME[set]);
+    *p++ = ' ';
+    p = put_u(p, (uint32_t)pct);
+    put_s(p, "\n");
+    int ok = write_file(STYLE_CFG, cfg);
+    ok &= write_file("C:\\KPHB\\AGENT.IN", cmd);
+    if (ok) {
+        style_set = (uint8_t)set;
+        style_pct = (uint8_t)pct;
+        load_films();
+    }
+    api->printf("[MENU] looks %s %d (%d)\n", STYLE_CFG_NAME[set], pct, ok);
+    return ok;
+}
+
 /* --- runtime mods master switch (Mods tab, second row; kept on the card at once, read by patcher.kphb at boot) */
 #define MODS_OFF_PATH "C:\\KPHB\\MODS.OFF"
 static uint8_t mods_master;
@@ -559,11 +627,11 @@ static void check_box(int y, int on, uint32_t c) {
 }
 
 static void draw_mods(int sel) {
-    int total = N_MODS + 3;   /* row 0 = 3D LUTs, row 1 = mods at boot, then the mods, then Save */
+    int total = N_MODS + 5;   /* look set, strength, 3D LUTs, mods at boot, then the mods, then Save */
     int top = list_top(sel, total);
     for (int r = 0; r < VIS_ROWS && top + r < total; r++) {
         int i = top + r, y = ROW_Y + r * ROW_H, on_sel = i == sel;
-        if (i == N_MODS + 2) {
+        if (i == N_MODS + 4) {
             uint32_t c = row_start(y, on_sel, i + 1);
             box(68, y + 2, 88, 28, c, 2);
             label(80, y, "Save", c, 2);
@@ -571,19 +639,26 @@ static void draw_mods(int sel) {
         }
         uint32_t c = row_start(y, on_sel, i + 1);
         uint32_t off = on_sel ? C_DARK : C_DIM;
-        if (i == 0) {
+        if (i < 2) {
+            char v[8];
+            if (i == 1) put_s(put_u(v, style_pct), "%");
+            label(100, y, i == 0 ? "Looks" : "Strength", c, 2);
+            label(544, y, i == 0 ? STYLE_LABEL[style_set] : v, i == 1 && !style_set ? off : c, 2);
+            continue;
+        }
+        if (i == 2) {
             check_box(y, lut_on, lut_on ? c : off);
             label(100, y, "3D LUTs", lut_on ? c : off, 2);
             label(544, y, lut_on ? "on" : "off", lut_on ? c : off, 2);
             continue;
         }
-        if (i == 1) {
+        if (i == 3) {
             check_box(y, mods_master, mods_master ? c : off);
             label(100, y, "Mods at boot", mods_master ? c : off, 2);
             label(544, y, mods_master ? "on" : "off", mods_master ? c : off, 2);
             continue;
         }
-        int m = i - 2;
+        int m = i - 4;
         check_box(y, mod_on[m], mod_on[m] ? c : off);
         label(100, y, MODS[m].label, mod_on[m] ? c : off, 2);
         char v[16];
@@ -594,8 +669,10 @@ static void draw_mods(int sel) {
         if (mod_changed(m)) fill(678, y + 12, 8, 8, on_sel ? C_DARK : C_MARK);
     }
     scroll_gauge(top, total);
-    if (sel == 0) label(16, 412, "3D LUT film grading of stills (~4 s per shot), switched at once and kept", C_DIM, 1);
-    if (sel == 1) label(16, 412, "apply the mods below at power-on; kept at once, restart the camera", C_DIM, 1);
+    if (sel == 0) label(16, 412, "left/right: camera looks or a set of your own. then re-select the Custom Image", C_DIM, 1);
+    if (sel == 1) label(16, 412, "left/right: how strong the set is. then re-select the Custom Image", C_DIM, 1);
+    if (sel == 2) label(16, 412, "3D LUT film grading of stills (~4 s per shot), switched at once and kept", C_DIM, 1);
+    if (sel == 3) label(16, 412, "apply the mods below at power-on; kept at once, restart the camera", C_DIM, 1);
 }
 
 static void draw_apps(int sel) {
@@ -625,7 +702,11 @@ static void draw_info(void) {
     fill(16, 120, W - 32, 1, C_LINE);
     label(32, 126, "custom image", C_DIM, 1);
     label(184, 126, "film", C_DIM, 1);
-    if (n_films < 0) label(400, 126, "no KPHB\\FILMS.TXT on the card", C_DIM, 1);
+    p = put_s(line, "looks ");
+    p = put_s(p, STYLE_LABEL[style_set]);
+    if (style_set) put_s(put_u(put_s(p, " "), style_pct), "%");
+    label(400, 100, line, C_TEXT, 1);
+    if (n_films < 0) label(400, 126, "no film list on the card", C_DIM, 1);
     for (int i = 0; i < N_STYLES; i++) {
         int y = 146 + i * 18;
         int off = film_lut_only[i] && !lut_on;
@@ -734,28 +815,35 @@ static void draw_classic(int tab, int sel) {
     }
     const char *keys;
     if (tab == 1) {
-        int total = N_MODS + 3, unsaved = 0;   /* row 0 = 3D LUTs, row 1 = mods at boot, then the mods, then Save */
+        int total = N_MODS + 5, unsaved = 0;   /* look set, strength, 3D LUTs, mods at boot, then the mods, then Save */
         int top = list_top(sel, total);
         for (int i = 0; i < N_MODS; i++) unsaved |= mod_changed(i);
         for (int r = 0; r < K_ROWS && top + r < total; r++) {
             int i = top + r, y = 60 + r * K_ROW;
             uint32_t c = i == sel ? K_DARK : K_TEXT, off = i == sel ? K_DARK : K_DIM;
             if (i == sel) fill(8, y, W - 16, K_ROW, K_SEL);
-            if (i == N_MODS + 2) {
+            if (i == N_MODS + 4) {
                 text(24, y + 2, "Save", c, 2);
                 continue;
             }
-            if (i == 0) {
+            if (i < 2) {
+                char v[8];
+                if (i == 1) put_s(put_u(v, style_pct), "%");
+                text(88, y + 2, i == 0 ? "Looks" : "Strength", c, 2);
+                text(544, y + 2, i == 0 ? STYLE_LABEL[style_set] : v, i == 1 && !style_set ? off : c, 2);
+                continue;
+            }
+            if (i == 2) {
                 text(24, y + 2, lut_on ? "[x]" : "[ ]", c, 2);
                 text(88, y + 2, "3D LUTs", lut_on ? c : off, 2);
                 continue;
             }
-            if (i == 1) {
+            if (i == 3) {
                 text(24, y + 2, mods_master ? "[x]" : "[ ]", c, 2);
                 text(88, y + 2, "Mods at boot", mods_master ? c : off, 2);
                 continue;
             }
-            int m = i - 2;
+            int m = i - 4;
             text(24, y + 2, mod_on[m] ? "[x]" : "[ ]", c, 2);
             text(88, y + 2, MODS[m].label, mod_on[m] ? c : off, 2);
             char v[16];
@@ -766,8 +854,10 @@ static void draw_classic(int tab, int sel) {
             if (mod_changed(m)) text(660, y + 2, "*", c, 2);
         }
         classic_arrows(top, total, 60);
-        if (!status[0] && sel == 0) text(24, H - 56, "3D LUT film grading of stills, switched at once and kept", K_DIM, 1);
-        else if (!status[0] && sel == 1) text(24, H - 56, "apply the mods below at power-on; restart the camera", K_DIM, 1);
+        if (!status[0] && sel == 0) text(24, H - 56, "LEFT/RIGHT: camera looks or a set. Then re-select the Custom Image", K_DIM, 1);
+        else if (!status[0] && sel == 1) text(24, H - 56, "LEFT/RIGHT: strength of the set. Then re-select the Custom Image", K_DIM, 1);
+        else if (!status[0] && sel == 2) text(24, H - 56, "3D LUT film grading of stills, switched at once and kept", K_DIM, 1);
+        else if (!status[0] && sel == 3) text(24, H - 56, "apply the mods below at power-on; restart the camera", K_DIM, 1);
         else if (!status[0] && unsaved) text(24, H - 56, "* not saved: closing the menu drops these changes", K_DIM, 1);
         keys = "OK on/off  LEFT/RIGHT value  Save: applied at next start  INFO tab";
     } else if (tab == 0) {
@@ -802,7 +892,11 @@ static void draw_classic(int tab, int sel) {
         text(24, 58, line, K_TEXT, 1);
         text(24, 82, "Custom Image", K_DIM, 1);
         text(184, 82, "Film", K_DIM, 1);
-        if (n_films < 0) text(400, 82, "no KPHB\\FILMS.TXT on the card", K_DIM, 1);
+        p = put_s(line, "looks ");
+        p = put_s(p, STYLE_LABEL[style_set]);
+        if (style_set) put_s(put_u(put_s(p, " "), style_pct), "%");
+        text(400, 58, line, K_TEXT, 1);
+        if (n_films < 0) text(400, 82, "no film list on the card", K_DIM, 1);
         for (int i = 0; i < N_STYLES; i++) {
             int y = 102 + i * 18;
             int off = film_lut_only[i] && !lut_on;
@@ -850,6 +944,7 @@ static void menu_session(int tab) {
     /* Read MODS.INI before pausing stock tasks to avoid contending on FileSystemService locks */
     load_mods();
     mark_saved();
+    load_style();
     load_films();
     mods_master = !file_exists(MODS_OFF_PATH);
     lut_on = (uint8_t)!file_exists(LUT_OFF_PATH);
@@ -886,8 +981,8 @@ static void menu_session(int tab) {
             }
             if (down && !prev[k]) {
                 dirty = 1;
-                int rows = tab == 0 ? n_apps : (tab == 1 ? N_MODS + 3 : 0);
-                int mi = sel - 2;   /* Mods tab: the mod on this row, when 0 <= mi < N_MODS */
+                int rows = tab == 0 ? n_apps : (tab == 1 ? N_MODS + 5 : 0);
+                int mi = sel - 4;   /* Mods tab: the mod on this row, when 0 <= mi < N_MODS */
                 if (k == 0 && sel > 0) sel--;
                 if (k == 1 && sel + 1 < rows) sel++;
                 if (k == 5) {
@@ -902,14 +997,27 @@ static void menu_session(int tab) {
                 }
                 if (tab == 1 && k == 4 && mi >= 0 && mi < N_MODS) mod_on[mi] ^= 1u;
                 if (tab == 1 && (k == 2 || k == 3 || k == 4) && mi >= 0 && mi < N_MODS) status[0] = 0;
-                if (tab == 1 && (k == 4 || k == 2 || k == 3) && sel == 0) {
+                if (tab == 1 && (k == 4 || k == 2 || k == 3) && sel < 2) {
+                    int set = style_set, pct = style_pct, step = k == 2 ? -1 : 1;
+                    if (sel == 0) {   /* the next set that is on the card; OK steps forward too */
+                        do set = (set + step + STYLE_N) % STYLE_N; while (!style_have[set]);
+                    } else if (k == 4) {
+                        pct = pct >= 100 ? 0 : pct + 10;   /* OK: up in tens, round to 0 */
+                    } else {
+                        pct += 10 * step;
+                    }
+                    pct = pct < 0 ? 0 : (pct > 100 ? 100 : pct);
+                    put_s(status, set_style(set, pct) ? "looks changed: re-select the Custom Image"
+                                                      : "could not write KPHB\\STYLE.CFG / AGENT.IN");
+                }
+                if (tab == 1 && (k == 4 || k == 2 || k == 3) && sel == 2) {
                     int want = k == 4 ? !lut_on : k == 3;
                     if (want != lut_on || k == 4)
                         put_s(status, set_lut(want) ? (want ? "3D LUTs on (now and after restart)"
                                                             : "3D LUTs off (now and after restart)")
                                                     : "could not write KPHB\\LUT.OFF / AGENT.IN");
                 }
-                if (tab == 1 && (k == 4 || k == 2 || k == 3) && sel == 1) {
+                if (tab == 1 && (k == 4 || k == 2 || k == 3) && sel == 3) {
                     int want = k == 4 ? !mods_master : k == 3;
                     if (want != mods_master || k == 4)
                         put_s(status, !set_mods(want) ? "could not write KPHB\\MODS.OFF"
@@ -922,11 +1030,11 @@ static void menu_session(int tab) {
                     crash[0] = 0;
                     put_s(status, ok ? "CRASH.TXT deleted" : "no CRASH.TXT on the card");
                 }
-                if (tab == 1 && k == 4 && sel == N_MODS + 2) {
+                if (tab == 1 && k == 4 && sel == N_MODS + 4) {
                     int ok = save_mods();
                     if (ok) mark_saved();
                     put_s(status, !ok ? "could not write MODS.INI"
-                                      : !mods_master ? "saved, but mods at boot is off (row 2)"
+                                      : !mods_master ? "saved, but mods at boot is off (row 4)"
                                       : (has_patcher() ? "saved: restart the camera to apply"
                                                        : "saved, but no KPHB\\PATCHER.KPHB on the card"));
                 }
