@@ -313,7 +313,10 @@ static void load_style(void) {
             style_have[i] = 1;
         }
     }
-    if (!api->file_open(STYLE_CFG, KPHB_O_RDONLY, &h)) return;
+    if (!api->file_open(STYLE_CFG, KPHB_O_RDONLY, &h)) {
+        if (!style_have[style_set]) style_set = 0;   /* no film set on the card: the camera's own */
+        return;
+    }
     api->file_size(h, &size);
     if (size >= sizeof(b)) size = sizeof(b) - 1u;
     if (!api->file_read(h, b, size)) size = 0;
