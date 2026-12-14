@@ -1,5 +1,5 @@
 /*
- * KPHB launcher menu (docs/launcher-menu-plan.md, phase 1): a resident task started by the zero-flash loader.
+ * KPx, the KPHB launcher menu (docs/launcher-menu-plan.md, phase 1): a resident task started by the zero-flash loader.
  *
  * Sleeps in 50 ms steps. GREEN + an AF button (AF, AF mode, AF area) held for 300 ms (not while the shutter is pressed) opens the menu: the stock
  * camera tasks are paused (api->camera_pause), the menu draws on its own OSD1 buffer, and closes with MENU, ERASE, a
@@ -290,11 +290,9 @@ static int label(int x, int y, const char *s, uint32_t c, int sc) { return glyph
 /* italic = read only (the Info tab); upright = something OK / LEFT / RIGHT changes */
 static int slant(int x, int y, const char *s, uint32_t c, int sc) { return glyphs(x, y, s, c, sc, 1, 1); }
 
-/* The header's KPX+: heavy geometric letters, italic, the X's down stroke with an inline stripe. Runs per row (count,
- * then start/length pairs), made with PIL. */
-#define LOGO_W 116
-#define LOGO_H 30
-static const uint8_t LOGO_RUNS[] = {6,9,7,28,9,40,17,66,7,75,5,84,9,6,9,7,27,9,40,19,67,6,76,4,83,9,6,9,7,26,9,40,20,67,7,76,5,83,9,6,8,7,24,9,39,21,67,6,76,4,81,9,5,8,7,23,9,39,21,68,6,77,13,7,8,7,22,9,39,9,53,8,68,7,77,12,106,6,7,8,7,21,9,39,8,54,7,69,6,78,10,106,6,7,7,7,19,9,38,7,53,7,68,7,77,10,105,6,7,7,7,18,9,38,7,53,7,69,6,77,9,105,6,6,7,7,17,9,38,7,53,7,70,16,105,6,6,7,7,16,9,38,7,53,7,70,15,105,6,5,6,17,37,7,52,7,70,13,104,6,5,6,16,37,7,52,7,70,14,98,18,6,6,7,14,9,37,8,51,8,71,13,98,18,5,6,7,15,9,37,22,72,13,98,18,5,5,7,15,9,36,21,71,14,97,18,6,5,7,15,9,36,20,70,9,81,4,97,18,6,5,7,17,8,36,19,70,9,81,5,97,18,6,5,7,17,9,36,18,69,10,82,4,103,7,6,4,7,17,9,35,8,67,12,82,4,102,6,6,4,7,18,8,35,7,67,13,82,5,102,6,6,4,7,18,9,35,7,66,14,83,4,102,6,6,4,7,19,9,35,7,66,15,83,5,102,6,7,3,7,19,8,34,7,64,9,74,6,83,4,101,6,7,3,7,19,9,34,7,63,10,75,6,84,4,101,6,6,3,7,20,9,34,7,63,9,75,7,84,5,6,3,7,21,9,34,7,62,9,76,6,85,4,6,2,7,20,9,33,7,61,9,75,7,84,5,6,2,7,21,9,33,7,60,9,76,6,85,4,6,2,7,21,10,33,7,59,10,77,6,86,4};
+/* The header's KPx (the launcher's name): heavy geometric letters, italic, the x's down stroke with an inline stripe.
+ * Runs per row (count, then start/length pairs), made by logo/kpx.py. The former KPX+ is kept in logo/kpxplus.h. */
+#include "logo/kpx.h"
 static int logo(int x, int y, uint32_t c) {
     const uint8_t *q = LOGO_RUNS;
     for (int r = 0; r < LOGO_H; r++)
