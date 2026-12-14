@@ -32,6 +32,22 @@ def prepare(mode, base):
     return root, base / "sd"
 
 
+def menu_goto(q, name, tabs=2):
+    """In an open menu (tab bar on looks): RIGHT `tabs` times (looks -> info -> mods), then DOWN until the menu logs
+    `[MENU] at <name>` (an APPS.INI name or a MODS.INI key; menu.c next_row)."""
+    import re
+    for _ in range(tabs):
+        q.press("right", 120)
+        q.run(150)
+    for _ in range(45):
+        at = len(q.log)
+        q.press("down", 120)
+        q.run(150)
+        if q.wait(rf"\[MENU\] at {re.escape(name)}\s*$", 400, at):
+            return
+    raise AssertionError(f"menu: no row {name!r} on the mods tab")
+
+
 def main(argv):
     if not argv or argv[0] not in MODES:
         raise SystemExit(f"usage: ./kp app {'|'.join(MODES)} [qemu view options]")

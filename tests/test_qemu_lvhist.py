@@ -46,7 +46,8 @@ def main():
                 q.hold("green", False)
                 q.hold("info", False)
                 q.run(500)
-                for k in ("down", "ok", "menu"):   # the menu opens on the views tab bar; Histogram is its first row
+                kp_app.menu_goto(q, "Histogram")   # the mods tab, its row
+                for k in ("ok", "menu"):
                     q.press(k, 120)
                     q.run(300)
 

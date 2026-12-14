@@ -51,6 +51,10 @@ static const theme_t THEMES[] = {
     {"blue", "plasma blue", RGB(0, 0, 0), RGB(10, 10, 10), RGB(0x00, 0x23, 0x40), RGB(0x00, 0x3D, 0x70),
      RGB(0x00, 0x69, 0xBF), RGB(0x00, 0x8C, 0xFF), RGB(255, 255, 255), RGB(255, 255, 255), RGB(255, 255, 255),
      RGB(255, 255, 255)},
+    /* text #FFD60A, a warm signal yellow */
+    {"yellow", "signal yellow", RGB(0, 0, 0), RGB(10, 10, 10), RGB(0x40, 0x35, 0x03), RGB(0x59, 0x4B, 0x04),
+     RGB(0xA6, 0x8B, 0x07), RGB(0xFF, 0xD6, 0x0A), RGB(255, 255, 255), RGB(255, 255, 255), RGB(255, 255, 255),
+     RGB(255, 255, 255)},
     /* the first look: deep blue-black, indigo hairlines, an aqua selection, a little pink trim, yellow for unsaved */
     {"midnight", "midnight", 0xFF120A0Au, 0xFF1A0F0Fu, 0xFF4A2626u, 0xFF885A5Eu, 0xFFC8969Au, 0xFFFFE6E8u,
      0xFFFFF000u, 0xFFD62BFFu, 0xFF00F2FFu, 0xFF6EAE5Fu},
@@ -61,8 +65,9 @@ static const theme_t THEMES[] = {
 };
 #define N_THEMES ((int)(sizeof(THEMES) / sizeof(THEMES[0])))
 #define THEME_CFG "C:\\KPHB\\THEME.CFG"
-#define THEME_MIDNIGHT 3
-#define THEME_MIXED 4
+#define THEME_YELLOW 3
+#define THEME_MIDNIGHT 4
+#define THEME_MIXED 5
 static int theme;     /* the chosen one */
 static int palette;   /* the one drawn with: the chosen one, or with mixed the tab's (draw) */
 #define T        (&THEMES[palette])
@@ -98,29 +103,31 @@ static uint32_t *bufs[2], *shown;
 static uint32_t retakes;   /* times OSD1 was found on another buffer (a stock flip): logged at close */
 
 /* The tabs. The list tabs hold rows of any kind (apps, mods, settings); about and crash draw their own page. */
-enum { TAB_VIEWS, TAB_LOOKS, TAB_EXP, TAB_SETUP, TAB_INFO, TAB_CRASH, N_TAB_IDS, TAB_NONE = 0xFF };
-static const char *const TABS[N_TAB_IDS] = {"views", "looks", "exp", "setup", "info", "crash"};
-static const char *const TAB_NAME[N_TAB_IDS] = {"views", "looks", "experimental", "settings", "info", "crash"};
-/* the mixed theme: views electric mint, looks baby pink, experimental plasma blue, settings midnight, info mint, crash
- * baby pink */
-static const uint8_t TAB_PALETTE[N_TAB_IDS] = {0, 1, 2, THEME_MIDNIGHT, 0, 1};
+enum { TAB_LOOKS, TAB_INFO, TAB_MODS, TAB_SETUP, TAB_CRASH, N_TAB_IDS };
+static const char *const TABS[N_TAB_IDS] = {"looks", "info", "mods", "setup", "crash"};
+static const char *const TAB_NAME[N_TAB_IDS] = {"looks", "info", "mods", "settings", "crash"};
+/* the mixed theme: looks baby pink, info signal yellow, mods electric mint, settings midnight, crash plasma blue */
+static const uint8_t TAB_PALETTE[N_TAB_IDS] = {1, THEME_YELLOW, 0, THEME_MIDNIGHT, 2};
 /* the console's text while the tab bar has the focus */
 static const char *const TAB_DESC[N_TAB_IDS] = {
-    "Live view extensions and zebra. OK starts an overlay, it shows in live view; OK again stops it.",
-    "The looks of the Custom Image presets: look set, strength, 3D LUTs, and the image mods.",
-    "Untested on a camera, or it drives the focus, AF or SR hardware. Try one at a time; a hang needs a battery pull.",
+    "The looks of the Custom Image presets: look set, strength and 3D LUTs. Changes work at once.",
+    "What each Custom Image preset looks like, the board and a key tester. Only to read: OK does nothing here.",
+    "Apps and camera mods by topic. Apps start at once; mods (tagged restart) apply at the next start, with mods at "
+    "boot on. Most are untested on a camera: try one at a time.",
     "Menu theme, mods at boot, the DebugMode label and USB. Every change is saved at once.",
-    "The look of each Custom Image preset, the board and a key tester. Read only.",
     "The fault the agent caught last. OK deletes CRASH.TXT.",
 };
-static int n_tabs;   /* 6 while there is a crash record (or was, at open), else 5 */
+/* The mods tab's topics, in this order; an app (APPS.INI cat=) or a mod (MOD_CAT) is in one of them, or on settings */
+enum { CAT_LIVE, CAT_FOCUS, CAT_ASTRO, CAT_MOVIE, CAT_IMAGE, CAT_TOOLS, N_CATS, CAT_SETUP = 0xFE, CAT_NONE = 0xFF };
+static const char *const CAT_NAME[N_CATS] = {"live view", "focus & af", "astro", "movie", "image", "tools"};
+static int n_tabs;   /* 5 while there is a crash record (or was, at open), else 4 */
 
 typedef struct {
     char name[24];
     char bin[64];
     char desc[64];
     int bg;        /* bg=1: runs in the background beside the camera (overlays) */
-    uint8_t tab;   /* tab=views|experimental|settings; without it: views for bg=1, else experimental */
+    uint8_t cat;   /* cat=live|focus|astro|movie|image|tools|settings; without it: live for bg=1, else tools */
 } app_t;
 
 static app_t apps[MAX_APPS];
@@ -183,9 +190,9 @@ static const mod_def_t MODS[] = {
 /* The tab of each mod: the image ones under looks, zebra under views, focus / AF / astro tracking and the video
  * bitrate and time limit (heat, the AF and SR motors) under experimental, USB under settings. debug_banner is the
  * settings row "DebugMode label" (on/off), not a row of its own. */
-static const uint8_t MOD_TAB[] = {TAB_LOOKS, TAB_EXP, TAB_EXP, TAB_EXP, TAB_EXP, TAB_EXP, TAB_EXP,
-                                  TAB_VIEWS, TAB_VIEWS, TAB_EXP, TAB_EXP, TAB_EXP, TAB_SETUP, TAB_NONE};
-typedef char mod_tab_size_check[sizeof(MOD_TAB) / sizeof(MOD_TAB[0]) == N_MODS ? 1 : -1];
+static const uint8_t MOD_CAT[] = {CAT_IMAGE, CAT_FOCUS, CAT_FOCUS, CAT_FOCUS, CAT_FOCUS, CAT_MOVIE, CAT_MOVIE,
+                                  CAT_LIVE, CAT_LIVE, CAT_MOVIE, CAT_MOVIE, CAT_ASTRO, CAT_SETUP, CAT_NONE};
+typedef char mod_cat_size_check[sizeof(MOD_CAT) / sizeof(MOD_CAT[0]) == N_MODS ? 1 : -1];
 #define MOD_DEBUG (N_MODS - 1)   /* debug_banner: choices ".", "none"; on with "none" = no label */
 /* the console's text for each mod (" Applies after a restart." follows) */
 static const char *const MOD_HELP[] = {
@@ -287,6 +294,7 @@ static int slant(int x, int y, const char *s, uint32_t c, int sc) { return glyph
 /* The header's KPx (the launcher's name): heavy geometric letters, italic, the x's down stroke with an inline stripe.
  * Runs per row (count, then start/length pairs), made by logo/kpx.py. The former KPX+ is kept in logo/kpxplus.h. */
 #include "logo/kpx.h"
+#define KPX_VERSION "0.33"
 static int logo(int x, int y, uint32_t c) {
     const uint8_t *q = LOGO_RUNS;
     for (int r = 0; r < LOGO_H; r++)
@@ -375,15 +383,19 @@ static void load_apps(void) {
                 copy_str(cur->name, line + 1, len - 2, sizeof(cur->name));
                 cur->bin[0] = cur->desc[0] = 0;
                 cur->bg = 0;
-                cur->tab = TAB_NONE;
+                cur->cat = CAT_NONE;
             }
         } else if (cur && len > 4 && line[0] == 'b' && line[1] == 'i' && line[2] == 'n' && line[3] == '=') {
             copy_str(cur->bin, line + 4, len - 4, sizeof(cur->bin));
-        } else if (cur && len > 4 && starts(line, "tab=")) {
-            cur->tab = str_eq_n(line + 4, "views", len - 4) ? TAB_VIEWS
-                     : str_eq_n(line + 4, "settings", len - 4) ? TAB_SETUP
-                     : (str_eq_n(line + 4, "experimental", len - 4) || str_eq_n(line + 4, "exp", len - 4)) ? TAB_EXP
-                     : TAB_NONE;   /* "tools" (older cards) and unknown: by bg= */
+        } else if (cur && len > 4 && starts(line, "cat=")) {
+            const char *v = line + 4;
+            uint32_t n = len - 4;
+            cur->cat = str_eq_n(v, "settings", n) ? CAT_SETUP : CAT_NONE;
+            for (int c = 0; c < N_CATS; c++)
+                if (str_eq_n(v, CAT_NAME[c], n) || (c == CAT_LIVE && str_eq_n(v, "live", n)) ||
+                    (c == CAT_FOCUS && str_eq_n(v, "focus", n))) cur->cat = (uint8_t)c;
+        } else if (cur && len > 4 && starts(line, "tab=")) {   /* older cards: only settings is kept */
+            if (str_eq_n(line + 4, "settings", len - 4)) cur->cat = CAT_SETUP;
         } else if (cur && len >= 4 && line[0] == 'b' && line[1] == 'g' && line[2] == '=') {
             cur->bg = line[3] == '1';
         } else if (cur && len > 5 && line[0] == 'd' && line[1] == 'e' && line[2] == 's' && line[3] == 'c' && line[4] == '=') {
@@ -392,7 +404,7 @@ static void load_apps(void) {
         line = *end ? end + 1 : end;
     }
     for (int i = 0; i < n_apps; i++)
-        if (apps[i].tab == TAB_NONE) apps[i].tab = apps[i].bg ? TAB_VIEWS : TAB_EXP;
+        if (apps[i].cat == CAT_NONE) apps[i].cat = apps[i].bg ? CAT_LIVE : CAT_TOOLS;
     api->printf("[MENU] %d apps in APPS.INI\n", n_apps);
 }
 
@@ -410,7 +422,7 @@ static int n_films;                       /* -1: no FILMS.TXT on the card */
 #define STYLE_CFG "C:\\KPHB\\STYLE.CFG"
 #define STYLE_N   5
 static const char *const STYLE_CFG_NAME[STYLE_N] = {"stock", "film", "modern", "adobe", "kf"};
-static const char *const STYLE_LABEL[STYLE_N] = {"pentax", "film", "modern", "adobe", "pentax kf"};
+static const char *const STYLE_LABEL[STYLE_N] = {"pentax", "film", "modern", "luts", "pentax kf"};
 static const char *const STYLE_LIST[STYLE_N] = {0, "C:\\KPHB\\FILMS.TXT", "C:\\KPHB\\MODERN\\FILMS.TXT",
                                                 "C:\\KPHB\\ADOBE\\FILMS.TXT", "C:\\KPHB\\KF\\FILMS.TXT"};
 static uint8_t style_set = 1, style_pct = 100, style_have[STYLE_N];
@@ -776,7 +788,7 @@ static void check_box(int y, int on, uint32_t c) {
 }
 
 /* --- the rows of the list tabs (built at each open: build_rows) --- */
-enum { R_APP, R_MOD, R_LOOKSET, R_STRENGTH, R_LUT, R_THEME, R_MASTER, R_DEBUG, R_FILM, R_BOARD, R_KEYS };
+enum { R_APP, R_MOD, R_LOOKSET, R_STRENGTH, R_LUT, R_THEME, R_MASTER, R_DEBUG, R_FILM, R_BOARD, R_KEYS, R_HEAD };
 typedef struct { uint8_t kind, idx; } row_t;
 #define MAX_ROWS 40
 static row_t rows[TAB_CRASH][MAX_ROWS];   /* the list tabs: all but crash */
@@ -798,9 +810,19 @@ static void build_rows(void) {
     add_row(TAB_SETUP, R_THEME, 0);
     add_row(TAB_SETUP, R_MASTER, 0);
     add_row(TAB_SETUP, R_DEBUG, MOD_DEBUG);
-    for (int i = 0; i < n_apps; i++) add_row(apps[i].tab, R_APP, i);
+    for (int i = 0; i < n_apps; i++)
+        if (apps[i].cat == CAT_SETUP) add_row(TAB_SETUP, R_APP, i);
     for (int m = 0; m < N_MODS; m++)
-        if (MOD_TAB[m] != TAB_NONE) add_row(MOD_TAB[m], R_MOD, m);
+        if (MOD_CAT[m] == CAT_SETUP) add_row(TAB_SETUP, R_MOD, m);
+    for (int c = 0; c < N_CATS; c++) {   /* mods tab: a heading per topic that has something, its apps, its mods */
+        int head = n_rows[TAB_MODS];
+        add_row(TAB_MODS, R_HEAD, c);
+        for (int i = 0; i < n_apps; i++)
+            if (apps[i].cat == c) add_row(TAB_MODS, R_APP, i);
+        for (int m = 0; m < N_MODS; m++)
+            if (MOD_CAT[m] == c) add_row(TAB_MODS, R_MOD, m);
+        if (n_rows[TAB_MODS] == head + 1) n_rows[TAB_MODS] = head;   /* empty topic: no heading */
+    }
     for (int i = 0; i < N_STYLES; i++) add_row(TAB_INFO, R_FILM, i);
     add_row(TAB_INFO, R_BOARD, 0);
     add_row(TAB_INFO, R_KEYS, 0);
@@ -849,39 +871,39 @@ static int has(const char *s, const char *needle) {
  * kp2 tools/kpsets.py and kpfilms.py; the camera's own looks by the preset (STOCK_DESC). */
 typedef struct { const char *key, *also, *text; } look_desc_t;
 static const look_desc_t LOOK_DESC[] = {
-    {"Gold 200", 0, "Warm consumer colour film: golden light, warm skin, gentle contrast. The holiday snapshot."},
-    {"Portra", 0, "The portrait film: true, warm skin tones, low contrast, soft highlights."},
-    {"Velvia", 0, "Slide film for landscapes: deep, saturated greens and blues, strong contrast."},
-    {"Pro 400H", 0, "Airy pastel colour, cool greens, soft contrast. Weddings and portraits in daylight."},
-    {"Kodachrome", 0, "The classic slide film: rich reds, deep blues, dense shadows."},
-    {"Ektar", 0, "The most saturated colour negative: vivid, punchy colour, crisp."},
-    {"Provia", 0, "Neutral slide film: accurate colour, clean contrast, clear blue skies."},
+    {"Gold 200", 0, "Warm consumer colour negative: golden light, warm skin, gentle contrast. The holiday snapshot."},
+    {"Portra", 0, "Portrait colour negative: true, warm skin tones, low contrast, soft highlights."},
+    {"Velvia", 0, "Landscape slide film: deep, saturated greens and blues, strong contrast."},
+    {"Pro 400H", 0, "Airy pastel colour, cool greens, soft contrast."},
+    {"Kodachrome", 0, "Classic slide film: rich reds, deep blues, dense shadows."},
+    {"Ektar", 0, "Fine-grain colour negative, the most saturated: vivid and crisp."},
+    {"Provia", 0, "Neutral slide film: accurate colour, clean contrast, clear skies."},
     {"Tri-X", 0, "Classic black and white on grade 3 paper. The Filter Effect (yellow, orange, red) still works."},
-    {"Vision3 500T", "2383", "Movie negative on a cinema print: teal shadows, warm skin, a soft filmic roll-off."},
-    {"5218", "2383", "Movie negative (Vision3 500T) on Kodak 2383 print: the warm, contrasty cinema look."},
-    {"5218", "2395", "Movie negative (Vision3 500T) on Kodak 2395 print: softer and cooler than 2383."},
-    {"REALA", 0, "Fuji Reala 500D movie negative on Kodak 2393 print: natural colour, a gentle print."},
-    {"F125", "2393", "Fuji F-125 daylight negative on Kodak 2393 print: clean and neutral."},
-    {"F125", "2395", "Fuji F-125 daylight negative on Kodak 2395 print: cooler and softer."},
-    {"ETERNA", "3510", "Fuji Eterna 250D on Fuji 3510 print: low saturation cinema, muted greens."},
-    {"ETERNA", "2395", "Fuji Eterna 250D on Kodak 2395 print: muted, cross-printed colour."},
-    {"5205", 0, "Vision3 250D daylight negative on Fuji 3510 print: daylight cinema, a cool print."},
+    {"Vision3 500T", "2383", "Tungsten movie negative on a cinema print: teal shadows, warm skin, a soft roll-off."},
+    {"5218", "2383", "Tungsten movie negative on a warm cinema print: rich and contrasty."},
+    {"5218", "2395", "Tungsten movie negative on a softer, cooler cinema print."},
+    {"REALA", 0, "Daylight movie negative on a gentle print: natural colour."},
+    {"F125", "2393", "Daylight negative on a neutral print: clean and natural."},
+    {"F125", "2395", "Daylight negative on a cooler, softer print."},
+    {"ETERNA", "3510", "Low-saturation cinema negative: muted greens, quiet colour."},
+    {"ETERNA", "2395", "Low-saturation cinema negative on a cooler print: muted, cross-printed colour."},
+    {"5205", 0, "Daylight cinema negative on a cool print."},
     {"Candlelight", 0, "A warm orange glow, as by candlelight."},
     {"NightFromDay", 0, "Day for night: dark and blue, a night scene shot in daylight."},
     {"Soft Punch", 0, "Gentle contrast with a little more colour. Kind to people."},
     {"Clean Punch", 0, "Crisp contrast and clean, saturated colour."},
-    {"Forest Green", 0, "Rich greens and earthy tones (Sigma)."},
+    {"Forest Green", 0, "Rich greens and earthy tones."},
     {"Sunset Red colours", 0, "Sunset red colours on cross-processing curves: shifted, surreal tones."},
-    {"Sunset Red", 0, "Warm reds and oranges, glowing evening light (Sigma)."},
-    {"FOV Classic Yellow", 0, "A warm, nostalgic yellow cast (Sigma)."},
-    {"Cinema", 0, "Muted, filmic colour with soft contrast (Sigma)."},
+    {"Sunset Red", 0, "Warm reds and oranges, glowing evening light."},
+    {"FOV Classic Yellow", 0, "A warm, nostalgic yellow cast."},
+    {"Cinema", 0, "Muted, filmic colour with soft contrast."},
     {"Teal & Orange", 0, "The blockbuster grade: cool teal shadows, warm orange skin."},
     {"B&W", 0, "Black and white on grade 4 paper: hard, punchy contrast."},
-    {"Warm Gold", 0, "A warm golden cast over everything (Sigma fp)."},
-    {"Rich", 0, "Deep, dense colour (Sigma fp)."},
-    {"Powder Blue", 0, "Soft, cool, powdery blues (Sigma fp)."},
-    {"Calm", 0, "Quiet, low contrast colour (Sigma fp)."},
-    {"709", 0, "Flat video-standard rendering, made for grading later (Sigma fp)."},
+    {"Warm Gold", 0, "A warm golden cast over everything."},
+    {"Rich", 0, "Deep, dense colour."},
+    {"Powder Blue", 0, "Soft, cool, powdery blues."},
+    {"Calm", 0, "Quiet, low contrast colour."},
+    {"709", 0, "Flat video-standard rendering, made for grading later."},
     {"Satobi", 0, "Pentax KF: calm, slightly faded, nostalgic colour."},
     {"Katen", 0, "Pentax KF, summer sky: clear, deep blue skies."},
     {"Harubeni", 0, "Pentax KF, spring: soft pinks and fresh greens."},
@@ -959,7 +981,7 @@ static int row_help(const row_t *rw, int max) {
         break;
     case R_LUT: put_s(line, "3D LUT film grading of JPEGs, the finest colour, about 4 s more per shot. Works at once."); break;
     case R_THEME:
-        put_s(line, "The colours of this menu: electric mint, baby pink, plasma blue, midnight, or mixed: one per tab.");
+        put_s(line, "The colours of this menu: electric mint, baby pink, plasma blue, signal yellow, midnight, or mixed: one per tab.");
         break;
     case R_MASTER:
         put_s(line, "Apply the mods (rows tagged restart) at power-on. Off: the camera starts stock. After a restart.");
@@ -983,7 +1005,7 @@ static int row_help(const row_t *rw, int max) {
         break;
     }
     case R_BOARD: {
-        p = put_s(line, "Board version 0x");
+        p = put_s(line, "KPx v" KPX_VERSION ". Board version 0x");
         uint32_t bv = *(const volatile uint8_t *)api->board_ver_addr;
         *p++ = "0123456789ABCDEF"[bv >> 4];
         *p++ = "0123456789ABCDEF"[bv & 15u];
@@ -1012,18 +1034,24 @@ static int row_help(const row_t *rw, int max) {
 static void draw_rows(int tab, int sel) {
     int n = n_rows[tab];
     if (!n) label(32, ROW_Y + 8, "nothing here on this card", C_DIM, 2);
-    int top = list_top(sel < 0 ? 0 : sel, n);
+    int top = list_top(sel < 0 ? 0 : sel, n), number = 0;
+    for (int i = 0; i < top; i++) number += rows[tab][i].kind != R_HEAD;
     for (int r = 0; r < VIS_ROWS && top + r < n; r++) {
         int i = top + r, y = ROW_Y + r * ROW_H, on_sel = i == sel;
         const row_t *rw = &rows[tab][i];
-        uint32_t c = row_start(y, on_sel, i + 1), off = on_sel ? C_DARK : C_DIM;
+        if (rw->kind == R_HEAD) {   /* a topic of the mods tab: its name and a rule, never selected */
+            int x = label(40, y + 1, CAT_NAME[rw->idx], C_TRIM, 2) + 12;
+            fill(x, y + 16, 688 - x, 1, C_LINE);
+            continue;
+        }
+        uint32_t c = row_start(y, on_sel, ++number), off = on_sel ? C_DARK : C_DIM;
         char v[52];
         switch (rw->kind) {
         case R_APP: {
             const app_t *a = &apps[rw->idx];
             if (a->bg) check_box(y, rw->idx == running, c);   /* only an overlay can be active while the menu is open */
             label(100, y, a->name, c, 2);
-            if (tab == TAB_EXP) label(628, y + 8, a->bg ? "on/off" : "run", on_sel ? C_DARK : C_MUTED, 1);
+            if (tab == TAB_MODS) label(628, y + 8, a->bg ? "on/off" : "run", on_sel ? C_DARK : C_MUTED, 1);
             break;
         }
         case R_MOD: {
@@ -1060,7 +1088,7 @@ static void draw_rows(int tab, int sel) {
             slant(330, y, v, on_sel ? C_DARK : !shown_ ? C_DIM : film_lut_only[k] ? C_LUT : C_TEXT, 2);
             break;
         }
-        case R_BOARD: slant(100, y, "Board, uptime, looks", on_sel ? C_DARK : C_TEXT, 2); break;
+        case R_BOARD: slant(100, y, "KPx v" KPX_VERSION ", board, uptime", on_sel ? C_DARK : C_TEXT, 2); break;
         default: slant(100, y, "Key tester", on_sel ? C_DARK : C_TEXT, 2);
         }
     }
@@ -1077,6 +1105,20 @@ static void draw_crash(void) {
 
 static int tab_rows(int tab) { return tab < TAB_CRASH ? n_rows[tab] : 0; }
 
+/* The row after (dir 1) or before (dir -1) `sel`, headings skipped. Before the first: -1 (the tab bar); after the last,
+ * or on a tab without rows: -2. Logs an app or mod row (tests find their row by name). */
+static int next_row(int tab, int sel, int dir) {
+    int n = tab_rows(tab);
+    for (sel += dir; sel >= 0 && sel < n; sel += dir) {
+        const row_t *rw = &rows[tab][sel];
+        if (rw->kind == R_HEAD) continue;
+        if (rw->kind == R_APP) api->printf("[MENU] at %s\n", apps[rw->idx].name);
+        else if (rw->kind == R_MOD) api->printf("[MENU] at %s\n", MODS[rw->idx].key);
+        return sel;
+    }
+    return sel < 0 ? -1 : -2;
+}
+
 static void draw(int tab, int sel) {
     if (bsod) {
         draw_bsod();
@@ -1092,11 +1134,11 @@ static void draw(int tab, int sel) {
     for (int i = 0; i < N_MODS; i++) unsaved |= mod_changed(i);
     int hx = label(logo(16, 5, C_TRIM) + 12, 14, "// ", C_DIM, 1);
     hx = label(hx, 14, TAB_NAME[tab], C_DIM, 1) + 12;
-    fill(hx, 22, (unsaved ? 560 : 616) - hx, 1, C_LINE);
+    fill(hx, 22, (unsaved ? 560 : 556) - hx, 1, C_LINE);
     if (unsaved) label(576, 6, "restart", C_MARK, 2);
-    else text(632, 14, "fw 1.31", C_DIM, 1);
+    else text(568, 14, "v" KPX_VERSION "  fw 1.31", C_DIM, 1);
 
-    /* tabs share the width: 136 px each for five, 113 for six */
+    /* tabs share the width: 172 px each for four, 136 for five */
     int tw = ratio(W - 16 - (n_tabs - 1) * 5, n_tabs), numbered = n_tabs < 7;
     for (int i = 0; i < n_tabs; i++) {
         int x = 8 + i * (tw + 5);
@@ -1209,7 +1251,7 @@ static int row_key(const row_t *rw, int ok, int dir) {
         else put_s(status, "could not write KPHB\\THEME.CFG");
         return 0;
     }
-    default: {   /* R_MASTER */
+    case R_MASTER: {
         int want = ok ? !mods_master : dir > 0;
         if (want != mods_master || ok)
             put_s(status, !set_mods(want) ? "could not write KPHB\\MODS.OFF"
@@ -1218,6 +1260,8 @@ static int row_key(const row_t *rw, int ok, int dir) {
                                           : "on, but no KPHB\\PATCHER.KPH on the card");
         return 0;
     }
+    default:   /* info rows (films, board, key tester) and headings: only to read */
+        return 0;
     }
 }
 
@@ -1233,7 +1277,7 @@ static void wait_release(void) {
     for (int i = 0; i < 200 && any_menu_key(); i++) api->sleep_ms(25);
 }
 
-/* tab: TAB_CRASH when a caught fault opened the menu, else -1 (views). It opens with the tab bar focused, so that
+/* tab: TAB_CRASH when a caught fault opened the menu, else -1 (looks). It opens with the tab bar focused, so that
  * LEFT/RIGHT pick a tab at once; DOWN or OK go into the list. */
 static void menu_session(int tab) {
     uint32_t ow, oh, op, ofb = api->osd_get_fb(&ow, &oh, &op);
@@ -1250,8 +1294,8 @@ static void menu_session(int tab) {
     lut_on = (uint8_t)!file_exists(LUT_OFF_PATH);
     bsod = tab == TAB_CRASH;   /* crash_new() just copied the record from the agent */
     if (!bsod) load_crash();
-    n_tabs = crash[0] ? 6 : 5;
-    if (tab < 0) tab = TAB_VIEWS;
+    n_tabs = crash[0] ? 5 : 4;
+    if (tab < 0) tab = TAB_LOOKS;
     api->camera_pause(1);
     api->printf("[MENU] open\n");
     status[0] = 0;
@@ -1284,19 +1328,22 @@ static void menu_session(int tab) {
             if (down && !prev[k]) {
                 dirty = 1;
                 int ok = k == K_OK, dir = k == K_LEFT ? -1 : k == K_RIGHT ? 1 : 0;
-                if (k == K_UP && sel >= 0) sel--;   /* up from the first row: the tab bar (sel -1) */
-                else if (k == K_DOWN && sel < 0) sel = 0;
-                else if (k == K_DOWN && sel + 1 < tab_rows(tab)) sel++;
+                if (k == K_UP && sel >= 0) sel = next_row(tab, sel, -1);   /* above the first row: the tab bar (-1) */
+                else if (k == K_DOWN) {
+                    int to = next_row(tab, sel, 1);
+                    if (to >= 0) sel = to;   /* past the last row: stays */
+                }
                 if (k == K_INFO || (sel < 0 && dir)) {   /* INFO, or LEFT/RIGHT on the tab bar: another tab */
                     int next = k == K_INFO || dir > 0;   /* no %: the app links no divide routine */
                     tab = next ? (tab + 1 < n_tabs ? tab + 1 : 0) : (tab > 0 ? tab - 1 : n_tabs - 1);
-                    sel = sel < 0 ? -1 : 0;   /* the focus stays on the tab bar, or the first row */
+                    sel = sel < 0 ? -1 : next_row(tab, -1, 1);   /* the focus stays on the tab bar, or the first row */
+                    if (sel < -1) sel = -1;
                     status[0] = 0;
                     prev[k] = down;
                     continue;
                 }
                 if (sel < 0) {   /* OK on the tab bar: into the list */
-                    if (ok) sel = 0;
+                    if (ok && next_row(tab, -1, 1) >= 0) sel = next_row(tab, -1, 1);
                     prev[k] = down;
                     continue;
                 }

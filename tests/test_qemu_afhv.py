@@ -52,7 +52,8 @@ def main():
                 q.hold("green", False)
                 q.hold("info", False)
                 q.run(400)
-                for k in ("down", "ok", "menu"):   # the menu opens on the views tab bar; DOWN: its first row
+                kp_app.menu_goto(q, "AF Point H/V")   # the mods tab, its row
+                for k in ("ok", "menu"):
                     q.press(k, 120)
                     q.run(300)
 

@@ -78,9 +78,7 @@ def main():
             q.hold("info", False)
             q.run(400)
 
-            for k in ("right", "right", "down"):   # tab bar: views -> looks -> experimental, then its first row
-                q.press(k, 120)
-                q.run(200)
+            kp_app.menu_goto(q, "Astro Process")   # the mods tab, its row
             at = len(q.log)
             q.press("ok", 150)
             assert q.wait(r"\[ASTROPROC\] open", 5000, at), q.text()[-1500:]
