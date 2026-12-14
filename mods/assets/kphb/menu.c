@@ -181,7 +181,6 @@ static const mod_def_t MODS[] = {
     {"focus_limit_pulses",  "Focus Limit pls",  500,16000,500, 3000, 0, 0},               /* universal AF limiter */
     /* video */
     {"bitrate_factor_pct",  "Bitrate %",        100,  200, 10,  150, 0, 0},
-    {"no_25min_limit",      "No 25 min limit",    1,    1,  1,    1, 0, 0},
     {"zebra_high",          "Zebra high",       200,  255,  5,  235, 0, 0},
     {"zebra_low",           "Zebra low",          0,   64,  4,   16, 0, 0},
     {"movie_af_speed",      "Movie AF speed",   400, 2500, 50, 1250, 0, 0},
@@ -196,7 +195,7 @@ static const mod_def_t MODS[] = {
 /* The tab of each mod: the image ones under looks, zebra under views, focus / AF / astro tracking and the video
  * bitrate and time limit (heat, the AF and SR motors) under experimental, USB under settings. debug_banner is the
  * settings row "DebugMode label" (on/off), not a row of its own. */
-static const uint8_t MOD_CAT[] = {CAT_IMAGE, CAT_FOCUS, CAT_FOCUS, CAT_FOCUS, CAT_FOCUS, CAT_MOVIE, CAT_MOVIE,
+static const uint8_t MOD_CAT[] = {CAT_IMAGE, CAT_FOCUS, CAT_FOCUS, CAT_FOCUS, CAT_FOCUS, CAT_MOVIE,
                                   CAT_LIVE, CAT_LIVE, CAT_MOVIE, CAT_MOVIE, CAT_ASTRO, CAT_SETUP, CAT_NONE};
 typedef char mod_cat_size_check[sizeof(MOD_CAT) / sizeof(MOD_CAT[0]) == N_MODS ? 1 : -1];
 #define MOD_DEBUG (N_MODS - 1)   /* debug_banner: choices ".", "none"; on with "none" = no label */
@@ -208,7 +207,6 @@ static const char *const MOD_HELP[] = {
     "Live view face detection focuses on the right or the left eye. Off: the camera picks.",
     "How far the AF may drive the lens, in motor pulses, so it does not hunt through the whole range.",
     "Movie bitrate in % of stock: more detail, bigger files. The card must keep up.",
-    "Movies keep recording past the 25 minute stop. Watch the heat.",
     "Zebra stripes in live view on highlights at or above this level (0-255).",
     "Zebra stripes in live view on shadows at or below this level (0-255).",
     "How fast the AF moves the focus while a movie records.",

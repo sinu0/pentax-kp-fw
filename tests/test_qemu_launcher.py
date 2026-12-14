@@ -2,7 +2,7 @@
 boot -> camera (mode 1) -> GREEN+INFO opens the menu on the looks tab bar (its colours on the LCD) -> LEFT/RIGHT change
 the tab -> looks changes the look set, its strength and 3D LUTs -> info (read only: OK changes nothing) -> mods starts
 and stops an overlay -> settings: the theme (mixed included), mods at boot, the DebugMode label and USB as stock,
-MODS.INI written at once -> mods, tools: Hello runs and comes back -> Doom runs, ERASE comes back -> Doom again (same
+MODS.INI written at once -> mods, tools: Doom runs, ERASE comes back -> Doom again (same
 slot) -> a half-press closes the menu -> the stock MENU key opens mode 74. While the menu or an app is up the camera must
 not change mode or take a picture. Skips without a QEMU build or DOOM1.WAD."""
 import os
@@ -212,18 +212,17 @@ def main():
                 assert q.wait(started, 20_000, at), q.text()[-2000:]
                 return q.wait(ended, 20_000, at) if ended else None
 
-            # mods, tools: Hello, then Doom right below it; Hello quits after 1.5 s
+            # mods, tools: Doom
             for _ in range(45):
                 at = len(q.log)
                 press("down")
-                if q.wait(r"\[MENU\] at Hello\s*$", 300, at):
+                if q.wait(r"\[MENU\] at Doom\s*$", 300, at):
                     break
             else:
-                raise AssertionError("no Hello row: " + q.text()[-1500:])
-            assert run_app(["ok"], r"\[HELLO\] drew", r"\[MENU\] back from Hello rc=0"), q.text()[-2000:]
+                raise AssertionError("no Doom row: " + q.text()[-1500:])
             for again in range(2):   # Doom twice: the same fixed slot may be reloaded
                 at = len(q.log)
-                run_app(["ok"] if again else ["down", "ok"], r"\[DOOM\] frame 3", None)
+                run_app(["ok"], r"\[DOOM\] frame 3", None)
                 # Doom's music/sfx buffers go through the play stub (kp-stub-audio.c): each done IRQ lets the
                 # driver kick the next one, so plays keep coming and the queue drains
                 q.run(1500)
@@ -253,7 +252,7 @@ def main():
             q.run(500)
             q.press("menu", 150)
             assert q.wait(r"New Mode Id 74$", 5000, at), q.text()[-2000:]
-    print("qemu launcher ok: tab bar, looks, info (read only), mods, settings (autosave, mixed), Hello, Doom x2, half-press, stock MENU")
+    print("qemu launcher ok: tab bar, looks, info (read only), mods, settings (autosave, mixed), Doom x2, half-press, stock MENU")
 
 
 if __name__ == "__main__":

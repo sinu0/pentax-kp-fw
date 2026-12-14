@@ -56,20 +56,20 @@ def main():
             "# Pentax KP runtime mods (no re-flashing!)\r\n"
             "debug_banner=.\r\n"
             "bitrate_factor_pct=150\r\n"
-            "no_25min_limit=1\r\n"
+            "no_25min_limit=1\r\n"   # removed: logged and ignored
             "zebra_high=235\r\n"
             "zebra_low=16\r\n"
             "movie_af_speed=1250\r\n"
             "movie_af_wobble_pct=75\r\n"
             "# Generic Q7 AF-C / table runtime hooks (chained verification)\r\n"
-            "patch32=0x408E7524,0x7FFFFFFF,0x3FFFFFFF\r\n"
+            "patch32=0x408E7524,150000000,150000000\r\n"   # the 25 min literal, stock, rewritten with itself
             "patch16=0x40AAA740,800,750\r\n"
         )
         # a longer log from an earlier boot: its tail must not survive the rewrite
         (sd / "KPHB/PATCHER.LOG").write_text("STALE\r\n" * 4000)
 
         with Session(sdcard=sd, root=unpacked, lens="kaf") as q:
-            assert q.wait(r"\[PATCHER\] done: ok=24 err=0", 10_000), q.text()[-1500:]
+            assert q.wait(r"\[PATCHER\] done: ok=22 err=0", 10_000), q.text()[-1500:]
             assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
             q.run(200)
 
@@ -80,8 +80,8 @@ def main():
             assert qmp_read_u32(q, 0x409AAA2C) == struct.unpack("<I", movw(4, 31500, AL))[0]
             assert qmp_read_u32(q, 0x409AAA18) == struct.unpack("<I", movw(4, 21000, EQ))[0]
             assert qmp_read_u32(q, 0x409AAA24) == struct.unpack("<I", movw(4, 12000, EQ))[0]
-            assert qmp_read_u32(q, 0x408E7524) == 0x3FFFFFFF  # chained via generic patch32
-            assert qmp_read_u32(q, 0x408E910C) == 0x7FFFFFFF
+            assert qmp_read_u32(q, 0x408E7524) == 150000000   # the 25 min limit stays
+            assert qmp_read_u32(q, 0x408E910C) == 150000000
             assert qmp_read_u32(q, 0x4052255C) == struct.unpack("<I", movw(2, 235, AL))[0]
             assert qmp_read_u32(q, 0x40527260) == struct.unpack("<I", movw(2, 235, AL))[0]
             assert qmp_read_u32(q, 0x40522554) == struct.unpack("<I", movw(3, 16, AL))[0]
@@ -100,7 +100,7 @@ def main():
             assert q.wait(r"New Mode Id 74$", 5000), q.text()[-1500:]
 
         log_txt = (sd / "KPHB/PATCHER.LOG").read_text()
-        assert "TOTAL ok=24 err=0" in log_txt, log_txt
+        assert "TOTAL ok=22 err=0" in log_txt, log_txt
         assert "STALE" not in log_txt, log_txt[-200:]
         print("  ok  QEMU patcher.kphb applied all 21 runtime mods from MODS.INI (zero static patches!)")
         print("  ok  Verified live RAM words via QMP xp + clean boot to Mode 1 and MENU Mode 74")

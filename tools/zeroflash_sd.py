@@ -51,7 +51,6 @@ DEFAULT_MODS_INI = (
     "# Pentax KP fw 1.31 runtime mods (applied in RAM at boot, zero NAND writes)\r\n"
     "debug_banner=.\r\n"
     "bitrate_factor_pct=150\r\n"
-    "no_25min_limit=1\r\n"
     "zebra_high=235\r\n"
     "zebra_low=16\r\n"
     "movie_af_speed=1250\r\n"
@@ -76,7 +75,6 @@ APPS_INI = (
     "[User box]\r\nbin=C:\\KPHB\\APPS\\USERBOX.KPHB\r\ncat=tools\r\ndesc=save / load 8 banks of camera settings on the card\r\n\r\n"
     "[Grad ND]\r\nbin=C:\\KPHB\\APPS\\GRADND.KPHB\r\ncat=image\r\ndesc=two shots blended with a tilted graduated ND\r\n\r\n"
     "[Astro process]\r\nbin=C:\\KPHB\\APPS\\ASTROPRC.KPHB\r\ncat=astro\r\ndesc=astro: sky, stars, colour cast, fringe, vignette in 6 steps\r\n\r\n"
-    "[Hello]\r\nbin=C:\\KPHB\\APPS\\HELLO.KPHB\r\ncat=tools\r\ndesc=screen colour test, writes HELLO.TXT, back after 1.5 s\r\n\r\n"
     "[Doom]\r\nbin=C:\\KPHB\\APPS\\DOOM.KPHB\r\ncat=tools\r\ndesc=shareware Doom. arrows move, af/shutter fire, erase back\r\n\r\n"
     "[USB connect]\r\nbin=C:\\KPHB\\APPS\\USBCONN.KPHB\r\ncat=settings\r\ndesc=tell the camera a USB cable is in (PTP, no cold boot)\r\n\r\n"
 )
@@ -172,7 +170,7 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
         (sd / "KPHB/APPS").mkdir(exist_ok=True)
         put_kphb(KPHB_DIR / "menu.kphb", sd / "KPHB/MENU.KPHB")
         put_kphb(KPHB_DIR / "agent.kphb", sd / "KPHB/AGENT.KPHB")   # USB test agent: polls KPHB/AGENT.IN
-        put_kphb(KPHB_DIR / "hello.kphb", sd / "KPHB/APPS/HELLO.KPHB")
+        (sd / "KPHB/APPS/HELLO.KPH").unlink(missing_ok=True)   # Hello left the launcher (it stays a --mode hello card)
         put_kphb(KPHB_DIR / "lvhist.kphb", sd / "KPHB/APPS/LVHIST.KPHB")
         put_kphb(KPHB_DIR / "usbconn.kphb", sd / "KPHB/APPS/USBCONN.KPHB")
         put_kphb(KPHB_DIR / "userbox.kphb", sd / "KPHB/APPS/USERBOX.KPHB")

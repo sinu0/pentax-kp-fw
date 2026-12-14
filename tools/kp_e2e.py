@@ -377,7 +377,6 @@ BOOT_ONLY = {"usb_normal": "changes what the camera offers on USB: live it would
                              "'DebugMode' box did not come back after an INFO panel and a MENU round trip (2026-11-27)"}
 MOD_LOOK = {
     "bitrate_factor_pct": "Record 10 s of movie: the MOV should be about 1.5x the stock size for the same scene.",
-    "no_25min_limit": "Not checkable quickly (a recording past 25 min); patches only.",
     "zebra_high": "Turn Highlight Alert on, live view on a bright scene: the zebra starts at 235 (earlier than stock).",
     "zebra_low": "Highlight Alert on, live view: dark areas below 16 blink too.",
     "movie_af_speed": "Movie standby, AF.C: focus follows a moving subject faster than stock.",

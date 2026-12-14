@@ -27,7 +27,7 @@ from tools import kp_app  # noqa: E402
 
 DEBUG_MODE = (0x40416D24, 0x40416D50)   # the two DEBUG_MODE flag getters (IsDebugMode 0x4071c3d8 calls the first)
 YWTH_LCD = 0x200C4310       # LCD interface main layer luminance alarm thresholds (emu/kp/frame.py)
-MODS = ["bitrate_factor_pct=150", "no_25min_limit=1", "zebra_high=235", "zebra_low=16", "movie_af_speed=1250",
+MODS = ["bitrate_factor_pct=150", "zebra_high=235", "zebra_low=16", "movie_af_speed=1250",
         "movie_af_wobble_pct=75", "eye_af_side=1", "usb_normal=1", "debug_banner=."]
 
 
@@ -38,7 +38,6 @@ def w(op):
 # address -> the word with all of MODS on (patcher.c)
 PATCHED = {
     0x409AAA2C: w(movw(4, 31500, AL)), 0x409AAA18: w(movw(4, 21000, EQ)), 0x409AAA24: w(movw(4, 12000, EQ)),
-    0x408E7524: 0x7FFFFFFF, 0x408E910C: 0x7FFFFFFF,
     0x4052255C: w(movw(2, 235, AL)), 0x40527260: w(movw(2, 235, AL)),
     0x40522554: w(movw(3, 16, AL)), 0x40527258: w(movw(3, 16, AL)),
     0x406CA02C: w(movw(5, 800, AL)), 0x406CA0D4: w(movw(5, 800, AL)),
