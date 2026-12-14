@@ -162,15 +162,17 @@ def main():
                 img = shot(f"theme-{want}.png")
                 ink = {pixel(img, x, y) for x in range(100, 200) for y in range(ROW_Y + 2 * 34, ROW_Y + 2 * 34 + 30)}
                 assert ((0xFF, 0x91, 0xA4) if want == "pink" else MINT) in ink, (want, sorted(ink)[:8])
-            # mixed (the last: left from mint): one palette per tab, settings in midnight's ground
-            for key, want in (("left", "mixed"), ("left", "midnight"), ("right", "mixed"), ("right", "mint")):
+            # mixed 2 (the last: left from mint) and mixed: one palette per tab; settings is signal yellow in both
+            for key, want in (("left", "mixed2"), ("left", "mixed"), ("right", "mixed2"), ("right", "mint")):
                 at = len(q.log)
                 q.press(key, 120)
                 assert q.wait(rf"\[MENU\] theme {want} \(1\)", 3000, at), q.text()[-1500:]
                 assert (sd / "KPHB/THEME.CFG").read_text().strip() == want
                 q.run(500)
-                if want == "mixed":
-                    assert pixel(shot("theme-mixed.png"), 715, 300) == (0x0A, 0x0A, 0x12)   # menu.c midnight bg
+                if want.startswith("mixed"):
+                    img = shot(f"theme-{want}.png")
+                    ink = {pixel(img, x, y) for x in range(100, 200) for y in range(ROW_Y + 2 * 34, ROW_Y + 2 * 34 + 30)}
+                    assert (0xFF, 0xD6, 0x0A) in ink, (want, sorted(ink)[:8])
             # row 2: mods at boot (KPHB/MODS.OFF); the card starts off, on, off, on
             press("down")
             assert (sd / "KPHB/MODS.OFF").exists()

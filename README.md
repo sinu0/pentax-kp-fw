@@ -87,7 +87,7 @@ The camera saves its own "script mode" setting and switches off. It is a camera 
 
 **Look sets and strength (tried in QEMU only, not yet on a camera).** Looks tab, row 1 "Look set": `pentax` (the camera's own), `film` (`KPHB/FILMS` + `LOOK.BIN`), `modern`, `adobe` or `pentax kf` (folders `KPHB/MODERN`, `ADOBE`, `KF`); only sets present on the card are offered. Row 2 "Strength" (0 to 100 %) blends every stage from stock. The choice is kept in `KPHB/STYLE.CFG` (`<set> <strength>`; no file = `film 100`); a card that gets a `MODERN` folder for the first time starts with `modern 70`. Re-select the Custom Image after a change. The agent command is `style [stock|film|modern|adobe|kf [0..100]]`. No look data is part of this repository: `tools/build_looks.py` in KP-FW makes every set from your own files.
 
-**Menu theme.** Settings tab, first row: electric mint, baby pink, plasma blue, signal yellow, midnight, or mixed (one palette per tab); kept in `KPHB/THEME.CFG`. `./kp card` gives a card without one mint, pink, blue, yellow or mixed at random. An older card with `KPHB/NEON.ON` and no theme file gets midnight, the look that file used to pick.
+**Menu theme.** Settings tab, first row: electric mint, baby pink, plasma blue, signal yellow, midnight, mixed (looks mint, info pink, mods blue, settings yellow) or mixed 2 (blue, pink, midnight, yellow); kept in `KPHB/THEME.CFG`. `./kp card` gives a card without one at random (all but midnight). An older card with `KPHB/NEON.ON` and no theme file gets midnight, the look that file used to pick.
 
 Put the card in and switch the camera on normally. Hold **GREEN + AF** (the AF, AF mode or AF area button) to open the launcher; GREEN + INFO also works but the stock control panel opens too, which lists:
 

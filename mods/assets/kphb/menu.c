@@ -62,12 +62,17 @@ static const theme_t THEMES[] = {
     {"mixed", "mixed", RGB(0, 0, 0), RGB(10, 10, 10), RGB(0x0F, 0x3D, 0x32), RGB(0x15, 0x56, 0x46),
      RGB(0x27, 0x9F, 0x82), RGB(0x3C, 0xF5, 0xC8), RGB(255, 255, 255), RGB(255, 255, 255), RGB(255, 255, 255),
      RGB(255, 255, 255)},
+    /* mixed 2: as mixed, its own palettes (TAB_PALETTE2) */
+    {"mixed2", "mixed 2", RGB(0, 0, 0), RGB(10, 10, 10), RGB(0x0F, 0x3D, 0x32), RGB(0x15, 0x56, 0x46),
+     RGB(0x27, 0x9F, 0x82), RGB(0x3C, 0xF5, 0xC8), RGB(255, 255, 255), RGB(255, 255, 255), RGB(255, 255, 255),
+     RGB(255, 255, 255)},
 };
 #define N_THEMES ((int)(sizeof(THEMES) / sizeof(THEMES[0])))
 #define THEME_CFG "C:\\KPHB\\THEME.CFG"
 #define THEME_YELLOW 3
 #define THEME_MIDNIGHT 4
 #define THEME_MIXED 5
+#define THEME_MIXED2 6
 static int theme;     /* the chosen one */
 static int palette;   /* the one drawn with: the chosen one, or with mixed the tab's (draw) */
 #define T        (&THEMES[palette])
@@ -106,8 +111,9 @@ static uint32_t retakes;   /* times OSD1 was found on another buffer (a stock fl
 enum { TAB_LOOKS, TAB_INFO, TAB_MODS, TAB_SETUP, TAB_CRASH, N_TAB_IDS };
 static const char *const TABS[N_TAB_IDS] = {"looks", "info", "mods", "setup", "crash"};
 static const char *const TAB_NAME[N_TAB_IDS] = {"looks", "info", "mods", "settings", "crash"};
-/* the mixed theme: looks baby pink, info signal yellow, mods electric mint, settings midnight, crash plasma blue */
-static const uint8_t TAB_PALETTE[N_TAB_IDS] = {1, THEME_YELLOW, 0, THEME_MIDNIGHT, 2};
+/* the mixed themes: one palette per tab (looks, info, mods, settings, crash) */
+static const uint8_t TAB_PALETTE[N_TAB_IDS] = {0, 1, 2, THEME_YELLOW, 1};                   /* mint, pink, blue, yellow */
+static const uint8_t TAB_PALETTE2[N_TAB_IDS] = {2, 1, THEME_MIDNIGHT, THEME_YELLOW, 1};     /* blue, pink, midnight, yellow */
 /* the console's text while the tab bar has the focus */
 static const char *const TAB_DESC[N_TAB_IDS] = {
     "The looks of the Custom Image presets: look set, strength and 3D LUTs. Changes work at once.",
@@ -666,7 +672,7 @@ static void load_theme(void) {
 }
 
 static int set_theme(int i) {
-    palette = i == THEME_MIXED ? 0 : i;
+    palette = i >= THEME_MIXED ? 0 : i;
     char cfg[16];
     put_s(put_s(cfg, THEMES[i].cfg), "\r\n");
     int ok = write_file(THEME_CFG, cfg);
@@ -981,7 +987,7 @@ static int row_help(const row_t *rw, int max) {
         break;
     case R_LUT: put_s(line, "3D LUT film grading of JPEGs, the finest colour, about 4 s more per shot. Works at once."); break;
     case R_THEME:
-        put_s(line, "The colours of this menu: electric mint, baby pink, plasma blue, signal yellow, midnight, or mixed: one per tab.");
+        put_s(line, "The colours of this menu: electric mint, baby pink, plasma blue, signal yellow, midnight, or mixed and mixed 2: one colour per tab.");
         break;
     case R_MASTER:
         put_s(line, "Apply the mods (rows tagged restart) at power-on. Off: the camera starts stock. After a restart.");
@@ -1125,7 +1131,7 @@ static void draw(int tab, int sel) {
         return;
     }
     fb = shown == bufs[0] ? bufs[1] : bufs[0];
-    palette = theme == THEME_MIXED ? TAB_PALETTE[tab] : theme;
+    palette = theme == THEME_MIXED ? TAB_PALETTE[tab] : theme == THEME_MIXED2 ? TAB_PALETTE2[tab] : theme;
     fill(0, 0, W, H, C_BG);
 
     /* header: name, the tab's full name, a rule, and the restart mark (a mod changed since the menu opened: saved,
@@ -1288,7 +1294,7 @@ static void menu_session(int tab) {
     load_style();
     load_films();
     load_theme();
-    palette = theme == THEME_MIXED ? 0 : theme;
+    palette = theme >= THEME_MIXED ? 0 : theme;
     build_rows();
     mods_master = !file_exists(MODS_OFF_PATH);
     lut_on = (uint8_t)!file_exists(LUT_OFF_PATH);
