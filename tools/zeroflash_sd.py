@@ -82,7 +82,7 @@ APPS_INI = (
 )
 
 
-CARD_THEMES = ("mint", "pink", "blue", "mixed")   # electric mint, baby pink, plasma blue (midnight only by choice)
+CARD_THEMES = ("mint", "pink", "blue", "mixed")   # electric mint, baby pink, plasma blue , mixed (midnight only by choice)
 
 
 def put_kphb(src: Path, dst: Path) -> None:

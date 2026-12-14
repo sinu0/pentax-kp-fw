@@ -51,17 +51,18 @@ static const theme_t THEMES[] = {
     {"blue", "plasma blue", RGB(0, 0, 0), RGB(10, 10, 10), RGB(0x00, 0x23, 0x40), RGB(0x00, 0x3D, 0x70),
      RGB(0x00, 0x69, 0xBF), RGB(0x00, 0x8C, 0xFF), RGB(255, 255, 255), RGB(255, 255, 255), RGB(255, 255, 255),
      RGB(255, 255, 255)},
+    /* the first look: deep blue-black, indigo hairlines, an aqua selection, a little pink trim, yellow for unsaved */
+    {"midnight", "midnight", 0xFF120A0Au, 0xFF1A0F0Fu, 0xFF4A2626u, 0xFF885A5Eu, 0xFFC8969Au, 0xFFFFE6E8u,
+     0xFFFFF000u, 0xFFD62BFFu, 0xFF00F2FFu, 0xFF6EAE5Fu},
     /* mixed: one of the others per tab (TAB_PALETTE); these values only stand in */
     {"mixed", "mixed", RGB(0, 0, 0), RGB(10, 10, 10), RGB(0x0F, 0x3D, 0x32), RGB(0x15, 0x56, 0x46),
      RGB(0x27, 0x9F, 0x82), RGB(0x3C, 0xF5, 0xC8), RGB(255, 255, 255), RGB(255, 255, 255), RGB(255, 255, 255),
      RGB(255, 255, 255)},
-    /* the first look: deep blue-black, indigo hairlines, an aqua selection, a little pink trim, yellow for unsaved */
-    {"midnight", "midnight", 0xFF120A0Au, 0xFF1A0F0Fu, 0xFF4A2626u, 0xFF885A5Eu, 0xFFC8969Au, 0xFFFFE6E8u,
-     0xFFFFF000u, 0xFFD62BFFu, 0xFF00F2FFu, 0xFF6EAE5Fu},
 };
 #define N_THEMES ((int)(sizeof(THEMES) / sizeof(THEMES[0])))
 #define THEME_CFG "C:\\KPHB\\THEME.CFG"
-#define THEME_MIXED 3
+#define THEME_MIDNIGHT 3
+#define THEME_MIXED 4
 static int theme;     /* the chosen one */
 static int palette;   /* the one drawn with: the chosen one, or with mixed the tab's (draw) */
 #define T        (&THEMES[palette])
@@ -102,7 +103,7 @@ static const char *const TABS[N_TAB_IDS] = {"views", "looks", "exp", "setup", "i
 static const char *const TAB_NAME[N_TAB_IDS] = {"views", "looks", "experimental", "settings", "info", "crash"};
 /* the mixed theme: views electric mint, looks baby pink, experimental plasma blue, settings midnight, info mint, crash
  * baby pink */
-static const uint8_t TAB_PALETTE[N_TAB_IDS] = {0, 1, 2, 4, 0, 1};
+static const uint8_t TAB_PALETTE[N_TAB_IDS] = {0, 1, 2, THEME_MIDNIGHT, 0, 1};
 /* the console's text while the tab bar has the focus */
 static const char *const TAB_DESC[N_TAB_IDS] = {
     "Live view extensions and zebra. OK starts an overlay, it shows in live view; OK again stops it.",
@@ -646,7 +647,7 @@ static void load_theme(void) {
     if (!api->file_open(THEME_CFG, KPHB_O_RDONLY, &h)) {
         if (api->file_open("C:\\KPHB\\NEON.ON", KPHB_O_RDONLY, &h)) {   /* older cards: NEON.ON = that look */
             api->file_close(h);
-            theme = N_THEMES - 1;
+            theme = THEME_MIDNIGHT;
         }
         return;
     }
@@ -966,7 +967,7 @@ static int row_help(const row_t *rw, int max) {
         break;
     case R_LUT: put_s(line, "3D LUT film grading of JPEGs, the finest colour, about 4 s more per shot. Works at once."); break;
     case R_THEME:
-        put_s(line, "The colours of this menu: electric mint, baby pink, plasma blue, mixed (one per tab) or midnight.");
+        put_s(line, "The colours of this menu: electric mint, baby pink, plasma blue, midnight, or mixed: one per tab.");
         break;
     case R_MASTER:
         put_s(line, "Apply the mods (rows tagged restart) at power-on. Off: the camera starts stock. After a restart.");

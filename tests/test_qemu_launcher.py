@@ -162,8 +162,8 @@ def main():
                 img = shot(f"theme-{want}.png")
                 ink = {pixel(img, x, y) for x in range(100, 200) for y in range(ROW_Y + 2 * 34, ROW_Y + 2 * 34 + 30)}
                 assert ((0xFF, 0x91, 0xA4) if want == "pink" else MINT) in ink, (want, sorted(ink)[:8])
-            # mixed (left twice from mint: midnight, mixed): one palette per tab, settings in midnight's ground
-            for key, want in (("left", "midnight"), ("left", "mixed"), ("right", "midnight"), ("right", "mint")):
+            # mixed (the last: left from mint): one palette per tab, settings in midnight's ground
+            for key, want in (("left", "mixed"), ("left", "midnight"), ("right", "mixed"), ("right", "mint")):
                 at = len(q.log)
                 q.press(key, 120)
                 assert q.wait(rf"\[MENU\] theme {want} \(1\)", 3000, at), q.text()[-1500:]
