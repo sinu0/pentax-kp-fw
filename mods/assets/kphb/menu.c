@@ -62,17 +62,12 @@ static const theme_t THEMES[] = {
     {"mixed", "mixed", RGB(0, 0, 0), RGB(10, 10, 10), RGB(0x0F, 0x3D, 0x32), RGB(0x15, 0x56, 0x46),
      RGB(0x27, 0x9F, 0x82), RGB(0x3C, 0xF5, 0xC8), RGB(255, 255, 255), RGB(255, 255, 255), RGB(255, 255, 255),
      RGB(255, 255, 255)},
-    /* mixed 2: as mixed, its own palettes (TAB_PALETTE2) */
-    {"mixed2", "mixed 2", RGB(0, 0, 0), RGB(10, 10, 10), RGB(0x0F, 0x3D, 0x32), RGB(0x15, 0x56, 0x46),
-     RGB(0x27, 0x9F, 0x82), RGB(0x3C, 0xF5, 0xC8), RGB(255, 255, 255), RGB(255, 255, 255), RGB(255, 255, 255),
-     RGB(255, 255, 255)},
 };
 #define N_THEMES ((int)(sizeof(THEMES) / sizeof(THEMES[0])))
 #define THEME_CFG "C:\\KPHB\\THEME.CFG"
 #define THEME_YELLOW 3
 #define THEME_MIDNIGHT 4
 #define THEME_MIXED 5
-#define THEME_MIXED2 6
 static int theme;     /* the chosen one */
 static int palette;   /* the one drawn with: the chosen one, or with mixed the tab's (draw) */
 #define T        (&THEMES[palette])
@@ -88,7 +83,6 @@ static int palette;   /* the one drawn with: the chosen one, or with mixed the t
 #define C_MARK   (T->mark)    /* edited, not saved */
 #define C_OK     (T->ok)
 #define C_ERR    RGB(0xFF, 0x50, 0x50)
-#define C_LUT    0xFF50C0FFu  /* amber: a look that is a 3D LUT alone (about tab) */
 #define C_WHITE  0xFFF0F0F0u   /* blue screen only */
 
 /* layout: header, tabs, the framed panel with VIS_ROWS rows, then the console (the bottom third: help and status in
@@ -112,12 +106,12 @@ enum { TAB_LOOKS, TAB_INFO, TAB_MODS, TAB_SETTINGS, TAB_CRASH, N_TAB_IDS };
 static const char *const TABS[N_TAB_IDS] = {"looks", "info", "mods", "settings", "crash"};
 static const char *const TAB_NAME[N_TAB_IDS] = {"looks", "info", "mods", "settings", "crash"};
 /* the mixed themes: one palette per tab (looks, info, mods, settings, crash) */
-static const uint8_t TAB_PALETTE[N_TAB_IDS] = {0, 1, 2, THEME_YELLOW, 1};                   /* mint, pink, blue, yellow */
-static const uint8_t TAB_PALETTE2[N_TAB_IDS] = {2, 1, THEME_MIDNIGHT, THEME_YELLOW, 1};     /* blue, pink, midnight, yellow */
+static const uint8_t TAB_PALETTE[N_TAB_IDS] = {2, 1, 0, THEME_YELLOW, 1};   /* blue, pink, mint, yellow */
 /* the console's text while the tab bar has the focus */
 static const char *const TAB_DESC[N_TAB_IDS] = {
     "The looks of the Custom Image presets: look set, strength and 3D LUTs. Changes work at once.",
-    "What each Custom Image preset looks like, the board and a key tester. Only to read: OK does nothing here.",
+    "What each Custom Image preset looks like, the board and a key tester. * = a 3D LUT look, it needs 3D LUTs on. "
+    "Only to read.",
     "Apps and camera mods by topic. Apps start at once; mods (tagged restart) apply at the next start, with mods at "
     "boot on. Most are untested on a camera: try one at a time.",
     "Menu theme, mods at boot, the DebugMode label and USB. Every change is saved at once.",
@@ -667,6 +661,7 @@ static void load_theme(void) {
     while (b[n] > ' ') n++;
     for (int i = 0; i < N_THEMES; i++)
         if (str_eq_n(b, THEMES[i].cfg, n)) theme = i;
+    if (str_eq_n(b, "mixed2", n)) theme = THEME_MIXED;   /* older cards: that second mix is gone, the nearest is mixed */
 }
 
 static int set_theme(int i) {
@@ -985,7 +980,7 @@ static int row_help(const row_t *rw, int max) {
         break;
     case R_LUT: put_s(line, "3D LUT film grading of JPEGs, the finest colour, about 4 s more per shot. Works at once."); break;
     case R_THEME:
-        put_s(line, "The colours of this menu: electric mint, baby pink, plasma blue, signal yellow, midnight, or mixed and mixed 2: one colour per tab.");
+        put_s(line, "The colours of this menu: electric mint, baby pink, plasma blue, signal yellow, midnight, or mixed: one colour per tab.");
         break;
     case R_MASTER:
         put_s(line, "Apply the mods (rows tagged restart) at power-on. Off: the camera starts stock. After a restart.");
@@ -1083,13 +1078,14 @@ static void draw_rows(int tab, int sel) {
             setting(y, "DebugMode label", debug_label_shown() ? "on" : "off", c);
             label(628, y + 8, "restart", on_sel ? C_DARK : mod_changed(MOD_DEBUG) ? C_MARK : C_MUTED, 1);
             break;
-        case R_FILM: {   /* read only, so italic; amber: a 3D LUT alone */
+        case R_FILM: {   /* read only, so italic; "*" in front: a 3D LUT alone */
             int k = rw->idx, shown_ = film_shown(k);
-            if (shown_) short_film(v, films[k], FILM_CHARS);
+            if (shown_ && film_lut_only[k]) short_film(put_s(v, "*"), films[k], FILM_CHARS - 1);
+            else if (shown_) short_film(v, films[k], FILM_CHARS);
             else put_s(v, films[k][0] ? "stock (luts off)" : (n_films < 0 ? "?" : "stock"));
             slant(100, y, str_eq_n("Cross Processing", STYLES[k], 16) ? "Cross Process" : STYLES[k],
                   on_sel ? C_DARK : (shown_ ? C_TEXT : C_DIM), 2);
-            slant(330, y, v, on_sel ? C_DARK : !shown_ ? C_DIM : film_lut_only[k] ? C_LUT : C_TEXT, 2);
+            slant(330, y, v, on_sel ? C_DARK : !shown_ ? C_DIM : C_TEXT, 2);
             break;
         }
         case R_BOARD: slant(100, y, "KPx v" KPX_VERSION ", board, uptime", on_sel ? C_DARK : C_TEXT, 2); break;
@@ -1129,7 +1125,7 @@ static void draw(int tab, int sel) {
         return;
     }
     fb = shown == bufs[0] ? bufs[1] : bufs[0];
-    palette = theme == THEME_MIXED ? TAB_PALETTE[tab] : theme == THEME_MIXED2 ? TAB_PALETTE2[tab] : theme;
+    palette = theme == THEME_MIXED ? TAB_PALETTE[tab] : theme;
     fill(0, 0, W, H, C_BG);
 
     /* header: name, the tab's full name, a rule, and the restart mark (a mod changed since the menu opened: saved,
