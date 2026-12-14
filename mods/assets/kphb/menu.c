@@ -108,8 +108,8 @@ static uint32_t *bufs[2], *shown;
 static uint32_t retakes;   /* times OSD1 was found on another buffer (a stock flip): logged at close */
 
 /* The tabs. The list tabs hold rows of any kind (apps, mods, settings); about and crash draw their own page. */
-enum { TAB_LOOKS, TAB_INFO, TAB_MODS, TAB_SETUP, TAB_CRASH, N_TAB_IDS };
-static const char *const TABS[N_TAB_IDS] = {"looks", "info", "mods", "setup", "crash"};
+enum { TAB_LOOKS, TAB_INFO, TAB_MODS, TAB_SETTINGS, TAB_CRASH, N_TAB_IDS };
+static const char *const TABS[N_TAB_IDS] = {"looks", "info", "mods", "settings", "crash"};
 static const char *const TAB_NAME[N_TAB_IDS] = {"looks", "info", "mods", "settings", "crash"};
 /* the mixed themes: one palette per tab (looks, info, mods, settings, crash) */
 static const uint8_t TAB_PALETTE[N_TAB_IDS] = {0, 1, 2, THEME_YELLOW, 1};                   /* mint, pink, blue, yellow */
@@ -124,7 +124,7 @@ static const char *const TAB_DESC[N_TAB_IDS] = {
     "The fault the agent caught last. OK deletes CRASH.TXT.",
 };
 /* The mods tab's topics, in this order; an app (APPS.INI cat=) or a mod (MOD_CAT) is in one of them, or on settings */
-enum { CAT_LIVE, CAT_FOCUS, CAT_ASTRO, CAT_MOVIE, CAT_IMAGE, CAT_TOOLS, N_CATS, CAT_SETUP = 0xFE, CAT_NONE = 0xFF };
+enum { CAT_LIVE, CAT_FOCUS, CAT_ASTRO, CAT_MOVIE, CAT_IMAGE, CAT_TOOLS, N_CATS, CAT_SETTINGS = 0xFE, CAT_NONE = 0xFF };
 static const char *const CAT_NAME[N_CATS] = {"live view", "focus & af", "astro", "movie", "image", "tools"};
 static int n_tabs;   /* 5 while there is a crash record (or was, at open), else 4 */
 
@@ -196,7 +196,7 @@ static const mod_def_t MODS[] = {
  * bitrate and time limit (heat, the AF and SR motors) under experimental, USB under settings. debug_banner is the
  * settings row "DebugMode label" (on/off), not a row of its own. */
 static const uint8_t MOD_CAT[] = {CAT_IMAGE, CAT_FOCUS, CAT_FOCUS, CAT_FOCUS, CAT_FOCUS, CAT_MOVIE,
-                                  CAT_LIVE, CAT_LIVE, CAT_MOVIE, CAT_MOVIE, CAT_ASTRO, CAT_SETUP, CAT_NONE};
+                                  CAT_LIVE, CAT_LIVE, CAT_MOVIE, CAT_MOVIE, CAT_ASTRO, CAT_SETTINGS, CAT_NONE};
 typedef char mod_cat_size_check[sizeof(MOD_CAT) / sizeof(MOD_CAT[0]) == N_MODS ? 1 : -1];
 #define MOD_DEBUG (N_MODS - 1)   /* debug_banner: choices ".", "none"; on with "none" = no label */
 /* the console's text for each mod (" Applies after a restart." follows) */
@@ -394,12 +394,12 @@ static void load_apps(void) {
         } else if (cur && len > 4 && starts(line, "cat=")) {
             const char *v = line + 4;
             uint32_t n = len - 4;
-            cur->cat = str_eq_n(v, "settings", n) ? CAT_SETUP : CAT_NONE;
+            cur->cat = str_eq_n(v, "settings", n) ? CAT_SETTINGS : CAT_NONE;
             for (int c = 0; c < N_CATS; c++)
                 if (str_eq_n(v, CAT_NAME[c], n) || (c == CAT_LIVE && str_eq_n(v, "live", n)) ||
                     (c == CAT_FOCUS && str_eq_n(v, "focus", n))) cur->cat = (uint8_t)c;
         } else if (cur && len > 4 && starts(line, "tab=")) {   /* older cards: only settings is kept */
-            if (str_eq_n(line + 4, "settings", len - 4)) cur->cat = CAT_SETUP;
+            if (str_eq_n(line + 4, "settings", len - 4)) cur->cat = CAT_SETTINGS;
         } else if (cur && len >= 4 && line[0] == 'b' && line[1] == 'g' && line[2] == '=') {
             cur->bg = line[3] == '1';
         } else if (cur && len > 5 && line[0] == 'd' && line[1] == 'e' && line[2] == 's' && line[3] == 'c' && line[4] == '=') {
@@ -811,13 +811,13 @@ static void build_rows(void) {
     add_row(TAB_LOOKS, R_LOOKSET, 0);
     add_row(TAB_LOOKS, R_STRENGTH, 0);
     add_row(TAB_LOOKS, R_LUT, 0);
-    add_row(TAB_SETUP, R_THEME, 0);
-    add_row(TAB_SETUP, R_MASTER, 0);
-    add_row(TAB_SETUP, R_DEBUG, MOD_DEBUG);
+    add_row(TAB_SETTINGS, R_THEME, 0);
+    add_row(TAB_SETTINGS, R_MASTER, 0);
+    add_row(TAB_SETTINGS, R_DEBUG, MOD_DEBUG);
     for (int i = 0; i < n_apps; i++)
-        if (apps[i].cat == CAT_SETUP) add_row(TAB_SETUP, R_APP, i);
+        if (apps[i].cat == CAT_SETTINGS) add_row(TAB_SETTINGS, R_APP, i);
     for (int m = 0; m < N_MODS; m++)
-        if (MOD_CAT[m] == CAT_SETUP) add_row(TAB_SETUP, R_MOD, m);
+        if (MOD_CAT[m] == CAT_SETTINGS) add_row(TAB_SETTINGS, R_MOD, m);
     for (int c = 0; c < N_CATS; c++) {   /* mods tab: a heading per topic that has something, its apps, its mods */
         int head = n_rows[TAB_MODS];
         add_row(TAB_MODS, R_HEAD, c);
