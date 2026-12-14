@@ -52,7 +52,7 @@ def main():
                 q.hold("green", False)
                 q.hold("info", False)
                 q.run(400)
-                for k in ("ok", "menu"):
+                for k in ("down", "ok", "menu"):   # the menu opens on the views tab bar; DOWN: its first row
                     q.press(k, 120)
                     q.run(300)
 

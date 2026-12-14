@@ -46,7 +46,7 @@ def main():
                 q.hold("green", False)
                 q.hold("info", False)
                 q.run(500)
-                for k in ("info", "ok", "menu"):   # the live tab (overlays); Histogram is its first row
+                for k in ("down", "ok", "menu"):   # the menu opens on the views tab bar; Histogram is its first row
                     q.press(k, 120)
                     q.run(300)
 

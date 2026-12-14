@@ -59,29 +59,30 @@ DEFAULT_MODS_INI = (
 )
 
 
-# APPS.INI, as the menu shows it: bg=0 on the tools tab, bg=1 (overlays) on the live tab, each in this order
+# APPS.INI, as the menu shows it: bg=1 (overlays) on the views tab and bg=0 on experimental unless tab= says
+# otherwise (views, experimental, settings); in this order within a tab
 APPS_INI = (
-    "[User box]\r\nbin=C:\\KPHB\\APPS\\USERBOX.KPHB\r\ndesc=save / load 8 banks of camera settings on the card\r\n\r\n"
-    "[Grad ND]\r\nbin=C:\\KPHB\\APPS\\GRADND.KPHB\r\ndesc=two shots blended with a tilted graduated ND\r\n\r\n"
-    "[Fine focus]\r\nbin=C:\\KPHB\\APPS\\FINEFOC.KPHB\r\ndesc=astro: micro focus steps. left/right step, ok zero\r\n\r\n"
-    "[Astro process]\r\nbin=C:\\KPHB\\APPS\\ASTROPRC.KPHB\r\ndesc=astro: sky, stars, colour cast, fringe, vignette in 6 steps\r\n\r\n"
-    "[USB connect]\r\nbin=C:\\KPHB\\APPS\\USBCONN.KPHB\r\ndesc=tell the camera a USB cable is in (PTP, no cold boot)\r\n\r\n"
-    "[Doom]\r\nbin=C:\\KPHB\\APPS\\DOOM.KPHB\r\ndesc=shareware Doom. arrows move, af/shutter fire, erase back\r\n\r\n"
-    "[Hello]\r\nbin=C:\\KPHB\\APPS\\HELLO.KPHB\r\ndesc=screen colour test, writes HELLO.TXT, back after 1.5 s\r\n\r\n"
     "[Histogram]\r\nbin=C:\\KPHB\\APPS\\LVHIST.KPHB\r\nbg=1\r\ndesc=luminance histogram in live view\r\n\r\n"
     "[Tone curve]\r\nbin=C:\\KPHB\\APPS\\TONECURV.KPHB\r\nbg=1\r\ndesc=tone curve of the live view\r\n\r\n"
-    "[Fx while pressed]\r\nbin=C:\\KPHB\\APPS\\FXHOLD.KPHB\r\nbg=1\r\ndesc=hold RAW/Fx for the settings in FXHOLD.INI\r\n\r\n"
-    "[AF point H/V]\r\nbin=C:\\KPHB\\APPS\\AFHV.KPHB\r\nbg=1\r\ndesc=one viewfinder AF point for landscape, one for portrait\r\n\r\n"
     "[Subject tracker]\r\nbin=C:\\KPHB\\APPS\\LVTRACK.KPHB\r\nbg=1\r\ndesc=live view: RAW locks onto a subject and tracks it\r\n\r\n"
     "[Focus stack]\r\nbin=C:\\KPHB\\APPS\\FOCSTACK.KPHB\r\nbg=1\r\ndesc=RAW shoots N frames, the focus steps between them\r\n\r\n"
     "[Star FWHM]\r\nbin=C:\\KPHB\\APPS\\STARFWHM.KPHB\r\nbg=1\r\ndesc=astro: star size in live view, for focusing\r\n\r\n"
     "[Star AF]\r\nbin=C:\\KPHB\\APPS\\STARAF.KPHB\r\nbg=1\r\ndesc=astro: RAW in live view sweeps focus to the sharpest star\r\n\r\n"
     "[Astrotracer T3]\r\nbin=C:\\KPHB\\APPS\\ASTRO3.KPHB\r\nbg=1\r\ndesc=astro: drift calibration on the stars, no GPS (RAW in LV)\r\n\r\n"
     "[MJPEG video]\r\nbin=C:\\KPHB\\APPS\\MJPEG.KPHB\r\nbg=1\r\ndesc=2K-3K, 1080p50/60, slow motion to 360p200. RAW rec, GREEN mode\r\n\r\n"
+    "[Fine focus]\r\nbin=C:\\KPHB\\APPS\\FINEFOC.KPHB\r\ndesc=astro: micro focus steps. left/right step, ok zero\r\n\r\n"
+    "[AF point H/V]\r\nbin=C:\\KPHB\\APPS\\AFHV.KPHB\r\nbg=1\r\ntab=experimental\r\ndesc=one viewfinder AF point for landscape, one for portrait\r\n\r\n"
+    "[Fx while pressed]\r\nbin=C:\\KPHB\\APPS\\FXHOLD.KPHB\r\nbg=1\r\ntab=experimental\r\ndesc=hold RAW/Fx for the settings in FXHOLD.INI\r\n\r\n"
+    "[User box]\r\nbin=C:\\KPHB\\APPS\\USERBOX.KPHB\r\ndesc=save / load 8 banks of camera settings on the card\r\n\r\n"
+    "[Grad ND]\r\nbin=C:\\KPHB\\APPS\\GRADND.KPHB\r\ndesc=two shots blended with a tilted graduated ND\r\n\r\n"
+    "[Astro process]\r\nbin=C:\\KPHB\\APPS\\ASTROPRC.KPHB\r\ndesc=astro: sky, stars, colour cast, fringe, vignette in 6 steps\r\n\r\n"
+    "[Hello]\r\nbin=C:\\KPHB\\APPS\\HELLO.KPHB\r\ndesc=screen colour test, writes HELLO.TXT, back after 1.5 s\r\n\r\n"
+    "[Doom]\r\nbin=C:\\KPHB\\APPS\\DOOM.KPHB\r\ndesc=shareware Doom. arrows move, af/shutter fire, erase back\r\n\r\n"
+    "[USB connect]\r\nbin=C:\\KPHB\\APPS\\USBCONN.KPHB\r\ntab=settings\r\ndesc=tell the camera a USB cable is in (PTP, no cold boot)\r\n\r\n"
 )
 
 
-CARD_THEMES = ("mint", "pink", "blue")   # electric mint, baby pink, plasma blue (midnight only by choice)
+CARD_THEMES = ("mint", "pink", "blue", "mixed")   # electric mint, baby pink, plasma blue (midnight only by choice)
 
 
 def put_kphb(src: Path, dst: Path) -> None:
@@ -192,7 +193,7 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
             put_kphb(KPHB_DIR / "doom.kphb", sd / "KPHB/APPS/DOOM.KPHB")
             shutil.copy2(DOOM_WAD, sd / "KPHB/DOOM1.WAD")
         else:
-            ini = ini.replace(ini[ini.index("[Doom]"):ini.index("[Hello]")], "")
+            ini = ini.replace(ini[ini.index("[Doom]"):ini.index("[USB connect]")], "")
             print(f"no {DOOM_WAD} or doom.kphb (mods/assets/kphb/doom/build_doom.py): Doom left out")
         (sd / "KPHB/APPS.INI").write_text(ini, newline="")
         # The patcher is always there so that the menu can switch the mods on. MODS.OFF is that switch: a card
@@ -206,12 +207,12 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
         if mods:
             off.unlink(missing_ok=True)
         else:
-            off.write_text("runtime mods off (launcher menu, boot tab)\r\n")
+            off.write_text("runtime mods off (launcher menu, settings tab)\r\n")
         # menu theme (menu.c THEMES[].cfg): a card that has none gets one of the three at random; later runs keep it
         theme = sd / "KPHB/THEME.CFG"
         if not theme.exists():
             theme.write_text(random.choice(CARD_THEMES) + "\r\n", newline="")
-            print(f"menu theme: {theme.read_text().strip()} (looks tab, last row)")
+            print(f"menu theme: {theme.read_text().strip()} (settings tab)")
         if films:
             put_films(films, sd)
         else:
@@ -227,7 +228,7 @@ def main():
     ap.add_argument("--mode", choices=("dump", "hello", "patcher", "doom", "launcher"), default="dump")
     ap.add_argument("--mods", action=argparse.BooleanOptionalAction, default=None,
                     help="launcher: switch the runtime mods at boot on/off (default: off on a new card, else unchanged; "
-                         "also in the menu's boot tab)")
+                         "also in the menu's settings tab)")
     ap.add_argument("--films", type=Path, help="launcher: film set directory (default ext/films when it exists)")
     ap.add_argument("--dump-req", help="override C:\\DUMP.REQ contents (e.g. '130\\r\\n' or '130 rom\\r\\n')")
     ap.add_argument("--enable-script-mode", action="store_true",

@@ -1,4 +1,4 @@
-"""The runtime mods of C:\\KPHB\\MODS.INI as the menu's boot tab offers them (menu.c MODS[]), with the line the tab writes
+"""The runtime mods of C:\\KPHB\\MODS.INI as the menu offers them on its tabs (menu.c MODS[]), with the line the tab writes
 for a mod's default value, and the OK lines of PATCHER.LOG. Used by tools/kp_e2e.py (KP) and tests/test_qemu_mods_each.py."""
 import json
 import re
