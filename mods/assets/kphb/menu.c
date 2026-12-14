@@ -2,16 +2,18 @@
  * KPHB launcher menu (docs/launcher-menu-plan.md, phase 1): a resident task started by the zero-flash loader.
  *
  * Sleeps in 50 ms steps. GREEN + an AF button (AF, AF mode, AF area) held for 300 ms (not while the shutter is pressed) opens the menu: the stock
- * camera tasks are paused (api->camera_pause), the menu draws on its own OSD1 buffer, and closes with MENU or ERASE
- * (or the power switch) back to the camera. The tabs, by how their rows work (INFO goes to the next one):
+ * camera tasks are paused (api->camera_pause), the menu draws on its own OSD1 buffer, and closes with MENU, ERASE, a
+ * half-press of the shutter (or the power switch) back to the camera. INFO goes to the next tab; UP from the first row
+ * moves to the tab bar, where LEFT/RIGHT change the tab and DOWN or OK go back into the list. The tabs, by how their
+ * rows work:
  *   tools: the APPS.INI entries ([Name] / bin= / desc=) that take the screen; OK runs one (api->exec_kphb), it comes back.
  *   live:  the bg=1 entries, overlays beside the camera (api->spawn_kphb): OK starts one, OK again stops it; the check
  *          box is filled while it runs.
  *   looks: changed at once and kept on the card: look set (pentax / film / modern / adobe / pentax kf, KPHB\STYLE.CFG),
  *          its strength, 3D LUTs (KPHB\LUT.OFF = off), the menu theme (KPHB\THEME.CFG, no file = electric mint).
  *   boot:  mods at boot (KPHB\MODS.OFF = off), then the runtime mods of C:\KPHB\MODS.INI by group (image, af, video,
- *          astro, system; patcher.kphb applies them at the next start): OK on/off, LEFT/RIGHT value, "Save" writes the
- *          file; lines it does not know (patch32=...) are kept.
+ *          astro, system; patcher.kphb applies them at the next start): OK on/off, LEFT/RIGHT value; each change writes
+ *          the file at once; lines it does not know (patch32=...) are kept.
  *   about: read only, in italic: the film per Custom Image style (in the order of the camera's Custom Image menu),
  *          board version, uptime, the keys held now (a live key tester).
  *   crash: only when C:\KPHB\CRASH.TXT (the agent's exception catcher) has a record; OK deletes it. When the agent
@@ -742,11 +744,11 @@ static void draw_looks(int sel) {
         "3D LUT film grading of stills (~4 s per shot)",
         "the colours of this menu",
     };
-    label(16, 412, HELP[sel], C_DIM, 1);
+    if (sel >= 0) label(16, 412, HELP[sel], C_DIM, 1);
 }
 
-/* boot tab: the master switch (kept at once), the mods by group, Save */
-#define BOOT_ROWS (N_MODS + 2)
+/* boot tab: the master switch, then the mods by group; every change is written to the card at once */
+#define BOOT_ROWS (N_MODS + 1)
 static void draw_boot(int sel) {
     int top = list_top(sel, BOOT_ROWS);
     for (int r = 0; r < VIS_ROWS && top + r < BOOT_ROWS; r++) {
@@ -755,11 +757,6 @@ static void draw_boot(int sel) {
         if (i == 0) {
             check_box(y, mods_master, mods_master ? c : off);
             setting(y, "Mods at boot", mods_master ? "on" : "off", mods_master ? c : off);
-            continue;
-        }
-        if (i == BOOT_ROWS - 1) {
-            box(68, y + 2, 88, 28, c, 2);
-            label(80, y, "Save", c, 2);
             continue;
         }
         int m = i - 1;
@@ -774,8 +771,7 @@ static void draw_boot(int sel) {
     }
     scroll_gauge(top, BOOT_ROWS);
     if (sel == 0) label(16, 412, "apply the mods below at power-on. kept at once, then restart the camera", C_DIM, 1);
-    else if (sel < BOOT_ROWS - 1) label(16, 412, MODS[sel - 1].key, C_DIM, 1);
-    else label(16, 412, "write MODS.INI. the mods change at the next start", C_DIM, 1);
+    else if (sel > 0) label(16, 412, MODS[sel - 1].key, C_DIM, 1);
 }
 
 /* tools (live = 0) or live tab: the rows of idx[] */
@@ -789,7 +785,7 @@ static void draw_apps(int sel, const uint8_t *idx, int n, int live) {
         label(100, y, apps[idx[i]].name, c, 2);
     }
     scroll_gauge(top, n);
-    if (sel < n) label(16, 412, apps[idx[sel]].desc, C_DIM, 1);
+    if (sel >= 0 && sel < n) label(16, 412, apps[idx[sel]].desc, C_DIM, 1);
 }
 
 /* A film name as it fits the Info tab's column: without "(...)" details and a trailing " print", ".." if still long.
@@ -888,13 +884,14 @@ static void draw(int tab, int sel) {
     fb = shown == bufs[0] ? bufs[1] : bufs[0];
     fill(0, 0, W, H, C_BG);
 
-    /* header: name, a rule, and the unsaved mark or the firmware */
+    /* header: name, a rule, and the restart mark (a mod changed since the menu opened: saved, applied at the next
+     * start) or the firmware */
     int unsaved = 0;
     for (int i = 0; i < N_MODS; i++) unsaved |= mod_changed(i);
     text(16, 6, "kphb", C_TRIM, 2);
     text(88, 14, "// pentax kp", C_DIM, 1);
     fill(200, 22, unsaved ? 360 : 416, 1, C_LINE);
-    if (unsaved) label(576, 6, "unsaved", C_MARK, 2);
+    if (unsaved) label(576, 6, "restart", C_MARK, 2);
     else text(632, 14, "fw 1.31", C_DIM, 1);
 
     /* tabs share the width: 136 px each for five, 113 for six */
@@ -902,7 +899,7 @@ static void draw(int tab, int sel) {
     for (int i = 0; i < n_tabs; i++) {
         int x = 8 + i * (tw + 5);
         if (i == tab) fill(x, TAB_Y, tw, 38, C_HI);
-        else box(x, TAB_Y, tw, 38, C_LINE, 1);
+        else box(x, TAB_Y, tw, 38, sel < 0 ? C_DIM : C_LINE, 1);   /* the tab bar has the focus: brighter frames */
         char num[3] = {'0', (char)('1' + i), 0};
         text(x + 8, TAB_Y + 11, num, i == tab ? C_DARK : C_MUTED, 1);
         text(x + 30, TAB_Y + 3, TABS[i], i == tab ? C_DARK : (i == TAB_CRASH ? C_ERR : C_DIM), 2);
@@ -924,7 +921,7 @@ static void draw(int tab, int sel) {
         keys = "left/right or ok change, at once   info next tab   menu close";
     } else if (tab == TAB_BOOT) {
         draw_boot(sel);
-        keys = "ok on/off   left/right value   save, then restart   info next tab";
+        keys = "ok on/off   left/right value   saved at once, restart to apply";
     } else if (tab == TAB_ABOUT) {
         draw_info();
         keys = "info next tab   menu close";
@@ -932,8 +929,11 @@ static void draw(int tab, int sel) {
         draw_crash();
         keys = "ok delete CRASH.TXT   info next tab   menu close";
     }
+    if (sel < 0) {   /* the tab bar has the focus (UP from the first row) */
+        fill(8, TAB_Y + 41, W - 16, 2, C_HI);
+        keys = "left/right tab   down or ok into the list   menu or half-press close";
+    }
     if (status[0]) label(16, 432, status, status_color(), 1);
-    else if (tab == TAB_BOOT && unsaved) label(16, 432, "not saved: closing the menu drops these changes", C_MARK, 1);
     fill(8, 453, W - 16, 1, C_LINE);
     text(16, 459, keys, C_DIM, 1);
     show();
@@ -972,22 +972,18 @@ static void boot_key(int sel, int ok, int dir) {
                           : !want ? "mods off after restart"
                           : has_patcher() ? "mods on after restart"
                                           : "on, but no KPHB\\PATCHER.KPH on the card");
-    } else if (sel == BOOT_ROWS - 1) {
-        if (!ok) return;
-        int saved = save_mods();
-        if (saved) mark_saved();
-        put_s(status, !saved ? "could not write MODS.INI"
-                      : !mods_master ? "saved, but mods at boot is off (row 1)"
-                      : (has_patcher() ? "saved: restart the camera to apply"
-                                       : "saved, but no KPHB\\PATCHER.KPHB on the card"));
-    } else {
-        int m = sel - 1;
+    } else {   /* a mod: changed and MODS.INI written at once (no Save row); it applies at the next start */
+        int m = sel - 1, before_on = mod_on[m], before_val = mod_val[m];
         if (ok) mod_on[m] ^= 1u;
         else {
             int v = mod_val[m] + dir * MODS[m].step;
             mod_val[m] = (int16_t)(v < MODS[m].min ? MODS[m].min : (v > MODS[m].max ? MODS[m].max : v));
         }
-        status[0] = 0;
+        if (mod_on[m] == before_on && mod_val[m] == before_val) return;   /* at the end of its range: nothing to write */
+        put_s(status, !save_mods() ? "could not write MODS.INI"
+                      : !mods_master ? "saved, but mods at boot is off (row 1)"
+                      : (has_patcher() ? "saved: restart the camera to apply"
+                                       : "saved, but no KPHB\\PATCHER.KPH on the card"));
     }
 }
 
@@ -1032,7 +1028,8 @@ static void menu_session(int tab) {
     draw(tab, sel);
     wait_release();
     for (;;) {
-        if (api->key_is_down(KPHB_KEY_MENU) || api->key_is_down(KPHB_KEY_ERASE)) break;
+        /* MENU, ERASE or a half-press of the shutter close the menu */
+        if (api->key_is_down(KPHB_KEY_MENU) || api->key_is_down(KPHB_KEY_ERASE) || api->key_is_down(KPHB_KEY_SWS)) break;
         if (main_on && !api->key_is_down(KPHB_KEY_MAIN)) break;
         int dirty = 0;
         if (tab == TAB_ABOUT && info_state() != info) {
@@ -1050,12 +1047,21 @@ static void menu_session(int tab) {
             if (down && !prev[k]) {
                 dirty = 1;
                 int ok = k == K_OK, dir = k == K_LEFT ? -1 : k == K_RIGHT ? 1 : 0;
-                if (k == K_UP && sel > 0) sel--;
-                if (k == K_DOWN && sel + 1 < tab_rows(tab)) sel++;
-                if (k == K_INFO) {
-                    tab = tab + 1 < n_tabs ? tab + 1 : 0;   /* no %: the app links no divide routine */
-                    sel = 0;
+                if (k == K_UP && sel >= 0) sel--;   /* up from the first row: the tab bar (sel -1) */
+                else if (k == K_DOWN && sel < 0) sel = 0;
+                else if (k == K_DOWN && sel + 1 < tab_rows(tab)) sel++;
+                if (k == K_INFO || (sel < 0 && dir)) {   /* INFO, or LEFT/RIGHT on the tab bar: another tab */
+                    int next = k == K_INFO || dir > 0;   /* no %: the app links no divide routine */
+                    tab = next ? (tab + 1 < n_tabs ? tab + 1 : 0) : (tab > 0 ? tab - 1 : n_tabs - 1);
+                    sel = k == K_INFO ? 0 : -1;
                     status[0] = 0;
+                    prev[k] = down;
+                    continue;
+                }
+                if (sel < 0) {   /* OK on the tab bar: into the list */
+                    if (ok) sel = 0;
+                    prev[k] = down;
+                    continue;
                 }
                 if ((ok || dir) && tab == TAB_LOOKS) looks_key(sel, ok, dir);
                 if ((ok || dir) && tab == TAB_BOOT) boot_key(sel, ok, dir);

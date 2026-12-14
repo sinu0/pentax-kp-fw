@@ -23,7 +23,7 @@ ROW_Y_LOOKS = 95   # menu.c ROW_Y: the looks tab's first row, not selected while
 
 
 def n_mods():
-    """Rows in menu.c's MODS[] table (the boot tab: mods at boot first, Save after them)."""
+    """Rows in menu.c's MODS[] table (the boot tab, below mods at boot)."""
     src = (ROOT / "mods/assets/kphb/menu.c").read_text()
     table = src[src.index("MODS[] = {"):]
     return table[:table.index("\n};")].count('\n    {"')
@@ -45,7 +45,8 @@ def main():
         return
     with tempfile.TemporaryDirectory(prefix="kp-launcher-") as td:
         root, sd = kp_app.prepare("launcher", Path(td))
-        (sd / "KPHB/MODS.INI").unlink()   # start from an empty Mods tab: every row off
+        (sd / "KPHB/MODS.INI").unlink()   # start from an empty boot tab: every row off
+        (sd / "KPHB/THEME.CFG").unlink()   # the card tool picks a theme at random: start from the default, electric mint
         (sd / "KPHB/FILMS.TXT").write_text(
             "KP film looks\r\n\r\n"
             "Bright         -> Gold 200 / Ektacolor Edge  (recipe 45)\r\n"
@@ -79,6 +80,15 @@ def main():
                 for k in keys:
                     q.press(k, 120)
                     q.run(150)
+
+            # UP from the first row: the tab bar (a bright line under it); LEFT/RIGHT change the tab there, DOWN goes back
+            press("up", "right")
+            bar = q.screendump(shots / "tabbar.png")[2]
+            assert [pixel(bar, *xy) for xy in ((tab_x(1), 45), (tab_x(0), 45), (360, 85), (600, 100))] == [SEL, BG, SEL, PANEL]
+            press("left")
+            assert pixel(q.screendump(Path(td) / "tabbar2.png")[2], tab_x(0), 45) == SEL
+            press("down")
+            assert pixel(q.screendump(Path(td) / "tools.png")[2], 600, 100) == SEL
 
             # live tab: the first overlay (Histogram); its check box (inside: 76,111) is filled while it runs
             press("info")
@@ -150,10 +160,11 @@ def main():
                 assert (sd / "KPHB/MODS.OFF").exists() == (want == "off")
                 q.run(500)   # the menu redraws; a press during it is missed
             q.screendump(shots / "boot-on.png")
-            # OK turns the first mod on, Save (below the mods) writes MODS.INI with the others commented out
+            # OK turns the first mod on and writes MODS.INI at once (no Save row), the others commented out
             n = n_mods()
-            press(*(["down", "ok"] + ["down"] * n + ["ok"]))
-            assert q.wait(r"\[MENU\] MODS.INI saved \(1\)", 3000, mark), q.text()[-1500:]
+            at = len(q.log)
+            press("down", "ok")
+            assert q.wait(r"\[MENU\] MODS.INI saved \(1\)", 3000, at), q.text()[-1500:]
             ini = (sd / "KPHB/MODS.INI").read_text().splitlines()
             first = [line for _, _, line in mods_ini.defaults()]
             assert ini[1] == first[0] and ini[2:4] == ["#" + x for x in first[1:3]], ini
@@ -196,7 +207,7 @@ def main():
                 done, stalls = map(int, re.findall(r"exit .* done=(\d+) .*stalls=(\d+)", sound)[-1])
                 assert done >= 8 and stalls == 0, sound[-800:]
             q.run(300)
-            q.press("menu", 150)
+            q.press("sws", 150)   # a half-press of the shutter closes the menu (and takes no picture)
             assert q.wait(r"\[MENU\] close", 5000), q.text()[-2000:]
             inside = "\n".join(line for _, line in q.log[mark:])
             assert "New Mode Id" not in inside and "IMGP" not in inside, inside[-2000:]
@@ -210,7 +221,7 @@ def main():
             q.run(500)
             q.press("menu", 150)
             assert q.wait(r"New Mode Id 74$", 5000, at), q.text()[-2000:]
-    print("qemu launcher ok: menu, Hello, Doom x2, back to the camera, stock MENU works")
+    print("qemu launcher ok: menu, tab bar, autosave, Hello, Doom x2, half-press closes, stock MENU works")
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ Usage:
     .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --enable-script-mode
 """
 import argparse
+import random
 import shutil
 from pathlib import Path
 
@@ -78,6 +79,9 @@ APPS_INI = (
     "[Astrotracer T3]\r\nbin=C:\\KPHB\\APPS\\ASTRO3.KPHB\r\nbg=1\r\ndesc=astro: drift calibration on the stars, no GPS (RAW in LV)\r\n\r\n"
     "[MJPEG video]\r\nbin=C:\\KPHB\\APPS\\MJPEG.KPHB\r\nbg=1\r\ndesc=2K-3K, 1080p50/60, slow motion to 360p200. RAW rec, GREEN mode\r\n\r\n"
 )
+
+
+CARD_THEMES = ("mint", "pink", "blue")   # electric mint, baby pink, plasma blue (midnight only by choice)
 
 
 def put_kphb(src: Path, dst: Path) -> None:
@@ -202,7 +206,12 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
         if mods:
             off.unlink(missing_ok=True)
         else:
-            off.write_text("runtime mods off (launcher menu, Mods tab)\r\n")
+            off.write_text("runtime mods off (launcher menu, boot tab)\r\n")
+        # menu theme (menu.c THEMES[].cfg): a card that has none gets one of the three at random; later runs keep it
+        theme = sd / "KPHB/THEME.CFG"
+        if not theme.exists():
+            theme.write_text(random.choice(CARD_THEMES) + "\r\n", newline="")
+            print(f"menu theme: {theme.read_text().strip()} (looks tab, last row)")
         if films:
             put_films(films, sd)
         else:
@@ -218,7 +227,7 @@ def main():
     ap.add_argument("--mode", choices=("dump", "hello", "patcher", "doom", "launcher"), default="dump")
     ap.add_argument("--mods", action=argparse.BooleanOptionalAction, default=None,
                     help="launcher: switch the runtime mods at boot on/off (default: off on a new card, else unchanged; "
-                         "also in the menu's Mods tab)")
+                         "also in the menu's boot tab)")
     ap.add_argument("--films", type=Path, help="launcher: film set directory (default ext/films when it exists)")
     ap.add_argument("--dump-req", help="override C:\\DUMP.REQ contents (e.g. '130\\r\\n' or '130 rom\\r\\n')")
     ap.add_argument("--enable-script-mode", action="store_true",
