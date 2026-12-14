@@ -58,24 +58,25 @@ DEFAULT_MODS_INI = (
 )
 
 
+# APPS.INI, as the menu shows it: bg=0 on the tools tab, bg=1 (overlays) on the live tab, each in this order
 APPS_INI = (
-    "[Doom]\r\nbin=C:\\KPHB\\APPS\\DOOM.KPHB\r\ndesc=Doom shareware: arrows move, AF/shutter fire, OK enter, ERASE back\r\n\r\n"
-    "[Hello]\r\nbin=C:\\KPHB\\APPS\\HELLO.KPHB\r\ndesc=OSD1 colour test, writes HELLO.TXT, back after 1.5 s\r\n\r\n"
-    "[LV histogram]\r\nbin=C:\\KPHB\\APPS\\LVHIST.KPHB\r\nbg=1\r\ndesc=Luminance histogram in live view; OK again stops it\r\n\r\n"
-    "[USB connect]\r\nbin=C:\\KPHB\\APPS\\USBCONN.KPHB\r\ndesc=Tell the camera a USB cable is in (PTP without a cold boot); again = out\r\n\r\n"
-    "[USER Mode BOX]\r\nbin=C:\\KPHB\\APPS\\USERBOX.KPHB\r\ndesc=K-3 III USER BOX: save/load 8 setting banks (0..0x1AD) on SD card\r\n\r\n"
-    "[Star FWHM]\r\nbin=C:\\KPHB\\APPS\\STARFWHM.KPHB\r\nbg=1\r\ndesc=Astrophoto Assist: live star FWHM focus readout in live view; OK stops\r\n\r\n"
-    "[Tone Curve]\r\nbin=C:\\KPHB\\APPS\\TONECURV.KPHB\r\nbg=1\r\ndesc=K-3 III Tone Curve overlay in live view (ISP gamma / LV curve); OK stops\r\n\r\n"
-    "[Fine Focus]\r\nbin=C:\\KPHB\\APPS\\FINEFOC.KPHB\r\ndesc=Astrophoto Assist: calibrated micromotion focus stepper (LEFT/RIGHT, OK zero)\r\n\r\n"
-    "[Fx While Pressed]\r\nbin=C:\\KPHB\\APPS\\FXHOLD.KPHB\r\nbg=1\r\ndesc=K-3 III While Pressed: hold RAW/Fx to override setting (FXHOLD.INI); OK stops\r\n\r\n"
-    "[Star AF]\r\nbin=C:\\KPHB\\APPS\\STARAF.KPHB\r\nbg=1\r\ndesc=Astrophoto Assist: live Star AF V-curve sweep (press RAW in LV); OK stops\r\n\r\n"
-    "[AF Point H/V]\r\nbin=C:\\KPHB\\APPS\\AFHV.KPHB\r\nbg=1\r\ndesc=K-3 III AF Point Memory: separate OVF AF point for H/V orientation; OK stops\r\n\r\n"
-    "[AstroTracer T3]\r\nbin=C:\\KPHB\\APPS\\ASTRO3.KPHB\r\nbg=1\r\ndesc=K-3 III Astrotracer Type 3: GPS-less optical star drift cal (RAW in LV)\r\n\r\n"
-    "[Grad ND]\r\nbin=C:\\KPHB\\APPS\\GRADND.KPHB\r\ndesc=K-3 III Grad ND Shooting: 2-shot tilted smoothstep DNG/PPM blender\r\n\r\n"
-    "[Astro Process]\r\nbin=C:\\KPHB\\APPS\\ASTROPRC.KPHB\r\ndesc=K-3 III Astrophoto Processing: 6-stage sky/clarity/star/cast/fringe/vign\r\n\r\n"
-    "[LV Tracker]\r\nbin=C:\\KPHB\\APPS\\LVTRACK.KPHB\r\nbg=1\r\ndesc=Live View SAD Subject Tracker: press RAW in LV to lock & track target\r\n\r\n"
-    "[Focus Stack]\r\nbin=C:\\KPHB\\APPS\\FOCSTACK.KPHB\r\nbg=1\r\ndesc=Auto Focus Bracketing: press RAW to shoot N frames + micromotion steps\r\n\r\n"
-    "[MJPEG Video]\r\nbin=C:\\KPHB\\APPS\\MJPEG.KPHB\r\nbg=1\r\ndesc=HW MJPEG AVI: 2K/2.5K/3K, 1080p50/60, 720p100..360p200 slow-mo + bench (RAW rec, GREEN mode)\r\n"
+    "[User box]\r\nbin=C:\\KPHB\\APPS\\USERBOX.KPHB\r\ndesc=save / load 8 banks of camera settings on the card\r\n\r\n"
+    "[Grad ND]\r\nbin=C:\\KPHB\\APPS\\GRADND.KPHB\r\ndesc=two shots blended with a tilted graduated ND\r\n\r\n"
+    "[Fine focus]\r\nbin=C:\\KPHB\\APPS\\FINEFOC.KPHB\r\ndesc=astro: micro focus steps. left/right step, ok zero\r\n\r\n"
+    "[Astro process]\r\nbin=C:\\KPHB\\APPS\\ASTROPRC.KPHB\r\ndesc=astro: sky, stars, colour cast, fringe, vignette in 6 steps\r\n\r\n"
+    "[USB connect]\r\nbin=C:\\KPHB\\APPS\\USBCONN.KPHB\r\ndesc=tell the camera a USB cable is in (PTP, no cold boot)\r\n\r\n"
+    "[Doom]\r\nbin=C:\\KPHB\\APPS\\DOOM.KPHB\r\ndesc=shareware Doom. arrows move, af/shutter fire, erase back\r\n\r\n"
+    "[Hello]\r\nbin=C:\\KPHB\\APPS\\HELLO.KPHB\r\ndesc=screen colour test, writes HELLO.TXT, back after 1.5 s\r\n\r\n"
+    "[Histogram]\r\nbin=C:\\KPHB\\APPS\\LVHIST.KPHB\r\nbg=1\r\ndesc=luminance histogram in live view\r\n\r\n"
+    "[Tone curve]\r\nbin=C:\\KPHB\\APPS\\TONECURV.KPHB\r\nbg=1\r\ndesc=tone curve of the live view\r\n\r\n"
+    "[Fx while pressed]\r\nbin=C:\\KPHB\\APPS\\FXHOLD.KPHB\r\nbg=1\r\ndesc=hold RAW/Fx for the settings in FXHOLD.INI\r\n\r\n"
+    "[AF point H/V]\r\nbin=C:\\KPHB\\APPS\\AFHV.KPHB\r\nbg=1\r\ndesc=one viewfinder AF point for landscape, one for portrait\r\n\r\n"
+    "[Subject tracker]\r\nbin=C:\\KPHB\\APPS\\LVTRACK.KPHB\r\nbg=1\r\ndesc=live view: RAW locks onto a subject and tracks it\r\n\r\n"
+    "[Focus stack]\r\nbin=C:\\KPHB\\APPS\\FOCSTACK.KPHB\r\nbg=1\r\ndesc=RAW shoots N frames, the focus steps between them\r\n\r\n"
+    "[Star FWHM]\r\nbin=C:\\KPHB\\APPS\\STARFWHM.KPHB\r\nbg=1\r\ndesc=astro: star size in live view, for focusing\r\n\r\n"
+    "[Star AF]\r\nbin=C:\\KPHB\\APPS\\STARAF.KPHB\r\nbg=1\r\ndesc=astro: RAW in live view sweeps focus to the sharpest star\r\n\r\n"
+    "[Astrotracer T3]\r\nbin=C:\\KPHB\\APPS\\ASTRO3.KPHB\r\nbg=1\r\ndesc=astro: drift calibration on the stars, no GPS (RAW in LV)\r\n\r\n"
+    "[MJPEG video]\r\nbin=C:\\KPHB\\APPS\\MJPEG.KPHB\r\nbg=1\r\ndesc=2K-3K, 1080p50/60, slow motion to 360p200. RAW rec, GREEN mode\r\n\r\n"
 )
 
 
@@ -187,7 +188,7 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
             put_kphb(KPHB_DIR / "doom.kphb", sd / "KPHB/APPS/DOOM.KPHB")
             shutil.copy2(DOOM_WAD, sd / "KPHB/DOOM1.WAD")
         else:
-            ini = ini[ini.index("[Hello]"):]
+            ini = ini.replace(ini[ini.index("[Doom]"):ini.index("[Hello]")], "")
             print(f"no {DOOM_WAD} or doom.kphb (mods/assets/kphb/doom/build_doom.py): Doom left out")
         (sd / "KPHB/APPS.INI").write_text(ini, newline="")
         # The patcher is always there so that the menu can switch the mods on. MODS.OFF is that switch: a card

@@ -348,9 +348,9 @@ def c_shot_lv_af():
 def c_menu():
     lv_off()
     need(state()["gui_mode"] == 1, "not on the status screen")
-    print("    Hold GREEN+AF (or GREEN+INFO): the KPHB menu opens. INFO walks Apps, Mods, Info, Crash; MENU closes it.")
+    print("    Hold GREEN+AF (or GREEN+INFO): the KPHB menu opens. INFO walks tools, live, looks, boot, about (crash only with a record); MENU closes it.")
     input("    Enter when done ")
-    need(ask("Menu opened, the Info tab did not flicker, the Crash tab showed the last crash or 'no crash caught'?"),
+    need(ask("Menu opened, the about tab did not flicker, a crash tab only when CRASH.TXT has a record?"),
          "launcher menu")
     return "menu ok"
 

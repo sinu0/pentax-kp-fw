@@ -3,18 +3,21 @@
  *
  * Sleeps in 50 ms steps. GREEN + an AF button (AF, AF mode, AF area) held for 300 ms (not while the shutter is pressed) opens the menu: the stock
  * camera tasks are paused (api->camera_pause), the menu draws on its own OSD1 buffer, and closes with MENU or ERASE
- * (or the power switch) back to the camera.
- *   Apps tab: the entries of C:\KPHB\APPS.INI ([Name] / bin= / desc= / bg=1); OK runs one (api->exec_kphb) and
- *   comes back; a bg=1 app (an overlay) starts in the background instead (api->spawn_kphb) and OK again stops it.
- *   Its check box is filled while it runs.
- *   Mods tab: row 1 the look set (pentax / film / modern / adobe / pentax kf), row 2 its strength, row 3 3D LUTs, row 4 mods at boot (KPHB/MODS.OFF = off), then the runtime mods of C:\KPHB\MODS.INI (patcher.kphb applies them at the next boot): OK turns one
- *   on/off, LEFT/RIGHT change its value, "Save" writes the file; lines it does not know (patch32=...) are kept.
- *   Info tab: board version, uptime, the film per Custom Image style (C:\KPHB\FILMS.TXT, in the order of the
- *   camera's Custom Image menu) and the keys held now (a live key tester).
- *   Crash tab: the last record of the agent's exception catcher (C:\KPHB\CRASH.TXT); OK deletes it. When the agent
- *   catches a fault (it parks the faulting task, the camera runs on) the menu opens on this tab by itself.
- * INFO goes to the next tab.
- * Two looks: the classic one (default) and a terminal-style neon one, picked by the card file C:\KPHB\NEON.ON.
+ * (or the power switch) back to the camera. The tabs, by how their rows work (INFO goes to the next one):
+ *   tools: the APPS.INI entries ([Name] / bin= / desc=) that take the screen; OK runs one (api->exec_kphb), it comes back.
+ *   live:  the bg=1 entries, overlays beside the camera (api->spawn_kphb): OK starts one, OK again stops it; the check
+ *          box is filled while it runs.
+ *   looks: changed at once and kept on the card: look set (pentax / film / modern / adobe / pentax kf, KPHB\STYLE.CFG),
+ *          its strength, 3D LUTs (KPHB\LUT.OFF = off), the menu theme (KPHB\THEME.CFG, no file = electric mint).
+ *   boot:  mods at boot (KPHB\MODS.OFF = off), then the runtime mods of C:\KPHB\MODS.INI by group (image, af, video,
+ *          astro, system; patcher.kphb applies them at the next start): OK on/off, LEFT/RIGHT value, "Save" writes the
+ *          file; lines it does not know (patch32=...) are kept.
+ *   about: read only, in italic: the film per Custom Image style (in the order of the camera's Custom Image menu),
+ *          board version, uptime, the keys held now (a live key tester).
+ *   crash: only when C:\KPHB\CRASH.TXT (the agent's exception catcher) has a record; OK deletes it. When the agent
+ *          catches a fault (it parks the faulting task, the camera runs on) the menu opens on this tab by itself.
+ * The menu opens on tools, or on live when APPS.INI has only overlays.
+ * Older cards: KPHB\NEON.ON (and no THEME.CFG) = the midnight theme, the look it used to pick.
  * Needs KPHB API v2 (loader_ram.bin).
  */
 #include <stdint.h>
@@ -27,19 +30,47 @@
 #define VIS_ROWS 9
 #define HOLD_MS  300u
 
-/* 0xAABBGGRR. Deep blue-black ground, indigo hairlines, the selection as a bright aqua bar, a little pink trim. */
-#define C_BG     0xFF120A0Au
-#define C_PANEL  0xFF1A0F0Fu
-#define C_LINE   0xFF4A2626u
-#define C_MUTED  0xFF885A5Eu   /* decoration only, never information */
-#define C_DIM    0xFFC8969Au
-#define C_TEXT   0xFFFFE6E8u
-#define C_DARK   0xFF120A0Au
-#define C_HI     0xFFFFF000u   /* the selection */
-#define C_TRIM   0xFFD62BFFu   /* name and frame corners */
-#define C_MARK   0xFF00F2FFu   /* edited, not saved */
-#define C_OK     0xFF6EAE5Fu
-#define C_ERR    0xFF5A60D0u
+/* Themes (KPHB\THEME.CFG holds the cfg name; no file or an unknown name = the first). Black ground, the text in one
+ * colour and its darker steps, white as the accent (selection, trim); colour only with a meaning. 0xAABBGGRR. */
+#define RGB(r, g, b) (0xFF000000u | (uint32_t)(b) << 16 | (uint32_t)(g) << 8 | (uint32_t)(r))
+typedef struct {
+    const char *cfg, *name;
+    uint32_t bg, panel, line, muted, dim, text, hi, trim, mark, ok;
+} theme_t;
+static const theme_t THEMES[] = {
+    /* text #3CF5C8; dim 65 %, muted 35 %, line 25 % of it */
+    {"mint", "electric mint", RGB(0, 0, 0), RGB(10, 10, 10), RGB(0x0F, 0x3D, 0x32), RGB(0x15, 0x56, 0x46),
+     RGB(0x27, 0x9F, 0x82), RGB(0x3C, 0xF5, 0xC8), RGB(255, 255, 255), RGB(255, 255, 255), RGB(255, 255, 255),
+     RGB(255, 255, 255)},
+    /* text #FF91A4 */
+    {"pink", "baby pink", RGB(0, 0, 0), RGB(10, 10, 10), RGB(0x40, 0x24, 0x29), RGB(0x59, 0x33, 0x39),
+     RGB(0xA6, 0x5E, 0x6B), RGB(0xFF, 0x91, 0xA4), RGB(255, 255, 255), RGB(255, 255, 255), RGB(255, 255, 255),
+     RGB(255, 255, 255)},
+    /* text #008CFF; dim 75 %: at 65 % the blue is too dark on black */
+    {"blue", "plasma blue", RGB(0, 0, 0), RGB(10, 10, 10), RGB(0x00, 0x23, 0x40), RGB(0x00, 0x3D, 0x70),
+     RGB(0x00, 0x69, 0xBF), RGB(0x00, 0x8C, 0xFF), RGB(255, 255, 255), RGB(255, 255, 255), RGB(255, 255, 255),
+     RGB(255, 255, 255)},
+    /* the first look: deep blue-black, indigo hairlines, an aqua selection, a little pink trim, yellow for unsaved */
+    {"midnight", "midnight", 0xFF120A0Au, 0xFF1A0F0Fu, 0xFF4A2626u, 0xFF885A5Eu, 0xFFC8969Au, 0xFFFFE6E8u,
+     0xFFFFF000u, 0xFFD62BFFu, 0xFF00F2FFu, 0xFF6EAE5Fu},
+};
+#define N_THEMES ((int)(sizeof(THEMES) / sizeof(THEMES[0])))
+#define THEME_CFG "C:\\KPHB\\THEME.CFG"
+static int theme;
+#define T        (&THEMES[theme])
+#define C_BG     (T->bg)
+#define C_PANEL  (T->panel)
+#define C_LINE   (T->line)
+#define C_MUTED  (T->muted)   /* decoration only, never information */
+#define C_DIM    (T->dim)
+#define C_TEXT   (T->text)
+#define C_DARK   (T->bg)      /* text on the selection */
+#define C_HI     (T->hi)      /* the selection */
+#define C_TRIM   (T->trim)    /* name and frame corners */
+#define C_MARK   (T->mark)    /* edited, not saved */
+#define C_OK     (T->ok)
+#define C_ERR    RGB(0xFF, 0x50, 0x50)
+#define C_LUT    0xFF50C0FFu  /* amber: a look that is a 3D LUT alone (about tab) */
 #define C_WHITE  0xFFF0F0F0u   /* blue screen only */
 
 /* layout: header, tabs, the framed panel with VIS_ROWS rows, three footer lines */
@@ -63,7 +94,9 @@ typedef struct {
 
 static app_t apps[MAX_APPS];
 static int n_apps;
-static uint8_t neon;       /* KPHB\NEON.ON on the card: the neon look */
+/* the tools tab (bg=0) and the live tab (bg=1): indices into apps[], in APPS.INI order */
+static uint8_t tools[MAX_APPS], lives[MAX_APPS];
+static int n_tools, n_lives;
 static int running = -1;   /* the overlay this menu started and has not stopped (overlays never end by themselves) */
 static char status[48];
 static char crash[1024];   /* the last [CRASH] record */
@@ -98,25 +131,33 @@ static const char *const MONO_CHOICES[]   = {"std", "hard", "soft", "red", "oran
 static const char *const AFC_CHOICES[]    = {"1:sticky", "2:calm", "3:stock", "4:fast", "5:snappy"};
 static const char *const CROP_CHOICES[]   = {"1.3x", "1.7x"};
 
+/* by group (MOD_GROUP); MODS.INI is written in this order, read in any */
 static const mod_def_t MODS[] = {
+    /* image */
+    {"custom_image_radiant","Radiant -> KF",      0,    5,  1,    0, CIM_CHOICES, 1},     /* 6 KF v1.33 looks */
+    {"custom_image_mono",   "Muted -> Mono",      0,    5,  1,    1, MONO_CHOICES, 1},    /* K-3 III Mono / filters */
+    {"crop_43_mode",        "Crop 4:3 ->",        0,    1,  1,    1, CROP_CHOICES, 1},    /* K-3 III 1.3x / 1.7x */
+    /* af */
+    {"afc_sensitivity",     "AF.C Sensitivity",   1,    5,  1,    5, AFC_CHOICES, 0},     /* K-3 III 5-level AF.C */
+    {"lv_af_speed",         "LV AF speed",     5000,12000,500, 9000, 0, 0},               /* still LV screw-drive */
+    {"eye_af_side",         "Eye AF (LV face)",   1,    2,  1,    1, EYE_CHOICES, 0},     /* off = stock auto */
+    {"focus_limit_pulses",  "Focus Limit pls",  500,16000,500, 3000, 0, 0},               /* universal AF limiter */
+    /* video */
     {"bitrate_factor_pct",  "Bitrate %",        100,  200, 10,  150, 0, 0},
     {"no_25min_limit",      "No 25 min limit",    1,    1,  1,    1, 0, 0},
     {"zebra_high",          "Zebra high",       200,  255,  5,  235, 0, 0},
     {"zebra_low",           "Zebra low",          0,   64,  4,   16, 0, 0},
     {"movie_af_speed",      "Movie AF speed",   400, 2500, 50, 1250, 0, 0},
     {"movie_af_wobble_pct", "Movie AF wobble %", 25,  150,  5,   75, 0, 0},
-    {"lv_af_speed",         "LV AF speed",     5000,12000,500, 9000, 0, 0},               /* still LV screw-drive */
-    {"focus_limit_pulses",  "Focus Limit pls",  500,16000,500, 3000, 0, 0},               /* universal AF limiter */
-    {"eye_af_side",         "Eye AF (LV face)",   1,    2,  1,    1, EYE_CHOICES, 0},     /* off = stock auto */
-    {"afc_sensitivity",     "AF.C Sensitivity",   1,    5,  1,    5, AFC_CHOICES, 0},     /* K-3 III 5-level AF.C */
+    /* astro */
     {"astrotracer_speed_pct","AstroTracer %",    25,  100, 25,   50, 0, 0},               /* 50 = Type 2 half-speed */
-    {"custom_image_radiant","Radiant -> KF",      0,    5,  1,    0, CIM_CHOICES, 1},     /* 6 KF v1.33 looks */
-    {"custom_image_mono",   "Muted -> Mono",      0,    5,  1,    1, MONO_CHOICES, 1},    /* K-3 III Mono / filters */
-    {"crop_43_mode",        "Crop 4:3 ->",        0,    1,  1,    1, CROP_CHOICES, 1},    /* K-3 III 1.3x / 1.7x */
+    /* system */
     {"usb_normal",          "USB as stock",       1,    1,  1,    1, 0, 0},               /* MSC/PTP instead of "PC DEBUG" */
     {"debug_banner",        "DebugMode label",    0,    1,  1,    0, BANNER_CHOICES, 1},  /* text value */
 };
 #define N_MODS ((int)(sizeof(MODS) / sizeof(MODS[0])))
+static const char *const MOD_GROUP[] = {"image", "image", "image", "af", "af", "af", "af", "video", "video", "video", "video", "video", "video", "astro", "system", "system"};
+typedef char mod_group_size_check[sizeof(MOD_GROUP) / sizeof(MOD_GROUP[0]) == N_MODS ? 1 : -1];
 #define MODS_HEADER "# Pentax KP fw 1.31 runtime mods (applied in RAM at boot, zero NAND writes)"
 
 static uint8_t mod_on[N_MODS];
@@ -172,23 +213,29 @@ static void fill(int x, int y, int w, int h, uint32_t c) {
         for (int i = x; i < x + w && i < (int)W; i++) fb[j * (int)W + i] = c;
 }
 
+/* the menu's own zero, a narrow oval: the font's has a bar across and reads as 8 */
+static const unsigned char ZERO[16] = {0, 0, 0, 0x18, 0x3c, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3c, 0x18, 0, 0, 0, 0};
+
 /* text at scale s (2: 16x32 cells, 45 per line); returns the x after it. lower: show ASCII in lower case (drawing only:
- * the strings keep their case, MODS.INI stores some of them) */
-static int glyphs(int x, int y, const char *s, uint32_t c, int sc, int lower) {
+ * the strings keep their case, MODS.INI stores some of them). italic: the rows are sheared, the upper ones further right
+ * (up to 3*sc px past the last cell) */
+static int glyphs(int x, int y, const char *s, uint32_t c, int sc, int lower, int italic) {
     for (; *s && x + 8 * sc <= (int)W; s++, x += 8 * sc) {
         unsigned ch = (unsigned char)*s;
         if (ch < 32u || ch > 126u) ch = '?';
         if (lower && ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
-        const unsigned char *g = g_font8x16[ch - 32u];
+        const unsigned char *g = ch == '0' ? ZERO : g_font8x16[ch - 32u];
         for (int r = 0; r < 16; r++)
             for (int b = 0; b < 8; b++)
-                if (g[r] & (0x80u >> b)) fill(x + b * sc, y + r * sc, sc, sc, c);
+                if (g[r] & (0x80u >> b)) fill(x + b * sc + (italic ? ((15 - r) >> 2) * sc : 0), y + r * sc, sc, sc, c);
     }
     return x;
 }
 
-static int text(int x, int y, const char *s, uint32_t c, int sc) { return glyphs(x, y, s, c, sc, 0); }
-static int label(int x, int y, const char *s, uint32_t c, int sc) { return glyphs(x, y, s, c, sc, 1); }
+static int text(int x, int y, const char *s, uint32_t c, int sc) { return glyphs(x, y, s, c, sc, 0, 0); }
+static int label(int x, int y, const char *s, uint32_t c, int sc) { return glyphs(x, y, s, c, sc, 1, 0); }
+/* italic = read only (the Info tab); upright = something OK / LEFT / RIGHT changes */
+static int slant(int x, int y, const char *s, uint32_t c, int sc) { return glyphs(x, y, s, c, sc, 1, 1); }
 
 static void box(int x, int y, int w, int h, uint32_t c, int t) {
     fill(x, y, w, t, c);
@@ -218,7 +265,9 @@ static void mark_saved(void) {
 static uint32_t status_color(void) {
     if (starts(status, "failed") || starts(status, "could not") || starts(status, "another") ||
         starts(status, "power cycle") || starts(status, "saved, but")) return C_ERR;
-    if (starts(status, "started") || starts(status, "saved") || starts(status, "3D LUTs")) return C_OK;
+    if (starts(status, "started") || starts(status, "saved") || starts(status, "3D LUTs") ||
+        starts(status, "theme") || starts(status, "look set") || starts(status, "strength") || starts(status, "mods o"))
+        return C_OK;
     return C_TEXT;
 }
 
@@ -279,7 +328,12 @@ static void load_apps(void) {
         }
         line = *end ? end + 1 : end;
     }
-    api->printf("[MENU] %d apps in APPS.INI\n", n_apps);
+    n_tools = n_lives = 0;
+    for (int i = 0; i < n_apps; i++) {
+        if (apps[i].bg) lives[n_lives++] = (uint8_t)i;
+        else tools[n_tools++] = (uint8_t)i;
+    }
+    api->printf("[MENU] %d apps in APPS.INI (%d tools, %d live)\n", n_apps, n_tools, n_lives);
 }
 
 /* --- FILMS.TXT (kp2/tools/kpfilms.py): "<style>  -> <film>  (details)" per line --- */
@@ -517,6 +571,37 @@ static int set_mods(int on) {
     return ok;
 }
 
+/* --- menu theme (looks tab, last row; KPHB\THEME.CFG = the cfg name, no file or an unknown name = the first) --- */
+static void load_theme(void) {
+    char b[16];
+    uint32_t h = 0, size = 0, n = 0;
+    theme = 0;
+    if (!api->file_open(THEME_CFG, KPHB_O_RDONLY, &h)) {
+        if (api->file_open("C:\\KPHB\\NEON.ON", KPHB_O_RDONLY, &h)) {   /* older cards: NEON.ON = that look */
+            api->file_close(h);
+            theme = N_THEMES - 1;
+        }
+        return;
+    }
+    api->file_size(h, &size);
+    if (size >= sizeof(b)) size = sizeof(b) - 1u;
+    if (!api->file_read(h, b, size)) size = 0;
+    api->file_close(h);
+    b[size] = 0;
+    while (b[n] > ' ') n++;
+    for (int i = 0; i < N_THEMES; i++)
+        if (str_eq_n(b, THEMES[i].cfg, n)) theme = i;
+}
+
+static int set_theme(int i) {
+    char cfg[16];
+    put_s(put_s(cfg, THEMES[i].cfg), "\r\n");
+    int ok = write_file(THEME_CFG, cfg);
+    if (ok) theme = i;
+    api->printf("[MENU] theme %s (%d)\n", THEMES[i].cfg, ok);
+    return ok;
+}
+
 static int has_patcher(void) {
     uint32_t h = 0;
     /* 8.3 name first, as the loader's load_kphb: FAT32 cards open no long names on the KP */
@@ -568,24 +653,24 @@ static const char *crash_line(const char *l, char *row, uint32_t n) {
 static void draw_bsod(void) {
     fb = shown == bufs[0] ? bufs[1] : bufs[0];
     fill(0, 0, W, H, C_BSOD);
-    text(40, 24, ":(", C_TEXT, 4);
-    text(40, 100, "KPHB caught an error", C_TEXT, 2);
+    text(40, 24, ":(", C_WHITE, 4);
+    text(40, 100, "KPHB caught an error", C_WHITE, 2);
     char row[92];
     const char *l = crash_line(crash, row, sizeof(row));
     int fw = 0;
     for (const char *q = row; *q; q++) if (q[0] == '(' && q[1] == 'f') fw = 1;
-    text(40, 140, fw ? "in firmware code (a mod may have caused it)." : "in a KPHB module (one of our mods).", C_TEXT, 1);
-    text(40, 158, "That task is stopped; the camera runs on. Power-cycle it soon.", C_TEXT, 1);
+    text(40, 140, fw ? "in firmware code (a mod may have caused it)." : "in a KPHB module (one of our mods).", C_WHITE, 1);
+    text(40, 158, "That task is stopped; the camera runs on. Power-cycle it soon.", C_WHITE, 1);
     int y = 196;
     for (int first = 1; l && y < (int)H - 64; first = 0) {
         if (!first) l = crash_line(l, row, sizeof(row));
         if (!l || !row[0]) break;
         if (row[0] == 't' && row[1] == 'a') continue;   /* "task N parked ...": said above */
-        text(40, y, row, first ? C_TEXT : 0xFFE0C0C0u, 1);
+        text(40, y, row, first ? C_WHITE : 0xFFE0C0C0u, 1);
         y += 18;
     }
-    text(40, H - 56, "Saved to C:\\KPHB\\CRASH.TXT (and the Studio camera log).", C_TEXT, 1);
-    text(40, H - 34, "MENU: back to the camera    INFO: KPHB menu", C_TEXT, 1);
+    text(40, H - 56, "Saved to C:\\KPHB\\CRASH.TXT (and the Studio camera log).", C_WHITE, 1);
+    text(40, H - 34, "MENU: back to the camera    INFO: KPHB menu", C_WHITE, 1);
     show();
 }
 
@@ -629,70 +714,124 @@ static void check_box(int y, int on, uint32_t c) {
     if (on) fill(72, y + 12, 8, 8, c);
 }
 
-static void draw_mods(int sel) {
-    int total = N_MODS + 5;   /* look set, strength, 3D LUTs, mods at boot, then the mods, then Save */
-    int top = list_top(sel, total);
-    for (int r = 0; r < VIS_ROWS && top + r < total; r++) {
+/* a row's name and value: dim when off */
+#define VAL_X 480
+static void setting(int y, const char *name, const char *value, uint32_t c) {
+    label(100, y, name, c, 2);
+    label(VAL_X, y, value, c, 2);
+}
+
+/* looks tab: all four rows change at once and are kept on the card */
+#define LOOKS_ROWS 4
+static void draw_looks(int sel) {
+    for (int i = 0; i < LOOKS_ROWS; i++) {
+        int y = ROW_Y + i * ROW_H, on_sel = i == sel;
+        uint32_t c = row_start(y, on_sel, i + 1), off = on_sel ? C_DARK : C_DIM;
+        char v[8];
+        if (i == 0) setting(y, "Look set", STYLE_LABEL[style_set], c);
+        if (i == 1) setting(y, "Strength", (put_s(put_u(v, style_pct), "%"), v), style_set ? c : off);
+        if (i == 2) {
+            check_box(y, lut_on, lut_on ? c : off);
+            setting(y, "3D LUTs", lut_on ? "on" : "off", lut_on ? c : off);
+        }
+        if (i == 3) setting(y, "Theme", THEMES[theme].name, c);
+    }
+    static const char *const HELP[LOOKS_ROWS] = {
+        "the camera's own looks or a set of yours. then re-select the Custom Image",
+        "how strong the set is. then re-select the Custom Image",
+        "3D LUT film grading of stills (~4 s per shot)",
+        "the colours of this menu",
+    };
+    label(16, 412, HELP[sel], C_DIM, 1);
+}
+
+/* boot tab: the master switch (kept at once), the mods by group, Save */
+#define BOOT_ROWS (N_MODS + 2)
+static void draw_boot(int sel) {
+    int top = list_top(sel, BOOT_ROWS);
+    for (int r = 0; r < VIS_ROWS && top + r < BOOT_ROWS; r++) {
         int i = top + r, y = ROW_Y + r * ROW_H, on_sel = i == sel;
-        if (i == N_MODS + 4) {
-            uint32_t c = row_start(y, on_sel, i + 1);
+        uint32_t c = row_start(y, on_sel, i + 1), off = on_sel ? C_DARK : C_DIM;
+        if (i == 0) {
+            check_box(y, mods_master, mods_master ? c : off);
+            setting(y, "Mods at boot", mods_master ? "on" : "off", mods_master ? c : off);
+            continue;
+        }
+        if (i == BOOT_ROWS - 1) {
             box(68, y + 2, 88, 28, c, 2);
             label(80, y, "Save", c, 2);
             continue;
         }
-        uint32_t c = row_start(y, on_sel, i + 1);
-        uint32_t off = on_sel ? C_DARK : C_DIM;
-        if (i < 2) {
-            char v[8];
-            if (i == 1) put_s(put_u(v, style_pct), "%");
-            label(100, y, i == 0 ? "Looks" : "Strength", c, 2);
-            label(544, y, i == 0 ? STYLE_LABEL[style_set] : v, i == 1 && !style_set ? off : c, 2);
-            continue;
-        }
-        if (i == 2) {
-            check_box(y, lut_on, lut_on ? c : off);
-            label(100, y, "3D LUTs", lut_on ? c : off, 2);
-            label(544, y, lut_on ? "on" : "off", lut_on ? c : off, 2);
-            continue;
-        }
-        if (i == 3) {
-            check_box(y, mods_master, mods_master ? c : off);
-            label(100, y, "Mods at boot", mods_master ? c : off, 2);
-            label(544, y, mods_master ? "on" : "off", mods_master ? c : off, 2);
-            continue;
-        }
-        int m = i - 4;
-        check_box(y, mod_on[m], mod_on[m] ? c : off);
-        label(100, y, MODS[m].label, mod_on[m] ? c : off, 2);
+        int m = i - 1;
         char v[16];
         if (MODS[m].choices) put_s(v, MODS[m].choices[mod_val[m] - MODS[m].min]);
         else if (MODS[m].min == MODS[m].max) put_s(v, "");
         else put_u(v, (uint32_t)mod_val[m]);
-        label(544, y, v, mod_on[m] ? c : off, 2);
-        if (mod_changed(m)) fill(678, y + 12, 8, 8, on_sel ? C_DARK : C_MARK);
+        check_box(y, mod_on[m], mod_on[m] ? c : off);
+        setting(y, MODS[m].label, v, mod_on[m] ? c : off);
+        label(628, y + 8, MOD_GROUP[m], on_sel ? C_DARK : C_MUTED, 1);
+        if (mod_changed(m)) fill(680, y + 12, 8, 8, on_sel ? C_DARK : C_MARK);
     }
-    scroll_gauge(top, total);
-    if (sel == 0) label(16, 412, "left/right: camera looks or a set of your own. then re-select the Custom Image", C_DIM, 1);
-    if (sel == 1) label(16, 412, "left/right: how strong the set is. then re-select the Custom Image", C_DIM, 1);
-    if (sel == 2) label(16, 412, "3D LUT film grading of stills (~4 s per shot), switched at once and kept", C_DIM, 1);
-    if (sel == 3) label(16, 412, "apply the mods below at power-on; kept at once, restart the camera", C_DIM, 1);
+    scroll_gauge(top, BOOT_ROWS);
+    if (sel == 0) label(16, 412, "apply the mods below at power-on. kept at once, then restart the camera", C_DIM, 1);
+    else if (sel < BOOT_ROWS - 1) label(16, 412, MODS[sel - 1].key, C_DIM, 1);
+    else label(16, 412, "write MODS.INI. the mods change at the next start", C_DIM, 1);
 }
 
-static void draw_apps(int sel) {
-    if (!n_apps) label(32, ROW_Y + 8, "no apps: C:\\KPHB\\APPS.INI is missing", C_DIM, 1);
-    int top = list_top(sel, n_apps);
-    for (int r = 0; r < VIS_ROWS && top + r < n_apps; r++) {
+/* tools (live = 0) or live tab: the rows of idx[] */
+static void draw_apps(int sel, const uint8_t *idx, int n, int live) {
+    if (!n) label(32, ROW_Y + 8, live ? "no overlays in C:\\KPHB\\APPS.INI" : "no tools in C:\\KPHB\\APPS.INI", C_DIM, 1);
+    int top = list_top(sel, n);
+    for (int r = 0; r < VIS_ROWS && top + r < n; r++) {
         int i = top + r, y = ROW_Y + r * ROW_H;
         uint32_t c = row_start(y, i == sel, i + 1);
-        if (apps[i].bg) check_box(y, i == running, c);   /* only an overlay can be active while the menu is open */
-        label(100, y, apps[i].name, c, 2);
-        if (apps[i].bg) label(628, y + 8, "overlay", i == sel ? C_DARK : C_DIM, 1);
+        if (live) check_box(y, idx[i] == running, c);   /* only an overlay can be active while the menu is open */
+        label(100, y, apps[idx[i]].name, c, 2);
     }
-    scroll_gauge(top, n_apps);
-    if (sel < n_apps) label(16, 412, apps[sel].desc, C_DIM, 1);
+    scroll_gauge(top, n);
+    if (sel < n) label(16, 412, apps[idx[sel]].desc, C_DIM, 1);
 }
 
+/* A film name as it fits the Info tab's column: without "(...)" details and a trailing " print", ".." if still long.
+ * FILMS.TXT keeps the full text. */
+#define FILM_CHARS 29
+static void short_film(char *dst, const char *src) {
+    char t[52];
+    uint32_t n = 0;
+    int depth = 0;
+    for (; *src && n < sizeof(t) - 1u; src++) {
+        if (*src == '(') {
+            depth++;
+            if (n && t[n - 1] == ' ') n--;
+        } else if (*src == ')' && depth) depth--;
+        else if (!depth) t[n++] = *src;
+    }
+    t[n] = 0;
+    if (n > 6u && str_eq_n(t + n - 6, " print", 6)) t[n -= 6u] = 0;
+    if (n > FILM_CHARS) {
+        t[FILM_CHARS - 2] = t[FILM_CHARS - 1] = '.';
+        t[FILM_CHARS] = 0;
+    }
+    put_s(dst, t);
+}
+
+/* The about tab. Read only, so italic. The film list is at scale 2 like the other tabs' rows: all styles on one screen, 26 px apart
+ * (a glyph's ink is 26 of its 32 rows). Board line and key tester sit in the footer's two free lines. */
 static void draw_info(void) {
+    int any_lut = 0;
+    for (int i = 0; i < N_STYLES; i++) {
+        int y = 89 + i * 26;
+        int off = film_lut_only[i] && !lut_on;
+        int set = films[i][0] && !off;
+        char name[52];
+        if (set) short_film(name, films[i]);
+        else put_s(name, off ? "stock (3d luts off)" : (n_films < 0 ? "?" : "stock"));
+        /* the one name too long for the column */
+        slant(20, y, str_eq_n("Cross Processing", STYLES[i], 16) ? "Cross Process" : STYLES[i], set ? C_TEXT : C_DIM, 2);
+        slant(240, y, name, !set ? C_DIM : film_lut_only[i] ? C_LUT : C_TEXT, 2);
+        any_lut |= set && film_lut_only[i];
+    }
+
     char line[48], *p;
     p = put_s(line, "board ver 0x");
     uint32_t bv = *(const volatile uint8_t *)api->board_ver_addr;
@@ -701,38 +840,27 @@ static void draw_info(void) {
     p = put_s(p, "    uptime ");
     p = put_u(p, api->ticks_ms() / 1000u);
     put_s(p, " s");
-    text(32, 100, line, C_TEXT, 1);
-    fill(16, 120, W - 32, 1, C_LINE);
-    label(32, 126, "custom image", C_DIM, 1);
-    label(184, 126, "film", C_DIM, 1);
+    glyphs(16, 412, line, C_DIM, 1, 0, 1);
     p = put_s(line, "looks ");
     p = put_s(p, STYLE_LABEL[style_set]);
     if (style_set) put_s(put_u(put_s(p, " "), style_pct), "%");
-    label(400, 100, line, C_TEXT, 1);
-    if (n_films < 0) label(400, 126, "no film list on the card", C_DIM, 1);
-    for (int i = 0; i < N_STYLES; i++) {
-        int y = 146 + i * 18;
-        int off = film_lut_only[i] && !lut_on;
-        int set = films[i][0] && !off;
-        label(32, y, STYLES[i], set ? C_TEXT : C_DIM, 1);
-        label(184, y, set ? films[i] : (off ? "stock (3d luts off)" : (n_films < 0 ? "?" : "stock")),
-              set ? C_TEXT : C_DIM, 1);
-        if (set && film_lut_only[i]) label(624, y, "lut only", C_DIM, 1);
-    }
-    fill(16, 366, W - 32, 1, C_LINE);
-    label(32, 378, "keys held", C_DIM, 1);
-    int x = 120, y = 376, none = 1;
+    slant(328, 412, line, C_TEXT, 1);
+    if (style_set && n_films < 0) slant(328, 432, "no film list on the card", C_DIM, 1);
+    else if (any_lut) slant(520, 412, "amber: 3d lut only", C_LUT, 1);
+
+    slant(16, 432, "keys held", C_DIM, 1);
+    int x = 104, none = 1;
     for (uint32_t i = 0; i < N_KEYS; i++) {
         if (!api->key_is_down(KEYS[i].id)) continue;
         int w = 8;
         for (const char *q = KEYS[i].name; *q; q++) w += 8;
-        if (x + w > (int)W - 32) break;
-        fill(x, y, w, 20, C_HI);
-        label(x + 4, y + 2, KEYS[i].name, C_DARK, 1);
+        if (x + w > (int)W - 16) break;
+        fill(x, 430, w, 20, C_HI);
+        label(x + 4, 432, KEYS[i].name, C_DARK, 1);
         x += w + 6;
         none = 0;
     }
-    if (none) label(120, 378, "none. hold a key to test it", C_DIM, 1);
+    if (none) slant(104, 432, "none. hold a key to test it", C_DIM, 1);
 }
 
 static void draw_crash(void) {
@@ -743,7 +871,20 @@ static void draw_crash(void) {
         text(20, y, row, y == ROW_Y + 8 ? C_MARK : C_TEXT, 1);
 }
 
-static void draw_neon(int tab, int sel) {
+enum { TAB_TOOLS, TAB_LIVE, TAB_LOOKS, TAB_BOOT, TAB_ABOUT, TAB_CRASH };
+static const char *const TABS[6] = {"tools", "live", "looks", "boot", "about", "crash"};
+static int n_tabs;   /* 6 while there is a crash record (or was, at open), else 5 */
+
+static int tab_rows(int tab) {
+    return tab == TAB_TOOLS ? n_tools : tab == TAB_LIVE ? n_lives : tab == TAB_LOOKS ? LOOKS_ROWS
+         : tab == TAB_BOOT ? BOOT_ROWS : 0;
+}
+
+static void draw(int tab, int sel) {
+    if (bsod) {
+        draw_bsod();
+        return;
+    }
     fb = shown == bufs[0] ? bufs[1] : bufs[0];
     fill(0, 0, W, H, C_BG);
 
@@ -756,14 +897,15 @@ static void draw_neon(int tab, int sel) {
     if (unsaved) label(576, 6, "unsaved", C_MARK, 2);
     else text(632, 14, "fw 1.31", C_DIM, 1);
 
-    static const char *const TABS[4] = {"apps", "mods", "info", "crash"};
-    for (int i = 0; i < 4; i++) {
-        int x = 8 + i * 177;
-        if (i == tab) fill(x, TAB_Y, 172, 38, C_HI);
-        else box(x, TAB_Y, 172, 38, C_LINE, 1);
+    /* tabs share the width: 136 px each for five, 113 for six */
+    int tw = ratio(W - 16 - (n_tabs - 1) * 5, n_tabs);
+    for (int i = 0; i < n_tabs; i++) {
+        int x = 8 + i * (tw + 5);
+        if (i == tab) fill(x, TAB_Y, tw, 38, C_HI);
+        else box(x, TAB_Y, tw, 38, C_LINE, 1);
         char num[3] = {'0', (char)('1' + i), 0};
-        text(x + 12, TAB_Y + 11, num, i == tab ? C_DARK : C_MUTED, 1);
-        text(x + 40, TAB_Y + 3, TABS[i], i == tab ? C_DARK : C_DIM, 2);
+        text(x + 8, TAB_Y + 11, num, i == tab ? C_DARK : C_MUTED, 1);
+        text(x + 30, TAB_Y + 3, TABS[i], i == tab ? C_DARK : (i == TAB_CRASH ? C_ERR : C_DIM), 2);
     }
 
     fill(8, PANEL_Y, W - 16, PANEL_H, C_PANEL);
@@ -771,13 +913,19 @@ static void draw_neon(int tab, int sel) {
     corners(8, PANEL_Y, W - 16, PANEL_H, C_TRIM);
 
     const char *keys;
-    if (tab == 0) {
-        draw_apps(sel);
+    if (tab == TAB_TOOLS) {
+        draw_apps(sel, tools, n_tools, 0);
         keys = "up/down choose   ok run   info next tab   menu close";
-    } else if (tab == 1) {
-        draw_mods(sel);
-        keys = "ok on/off   left/right value   save: applied at next start   info next tab";
-    } else if (tab == 2) {
+    } else if (tab == TAB_LIVE) {
+        draw_apps(sel, lives, n_lives, 1);
+        keys = "up/down choose   ok start/stop   info next tab   menu close";
+    } else if (tab == TAB_LOOKS) {
+        draw_looks(sel);
+        keys = "left/right or ok change, at once   info next tab   menu close";
+    } else if (tab == TAB_BOOT) {
+        draw_boot(sel);
+        keys = "ok on/off   left/right value   save, then restart   info next tab";
+    } else if (tab == TAB_ABOUT) {
         draw_info();
         keys = "info next tab   menu close";
     } else {
@@ -785,148 +933,62 @@ static void draw_neon(int tab, int sel) {
         keys = "ok delete CRASH.TXT   info next tab   menu close";
     }
     if (status[0]) label(16, 432, status, status_color(), 1);
-    else if (tab == 1 && unsaved) label(16, 432, "not saved: closing the menu drops these changes", C_MARK, 1);
+    else if (tab == TAB_BOOT && unsaved) label(16, 432, "not saved: closing the menu drops these changes", C_MARK, 1);
     fill(8, 453, W - 16, 1, C_LINE);
     text(16, 459, keys, C_DIM, 1);
     show();
 }
 
-/* --- the classic look (default) --- */
-#define K_BG   0xFF2A1E16u
-#define K_BAR  0xFF6B3F1Cu
-#define K_SEL  0xFF2C9BE8u
-#define K_TEXT 0xFFF0F0F0u
-#define K_DIM  0xFFA09080u
-#define K_DARK 0xFF101010u
-#define K_ROWS 9
-#define K_ROW  36
-
-static void classic_arrows(int top, int total, int y) {
-    if (top > 0) text(W - 28, y, "^", K_DIM, 2);
-    if (top + K_ROWS < total) text(W - 28, y + (K_ROWS - 1) * K_ROW, "v", K_DIM, 2);
-}
-
-static void draw_classic(int tab, int sel) {
-    fb = shown == bufs[0] ? bufs[1] : bufs[0];
-    fill(0, 0, W, H, K_BG);
-    fill(0, 0, W, 48, K_BAR);
-    text(16, 8, "KPHB", K_TEXT, 2);
-    static const char *const TABS[4] = {"Apps", "Mods", "Info", "Crash"};
-    for (int i = 0; i < 4; i++) {
-        if (i == tab) fill(120 + i * 128, 4, 120, 40, K_SEL);
-        text(136 + i * 128, 8, TABS[i], i == tab ? K_DARK : K_TEXT, 2);
-    }
-    const char *keys;
-    if (tab == 1) {
-        int total = N_MODS + 5, unsaved = 0;   /* look set, strength, 3D LUTs, mods at boot, then the mods, then Save */
-        int top = list_top(sel, total);
-        for (int i = 0; i < N_MODS; i++) unsaved |= mod_changed(i);
-        for (int r = 0; r < K_ROWS && top + r < total; r++) {
-            int i = top + r, y = 60 + r * K_ROW;
-            uint32_t c = i == sel ? K_DARK : K_TEXT, off = i == sel ? K_DARK : K_DIM;
-            if (i == sel) fill(8, y, W - 16, K_ROW, K_SEL);
-            if (i == N_MODS + 4) {
-                text(24, y + 2, "Save", c, 2);
-                continue;
-            }
-            if (i < 2) {
-                char v[8];
-                if (i == 1) put_s(put_u(v, style_pct), "%");
-                text(88, y + 2, i == 0 ? "Looks" : "Strength", c, 2);
-                text(544, y + 2, i == 0 ? STYLE_LABEL[style_set] : v, i == 1 && !style_set ? off : c, 2);
-                continue;
-            }
-            if (i == 2) {
-                text(24, y + 2, lut_on ? "[x]" : "[ ]", c, 2);
-                text(88, y + 2, "3D LUTs", lut_on ? c : off, 2);
-                continue;
-            }
-            if (i == 3) {
-                text(24, y + 2, mods_master ? "[x]" : "[ ]", c, 2);
-                text(88, y + 2, "Mods at boot", mods_master ? c : off, 2);
-                continue;
-            }
-            int m = i - 4;
-            text(24, y + 2, mod_on[m] ? "[x]" : "[ ]", c, 2);
-            text(88, y + 2, MODS[m].label, mod_on[m] ? c : off, 2);
-            char v[16];
-            if (MODS[m].choices) put_s(v, MODS[m].choices[mod_val[m] - MODS[m].min]);
-            else if (MODS[m].min == MODS[m].max) put_s(v, "");
-            else put_u(v, (uint32_t)mod_val[m]);
-            text(544, y + 2, v, c, 2);
-            if (mod_changed(m)) text(660, y + 2, "*", c, 2);
-        }
-        classic_arrows(top, total, 60);
-        if (!status[0] && sel == 0) text(24, H - 56, "LEFT/RIGHT: camera looks or a set. Then re-select the Custom Image", K_DIM, 1);
-        else if (!status[0] && sel == 1) text(24, H - 56, "LEFT/RIGHT: strength of the set. Then re-select the Custom Image", K_DIM, 1);
-        else if (!status[0] && sel == 2) text(24, H - 56, "3D LUT film grading of stills, switched at once and kept", K_DIM, 1);
-        else if (!status[0] && sel == 3) text(24, H - 56, "apply the mods below at power-on; restart the camera", K_DIM, 1);
-        else if (!status[0] && unsaved) text(24, H - 56, "* not saved: closing the menu drops these changes", K_DIM, 1);
-        keys = "OK on/off  LEFT/RIGHT value  Save: applied at next start  INFO tab";
-    } else if (tab == 0) {
-        if (!n_apps) text(24, 80, "no C:\\KPHB\\APPS.INI", K_DIM, 2);
-        int top = list_top(sel, n_apps);
-        for (int r = 0; r < K_ROWS && top + r < n_apps; r++) {
-            int i = top + r, y = 60 + r * K_ROW;
-            uint32_t c = i == sel ? K_DARK : K_TEXT;
-            if (i == sel) fill(8, y, W - 16, K_ROW, K_SEL);
-            if (apps[i].bg) text(24, y + 2, i == running ? "[x]" : "[ ]", c, 2);   /* only overlays stay active */
-            text(88, y + 2, apps[i].name, c, 2);
-        }
-        classic_arrows(top, n_apps, 60);
-        if (!status[0] && sel < n_apps) text(24, H - 56, apps[sel].desc, K_DIM, 1);
-        keys = "UP/DOWN choose  OK run  INFO next tab  MENU close";
-    } else if (tab == 3) {
-        if (!crash[0]) text(24, 80, "no crash caught", K_DIM, 2);
-        int y = 60;
-        char row[86];
-        for (const char *l = crash; (l = crash_line(l, row, sizeof(row))) && y < (int)H - 60; y += 20)
-            text(8, y, row, y == 60 ? K_SEL : K_TEXT, 1);
-        keys = "OK delete CRASH.TXT  INFO next tab  MENU close";
+/* OK, LEFT (dir -1) or RIGHT (dir 1) on the looks tab */
+static void looks_key(int sel, int ok, int dir) {
+    if (sel == 0) {   /* the next set that is on the card; OK steps forward */
+        int set = style_set;
+        do set = (set + dir + STYLE_N) % STYLE_N; while (!style_have[set]);
+        put_s(status, set_style(set, style_pct) ? "look set changed: re-select the Custom Image"
+                                                : "could not write KPHB\\STYLE.CFG / AGENT.IN");
+    } else if (sel == 1) {
+        int pct = ok ? (style_pct >= 100 ? 0 : style_pct + 10) : style_pct + 10 * dir;   /* OK: up in tens, round to 0 */
+        pct = pct < 0 ? 0 : (pct > 100 ? 100 : pct);
+        put_s(status, set_style(style_set, pct) ? "strength changed: re-select the Custom Image"
+                                                : "could not write KPHB\\STYLE.CFG / AGENT.IN");
+    } else if (sel == 2) {
+        int want = ok ? !lut_on : dir > 0;
+        if (want != lut_on || ok)
+            put_s(status, set_lut(want) ? (want ? "3D LUTs on (now and after restart)" : "3D LUTs off (now and after restart)")
+                                        : "could not write KPHB\\LUT.OFF / AGENT.IN");
     } else {
-        char line[48], *p;
-        p = put_s(line, "board ver 0x");
-        uint32_t bv = *(const volatile uint8_t *)api->board_ver_addr;
-        *p++ = "0123456789ABCDEF"[bv >> 4];
-        *p++ = "0123456789ABCDEF"[bv & 15u];
-        p = put_s(p, "    uptime ");
-        p = put_u(p, api->ticks_ms() / 1000u);
-        put_s(p, " s");
-        text(24, 58, line, K_TEXT, 1);
-        text(24, 82, "Custom Image", K_DIM, 1);
-        text(184, 82, "Film", K_DIM, 1);
-        p = put_s(line, "looks ");
-        p = put_s(p, STYLE_LABEL[style_set]);
-        if (style_set) put_s(put_u(put_s(p, " "), style_pct), "%");
-        text(400, 58, line, K_TEXT, 1);
-        if (n_films < 0) text(400, 82, "no film list on the card", K_DIM, 1);
-        for (int i = 0; i < N_STYLES; i++) {
-            int y = 102 + i * 18;
-            int off = film_lut_only[i] && !lut_on;
-            int set = films[i][0] && !off;
-            text(24, y, STYLES[i], set ? K_TEXT : K_DIM, 1);
-            text(184, y, set ? films[i] : (off ? "stock (3D LUTs off)" : (n_films < 0 ? "?" : "stock")),
-                 set ? K_TEXT : K_DIM, 1);
-            if (set && film_lut_only[i]) text(624, y, "LUT only", K_DIM, 1);
-        }
-        text(24, 336, "keys held:", K_DIM, 1);
-        int x = 120;
-        for (uint32_t i = 0; i < N_KEYS; i++) {
-            if (!api->key_is_down(KEYS[i].id)) continue;
-            if (x > (int)W - 80) break;
-            x = text(x, 336, KEYS[i].name, K_SEL, 1) + 12;
-        }
-        keys = "INFO next tab  MENU close (MENU, ERASE and INFO are not shown here)";
+        int t = (theme + (ok ? 1 : dir) + N_THEMES) % N_THEMES;
+        if (set_theme(t)) put_s(put_s(status, "theme "), THEMES[t].name);
+        else put_s(status, "could not write KPHB\\THEME.CFG");
     }
-    if (status[0]) text(24, H - 56, status, K_TEXT, 1);
-    text(24, H - 32, keys, K_DIM, 1);
-    show();
 }
 
-static void draw(int tab, int sel) {
-    if (bsod) draw_bsod();
-    else if (neon) draw_neon(tab, sel);
-    else draw_classic(tab, sel);
+/* OK, LEFT or RIGHT on the boot tab */
+static void boot_key(int sel, int ok, int dir) {
+    if (sel == 0) {
+        int want = ok ? !mods_master : dir > 0;
+        if (want != mods_master || ok)
+            put_s(status, !set_mods(want) ? "could not write KPHB\\MODS.OFF"
+                          : !want ? "mods off after restart"
+                          : has_patcher() ? "mods on after restart"
+                                          : "on, but no KPHB\\PATCHER.KPH on the card");
+    } else if (sel == BOOT_ROWS - 1) {
+        if (!ok) return;
+        int saved = save_mods();
+        if (saved) mark_saved();
+        put_s(status, !saved ? "could not write MODS.INI"
+                      : !mods_master ? "saved, but mods at boot is off (row 1)"
+                      : (has_patcher() ? "saved: restart the camera to apply"
+                                       : "saved, but no KPHB\\PATCHER.KPHB on the card"));
+    } else {
+        int m = sel - 1;
+        if (ok) mod_on[m] ^= 1u;
+        else {
+            int v = mod_val[m] + dir * MODS[m].step;
+            mod_val[m] = (int16_t)(v < MODS[m].min ? MODS[m].min : (v > MODS[m].max ? MODS[m].max : v));
+        }
+        status[0] = 0;
+    }
 }
 
 static int any_menu_key(void) {
@@ -941,19 +1003,22 @@ static void wait_release(void) {
     for (int i = 0; i < 200 && any_menu_key(); i++) api->sleep_ms(25);
 }
 
+/* tab: TAB_CRASH when a caught fault opened the menu, else -1 (tools, or live when there are no tools) */
 static void menu_session(int tab) {
     uint32_t ow, oh, op, ofb = api->osd_get_fb(&ow, &oh, &op);
     int main_on = api->key_is_down(KPHB_KEY_MAIN) != 0;
-    /* Read MODS.INI before pausing stock tasks to avoid contending on FileSystemService locks */
+    /* Read the card before pausing stock tasks to avoid contending on FileSystemService locks */
     load_mods();
     mark_saved();
     load_style();
     load_films();
+    load_theme();
     mods_master = !file_exists(MODS_OFF_PATH);
     lut_on = (uint8_t)!file_exists(LUT_OFF_PATH);
-    neon = (uint8_t)file_exists("C:\\KPHB\\NEON.ON");
-    bsod = tab == 3;   /* opened by a caught fault: crash_new() just copied the record from the agent */
+    bsod = tab == TAB_CRASH;   /* crash_new() just copied the record from the agent */
     if (!bsod) load_crash();
+    n_tabs = crash[0] ? 6 : 5;
+    if (tab < 0) tab = !n_tools && n_lives ? TAB_LIVE : TAB_TOOLS;
     api->camera_pause(1);
     api->printf("[MENU] open\n");
     status[0] = 0;
@@ -963,98 +1028,59 @@ static void menu_session(int tab) {
     shown = 0;
     uint8_t prev[6] = {1, 1, 1, 1, 1, 1};   /* held at open: not a press */
     static const uint8_t nav[6] = {KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_LEFT, KPHB_KEY_RIGHT, KPHB_KEY_OK, KPHB_KEY_INFO};
+    enum { K_UP, K_DOWN, K_LEFT, K_RIGHT, K_OK, K_INFO };
     draw(tab, sel);
     wait_release();
     for (;;) {
         if (api->key_is_down(KPHB_KEY_MENU) || api->key_is_down(KPHB_KEY_ERASE)) break;
         if (main_on && !api->key_is_down(KPHB_KEY_MAIN)) break;
         int dirty = 0;
-        if (tab == 2 && info_state() != info) {
+        if (tab == TAB_ABOUT && info_state() != info) {
             info = info_state();
             dirty = 1;
         }
         for (int k = 0; k < 6; k++) {
             uint8_t down = (uint8_t)api->key_is_down(nav[k]);
-            if (down && !prev[k] && bsod) {   /* a key on the blue screen: the menu, on the Crash tab */
+            if (down && !prev[k] && bsod) {   /* a key on the blue screen: the menu, on the crash tab */
                 bsod = 0;
                 dirty = 1;
-                down = 1;
                 prev[k] = 1;
                 continue;
             }
             if (down && !prev[k]) {
                 dirty = 1;
-                int rows = tab == 0 ? n_apps : (tab == 1 ? N_MODS + 5 : 0);
-                int mi = sel - 4;   /* Mods tab: the mod on this row, when 0 <= mi < N_MODS */
-                if (k == 0 && sel > 0) sel--;
-                if (k == 1 && sel + 1 < rows) sel++;
-                if (k == 5) {
-                    tab = (tab + 1) % 4;
+                int ok = k == K_OK, dir = k == K_LEFT ? -1 : k == K_RIGHT ? 1 : 0;
+                if (k == K_UP && sel > 0) sel--;
+                if (k == K_DOWN && sel + 1 < tab_rows(tab)) sel++;
+                if (k == K_INFO) {
+                    tab = tab + 1 < n_tabs ? tab + 1 : 0;   /* no %: the app links no divide routine */
                     sel = 0;
                     status[0] = 0;
                 }
-                if (tab == 1 && (k == 2 || k == 3) && mi >= 0 && mi < N_MODS) {
-                    const mod_def_t *m = &MODS[mi];
-                    int v = mod_val[mi] + (k == 3 ? m->step : -m->step);
-                    mod_val[mi] = (int16_t)(v < m->min ? m->min : (v > m->max ? m->max : v));
-                }
-                if (tab == 1 && k == 4 && mi >= 0 && mi < N_MODS) mod_on[mi] ^= 1u;
-                if (tab == 1 && (k == 2 || k == 3 || k == 4) && mi >= 0 && mi < N_MODS) status[0] = 0;
-                if (tab == 1 && (k == 4 || k == 2 || k == 3) && sel < 2) {
-                    int set = style_set, pct = style_pct, step = k == 2 ? -1 : 1;
-                    if (sel == 0) {   /* the next set that is on the card; OK steps forward too */
-                        do set = (set + step + STYLE_N) % STYLE_N; while (!style_have[set]);
-                    } else if (k == 4) {
-                        pct = pct >= 100 ? 0 : pct + 10;   /* OK: up in tens, round to 0 */
-                    } else {
-                        pct += 10 * step;
-                    }
-                    pct = pct < 0 ? 0 : (pct > 100 ? 100 : pct);
-                    put_s(status, set_style(set, pct) ? "looks changed: re-select the Custom Image"
-                                                      : "could not write KPHB\\STYLE.CFG / AGENT.IN");
-                }
-                if (tab == 1 && (k == 4 || k == 2 || k == 3) && sel == 2) {
-                    int want = k == 4 ? !lut_on : k == 3;
-                    if (want != lut_on || k == 4)
-                        put_s(status, set_lut(want) ? (want ? "3D LUTs on (now and after restart)"
-                                                            : "3D LUTs off (now and after restart)")
-                                                    : "could not write KPHB\\LUT.OFF / AGENT.IN");
-                }
-                if (tab == 1 && (k == 4 || k == 2 || k == 3) && sel == 3) {
-                    int want = k == 4 ? !mods_master : k == 3;
-                    if (want != mods_master || k == 4)
-                        put_s(status, !set_mods(want) ? "could not write KPHB\\MODS.OFF"
-                                      : !want ? "mods off after restart"
-                                      : has_patcher() ? "mods on after restart"
-                                                      : "on, but no KPHB\\PATCHER.KPH on the card");
-                }
-                if (tab == 3 && k == 4 && crash[0]) {
-                    int ok = api->file_delete("C:\\KPHB\\CRASH.TXT");
+                if ((ok || dir) && tab == TAB_LOOKS) looks_key(sel, ok, dir);
+                if ((ok || dir) && tab == TAB_BOOT) boot_key(sel, ok, dir);
+                if (ok && tab == TAB_CRASH && crash[0]) {
+                    int gone = api->file_delete("C:\\KPHB\\CRASH.TXT");
                     crash[0] = 0;
-                    put_s(status, ok ? "CRASH.TXT deleted" : "no CRASH.TXT on the card");
+                    put_s(status, gone ? "CRASH.TXT deleted" : "no CRASH.TXT on the card");
                 }
-                if (tab == 1 && k == 4 && sel == N_MODS + 4) {
-                    int ok = save_mods();
-                    if (ok) mark_saved();
-                    put_s(status, !ok ? "could not write MODS.INI"
-                                      : !mods_master ? "saved, but mods at boot is off (row 4)"
-                                      : (has_patcher() ? "saved: restart the camera to apply"
-                                                       : "saved, but no KPHB\\PATCHER.KPHB on the card"));
-                }
-                if (k == 4 && tab == 0 && sel < n_apps && apps[sel].bg) {
-                    int rc = KPHB_HAS(api, spawn_kphb) ? api->spawn_kphb(apps[sel].bin) : -1;
-                    api->printf("[MENU] background %s rc=%d\n", apps[sel].bin, rc);
-                    if (rc == 1) running = sel;
+                if (ok && tab == TAB_LIVE && sel < n_lives) {
+                    const app_t *a = &apps[lives[sel]];
+                    int rc = KPHB_HAS(api, spawn_kphb) ? api->spawn_kphb(a->bin) : -1;
+                    api->printf("[MENU] background %s rc=%d\n", a->bin, rc);
+                    if (rc == 1) running = lives[sel];
                     else if (rc == 0) running = -1;
                     char *p = put_s(status, rc == 1 ? "started (shows in live view): " :
                                             rc == 0 ? "stopping: " : rc == -1 ? "another overlay runs: " : "failed: ");
-                    copy_str(p, apps[sel].name, sizeof(apps[sel].name), sizeof(status) - (uint32_t)(p - status));
-                } else if (k == 4 && tab == 0 && sel < n_apps) {
-                    api->printf("[MENU] run %s\n", apps[sel].bin);
-                    int rc = api->exec_kphb(apps[sel].bin);
-                    api->printf("[MENU] back from %s rc=%d\n", apps[sel].name, rc);
+                    copy_str(p, a->name, sizeof(a->name), sizeof(status) - (uint32_t)(p - status));
+                }
+                if (ok && tab == TAB_TOOLS && sel < n_tools) {
+                    const app_t *a = &apps[tools[sel]];
+                    api->printf("[MENU] run %s\n", a->bin);
+                    int rc = api->exec_kphb(a->bin);
+                    api->printf("[MENU] back from %s rc=%d\n", a->name, rc);
                     char *p = put_s(status, rc == 0 ? "back from " : (rc == -3 ? "power cycle first: " : "failed: "));
-                    copy_str(p, apps[sel].name, sizeof(apps[sel].name), sizeof(status) - (uint32_t)(p - status));
+                    copy_str(p, a->name, sizeof(a->name), sizeof(status) - (uint32_t)(p - status));
                     wait_release();
                     shown = 0;   /* the app had OSD1: put ours back */
                     down = 0;
@@ -1100,11 +1126,11 @@ void app_main(const kphb_api_t *a) {
         held = combo ? held + 50u : 0u;
         if (held >= HOLD_MS) {
             held = 0;
-            menu_session(0);
+            menu_session(-1);
         }
         if (crash_new()) {
             api->printf("[MENU] showing a caught crash\n");
-            menu_session(3);
+            menu_session(TAB_CRASH);
         }
     }
 }

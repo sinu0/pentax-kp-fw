@@ -46,7 +46,7 @@ def main():
                 q.hold("green", False)
                 q.hold("info", False)
                 q.run(500)
-                for k in ("down", "down", "ok", "menu"):   # third entry of APPS.INI
+                for k in ("info", "ok", "menu"):   # the live tab (overlays); Histogram is its first row
                     q.press(k, 120)
                     q.run(300)
 

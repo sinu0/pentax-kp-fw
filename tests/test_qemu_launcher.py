@@ -1,6 +1,7 @@
 """Launcher menu (docs/launcher-menu-plan.md phase 1) on QEMU MTTCG, zero-flash on stock fw 1.31:
-boot -> camera (mode 1) -> GREEN+INFO opens the menu (its colours on the LCD) -> the Mods tab switches 3D LUTs off and on, turns a mod on and
-saves MODS.INI -> Hello runs and comes back -> Doom runs, ERASE comes back ->
+boot -> camera (mode 1) -> GREEN+INFO opens the menu on the tools tab (its colours on the LCD) -> the live tab starts
+and stops an overlay -> the looks tab changes the look set, its strength, 3D LUTs and the theme -> the boot tab turns a
+mod on and saves MODS.INI -> about -> tools: Hello runs and comes back -> Doom runs, ERASE comes back ->
 Doom again (same slot) -> MENU closes the menu -> the stock MENU key opens mode 74. While the menu or an app is up the
 camera must not change mode or take a picture. Skips without a QEMU build or DOOM1.WAD."""
 import os
@@ -13,17 +14,24 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from emu.targets.qemu import QEMU, Session  # noqa: E402
-from tools import kp_app, zeroflash_sd  # noqa: E402
+from tools import kp_app, mods_ini, zeroflash_sd  # noqa: E402
 
 
-BG, SEL, BAR = (0x16, 0x1E, 0x2A), (0xE8, 0x9B, 0x2C), (0x1C, 0x3F, 0x6B)   # menu.c K_BG, K_SEL, K_BAR (classic look)
+BG, PANEL, SEL = (0, 0, 0), (10, 10, 10), (0xFF, 0xFF, 0xFF)   # menu.c THEMES[0] (electric mint): bg, panel, hi
+MINT = (0x3C, 0xF5, 0xC8)   # its text
+ROW_Y_LOOKS = 95   # menu.c ROW_Y: the looks tab's first row, not selected while the theme row is
 
 
 def n_mods():
-    """Rows in menu.c's MODS[] table (after the two look rows, 3D LUTs and mods at boot; Save comes after them)."""
+    """Rows in menu.c's MODS[] table (the boot tab: mods at boot first, Save after them)."""
     src = (ROOT / "mods/assets/kphb/menu.c").read_text()
     table = src[src.index("MODS[] = {"):]
     return table[:table.index("\n};")].count('\n    {"')
+
+
+def tab_x(i):
+    """Middle of tab i when there are five (menu.c draw: 136 px wide, 5 apart from x 8)."""
+    return 8 + i * 141 + 120
 
 
 def pixel(pixels, x, y):
@@ -42,7 +50,8 @@ def main():
             "KP film looks\r\n\r\n"
             "Bright         -> Gold 200 / Ektacolor Edge  (recipe 45)\r\n"
             "Radiant        -> Ektar 100 / Supra Endura  (recipe 62)\r\n"
-            "Natural          -> Kodak 5218 (Vision3 500T) / Kodak 2383 print   (Adobe Photoshop LUT, kplut fit)\r\n",
+            "Natural          -> Kodak 5218 (Vision3 500T) / Kodak 2383 print   (Adobe Photoshop LUT, kplut fit)\r\n"
+            "Cross Processing -> Fuji ETERNA 250D / Kodak 2395 print\r\n",
             newline="")
         shots = Path(os.environ.get("KP_SHOTS") or td)
         with Session(sdcard=sd, root=root, lens="kaf") as q:
@@ -61,17 +70,34 @@ def main():
             q.run(500)
             menu = q.screendump(Path(td) / "menu.png")[2]
             assert menu != camera, "the menu is not on the LCD"
-            # menu.c colours (classic): ground beside and below the rows, the selected first app row, the selected tab
-            at_xy = [pixel(menu, *xy) for xy in ((715, 300), (500, 420), (600, 64), (125, 40))]
-            assert at_xy == [BG, BG, SEL, SEL], at_xy
+            # menu.c colours: ground beside the panel, the empty panel, the selected first tool, the selected tab (tools)
+            at_xy = [pixel(menu, *xy) for xy in ((715, 300), (500, 300), (600, 100), (tab_x(0), 45), (tab_x(1), 45))]
+            assert at_xy == [BG, PANEL, SEL, SEL, BG], at_xy
+            assert not (sd / "KPHB/CRASH.TXT").exists()   # five tabs: tools, live, looks, boot, about
 
-            # Mods tab: OK turns the first mod on, Save (below the mods) writes MODS.INI with the others commented out
-            n = n_mods()
-            q.press("info", 150)
-            q.run(300)
-            mods_tab = q.screendump(Path(td) / "mods.png")[2]
-            at_xy = [pixel(mods_tab, *xy) for xy in ((250, 40), (600, 64), (500, 420), (125, 40))]
-            assert at_xy == [SEL, SEL, BG, BAR], f"Mods tab {at_xy}"
+            def press(*keys):
+                for k in keys:
+                    q.press(k, 120)
+                    q.run(150)
+
+            # live tab: the first overlay (Histogram); its check box (inside: 76,111) is filled while it runs
+            press("info")
+            q.run(150)
+            assert pixel(q.screendump(shots / "live-off.png")[2], 76, 111) == SEL
+            q.press("ok", 150)
+            q.run(500)
+            assert pixel(q.screendump(shots / "live-on.png")[2], 76, 111) == BG
+            q.press("ok", 150)
+            q.run(500)
+            assert pixel(q.screendump(shots / "live-off2.png")[2], 76, 111) == SEL
+
+            # looks tab: everything here is kept on the card at once
+            press("info")
+            q.run(150)
+            looks = q.screendump(Path(td) / "looks.png")[2]
+            at_xy = [pixel(looks, *xy) for xy in ((tab_x(2), 45), (600, 100), (500, 300), (tab_x(0), 45))]
+            assert at_xy == [SEL, SEL, PANEL, BG], f"looks tab {at_xy}"
+
             # rows 1 and 2: the look set and its strength (KPHB/STYLE.CFG + `style` for the agent); this card has the
             # film set only, so right goes film -> pentax -> film
             def style(key, want):
@@ -84,14 +110,12 @@ def main():
                 q.run(500)
             style("right", "stock 100")
             style("right", "film 100")
-            q.press("down", 120)
-            q.run(150)
+            press("down")
             style("left", "film 90")
             style("right", "film 100")
-            q.press("down", 120)
-            q.run(150)
+            press("down")
             mark = len(q.log)
-            # third row: 3D LUTs, switched at once (KPHB/LUT.OFF + `lut master` for the agent in AGENT.IN)
+            # row 3: 3D LUTs (KPHB/LUT.OFF + `lut master` for the agent in AGENT.IN)
             q.press("ok", 120)
             assert q.wait(r"\[MENU\] 3D LUTs off \(1\)", 3000, mark), q.text()[-1500:]
             assert q.wait(r"\[AGENT\] done", 3000, mark), q.text()[-1500:]   # the resident agent took the command
@@ -102,51 +126,44 @@ def main():
             assert q.wait(r"\[MENU\] 3D LUTs on \(1\)", 3000, at), q.text()[-1500:]
             assert q.wait(r"\[AGENT\] done", 3000, at), q.text()[-1500:]
             assert not (sd / "KPHB/LUT.OFF").exists() and " master on" in (sd / "KPHB/AGENT.OUT").read_text()
-            # fourth row: mods at boot (KPHB/MODS.OFF); the card starts off, on, off, on
-            assert (sd / "KPHB/MODS.OFF").exists()
-            q.press("down", 120)
+            q.run(500)
+            # row 4: the theme (KPHB/THEME.CFG; none = electric mint). Right: baby pink, row 1's text in it; left: back
+            press("down")
+            for key, want in (("right", "pink"), ("left", "mint")):
+                at = len(q.log)
+                q.press(key, 120)
+                assert q.wait(rf"\[MENU\] theme {want} \(1\)", 3000, at), q.text()[-1500:]
+                assert (sd / "KPHB/THEME.CFG").read_text().strip() == want
+                q.run(500)
+                shot = q.screendump(shots / f"theme-{want}.png")[2]
+                ink = {pixel(shot, x, y) for x in range(100, 200) for y in range(ROW_Y_LOOKS, ROW_Y_LOOKS + 30)}
+                assert ((0xFF, 0x91, 0xA4) if want == "pink" else MINT) in ink, (want, sorted(ink)[:8])
+
+            # boot tab: mods at boot (KPHB/MODS.OFF); the card starts off, on, off, on
+            press("info")
             q.run(150)
+            assert (sd / "KPHB/MODS.OFF").exists()
             for want in ("on", "off", "on"):
                 at = len(q.log)
                 q.press("ok", 120)
                 assert q.wait(rf"\[MENU\] mods {want} \(1\)", 3000, at), q.text()[-1500:]
                 assert (sd / "KPHB/MODS.OFF").exists() == (want == "off")
                 q.run(500)   # the menu redraws; a press during it is missed
-            q.screendump(shots / "mods-on.png")
-            for k in ["down", "ok"] + ["down"] * n + ["ok"]:
-                q.press(k, 120)
-                q.run(150)
+            q.screendump(shots / "boot-on.png")
+            # OK turns the first mod on, Save (below the mods) writes MODS.INI with the others commented out
+            n = n_mods()
+            press(*(["down", "ok"] + ["down"] * n + ["ok"]))
             assert q.wait(r"\[MENU\] MODS.INI saved \(1\)", 3000, mark), q.text()[-1500:]
             ini = (sd / "KPHB/MODS.INI").read_text().splitlines()
-            assert ini[1:4] == ["bitrate_factor_pct=150", "#no_25min_limit=1", "#zebra_high=235"], ini
+            first = [line for _, _, line in mods_ini.defaults()]
+            assert ini[1] == first[0] and ini[2:4] == ["#" + x for x in first[1:3]], ini
             assert len(ini) == n + 1 and ini[-1].startswith("#debug_banner="), ini
-            q.press("info", 150)   # Info: the film per Custom Image style, from FILMS.TXT
-            q.run(300)
-            q.screendump(shots / "info.png")
-            assert q.wait(r"\[MENU\] 3 films in FILMS\.TXT", 100), q.text()[-1500:]
-            for _ in range(2):   # Crash, then back to Apps
-                q.press("info", 150)
-                q.run(300)
-
-            # LV histogram (third app) is an overlay: "[ ]" gets its x (the middle cell, x 40..55) while it runs
-            for k in ("down", "down"):
-                q.press(k, 120)
-                q.run(150)
-
-            def checked(name):
-                shot = q.screendump(shots / name)[2]
-                return any(pixel(shot, x, y) != SEL for x in range(40, 56) for y in range(134, 166))
-
-            assert not checked("apps-off.png")
-            q.press("ok", 150)
-            q.run(500)
-            assert checked("apps-on.png")
-            q.press("ok", 150)
-            q.run(500)
-            assert not checked("apps-off2.png")
-            for k in ("up", "up"):
-                q.press(k, 120)
-                q.run(150)
+            press("info")   # about: the film per Custom Image style, from FILMS.TXT
+            q.run(150)
+            q.screendump(shots / "about.png")
+            assert q.wait(r"\[MENU\] 4 films in FILMS\.TXT", 100), q.text()[-1500:]
+            press("info")   # no crash record: back to tools
+            q.run(150)
 
             def run_app(steps, started, ended):
                 at = len(q.log)   # match only lines from this run on
@@ -156,11 +173,14 @@ def main():
                 assert q.wait(started, 20_000, at), q.text()[-2000:]
                 return q.wait(ended, 20_000, at) if ended else None
 
-            # Hello is second in APPS.INI; it quits after 1.5 s
-            assert run_app(["down", "ok"], r"\[HELLO\] drew", r"\[MENU\] back from Hello rc=0"), q.text()[-2000:]
-            for _ in range(2):   # Doom twice: the same fixed slot may be reloaded
+            # Hello is the last tool, Doom the one before it; Hello quits after 1.5 s
+            tools = re.findall(r"\[([^\]]+)\]\r\nbin=[^\r]*\r\n(?!bg=1)", (sd / "KPHB/APPS.INI").read_text(newline=""))
+            assert tools[-2:] == ["Doom", "Hello"], tools
+            assert run_app(["down"] * (len(tools) - 1) + ["ok"], r"\[HELLO\] drew",
+                           r"\[MENU\] back from Hello rc=0"), q.text()[-2000:]
+            for again in range(2):   # Doom (the row above Hello) twice: the same fixed slot may be reloaded
                 at = len(q.log)
-                run_app(["up", "ok"], r"\[DOOM\] frame 3", None)
+                run_app(["ok"] if again else ["up", "ok"], r"\[DOOM\] frame 3", None)
                 # Doom's music/sfx buffers go through the play stub (kp-stub-audio.c): each done IRQ lets the
                 # driver kick the next one, so plays keep coming and the queue drains
                 q.run(1500)
