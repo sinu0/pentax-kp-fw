@@ -3,7 +3,7 @@
 
 Verifies all new independent backport runtime mods applied in RAM at boot:
   - astrotracer_speed_pct=50  (Astrotracer Type 2 half-speed starscapes)
-  - custom_image_radiant=satobi (Pentax KF v1.33 3x3 ColorMatrix into Radiant slot)
+  - custom_image_radiant=satobi: removed (no KF data in the patcher), logged and ignored
   - afc_sensitivity=5         (K-3 III 5-level AF.C Focus Sensitivity)
 """
 import contextlib
@@ -60,19 +60,17 @@ def main():
             "movie_progressive=1\r\n"
         )
 
-        # 1 (astro) + 9 (satobi) + 5 (afc_sensitivity) + 1 (lv_af_speed) + 2 (focus_limiter) + 2 (crop) + 9 (mono) = 29 patches; movie_progressive=1 (retired) is logged and ignored
+        # 1 (astro) + 5 (afc_sensitivity) + 1 (lv_af_speed) + 2 (focus_limiter) + 2 (crop) + 9 (mono) = 20 patches;
+        # custom_image_radiant (removed) and movie_progressive=1 (retired) are logged and ignored
         with Session(sdcard=sd, root=unpacked, lens="kaf") as q:
-            assert q.wait(r"\[PATCHER\] done: ok=29 err=0", 10_000), q.text()[-1500:]
+            assert q.wait(r"\[PATCHER\] done: ok=20 err=0", 10_000), q.text()[-1500:]
             assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
             q.run(200)
 
             # 1. Astrotracer Type 2 omega = 0x3818825a (3.63610234e-5 rad/s)
             assert qmp_read_u32(q, 0x400D07D0) == 0x3818825A
-            # 2. Custom Image SATOBI matrix at 0x40b766d6 (first two i16: 7198, 1159 -> 0x40b766d4 high16 + 0x40b766d8 low16)
-            w_d4 = qmp_read_u32(q, 0x40B766D4)
-            w_d8 = qmp_read_u32(q, 0x40B766D8)
-            assert (w_d4 >> 16) == 7198, hex(w_d4)
-            assert (w_d8 & 0xFFFF) == 1159, hex(w_d8)
+            # 2. Radiant's matrix stays stock (no KF data in the patcher)
+            assert (qmp_read_u32(q, 0x40B766D4) >> 16) == 9622
             # 3. AF.C Sensitivity Level 5
             assert qmp_read_u32(q, 0x400850FC) == struct.unpack("<I", movw(1, 200, EQ))[0]
             assert qmp_read_u32(q, 0x40085108) == struct.unpack("<I", movw(1, 400, EQ))[0]
@@ -94,9 +92,10 @@ def main():
             assert qmp_read_u32(q, 0x408E71D0) == 0xE3A00001
 
         log_txt = (sd / "KPHB/PATCHER.LOG").read_text()
-        assert "TOTAL ok=29 err=0" in log_txt and "movie_progressive: retired" in log_txt, log_txt
+        assert "TOTAL ok=20 err=0" in log_txt and "movie_progressive: retired" in log_txt, log_txt
+    assert "custom_image_radiant: removed, ignored" in log_txt, log_txt
 
-    print("qemu backport mods ok: 7 runtime backport mods (29 RAM patches), movie_progressive retired verified in RAM")
+    print("qemu backport mods ok: 6 runtime backport mods (20 RAM patches), no KF data (Radiant stock), movie_progressive retired verified in RAM")
 
 
 if __name__ == "__main__":

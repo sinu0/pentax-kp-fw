@@ -387,7 +387,6 @@ MOD_LOOK = {
     "eye_af_side": "Live view, AF area face detection, a face: the frame sits on the right eye.",
     "afc_sensitivity": "Viewfinder AF.C, an object crossing in front: the AF jumps to it at once (5: snappy).",
     "astrotracer_speed_pct": "Needs the O-GPS1 unit; patches only.",
-    "custom_image_radiant": "Custom Image Radiant: the look is KF's Satobi (warmer, softer than stock Radiant).",
     "custom_image_mono": "Custom Image Muted: pictures come out monochrome (Hard).",
     "crop_43_mode": "Crop menu: the 4:3 entry gives a 1.7x crop.",
     "debug_banner": "Status screen: the red 'DebugMode' box is gone, a '.' sits in the bottom-right corner.",
@@ -434,7 +433,6 @@ MOD_SHOT = {
     "custom_image_mono": ("Custom Image Blady (Muted)", saturation,
                           lambda on, off: on is not None and off is not None and on < 1.5 <= off),
     "crop_43_mode": ("aspect 4:3, size L", jpg_size, lambda on, off: on == (3520, 2352) and off == (5312, 3984)),
-    "custom_image_radiant": ("Custom Image Promienny (Radiant)", colour, look_differs),
 }
 MODS_SETUP = ("Custom Image Blady (Muted), aspect ratio 4:3, JPEG size L (JPEG or RAW+JPEG), MF, a still colourful "
               "scene, status screen")

@@ -154,16 +154,12 @@ typedef struct {
 
 static const char *const EYE_CHOICES[]    = {"right", "left"};
 static const char *const BANNER_CHOICES[] = {".", "none"};
-static const char *const CIM_CHOICES[]    = {"satobi", "harubeni", "katen", "kyushu", "fuyuno", "gold"};
-static const char *const MONO_CHOICES[]   = {"std", "hard", "soft", "red", "orange", "yellow"};
 static const char *const AFC_CHOICES[]    = {"1:sticky", "2:calm", "3:stock", "4:fast", "5:snappy"};
 static const char *const CROP_CHOICES[]   = {"1.3x", "1.7x"};
 
 /* by group (MOD_GROUP); MODS.INI is written in this order, read in any */
 static const mod_def_t MODS[] = {
     /* image */
-    {"custom_image_radiant","Radiant -> KF",      0,    5,  1,    0, CIM_CHOICES, 1},     /* 6 KF v1.33 looks */
-    {"custom_image_mono",   "Muted -> Mono",      0,    5,  1,    1, MONO_CHOICES, 1},    /* K-3 III Mono / filters */
     {"crop_43_mode",        "Crop 4:3 ->",        0,    1,  1,    1, CROP_CHOICES, 1},    /* K-3 III 1.3x / 1.7x */
     /* af */
     {"afc_sensitivity",     "AF.C Sensitivity",   1,    5,  1,    5, AFC_CHOICES, 0},     /* K-3 III 5-level AF.C */
@@ -187,14 +183,12 @@ static const mod_def_t MODS[] = {
 /* The tab of each mod: the image ones under looks, zebra under views, focus / AF / astro tracking and the video
  * bitrate and time limit (heat, the AF and SR motors) under experimental, USB under settings. debug_banner is the
  * settings row "DebugMode label" (on/off), not a row of its own. */
-static const uint8_t MOD_TAB[] = {TAB_LOOKS, TAB_LOOKS, TAB_LOOKS, TAB_EXP, TAB_EXP, TAB_EXP, TAB_EXP, TAB_EXP, TAB_EXP,
+static const uint8_t MOD_TAB[] = {TAB_LOOKS, TAB_EXP, TAB_EXP, TAB_EXP, TAB_EXP, TAB_EXP, TAB_EXP,
                                   TAB_VIEWS, TAB_VIEWS, TAB_EXP, TAB_EXP, TAB_EXP, TAB_SETUP, TAB_NONE};
 typedef char mod_tab_size_check[sizeof(MOD_TAB) / sizeof(MOD_TAB[0]) == N_MODS ? 1 : -1];
 #define MOD_DEBUG (N_MODS - 1)   /* debug_banner: choices ".", "none"; on with "none" = no label */
 /* the console's text for each mod (" Applies after a restart." follows) */
 static const char *const MOD_HELP[] = {
-    "Radiant becomes one of the six Pentax KF looks: Satobi, Harubeni, Katen, Kyushu, Fuyuno or Gold.",
-    "Muted becomes a K-3 III monochrome: standard, hard, soft, or with a red, orange or yellow filter.",
     "The 4:3 crop setting becomes a 1.3x or 1.7x crop, as on the K-3 III.",
     "AF.C tracking in five steps, from sticky (holds through obstacles) to snappy (jumps to new subjects).",
     "Live view contrast AF speed with screw-drive lenses. Higher is faster, but may hunt.",

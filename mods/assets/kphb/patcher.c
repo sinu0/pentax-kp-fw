@@ -73,7 +73,6 @@ static uint32_t g_rw_base = RAM_RW_FALLBACK;
 #define AFC_MOT_OFF        0x40085404u  /* add r5, r3, #15  (AF.C motion threshold above W) */
 #define AFA_MOVE_THR       0x40055824u  /* mov r3, #13      (AF.A move threshold) */
 #define ASTRO_OMEGA_LIT    0x400D07D0u  /* Orbit_calc omega: 7.27220468e-5 rad/s = 0x3898825a */
-#define RADIANT_MAT_VA     0x40B766D6u  /* Custom Image Radiant 3x3 Q2.13 ColorMatrix (9 x int16) */
 #define MUTED_MAT_VA       0x40B766A0u  /* Custom Image Muted 3x3 Q2.13 ColorMatrix (9 x int16) */
 #define CROP_43_W_VA       0x4050756Cu  /* movweq r3, #5312 (ImageResolutionTranslator 4:3 L width) */
 #define CROP_43_H_VA       0x40507570u  /* movweq r1, #3984 (ImageResolutionTranslator 4:3 L height) */
@@ -469,26 +468,8 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
                                      0x3898825Au, fbits, &ok_cnt, &err_cnt);
             }
         } else if (str_eq(key, "custom_image_radiant")) {
-            /* Backported Pentax KF v1.33 / K-3 III 3x3 Q2.13 ColorMatrix into KP's Radiant slot (all lenses) */
-            static const int16_t OLD_RAD[9] = {9622, -1057, -373, -1619, 11017, -1206, -2663, -4563, 15418};
-            static const struct { const char *name; int16_t m[9]; } KF_CIM[6] = {
-                {"satobi",   {7198,  1159,  -165,  1119,  6130,   943,   810,  1588,  5794}},
-                {"harubeni", {8969,  1010, -1787,  -735, 10060, -1133, -1238,  2711,  6719}},
-                {"katen",    {9436,  -894,  -350,   154,  9509, -1471,   442,  -821,  8571}},
-                {"kyushu",   {8939, -1642,   895,  1247,  5915,  1030,    57,  2165,  5970}},
-                {"fuyuno",   {5924,  2000,   268,   325,  7046,   821,   401,  2237,  5554}},
-                {"gold",     {7736,   385,    71,  -118,  8011,   299,  -186,   175,  8203}},
-            };
-            const int16_t *sel_m = (const int16_t *)0;
-            for (uint32_t i = 0u; i < 6u; i++) {
-                if (str_eq(val, KF_CIM[i].name)) { sel_m = KF_CIM[i].m; break; }
-            }
-            if (sel_m) {
-                for (uint32_t i = 0u; i < 9u; i++) {
-                    apply_patch16_logged(api, &lb, "cim_rad", RADIANT_MAT_VA + i * 2u,
-                                         (uint16_t)OLD_RAD[i], (uint16_t)sel_m[i], &ok_cnt, &err_cnt);
-                }
-            }
+            /* removed: the KF matrices are Ricoh's data and come only from the owner's KF firmware (the kf look set) */
+            log_str(&lb, "custom_image_radiant: removed, ignored (KF looks: the kf look set)\r\n");
         } else if (str_eq(key, "crop_43_mode")) {
             /* K-3 III 1.3x (4608x3072) or 1.7x (3520x2352) 3:2 crop mapped onto KP's 4:3 L slot */
             uint32_t cw = 0u, ch = 0u;
