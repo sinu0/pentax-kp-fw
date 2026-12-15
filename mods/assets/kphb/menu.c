@@ -983,7 +983,8 @@ static int row_help(const row_t *rw, int max) {
         put_s(line, "The colours of this menu: electric mint, baby pink, plasma blue, signal yellow, midnight, or mixed: one colour per tab.");
         break;
     case R_MASTER:
-        put_s(line, "Apply the mods (rows tagged restart) at power-on. Off: the camera starts stock. After a restart.");
+        put_s(line, "Apply the mods (rows tagged restart) at power-on. Off: the camera starts stock. After a restart. "
+                    "Caution: most are untested on a camera!");
         break;
     case R_DEBUG:
         put_s(line, "The red DebugMode label on the screen. OK on/off; after a restart, with mods at boot on.");
