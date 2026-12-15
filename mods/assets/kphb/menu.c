@@ -1160,7 +1160,7 @@ static void draw(int tab, int sel) {
     if (sel < 0) {   /* the tab bar has the focus (UP from the first row) */
         fill(8, TAB_Y + 41, W - 16, 2, C_HI);
         line = con_text(0, max - 1, TAB_DESC[tab], C_TEXT);
-        con_text(line, 1, "left/right: tab   down: the list", C_DIM);
+        con_text(line, 1, "left/right: switch   down: select entry", C_DIM);
     } else if (tab == TAB_CRASH) {
         con_text(0, max, TAB_DESC[tab], C_TEXT);
     } else if (sel < tab_rows(tab)) {
