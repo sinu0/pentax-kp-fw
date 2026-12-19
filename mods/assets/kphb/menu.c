@@ -427,10 +427,17 @@ typedef char style_preset_size_check[sizeof(STYLE_PRESET) == N_STYLES && sizeof(
 #define SETTING_CUSTOM_IMAGE 0xE6u
 
 /* the STYLES index of the camera's Custom Image, -1 if unknown */
+#ifdef KPX_SIM
+uint32_t sim_custom_image(void);   /* the browser preview (sim/sim.c): no firmware to ask */
+#endif
 static int custom_image(void) {
+#ifdef KPX_SIM
+    uint32_t v = sim_custom_image();
+#else
     uint32_t svc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
     if (!svc) return -1;
     uint32_t v = ((uint32_t (*)(uint32_t, uint32_t, uint32_t))FW_SETTING_GET)(svc, SETTING_CUSTOM_IMAGE, 0xFFu) & 0xFFu;
+#endif
     for (int i = 0; i < N_STYLES; i++)
         if (STYLE_PRESET[i] == v) return i;
     return -1;
@@ -1323,10 +1330,8 @@ static void wait_release(void) {
 
 /* tab: TAB_CRASH when a caught fault opened the menu, else -1 (looks). It opens with the tab bar focused, so that
  * LEFT/RIGHT pick a tab at once; DOWN or OK go into the list. */
-static void menu_session(int tab) {
-    uint32_t ow, oh, op, ofb = api->osd_get_fb(&ow, &oh, &op);
-    int main_on = api->key_is_down(KPHB_KEY_MAIN) != 0;
-    /* Read the card before pausing stock tasks to avoid contending on FileSystemService locks */
+/* What an open menu shows, read from the card (menu_session; the browser preview, sim/, calls it too) */
+static void menu_load(int tab) {
     load_mods();
     mark_saved();
     load_style();
@@ -1339,6 +1344,46 @@ static void menu_session(int tab) {
     bsod = tab == TAB_CRASH;   /* crash_new() just copied the record from the agent */
     if (!bsod) load_crash();
     n_tabs = crash[0] ? 5 : 4;
+}
+
+enum { K_UP, K_DOWN, K_LEFT, K_RIGHT, K_OK, K_INFO };
+
+/* One press of UP, DOWN, LEFT, RIGHT, OK or INFO in the open menu (not on the blue screen); updates tab and sel.
+ * 1: an app ran full screen (its last key is not a press here). */
+static int menu_key(int k, int *tab_p, int *sel_p) {
+    int tab = *tab_p, sel = *sel_p, ran = 0;
+    int ok = k == K_OK, dir = k == K_LEFT ? -1 : k == K_RIGHT ? 1 : 0;
+    if (k == K_UP && sel >= 0) sel = next_row(tab, sel, -1);   /* above the first row: the tab bar (-1) */
+    else if (k == K_DOWN) {
+        int to = next_row(tab, sel, 1);
+        if (to >= 0) sel = to;   /* past the last row: stays */
+    }
+    if (k == K_INFO || (sel < 0 && dir)) {   /* INFO, or LEFT/RIGHT on the tab bar: another tab */
+        int next = k == K_INFO || dir > 0;   /* no %: the app links no divide routine */
+        tab = next ? (tab + 1 < n_tabs ? tab + 1 : 0) : (tab > 0 ? tab - 1 : n_tabs - 1);
+        sel = sel < 0 ? -1 : next_row(tab, -1, 1);   /* the focus stays on the tab bar, or the first row */
+        if (sel < -1) sel = -1;
+        status[0] = 0;
+    } else if (sel < 0) {   /* OK on the tab bar: into the list */
+        if (ok && next_row(tab, -1, 1) >= 0) sel = next_row(tab, -1, 1);
+    } else {
+        if (ok && tab == TAB_CRASH && crash[0]) {
+            int gone = api->file_delete("C:\\KPHB\\CRASH.TXT");
+            crash[0] = 0;
+            put_s(status, gone ? "CRASH.TXT deleted" : "no CRASH.TXT on the card");
+        }
+        if ((ok || dir) && sel < tab_rows(tab) && row_key(&rows[tab][sel], ok, dir)) ran = 1;
+    }
+    *tab_p = tab;
+    *sel_p = sel;
+    return ran;
+}
+
+static void menu_session(int tab) {
+    uint32_t ow, oh, op, ofb = api->osd_get_fb(&ow, &oh, &op);
+    int main_on = api->key_is_down(KPHB_KEY_MAIN) != 0;
+    /* Read the card before pausing stock tasks to avoid contending on FileSystemService locks */
+    menu_load(tab);
     if (tab < 0) tab = TAB_LOOKS;
     api->camera_pause(1);
     api->printf("[MENU] open\n");
@@ -1349,7 +1394,6 @@ static void menu_session(int tab) {
     shown = 0;
     uint8_t prev[6] = {1, 1, 1, 1, 1, 1};   /* held at open: not a press */
     static const uint8_t nav[6] = {KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_LEFT, KPHB_KEY_RIGHT, KPHB_KEY_OK, KPHB_KEY_INFO};
-    enum { K_UP, K_DOWN, K_LEFT, K_RIGHT, K_OK, K_INFO };
     draw(tab, sel);
     wait_release();
     for (;;) {
@@ -1371,33 +1415,7 @@ static void menu_session(int tab) {
             }
             if (down && !prev[k]) {
                 dirty = 1;
-                int ok = k == K_OK, dir = k == K_LEFT ? -1 : k == K_RIGHT ? 1 : 0;
-                if (k == K_UP && sel >= 0) sel = next_row(tab, sel, -1);   /* above the first row: the tab bar (-1) */
-                else if (k == K_DOWN) {
-                    int to = next_row(tab, sel, 1);
-                    if (to >= 0) sel = to;   /* past the last row: stays */
-                }
-                if (k == K_INFO || (sel < 0 && dir)) {   /* INFO, or LEFT/RIGHT on the tab bar: another tab */
-                    int next = k == K_INFO || dir > 0;   /* no %: the app links no divide routine */
-                    tab = next ? (tab + 1 < n_tabs ? tab + 1 : 0) : (tab > 0 ? tab - 1 : n_tabs - 1);
-                    sel = sel < 0 ? -1 : next_row(tab, -1, 1);   /* the focus stays on the tab bar, or the first row */
-                    if (sel < -1) sel = -1;
-                    status[0] = 0;
-                    prev[k] = down;
-                    continue;
-                }
-                if (sel < 0) {   /* OK on the tab bar: into the list */
-                    if (ok && next_row(tab, -1, 1) >= 0) sel = next_row(tab, -1, 1);
-                    prev[k] = down;
-                    continue;
-                }
-                if (ok && tab == TAB_CRASH && crash[0]) {
-                    int gone = api->file_delete("C:\\KPHB\\CRASH.TXT");
-                    crash[0] = 0;
-                    put_s(status, gone ? "CRASH.TXT deleted" : "no CRASH.TXT on the card");
-                }
-                if ((ok || dir) && sel < tab_rows(tab) && row_key(&rows[tab][sel], ok, dir))
-                    down = 0;   /* an app ran full screen: its last key is not a press here */
+                if (menu_key(k, &tab, &sel)) down = 0;   /* an app ran full screen: its last key is not a press here */
             }
             prev[k] = down;
         }
