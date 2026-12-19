@@ -1,6 +1,6 @@
 """Launcher menu (KPx, docs/launcher-menu-plan.md phase 1) on QEMU MTTCG, zero-flash on stock fw 1.31:
 boot -> camera (mode 1) -> GREEN+INFO opens the menu on the looks tab bar (its colours on the LCD) -> LEFT/RIGHT change
-the tab -> looks changes the look set, its strength and 3D LUTs -> info (read only: OK changes nothing) -> mods starts
+the tab -> looks changes the look set, its strength and 3D LUTs -> info (OK on a style selects that Custom Image) -> mods starts
 and stops an overlay -> settings: the theme (mixed included), mods at boot, the DebugMode label and USB as stock,
 MODS.INI written at once -> mods, tools: Doom runs, ERASE comes back -> Doom again (same
 slot) -> a half-press closes the menu -> the stock MENU key opens mode 74. While the menu or an app is up the camera must
@@ -129,13 +129,16 @@ def main():
             assert not (sd / "KPHB/LUT.OFF").exists() and " master on" in (sd / "KPHB/AGENT.OUT").read_text()
             q.run(500)
 
-            # info (INFO: the next tab, the first row): the film per Custom Image style, from FILMS.TXT. Only to read: OK
-            # and LEFT/RIGHT on a film change nothing (mods at boot stays off)
+            # info (INFO: the next tab, the first row): the film per Custom Image style, from FILMS.TXT. LEFT/RIGHT change
+            # nothing (mods at boot stays off); OK on a style selects it in the camera: the agent runs camctl_setci, the
+            # setting follows at once, the image pipeline's preset byte when the menu gives the camera back
             press("info")
             assert q.wait(r"\[MENU\] 4 films in FILMS\.TXT", 100), q.text()[-1500:]
             at = len(q.log)
-            press("ok", "right", "down", "ok")
-            q.run(300)
+            press("ok", "right", "down", "ok")   # Bright -> Natural
+            assert q.wait(r"\[MENU\] custom image Natural \(0\) sent", 1000, at), q.text()[-1500:]
+            assert q.wait(r"setci complete", 3000, at), q.text()[-1500:]
+            q.run(1200)   # the info tab redraws each second: Natural's box filled
             assert (sd / "KPHB/MODS.OFF").exists() and not q.wait(r"\[MENU\] (mods|theme|looks|MODS)", 100, at)
             shot("info.png")
 
@@ -243,16 +246,17 @@ def main():
             inside = "\n".join(line for _, line in q.log[mark:])
             assert "New Mode Id" not in inside and "IMGP" not in inside, inside[-2000:]
 
-            # shortcut: the stock GUI sees INFO before the menu pauses it and opens the control panel (mode 28),
-            # so the camera comes back there; MENU leaves it. A hotkey the GUI ignores would fix it (owner's choice)
+            # the Custom Image chosen on the info tab: the camera applies it once it runs again and comes back to its
+            # standby screen (modes 0, 259, 1), so the control panel the INFO hotkey opened is gone; MENU opens mode 74
+            at_close = len(q.log)
+            assert q.wait(r"New Mode Id 1$", 5000, at_close), q.text()[-2000:]
+            preset = re.search(r":\s*0x([0-9a-f]+)", q.qmp.hmp("xp /1bx 0x410848F6"))
+            assert preset and int(preset.group(1), 16) == 0, preset   # Natural
             q.run(500)
             at = len(q.log)
             q.press("menu", 150)
-            assert q.wait(r"New Mode Id 1$", 5000, at), q.text()[-2000:]
-            q.run(500)
-            q.press("menu", 150)
             assert q.wait(r"New Mode Id 74$", 5000, at), q.text()[-2000:]
-    print("qemu launcher ok: tab bar, looks, info (read only), mods, settings (autosave, mixed), Doom x2, half-press, stock MENU")
+    print("qemu launcher ok: tab bar, looks, info (Custom Image by OK), mods, settings (autosave, mixed), Doom x2, half-press, stock MENU")
 
 
 if __name__ == "__main__":

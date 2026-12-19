@@ -15,7 +15,7 @@
  *                 without a tab=), the AF, astro tracking, bitrate and time limit mods.
  *   settings:     menu theme (KPHB\THEME.CFG, no file = electric mint), mods at boot (KPHB\MODS.OFF = off), the
  *                 DebugMode label (on/off = debug_banner), USB as stock, tab=settings apps.
- *   about:        read only, in italic: the film per Custom Image style, board version, uptime, a key tester.
+ *   about:        in italic: the film per Custom Image style (OK selects that Custom Image), board version, uptime, a key tester.
  *   crash:        only while C:\KPHB\CRASH.TXT (the agent's exception catcher) has a record; OK deletes it. When the
  *                 agent catches a fault (it parks the faulting task, the camera runs on) the menu opens here.
  * Older cards: KPHB\NEON.ON (and no THEME.CFG) = the midnight theme, the look it used to pick.
@@ -110,8 +110,8 @@ static const uint8_t TAB_PALETTE[N_TAB_IDS] = {2, 1, 0, THEME_YELLOW, 1};   /* b
 /* the console's text while the tab bar has the focus */
 static const char *const TAB_DESC[N_TAB_IDS] = {
     "The looks of the Custom Image presets: look set, strength and 3D LUTs. Changes work at once.",
-    "What each Custom Image preset looks like, the board and a key tester. * = a 3D LUT look, it needs 3D LUTs on. "
-    "Only to read.",
+    "What each Custom Image preset looks like, the board and a key tester. OK on a preset selects it in the camera "
+    "(its box is filled). * = a 3D LUT look, it needs 3D LUTs on.",
     "Apps and camera mods by topic. Apps start at once; mods (tagged restart) apply at the next start, with mods at "
     "boot on. Most are untested on a camera: try one at a time.",
     "Menu theme, mods at boot, the DebugMode label and USB. Every change is saved at once.",
@@ -412,6 +412,38 @@ static void load_apps(void) {
 static const char *const STYLES[] = {"Bright", "Natural", "Portrait", "Landscape", "Vibrant", "Radiant", "Muted",
                                      "Flat", "Bleach Bypass", "Reversal Film", "Monochrome", "Cross Processing"};
 #define N_STYLES ((int)(sizeof(STYLES) / sizeof(STYLES[0])))
+/* The camera's Custom Image. Read: setting 0xE6 (as fxhold's mono preset), whose value is the internal preset id, here
+ * per STYLES entry (kp2 tools/kpfilms.py PRESET). Set: the firmware's own remote command `camctl_setci N` (debug shell),
+ * which also switches the image pipeline (preset byte 0x410848F6, when the menu gives the camera back); writing setting
+ * 0xE6 alone does not. The agent runs it (AGENT.IN `shell ...`): run from the menu's own task, the menu no longer
+ * opened afterwards (QEMU). The info tab redraws each second, so the box follows.
+ * Its N is the remote API's order (QEMU, fw 1.31: 0 Natural .. 4 Vibrant, 5 Radiant, 6 Muted, 7 Bleach Bypass,
+ * 8 Reversal Film, 9 Monochrome, 10 Cross Processing, 12 Flat). */
+static const uint8_t STYLE_PRESET[] = {1, 0, 2, 3, 4, 8, 5, 10, 7, 6, 11, 9};
+static const uint8_t STYLE_SETCI[] = {1, 0, 2, 3, 4, 5, 6, 12, 7, 8, 9, 10};
+typedef char style_preset_size_check[sizeof(STYLE_PRESET) == N_STYLES && sizeof(STYLE_SETCI) == N_STYLES ? 1 : -1];
+#define FW_SETTING_FACTORY 0x4105C808u
+#define FW_SETTING_GET     0x40731F34u
+#define SETTING_CUSTOM_IMAGE 0xE6u
+
+/* the STYLES index of the camera's Custom Image, -1 if unknown */
+static int custom_image(void) {
+    uint32_t svc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
+    if (!svc) return -1;
+    uint32_t v = ((uint32_t (*)(uint32_t, uint32_t, uint32_t))FW_SETTING_GET)(svc, SETTING_CUSTOM_IMAGE, 0xFFu) & 0xFFu;
+    for (int i = 0; i < N_STYLES; i++)
+        if (STYLE_PRESET[i] == v) return i;
+    return -1;
+}
+
+static int write_file(const char *path, const char *s);
+
+static int set_custom_image(int i) {
+    if (i < 0 || i >= N_STYLES) return 0;
+    char cmd[32];
+    put_s(put_u(put_s(cmd, "shell camctl_setci "), STYLE_SETCI[i]), "\n");
+    return write_file("C:\\KPHB\\AGENT.IN", cmd);
+}
 static char films[N_STYLES][52];
 static uint8_t film_lut_only[N_STYLES];   /* the look is a 3D LUT alone ("(Adobe ..."): stock with LUTs off */
 static int n_films;                       /* -1: no FILMS.TXT on the card */
@@ -1001,6 +1033,8 @@ static int row_help(const row_t *rw, int max) {
             p = put_s(p, films[i][0] ? "3D LUT look, shown with 3D LUTs on. Now stock: " : "the camera's own. ");
             put_s(p, STOCK_DESC[i]);
         }
+        while (*p) p++;
+        put_s(p, i == custom_image() ? " In use." : " OK: use it.");
         c = C_TEXT;
         break;
     }
@@ -1079,8 +1113,9 @@ static void draw_rows(int tab, int sel) {
             setting(y, "DebugMode label", debug_label_shown() ? "on" : "off", c);
             label(628, y + 8, "restart", on_sel ? C_DARK : mod_changed(MOD_DEBUG) ? C_MARK : C_MUTED, 1);
             break;
-        case R_FILM: {   /* read only, so italic; "*" in front: a 3D LUT alone */
+        case R_FILM: {   /* italic; "*" in front: a 3D LUT alone; the box: the camera's Custom Image, OK selects it */
             int k = rw->idx, shown_ = film_shown(k);
+            check_box(y, k == custom_image(), on_sel ? C_DARK : (shown_ ? C_TEXT : C_DIM));
             if (shown_ && film_lut_only[k]) short_film(put_s(v, "*"), films[k], FILM_CHARS - 1);
             else if (shown_) short_film(v, films[k], FILM_CHARS);
             else put_s(v, films[k][0] ? "stock (luts off)" : (n_films < 0 ? "?" : "stock"));
@@ -1214,6 +1249,14 @@ static int row_key(const row_t *rw, int ok, int dir) {
             mod_val[m] = (int16_t)(v < MODS[m].min ? MODS[m].min : (v > MODS[m].max ? MODS[m].max : v));
         }
         if (mod_on[m] != before_on || mod_val[m] != before_val) say_saved();   /* at the end of its range: nothing */
+        return 0;
+    }
+    case R_FILM: {   /* OK: the camera's Custom Image becomes this preset, at once */
+        if (!ok) return 0;
+        int good = set_custom_image(rw->idx);
+        api->printf("[MENU] custom image %s (%d) %s\n", STYLES[rw->idx], STYLE_PRESET[rw->idx], good ? "sent" : "failed");
+        char *p = put_s(status, good ? "Custom Image: " : "could not write AGENT.IN: ");
+        copy_str(p, STYLES[rw->idx], 16, sizeof(status) - (uint32_t)(p - status));
         return 0;
     }
     case R_DEBUG:   /* off = the patcher writes "none" over the label; on = stock */
