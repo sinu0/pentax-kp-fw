@@ -153,9 +153,9 @@ def main():
             q.run(500)
             assert pixel(shot("mods-off2.png"), 76, 145) == SEL
 
-            # settings: theme, mods at boot, DebugMode label, USB connect, USB as stock
+            # settings: theme, mods at boot, auto launch, DebugMode label, USB connect, USB as stock
             press("info")
-            # row 1: the theme (KPHB/THEME.CFG; none = electric mint). Right: baby pink, row 3's text in it; left: back
+            # row 1: the theme (KPHB/THEME.CFG; none = electric mint). Right: baby pink, row 4's text (DebugMode label) in it; left: back
             for key, want in (("right", "pink"), ("left", "mint")):
                 at = len(q.log)
                 q.press(key, 120)
@@ -163,7 +163,7 @@ def main():
                 assert (sd / "KPHB/THEME.CFG").read_text().strip() == want
                 q.run(500)
                 img = shot(f"theme-{want}.png")
-                ink = {pixel(img, x, y) for x in range(100, 200) for y in range(ROW_Y + 2 * 34, ROW_Y + 2 * 34 + 30)}
+                ink = {pixel(img, x, y) for x in range(100, 200) for y in range(ROW_Y + 3 * 34, ROW_Y + 3 * 34 + 30)}
                 assert ((0xFF, 0x91, 0xA4) if want == "pink" else MINT) in ink, (want, sorted(ink)[:8])
             # mixed (the last: left from mint): one palette per tab; settings is signal yellow
             for key, want in (("left", "mixed"), ("right", "mint")):
@@ -174,7 +174,7 @@ def main():
                 q.run(500)
                 if want.startswith("mixed"):
                     img = shot(f"theme-{want}.png")
-                    ink = {pixel(img, x, y) for x in range(100, 200) for y in range(ROW_Y + 2 * 34, ROW_Y + 2 * 34 + 30)}
+                    ink = {pixel(img, x, y) for x in range(100, 200) for y in range(ROW_Y + 3 * 34, ROW_Y + 3 * 34 + 30)}
                     assert (0xFF, 0xD6, 0x0A) in ink, (want, sorted(ink)[:8])
             # row 2: mods at boot (KPHB/MODS.OFF); the card starts off, on, off, on
             press("down")
@@ -185,7 +185,16 @@ def main():
                 assert q.wait(rf"\[MENU\] mods {want} \(1\)", 3000, at), q.text()[-1500:]
                 assert (sd / "KPHB/MODS.OFF").exists() == (want == "off")
                 q.run(500)   # the menu redraws; a press during it is missed
-            # row 3: DebugMode label off = debug_banner=none in MODS.INI, written at once (no Save row); on again
+            # row 3: auto launch (KPHB/AUTO.ON), off on a new card: on, off
+            press("down")
+            assert not (sd / "KPHB/AUTO.ON").exists()
+            for want in ("on", "off"):
+                at = len(q.log)
+                q.press("ok", 120)
+                assert q.wait(rf"\[MENU\] auto launch {want} \(1\)", 3000, at), q.text()[-1500:]
+                assert (sd / "KPHB/AUTO.ON").exists() == (want == "on")
+                q.run(500)
+            # row 4: DebugMode label off = debug_banner=none in MODS.INI, written at once (no Save row); on again
             n = n_mods()
             press("down")
             for want in ("debug_banner=none", "#debug_banner=none"):
@@ -195,7 +204,7 @@ def main():
                 ini = (sd / "KPHB/MODS.INI").read_text().splitlines()
                 assert len(ini) == n + 1 and ini[-1] == want, ini
                 q.run(500)
-            # row 5 (below USB connect): USB as stock, saved at once
+            # row 6 (below USB connect): USB as stock, saved at once
             press("down", "down")
             at = len(q.log)
             q.press("ok", 120)
@@ -256,7 +265,19 @@ def main():
             at = len(q.log)
             q.press("menu", 150)
             assert q.wait(r"New Mode Id 74$", 5000, at), q.text()[-2000:]
-    print("qemu launcher ok: tab bar, looks, info (Custom Image by OK), mods, settings (autosave, mixed), Doom x2, half-press, stock MENU")
+
+        # auto launch on: the next power-on opens the menu by itself, with no key held
+        (sd / "KPHB/AUTO.ON").write_text("on\r\n", newline="")
+        with Session(sdcard=sd, root=root, lens="kaf") as q:
+            assert q.wait(r"\[MENU\] resident", 15_000), q.text()[-1500:]
+            assert q.wait(r"\[MENU\] auto launch$", 10_000), q.text()[-1500:]
+            assert q.wait(r"\[MENU\] open", 3000), q.text()[-1500:]
+            q.run(500)
+            img = q.screendump(Path(td) / "auto.png")[2]
+            assert pixel(img, tab_x(0), 45) == SEL, "auto launch: the menu is not on the LCD"
+            q.press("sws", 150)
+            assert q.wait(r"\[MENU\] close", 5000), q.text()[-2000:]
+    print("qemu launcher ok: tab bar, looks, info (Custom Image by OK), mods, settings (autosave, mixed, auto launch), Doom x2, half-press, stock MENU")
 
 
 if __name__ == "__main__":

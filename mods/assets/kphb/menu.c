@@ -13,7 +13,8 @@
  *   looks:        look set, strength (KPHB\STYLE.CFG), 3D LUTs (KPHB\LUT.OFF), all at once; the image mods.
  *   experimental: what moves the focus / AF / SR hardware or is untested: tab=experimental apps (and bg=0 apps
  *                 without a tab=), the AF, astro tracking, bitrate and time limit mods.
- *   settings:     menu theme (KPHB\THEME.CFG, no file = electric mint), mods at boot (KPHB\MODS.OFF = off), the
+ *   settings:     menu theme (KPHB\THEME.CFG, no file = electric mint), mods at boot (KPHB\MODS.OFF = off), auto
+ *                 launch (KPHB\AUTO.ON = on: the menu opens by itself after power-on; no file = off), the
  *                 DebugMode label (on/off = debug_banner), USB as stock, tab=settings apps.
  *   about:        in italic: the film per Custom Image style (OK selects that Custom Image), board version, uptime, a key tester.
  *   crash:        only while C:\KPHB\CRASH.TXT (the agent's exception catcher) has a record; OK deletes it. When the
@@ -114,7 +115,7 @@ static const char *const TAB_DESC[N_TAB_IDS] = {
     "(its box is filled). * = a 3D LUT look, it needs 3D LUTs on.",
     "Apps and camera mods by topic. Apps start at once; mods (tagged restart) apply at the next start, with mods at "
     "boot on. Most are untested on a camera: try one at a time.",
-    "Menu theme, mods at boot, the DebugMode label and USB. Every change is saved at once.",
+    "Menu theme, mods at boot, auto launch, the DebugMode label and USB. Every change is saved at once.",
     "The fault the agent caught last. OK deletes CRASH.TXT.",
 };
 /* The mods tab's topics, in this order; an app (APPS.INI cat=) or a mod (MOD_CAT) is in one of them, or on settings */
@@ -680,6 +681,20 @@ static int set_mods(int on) {
     return ok;
 }
 
+/* --- auto launch (settings tab): KPHB\AUTO.ON = open the menu by itself once after power-on. No file (older
+ * cards too) = off, the default */
+#define AUTO_ON_PATH "C:\\KPHB\\AUTO.ON"
+#define AUTO_DELAY_MS 2500u   /* after the menu task starts: the camera's own screen is up by then */
+static uint8_t auto_on;
+
+static int set_auto(int on) {
+    int ok = on ? write_file(AUTO_ON_PATH, "open the KPx launcher at power-on (launcher menu)\r\n")
+                : (api->file_delete(AUTO_ON_PATH), !file_exists(AUTO_ON_PATH));
+    if (ok) auto_on = (uint8_t)on;
+    api->printf("[MENU] auto launch %s (%d)\n", on ? "on" : "off", ok);
+    return ok;
+}
+
 /* --- menu theme (looks tab, last row; KPHB\THEME.CFG = the cfg name, no file or an unknown name = the first) --- */
 static void load_theme(void) {
     char b[16];
@@ -826,7 +841,7 @@ static void check_box(int y, int on, uint32_t c) {
 }
 
 /* --- the rows of the list tabs (built at each open: build_rows) --- */
-enum { R_APP, R_MOD, R_LOOKSET, R_STRENGTH, R_LUT, R_THEME, R_MASTER, R_DEBUG, R_FILM, R_BOARD, R_KEYS, R_HEAD };
+enum { R_APP, R_MOD, R_LOOKSET, R_STRENGTH, R_LUT, R_THEME, R_MASTER, R_AUTO, R_DEBUG, R_FILM, R_BOARD, R_KEYS, R_HEAD };
 typedef struct { uint8_t kind, idx; } row_t;
 #define MAX_ROWS 40
 static row_t rows[TAB_CRASH][MAX_ROWS];   /* the list tabs: all but crash */
@@ -847,6 +862,7 @@ static void build_rows(void) {
     add_row(TAB_LOOKS, R_LUT, 0);
     add_row(TAB_SETTINGS, R_THEME, 0);
     add_row(TAB_SETTINGS, R_MASTER, 0);
+    add_row(TAB_SETTINGS, R_AUTO, 0);
     add_row(TAB_SETTINGS, R_DEBUG, MOD_DEBUG);
     for (int i = 0; i < n_apps; i++)
         if (apps[i].cat == CAT_SETTINGS) add_row(TAB_SETTINGS, R_APP, i);
@@ -1025,6 +1041,9 @@ static int row_help(const row_t *rw, int max) {
         put_s(line, "Apply the mods (rows tagged restart) at power-on. Off: the camera starts stock. After a restart. "
                     "Caution: most are untested on a camera!");
         break;
+    case R_AUTO:
+        put_s(line, "Open this menu by itself after power-on, instead of holding GREEN + AF. Half-press closes it as usual.");
+        break;
     case R_DEBUG:
         put_s(line, "The red DebugMode label on the screen. OK on/off; after a restart, with mods at boot on.");
         break;
@@ -1115,6 +1134,10 @@ static void draw_rows(int tab, int sel) {
         case R_MASTER:
             check_box(y, mods_master, mods_master ? c : off);
             setting(y, "Mods at boot", mods_master ? "on" : "off", mods_master ? c : off);
+            break;
+        case R_AUTO:
+            check_box(y, auto_on, auto_on ? c : off);
+            setting(y, "Auto launch", auto_on ? "on" : "off", auto_on ? c : off);
             break;
         case R_DEBUG:
             setting(y, "DebugMode label", debug_label_shown() ? "on" : "off", c);
@@ -1311,6 +1334,13 @@ static int row_key(const row_t *rw, int ok, int dir) {
                                           : "on, but no KPHB\\PATCHER.KPH on the card");
         return 0;
     }
+    case R_AUTO: {
+        int want = ok ? !auto_on : dir > 0;
+        if (want != auto_on || ok)
+            put_s(status, !set_auto(want) ? "could not write KPHB\\AUTO.ON"
+                          : want ? "auto launch on: opens after power-on" : "auto launch off");
+        return 0;
+    }
     default:   /* info rows (films, board, key tester) and headings: only to read */
         return 0;
     }
@@ -1340,6 +1370,7 @@ static void menu_load(int tab) {
     palette = theme >= THEME_MIXED ? 0 : theme;
     build_rows();
     mods_master = !file_exists(MODS_OFF_PATH);
+    auto_on = (uint8_t)file_exists(AUTO_ON_PATH);
     lut_on = (uint8_t)!file_exists(LUT_OFF_PATH);
     bsod = tab == TAB_CRASH;   /* crash_new() just copied the record from the agent */
     if (!bsod) load_crash();
@@ -1446,6 +1477,11 @@ void app_main(const kphb_api_t *a) {
     load_apps();
     api->printf("[MENU] resident: hold GREEN+AF to open\n");
     uint32_t held = 0;
+    if (file_exists(AUTO_ON_PATH)) {   /* auto launch: once per power-on, after the camera's own screen is up */
+        api->sleep_ms(AUTO_DELAY_MS);
+        api->printf("[MENU] auto launch\n");
+        menu_session(crash_new() ? TAB_CRASH : -1);   /* a fault caught meanwhile: its tab, as the loop would */
+    }
     for (;;) {
         api->sleep_ms(50);
         /* GREEN + an AF button is the hotkey: stock ignores it. GREEN + INFO still works (the tests use it), but stock
