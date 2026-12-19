@@ -224,6 +224,7 @@ __attribute__((export_name("sim_init"))) void sim_init(void) {
 
 /* the hotkey: read the card, show the looks tab with the tab bar focused */
 __attribute__((export_name("sim_open"))) void sim_open(void) {
+    load_apps();   /* the camera reads APPS.INI once at start (app_main); the page may have put a new card in */
     menu_load(-1);
     s_tab = TAB_LOOKS;
     s_sel = -1;
@@ -293,3 +294,10 @@ __attribute__((export_name("sim_click"))) int sim_click(int x, int y) {
 __attribute__((export_name("sim_frame"))) uint32_t *sim_frame(void) { return shown ? shown : frame[0]; }
 /* the theme in use (menu.c THEMES[].cfg) and the selected tab, for the page */
 __attribute__((export_name("sim_tab"))) int sim_tab(void) { return s_tab; }
+
+/* the page's theme picker wrote THEME.CFG: read it again and redraw, on the same tab and entry */
+__attribute__((export_name("sim_theme"))) void sim_theme(void) {
+    if (!s_open) return;
+    load_theme();
+    draw(s_tab, s_sel);
+}
