@@ -1022,7 +1022,7 @@ static int row_help(const row_t *rw, int max) {
     case R_APP: {
         const app_t *a = &apps[rw->idx];
         p = put_s(line, a->desc);
-        put_s(p, a->bg ? ". OK starts or stops it." : ". OK runs it; it comes back here.");
+        put_s(p, a->bg ? ". OK to start or stop." : ". OK runs it; it comes back here.");
         break;
     }
     case R_MOD: put_s(put_s(line, MOD_HELP[rw->idx]), " OK on/off, left/right value. Applies after a restart."); break;
