@@ -224,7 +224,7 @@ void app_main(const kphb_api_t *a) {
         /* Erase previous tracking box */
         rect_outline(fb, prev_x, prev_y, TPL_HALF + 6, 0u);
 
-        uint8_t raw_now = (uint8_t)(api->key_is_down(KPHB_KEY_RAW) != 0u);
+        uint8_t raw_now = (uint8_t)(!api->key_is_down(KPHB_KEY_GREEN) && api->key_is_down(KPHB_KEY_RAW) != 0u);   /* GREEN + RAW: the launcher */
         uint32_t mad = 0u;
         if (raw_now && !prev_raw) {
             tx = (int)(W / 2u);

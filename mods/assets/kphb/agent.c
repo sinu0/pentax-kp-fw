@@ -1024,7 +1024,7 @@ static void run_line(char *line) {
         uint32_t ra = 0x12010000u, rn = 0x10000u, f4[4] = {0, 0, 0, 0};
         if (*a1) number(a1, &ra);
         if (*a2) number(a2, &rn);
-        if ((ra & 3u) || (rn & 3u) || !rn || ra < 0x12000000u || rn > 0x20000u || ra + rn > 0x12020000u) {
+        if ((ra & 3u) || (rn & 3u) || !rn || ra < 0x12000000u || rn > 0x20000u || ra > 0x12020000u || rn > 0x12020000u - ra) {
             out("err range");
         } else {
             int rc = rom_dump(ra, rn, f4);
@@ -2919,7 +2919,7 @@ static int mx_read(const char *path, uint32_t *w) {
     api->file_size(h, &size);
     int ok = size >= 8u && size <= sizeof(g_look_buf) && api->file_read(h, g_look_buf, size);
     api->file_close(h);
-    if (!ok || g_look_buf[0] != LOOK_MAGIC || size != 8u + 8u * g_look_buf[1]) return 0;
+    if (!ok || g_look_buf[0] != LOOK_MAGIC || g_look_buf[1] > LOOK_MAX || size != 8u + 8u * g_look_buf[1]) return 0;
     int got = 0;
     for (uint32_t i = 0; i < g_look_buf[1]; i++) {
         uint32_t a = g_look_buf[2u + 2u * i];

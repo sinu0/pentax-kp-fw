@@ -546,6 +546,8 @@ static void load_films(void) {
     api->printf("[MENU] %d films in FILMS.TXT\n", n_films);
 }
 
+static int save_mods(void);
+
 static void load_mods(void) {
     static char buf[4096];
     uint32_t h = 0, size = 0;
@@ -560,6 +562,7 @@ static void load_mods(void) {
     if (!api->file_read(h, buf, size)) size = 0;
     api->file_close(h);
     buf[size] = 0;
+    int retired_n = 0;
     for (char *line = buf; *line;) {
         char *end = line;
         while (*end && *end != '\n') end++;
@@ -585,13 +588,18 @@ static void load_mods(void) {
             }
             if (mod_val[i] < MODS[i].min || mod_val[i] > MODS[i].max) mod_val[i] = MODS[i].def;
         }
-        if (!known && len && !str_eq_n(line, MODS_HEADER, len) && extra_len + len + 2u < sizeof(mods_extra)) {
+        /* Muted -> Mono has no row any more (the patcher still knows it): an active line is kept commented out */
+        int retired = !known && !off && eq < len && str_eq_n(line, "custom_image_mono", eq);
+        if (retired) retired_n++;
+        if (!known && len && !str_eq_n(line, MODS_HEADER, len) && extra_len + len + 3u < sizeof(mods_extra)) {
+            if (retired) mods_extra[extra_len++] = '#';
             for (uint32_t i = 0; i < len; i++) mods_extra[extra_len++] = line[i];
             mods_extra[extra_len++] = '\r';
             mods_extra[extra_len++] = '\n';
         }
         line = *end ? end + 1 : end;
     }
+    if (retired_n) api->printf("[MENU] MODS.INI: custom_image_mono turned off (%d)\n", save_mods());
 }
 
 /* 1 when C:\KPHB\MODS.INI was written */

@@ -1546,7 +1546,7 @@ void app_main(const kphb_api_t *a) {
                 apply_preset_sensor_mode(g_preset);
                 sensor_pending = 0u;
             }
-            uint32_t g_down = api->key_is_down(KPHB_KEY_GREEN) && !api->key_is_down(KPHB_KEY_INFO);
+            uint32_t g_down = api->key_is_down(KPHB_KEY_GREEN) && !KPHB_LAUNCHER_SECOND(api);
             if (g_down && !green_was) {
                 g_preset = (g_preset + 1u) % N_PRESETS;
                 apply_preset_sensor_mode(g_preset);
@@ -1569,7 +1569,7 @@ void app_main(const kphb_api_t *a) {
         lv_frame_src_t src;
         int has_src = get_lv_frame_src(&src);
 
-        uint32_t g_down = api->key_is_down(KPHB_KEY_GREEN) && !api->key_is_down(KPHB_KEY_INFO);
+        uint32_t g_down = api->key_is_down(KPHB_KEY_GREEN) && !KPHB_LAUNCHER_SECOND(api);
         if (g_down && !green_was) {
             g_preset = (g_preset + 1u) % N_PRESETS;
             sensor_pending = 1u;   /* never retime the sensor under a running LV (it stalled the app in QEMU) */

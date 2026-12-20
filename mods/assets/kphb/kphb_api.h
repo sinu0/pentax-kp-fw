@@ -72,6 +72,12 @@
 #define KPHB_KEY_GPS      0x33u
 #define KPHB_KEY_DOOR     0x34u
 
+/* The launcher opens with GREEN plus one of these (its settings: AF/AE-L, Fx1, Fx2, Fx3 or MENU). An app that reacts to
+ * GREEN or RAW must ignore the press while GREEN is down with one of them, or opening the menu would also start it. */
+#define KPHB_LAUNCHER_SECOND(a) ((a)->key_is_down(KPHB_KEY_AFSTART) || (a)->key_is_down(KPHB_KEY_AFMODE) || \
+    (a)->key_is_down(KPHB_KEY_AFMDSEL) || (a)->key_is_down(KPHB_KEY_RAW) || (a)->key_is_down(KPHB_KEY_ERASE) || \
+    (a)->key_is_down(KPHB_KEY_MENU) || (a)->key_is_down(KPHB_KEY_XVAVSET))
+
 /* LCD OSD1 dimensions */
 #define KPHB_LCD_W        720u
 #define KPHB_LCD_H        480u

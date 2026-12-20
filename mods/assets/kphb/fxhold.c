@@ -120,7 +120,7 @@ void app_main(const kphb_api_t *a) {
     uint32_t saved_val = 0;
     while (!api->stop_requested()) {
         /* GREEN held: the launcher hotkey (GREEN + a button chosen in its settings), not a press for us */
-        int combo = key_id != KPHB_KEY_GREEN && api->key_is_down(KPHB_KEY_GREEN);
+        int combo = key_id != KPHB_KEY_GREEN ? api->key_is_down(KPHB_KEY_GREEN) != 0u : KPHB_LAUNCHER_SECOND(api) != 0;
         int down = !combo && (api->key_is_down(key_id) != 0u);
         if (down && !active) {
             if (get_setting(set_id, &saved_val) && set_setting(set_id, hold_val)) {

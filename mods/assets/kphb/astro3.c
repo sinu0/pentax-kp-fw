@@ -355,7 +355,7 @@ void app_main(const kphb_api_t *a) {
             osd0_show(fb);
         }
 
-        uint8_t raw_now = (uint8_t)(api->key_is_down(KPHB_KEY_RAW) != 0u);
+        uint8_t raw_now = (uint8_t)(!api->key_is_down(KPHB_KEY_GREEN) && api->key_is_down(KPHB_KEY_RAW) != 0u);   /* GREEN + RAW: the launcher */
         if (raw_now && !prev_raw) {
             run_calibration(fb, &cal);
         } else {

@@ -130,7 +130,7 @@ void app_main(const kphb_api_t *a) {
 
     uint8_t prev_raw = 0u;
     while (!api->stop_requested()) {
-        int combo = api->key_is_down(KPHB_KEY_GREEN) && api->key_is_down(KPHB_KEY_INFO);
+        int combo = api->key_is_down(KPHB_KEY_GREEN) != 0u;   /* GREEN + RAW is the launcher hotkey */
         uint8_t raw_now = (uint8_t)(!combo && api->key_is_down(KPHB_KEY_RAW) != 0u);
         if (raw_now && !prev_raw) {
             /* Wait for RAW release before firing stack */
