@@ -9,18 +9,23 @@
  */
 #include <stdint.h>
 #include "kphb_api.h"
+#include "kpx_theme.h"
 #include "font8x16.h"
 
 #define W KPHB_LCD_W
 #define H KPHB_LCD_H
 
-#define C_BG   0xFF1E222Au
-#define C_BAR  0xFF2C4A6Bu
-#define C_SEL  0xFF2C9BE8u
-#define C_TEXT 0xFFF0F0F0u
-#define C_DIM  0xFF98A0A8u
-#define C_OK   0xFF60D870u
-#define C_DARK 0xFF101010u
+/* the launcher's theme (kpx_theme.h, KPHB\THEME.CFG), read at start */
+#define C_BG   (kpx_pal->bg)
+#define C_BAR  (kpx_pal->line)
+#define C_SEL  (kpx_pal->hi)
+#define C_TEXT (kpx_pal->text)
+#define C_DIM  (kpx_pal->dim)
+#define C_OK   (kpx_pal->ok)
+#define C_WARN (kpx_accent)
+#define C_DARK (kpx_pal->bg)
+#define C_ROW  (kpx_pal->line)    /* an unselected box */
+#define C_OFF  (kpx_pal->muted)   /* an empty bar */
 
 /* Verified fw 1.31 SettingDataService (docs/kp-studio-api.md, agent.c) */
 #define FW_SETTING_FACTORY 0x4105C808u  /* *(+4) = SettingDataService* */
@@ -212,6 +217,7 @@ static void wait_release(void) {
 __attribute__((section(".text.entry")))
 void app_main(const kphb_api_t *a) {
     api = a;
+    kpx_theme_load(api);
     fb = (uint32_t *)api->alloc(W * H * 4u);
     if (!fb) api->exit_task();
     uint32_t ow, oh, op, ofb = api->osd_get_fb(&ow, &oh, &op);

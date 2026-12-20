@@ -6,7 +6,7 @@
  *   key=raw|green|afmode|erase|light
  *   preset=spot_meter|raw_plus|hdr|zebra|mono   (or explicit setting_id=0x.. & hold_val=N)
  *
- * While the chosen button is held (without GREEN+INFO launcher combo), saves the current
+ * While the chosen button is held (not while GREEN is held for the launcher hotkey), saves the current
  * SettingDataService value, writes hold_val, and restores the saved value cleanly on release
  * (or on stop_requested()). Bounds-checked (id < 0x1AE, val <= 0xFF): never touches common/cal data.
  */
@@ -119,7 +119,8 @@ void app_main(const kphb_api_t *a) {
     int active = 0;
     uint32_t saved_val = 0;
     while (!api->stop_requested()) {
-        int combo = api->key_is_down(KPHB_KEY_GREEN) && api->key_is_down(KPHB_KEY_INFO);
+        /* GREEN held: the launcher hotkey (GREEN + a button chosen in its settings), not a press for us */
+        int combo = key_id != KPHB_KEY_GREEN && api->key_is_down(KPHB_KEY_GREEN);
         int down = !combo && (api->key_is_down(key_id) != 0u);
         if (down && !active) {
             if (get_setting(set_id, &saved_val) && set_setting(set_id, hold_val)) {

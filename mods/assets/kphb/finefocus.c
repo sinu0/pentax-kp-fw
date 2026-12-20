@@ -16,19 +16,23 @@
  */
 #include <stdint.h>
 #include "kphb_api.h"
+#include "kpx_theme.h"
 #include "font8x16.h"
 
 #define W KPHB_LCD_W
 #define H KPHB_LCD_H
 
-#define C_BG   0xFF1A1E28u
-#define C_BAR  0xFF3A2858u
-#define C_SEL  0xFF2C9BE8u
-#define C_TEXT 0xFFF0F0F0u
-#define C_DIM  0xFF98A0B0u
-#define C_OK   0xFF60E080u
-#define C_WARN 0xFF60D0F0u
-#define C_DARK 0xFF101010u
+/* the launcher's theme (kpx_theme.h, KPHB\THEME.CFG), read at start */
+#define C_BG   (kpx_pal->bg)
+#define C_BAR  (kpx_pal->line)
+#define C_SEL  (kpx_pal->hi)
+#define C_TEXT (kpx_pal->text)
+#define C_DIM  (kpx_pal->dim)
+#define C_OK   (kpx_pal->ok)
+#define C_WARN (kpx_accent)
+#define C_DARK (kpx_pal->bg)
+#define C_ROW  (kpx_pal->line)    /* an unselected box */
+#define C_OFF  (kpx_pal->muted)   /* an empty bar */
 
 /* Verified fw 1.31 ContrastAfService micromotion focus API (docs/af.md) */
 #define FW_CAF_FACTORY     0x405728ACu  /* void *ContrastAfServiceFactory::Instance(void) -> *(+4)=caf */
@@ -99,7 +103,7 @@ static void draw(int step_idx, int32_t net_pos, uint32_t moves) {
     for (int i = 0; i < N_STEPS; i++) {
         int x = 24 + i * 134;
         int y = 176;
-        uint32_t bg = i == step_idx ? C_SEL : 0xFF283040u;
+        uint32_t bg = i == step_idx ? C_SEL : C_ROW;
         uint32_t fg = i == step_idx ? C_DARK : C_TEXT;
         fill(x, y, 122, 44, bg);
         put_i(line, STEPS[i]);
@@ -130,6 +134,7 @@ static void wait_release(void) {
 __attribute__((section(".text.entry")))
 void app_main(const kphb_api_t *a) {
     api = a;
+    kpx_theme_load(api);
     fb = (uint32_t *)api->alloc(W * H * 4u);
     if (!fb) api->exit_task();
     uint32_t ow, oh, op, ofb = api->osd_get_fb(&ow, &oh, &op);

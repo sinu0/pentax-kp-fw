@@ -32,8 +32,8 @@ def prepare(mode, base):
     return root, base / "sd"
 
 
-def menu_goto(q, name, tabs=2):
-    """In an open menu (tab bar on looks): RIGHT `tabs` times (looks -> info -> mods), then DOWN until the menu logs
+def menu_goto(q, name, tabs=1):
+    """In an open menu (tab bar on looks): RIGHT `tabs` times (looks -> mods), then DOWN until the menu logs
     `[MENU] at <name>` (an APPS.INI name or a MODS.INI key; menu.c next_row)."""
     import re
     for _ in range(tabs):

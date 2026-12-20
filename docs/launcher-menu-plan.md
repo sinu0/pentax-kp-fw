@@ -27,7 +27,7 @@ Instead of immediately launching one hardcoded `AUTOEXEC.BIN` (Doom *or* Patcher
 1. **`loader_ram.bin`** runs `C:\KPHB\PATCHER.KPHB` synchronously (`KPHB_FLAG_SYNC`) if `C:\KPHB\MODS.INI` exists — so video bitrate, 25-min removal, zebra, AF, and banner mods are **always active** during normal shooting.
 2. **`loader_ram.bin`** then spawns one tiny resident task: **`C:\KPHB\MENU.KPHB`** (~8–12 KB, low priority `22`, sleeping `sleep_ms(50)` in a loop → ~0% CPU, zero interference with shooting/LiveView/playback).
 3. **Opening the menu from anywhere:**
-   - **Primary hotkey:** hold **`GREEN + INFO`** for ~300 ms (two rear buttons that never clash with normal shooting/menus, and ignored if `SWS`/`SWR` is down).
+   - **Hotkey:** hold **GREEN +** a second button for ~300 ms, ignored if `SWS`/`SWR` is down. Since 2026-12-20 the second button is a setting (`KPHB\HOTKEY.CFG`: AF/AE-L by default, Fx1, Fx2, Fx3 = +/- or MENU); GREEN + INFO no longer opens it (INFO also opened the stock control panel).
    - **Boot shortcut (optional):** hold **`INFO`** while turning the camera ON to open the menu immediately after boot.
 4. When triggered:
    - `MENU.KPHB` saves current OSD1 FB (`osd_get_fb`), pauses the 10 stock UI/shutter tasks (`api->camera_pause(1)`), and draws the **KPHB Launcher Menu** on a Pool-0 RGBA8888 framebuffer (`720×480`).
@@ -123,7 +123,7 @@ Extend `kphb_api_t` backward-compatibly (`version = 2`, keeping all v1 fields in
 - [x] Update `tools/zeroflash_sd.py` with `--mode launcher` (stages `PATCHER.KPHB`, `MODS.INI`, `MENU.KPHB`, `APPS.INI`, `APPS/DOOM.KPHB`, `APPS/HELLO.KPHB`) and wire into `./kp card`.
 - [x] Add `tests/test_qemu_launcher.py` (QEMU MTTCG: boot → normal camera Mode 1 → `GREEN+INFO` opens menu → `OK` launches Doom → `ERASE` returns to menu → `MENU` returns to stock camera → `MENU` opens Pentax Mode 74).
 - [ ] Live test on physical Pentax KP.
-- [ ] Choose a menu hotkey the stock GUI ignores: INFO of GREEN+INFO opens the control panel (mode 28) before the menu pauses the GUI, so the camera returns there
+- [x] Choose a menu hotkey the stock GUI ignores: INFO of GREEN+INFO opens the control panel (mode 28) before the menu pauses the GUI, so the camera returns there (2026-12-20: GREEN + a button chosen in settings, AF/AE-L by default; GREEN + INFO removed)
 - [ ] Add `fw_rw_base()` to the API (moved out of phase 1: the patcher keeps its own 0xB0000000 window until the Mods tab needs it)
 
 **Phase 1 as built (2026-11-26):** loader API v2 = `camera_pause(pause)` (nested, waits for shutter release) and

@@ -16,19 +16,23 @@
  */
 #include <stdint.h>
 #include "kphb_api.h"
+#include "kpx_theme.h"
 #include "font8x16.h"
 
 #define W KPHB_LCD_W
 #define H KPHB_LCD_H
 
-#define C_BG   0xFF141820u
-#define C_BAR  0xFF284058u
-#define C_SEL  0xFF30A8F0u
-#define C_TEXT 0xFFF0F0F0u
-#define C_DIM  0xFF98A4B4u
-#define C_OK   0xFF60E878u
-#define C_WARN 0xFFF0D050u
-#define C_DARK 0xFF101010u
+/* the launcher's theme (kpx_theme.h, KPHB\THEME.CFG), read at start */
+#define C_BG   (kpx_pal->bg)
+#define C_BAR  (kpx_pal->line)
+#define C_SEL  (kpx_pal->hi)
+#define C_TEXT (kpx_pal->text)
+#define C_DIM  (kpx_pal->dim)
+#define C_OK   (kpx_pal->ok)
+#define C_WARN (kpx_accent)
+#define C_DARK (kpx_pal->bg)
+#define C_ROW  (kpx_pal->line)    /* an unselected box */
+#define C_OFF  (kpx_pal->muted)   /* an empty bar */
 
 /* Q8 sin/cos LUT for 0..30 deg in 5-deg steps (index 0..6) */
 static const int32_t SIN_Q8[7] = {0, 22, 44, 66, 88, 108, 128};
@@ -299,7 +303,7 @@ static void draw(int sel, uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_d
             uint32_t a = grad_alpha(i, j, pw, ph, horiz_pct, trans_idx, tilt_deg, reverse);
             uint32_t v = 24u + ((a * 190u) >> 8);
             uint32_t c = 0xFF000000u | (v << 16) | ((v * 3u >> 2) << 8) | (v >> 1);
-            if (a >= 120u && a <= 136u) c = 0xFF40D8FFu; /* horizon centerline */
+            if (a >= 120u && a <= 136u) c = C_WARN; /* horizon centerline */
             fb[(py + j) * (int)W + (px + i)] = c;
         }
     }
@@ -309,7 +313,7 @@ static void draw(int sel, uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_d
     char line[48], *p;
     for (int i = 0; i < 4; i++) {
         int y = 72 + i * 54;
-        uint32_t bg = i == sel ? C_SEL : 0xFF222A38u;
+        uint32_t bg = i == sel ? C_SEL : C_ROW;
         uint32_t fg = i == sel ? C_DARK : C_TEXT;
         fill(20, y, 408, 44, bg);
         if (i == 0) {
@@ -347,6 +351,7 @@ static void wait_release(void) {
 __attribute__((section(".text.entry")))
 void app_main(const kphb_api_t *a) {
     api = a;
+    kpx_theme_load(api);
     fb = (uint32_t *)api->alloc(W * H * 4u);
     if (!fb) api->exit_task();
     uint32_t ow, oh, op, ofb = api->osd_get_fb(&ow, &oh, &op);

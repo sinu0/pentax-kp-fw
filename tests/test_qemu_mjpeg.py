@@ -148,13 +148,13 @@ def main():
 
 
 def toggle_app(q: Session) -> None:
-    """Launcher (GREEN+INFO): OK on MJPEG Video starts or stops it, MENU closes."""
+    """Launcher (GREEN + AF): OK on MJPEG Video starts or stops it, MENU closes."""
     at_m = len(q.log)
     q.hold("green")
-    q.hold("info")
+    q.hold("afstart")
     assert q.wait(r"\[MENU\] open", 3000, at_m), q.text()[-1500:]
     q.hold("green", False)
-    q.hold("info", False)
+    q.hold("afstart", False)
     q.run(400)
     kp_app.menu_goto(q, "MJPEG Video")   # the mods tab, its row
     for k in ("ok", "menu"):

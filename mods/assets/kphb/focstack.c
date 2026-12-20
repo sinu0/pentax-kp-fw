@@ -8,7 +8,7 @@
  *   delay_ms=1400    (400..5000 ms between shutter & step, default 1400)
  *   return_zero=1    (1 = drive lens back to initial focus after stack, default 1)
  *
- * Focus on the nearest point of your subject, then press RAW/Fx1 (without GREEN+INFO):
+ * Focus on the nearest point of your subject, then press RAW/Fx1 (without GREEN):
  *   For each frame i = 0..shots-1:
  *     1. Fires a real camera shutter capture via KP's KeyEmulate (0x40A57538: SWS + SWR).
  *     2. Waits delay_ms for exposure + SD card write.

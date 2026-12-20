@@ -73,7 +73,7 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
 
 ## Controls & Configuration
 
-- **Launch:** Open KPHB Launcher (`GREEN+INFO`), select **MJPEG Video** (`bg=1`), close menu (`MENU`).
+- **Launch:** Open the KPx launcher (GREEN + the hotkey button, AF/AE-L by default), select **MJPEG Video** (`bg=1`), close menu (`MENU`).
 - **`GREEN` (alone):** Cycle preset `0..10` (on status screen before entering LV, or inside LV followed by re-entering LV so the sensor re-initializes in the new drive mode).
 - **`RAW/Fx` (in Live View):** Start / stop recording (`MJP_NNNN.AVI`) or run `HW Bench`. A shutter half or full press or leaving live view also stops (and saves) the clip, a burst too.
 - **Stop app:** Toggle **MJPEG Video** off in Launcher — automatically restores `0x406795CC` to stock `0xE3A04006` and clears `eDebugLiveViewMode`.

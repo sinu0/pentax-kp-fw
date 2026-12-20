@@ -1,7 +1,7 @@
 /*
  * KPx, the KPHB launcher menu (docs/launcher-menu-plan.md, phase 1): a resident task started by the zero-flash loader.
  *
- * Sleeps in 50 ms steps. GREEN + the hotkey button (settings: Fx3 = +/- by default, Fx1, Fx2 or AF/AE-L) held for 300 ms
+ * Sleeps in 50 ms steps. GREEN + the hotkey button (settings: AF/AE-L by default, Fx1, Fx2, Fx3 = +/- or MENU) held 300 ms
  * (not while the shutter is pressed) opens the menu: the stock
  * camera tasks are paused (api->camera_pause), the menu draws on its own OSD1 buffer, and closes with MENU, ERASE, a
  * half-press of the shutter (or the power switch) back to the camera. It opens with the tab bar focused: LEFT/RIGHT
@@ -33,43 +33,7 @@
 #define VIS_ROWS 6
 #define HOLD_MS  300u
 
-/* Themes (KPHB\THEME.CFG holds the cfg name; no file or an unknown name = the first). Black ground, the text in one
- * colour and its darker steps, white as the accent (selection, trim); colour only with a meaning. 0xAABBGGRR. */
-#define RGB(r, g, b) (0xFF000000u | (uint32_t)(b) << 16 | (uint32_t)(g) << 8 | (uint32_t)(r))
-typedef struct {
-    const char *cfg, *name;
-    uint32_t bg, panel, line, muted, dim, text, hi, trim, mark, ok;
-} theme_t;
-static const theme_t THEMES[] = {
-    /* text #3CF5C8; dim 65 %, muted 35 %, line 25 % of it */
-    {"mint", "electric mint", RGB(0, 0, 0), RGB(10, 10, 10), RGB(0x0F, 0x3D, 0x32), RGB(0x15, 0x56, 0x46),
-     RGB(0x27, 0x9F, 0x82), RGB(0x3C, 0xF5, 0xC8), RGB(255, 255, 255), RGB(255, 255, 255), RGB(255, 255, 255),
-     RGB(255, 255, 255)},
-    /* text #FF91A4 */
-    {"pink", "baby pink", RGB(0, 0, 0), RGB(10, 10, 10), RGB(0x40, 0x24, 0x29), RGB(0x59, 0x33, 0x39),
-     RGB(0xA6, 0x5E, 0x6B), RGB(0xFF, 0x91, 0xA4), RGB(255, 255, 255), RGB(255, 255, 255), RGB(255, 255, 255),
-     RGB(255, 255, 255)},
-    /* text #008CFF; dim 75 %: at 65 % the blue is too dark on black */
-    {"blue", "plasma blue", RGB(0, 0, 0), RGB(10, 10, 10), RGB(0x00, 0x23, 0x40), RGB(0x00, 0x3D, 0x70),
-     RGB(0x00, 0x69, 0xBF), RGB(0x00, 0x8C, 0xFF), RGB(255, 255, 255), RGB(255, 255, 255), RGB(255, 255, 255),
-     RGB(255, 255, 255)},
-    /* text #FFD60A, a warm signal yellow */
-    {"yellow", "signal yellow", RGB(0, 0, 0), RGB(10, 10, 10), RGB(0x40, 0x35, 0x03), RGB(0x59, 0x4B, 0x04),
-     RGB(0xA6, 0x8B, 0x07), RGB(0xFF, 0xD6, 0x0A), RGB(255, 255, 255), RGB(255, 255, 255), RGB(255, 255, 255),
-     RGB(255, 255, 255)},
-    /* the first look: deep blue-black, indigo hairlines, an aqua selection, a little pink trim, yellow for unsaved */
-    {"midnight", "midnight", 0xFF120A0Au, 0xFF1A0F0Fu, 0xFF4A2626u, 0xFF885A5Eu, 0xFFC8969Au, 0xFFFFE6E8u,
-     0xFFFFF000u, 0xFFD62BFFu, 0xFF00F2FFu, 0xFF6EAE5Fu},
-    /* mixed: one of the others per tab (TAB_PALETTE); these values only stand in */
-    {"mixed", "mixed", RGB(0, 0, 0), RGB(10, 10, 10), RGB(0x0F, 0x3D, 0x32), RGB(0x15, 0x56, 0x46),
-     RGB(0x27, 0x9F, 0x82), RGB(0x3C, 0xF5, 0xC8), RGB(255, 255, 255), RGB(255, 255, 255), RGB(255, 255, 255),
-     RGB(255, 255, 255)},
-};
-#define N_THEMES ((int)(sizeof(THEMES) / sizeof(THEMES[0])))
-#define THEME_CFG "C:\\KPHB\\THEME.CFG"
-#define THEME_YELLOW 3
-#define THEME_MIDNIGHT 4
-#define THEME_MIXED 5
+#include "kpx_theme.h"
 static int theme;     /* the chosen one */
 static int palette;   /* the one drawn with: the chosen one, or with mixed the tab's (draw) */
 #define T        (&THEMES[palette])
@@ -83,11 +47,7 @@ static int palette;   /* the one drawn with: the chosen one, or with mixed the t
 #define C_HI     (T->hi)      /* the selection */
 #define C_TRIM   (T->trim)    /* name and frame corners */
 #define C_MARK   (T->mark)    /* edited, not saved */
-/* the accent (the "*" of a 3D LUT look): the opposite colour of each theme, in THEMES order */
-static const uint32_t ACCENT[] = {RGB(0xFF, 0xD6, 0x0A), RGB(0x00, 0x8C, 0xFF), RGB(0xFF, 0xD6, 0x0A),
-                                  RGB(0x00, 0x8C, 0xFF), RGB(0xFF, 0x2B, 0xD6), RGB(0xFF, 0xD6, 0x0A)};
 #define C_ACCENT (ACCENT[palette])
-typedef char accent_size_check[sizeof(ACCENT) / sizeof(ACCENT[0]) == N_THEMES ? 1 : -1];
 #define C_OK     (T->ok)
 #define C_ERR    RGB(0xFF, 0x50, 0x50)
 #define C_WHITE  0xFFF0F0F0u   /* blue screen only */
@@ -711,18 +671,19 @@ static int set_mods(int on) {
 #define AUTO_DELAY_MS 2500u   /* after the menu task starts: the camera's own screen is up by then */
 static uint8_t auto_on;
 
-/* The hotkey: GREEN + a second button, chosen in settings (KPHB\HOTKEY.CFG: afael, fx1, fx2 or fx3; no file or an
- * unknown word = fx3, the +/- button). GREEN + INFO always works too (the tests use it). */
+/* The hotkey: GREEN + a second button, chosen in settings (KPHB\HOTKEY.CFG: afael, fx1, fx2, fx3 or menu; no file
+ * or an unknown word = afael, the AF/AE-L button). */
 #define HOTKEY_CFG "C:\\KPHB\\HOTKEY.CFG"
-enum { HK_AFAEL, HK_FX1, HK_FX2, HK_FX3, N_HK };
-static const char *const HK_CFG[N_HK] = {"afael", "fx1", "fx2", "fx3"};
-static const char *const HK_NAME[N_HK] = {"af/ae-l", "fx1 (raw)", "fx2 erase", "fx3 (+/-)"};
-static const char *const HK_LONG[N_HK] = {"GREEN + AF/AE-L", "GREEN + Fx1 (RAW)", "GREEN + Fx2 (ERASE)", "GREEN + Fx3 (+/-)"};
-static int hotkey = HK_FX3;
+enum { HK_AFAEL, HK_FX1, HK_FX2, HK_FX3, HK_MENU, N_HK };
+static const char *const HK_CFG[N_HK] = {"afael", "fx1", "fx2", "fx3", "menu"};
+static const char *const HK_NAME[N_HK] = {"af/ae-l", "fx1 (raw)", "fx2 erase", "fx3 (+/-)", "menu"};
+static const char *const HK_LONG[N_HK] = {"GREEN + AF/AE-L", "GREEN + Fx1 (RAW)", "GREEN + Fx2 (ERASE)", "GREEN + Fx3 (+/-)",
+                                          "GREEN + MENU"};
+static int hotkey = HK_AFAEL;
 static void load_hotkey(void) {
     char b[16];
     uint32_t h = 0, size = 0, n = 0;
-    hotkey = HK_FX3;
+    hotkey = HK_AFAEL;
     if (!api->file_open(HOTKEY_CFG, KPHB_O_RDONLY, &h)) return;
     api->file_size(h, &size);
     if (size >= sizeof(b)) size = sizeof(b) - 1u;
@@ -748,6 +709,7 @@ static int hotkey_down(void) {
         return api->key_is_down(KPHB_KEY_AFSTART) || api->key_is_down(KPHB_KEY_AFMODE) || api->key_is_down(KPHB_KEY_AFMDSEL);
     case HK_FX1: return api->key_is_down(KPHB_KEY_RAW) != 0;
     case HK_FX2: return api->key_is_down(KPHB_KEY_ERASE) != 0;
+    case HK_MENU: return api->key_is_down(KPHB_KEY_MENU) != 0;
     default: return api->key_is_down(KPHB_KEY_XVAVSET) != 0;
     }
 }
@@ -761,27 +723,7 @@ static int set_auto(int on) {
 }
 
 /* --- menu theme (looks tab, last row; KPHB\THEME.CFG = the cfg name, no file or an unknown name = the first) --- */
-static void load_theme(void) {
-    char b[16];
-    uint32_t h = 0, size = 0, n = 0;
-    theme = 0;
-    if (!api->file_open(THEME_CFG, KPHB_O_RDONLY, &h)) {
-        if (api->file_open("C:\\KPHB\\NEON.ON", KPHB_O_RDONLY, &h)) {   /* older cards: NEON.ON = that look */
-            api->file_close(h);
-            theme = THEME_MIDNIGHT;
-        }
-        return;
-    }
-    api->file_size(h, &size);
-    if (size >= sizeof(b)) size = sizeof(b) - 1u;
-    if (!api->file_read(h, b, size)) size = 0;
-    api->file_close(h);
-    b[size] = 0;
-    while (b[n] > ' ') n++;
-    for (int i = 0; i < N_THEMES; i++)
-        if (str_eq_n(b, THEMES[i].cfg, n)) theme = i;
-    if (str_eq_n(b, "mixed2", n)) theme = THEME_MIXED;   /* older cards: that second mix is gone, the nearest is mixed */
-}
+static void load_theme(void) { theme = kpx_theme_read(api); }
 
 static int set_theme(int i) {
     palette = i >= THEME_MIXED ? 0 : i;
@@ -1114,8 +1056,8 @@ static int row_help(const row_t *rw, int max) {
         put_s(line, "Open this menu by itself after power-on, instead of holding the hotkey. Half-press closes it as usual.");
         break;
     case R_HOTKEY:
-        put_s(put_s(put_s(line, "The button held with GREEN to open this menu: AF/AE-L, Fx1 (RAW), Fx2 (ERASE) or Fx3 "
-                                "(+/-). Now "), HK_LONG[hotkey]), ". Works at once.");
+        put_s(put_s(put_s(line, "The button held with GREEN to open this menu: AF/AE-L, Fx1 (RAW), Fx2 (ERASE), Fx3 "
+                                "(+/-) or MENU. Now "), HK_LONG[hotkey]), ". Works at once.");
         break;
     case R_DEBUG:
         put_s(line, "The red DebugMode label on the screen. OK on/off; after a restart, with mods at boot on.");
@@ -1322,7 +1264,7 @@ static void draw(int tab, int sel) {
 }
 
 static void say_saved(void) {
-    put_s(status, !save_mods() ? "could not write MODS.INI"
+    put_s(status, !save_mods() ? "could not write MODS.INI: card locked?"
                   : !mods_master ? "saved, but mods at boot is off (settings)"
                   : (has_patcher() ? "saved: restart the camera to apply"
                                    : "saved, but no KPHB\\PATCHER.KPH on the card"));
@@ -1385,33 +1327,33 @@ static int row_key(const row_t *rw, int ok, int dir) {
         int set = style_set, step = ok ? 1 : dir;
         do set = (set + step + STYLE_N) % STYLE_N; while (!style_have[set]);
         put_s(status, set_style(set, style_pct) ? "look set changed: re-select Custom Image"
-                                                : "could not write KPHB\\STYLE.CFG / AGENT.IN");
+                                                : "could not write STYLE.CFG: card locked?");
         return 0;
     }
     case R_STRENGTH: {
         int pct = ok ? (style_pct >= 100 ? 0 : style_pct + 10) : style_pct + 10 * dir;   /* OK: up in tens, round to 0 */
         pct = pct < 0 ? 0 : (pct > 100 ? 100 : pct);
         put_s(status, set_style(style_set, pct) ? "strength changed: re-select Custom Image"
-                                                : "could not write KPHB\\STYLE.CFG / AGENT.IN");
+                                                : "could not write STYLE.CFG: card locked?");
         return 0;
     }
     case R_LUT: {
         int want = ok ? !lut_on : dir > 0;
         if (want != lut_on || ok)
             put_s(status, set_lut(want) ? (want ? "3D LUTs on (now and after restart)" : "3D LUTs off (now and after restart)")
-                                        : "could not write KPHB\\LUT.OFF / AGENT.IN");
+                                        : "could not write LUT.OFF: card locked?");
         return 0;
     }
     case R_THEME: {
         int t = (theme + (ok ? 1 : dir) + N_THEMES) % N_THEMES;
         if (set_theme(t)) put_s(put_s(status, "theme "), THEMES[t].name);
-        else put_s(status, "could not write KPHB\\THEME.CFG");
+        else put_s(status, "could not write THEME.CFG: card locked?");
         return 0;
     }
     case R_MASTER: {
         int want = ok ? !mods_master : dir > 0;
         if (want != mods_master || ok)
-            put_s(status, !set_mods(want) ? "could not write KPHB\\MODS.OFF"
+            put_s(status, !set_mods(want) ? "could not write MODS.OFF: card locked?"
                           : !want ? "mods off after restart"
                           : has_patcher() ? "mods on after restart"
                                           : "on, but no KPHB\\PATCHER.KPH on the card");
@@ -1420,13 +1362,13 @@ static int row_key(const row_t *rw, int ok, int dir) {
     case R_HOTKEY: {
         int k = (hotkey + (ok ? 1 : dir) + N_HK) % N_HK;
         if (set_hotkey(k)) put_s(put_s(status, "hotkey "), HK_LONG[k]);
-        else put_s(status, "could not write KPHB\\HOTKEY.CFG");
+        else put_s(status, "could not write HOTKEY.CFG: card locked?");
         return 0;
     }
     case R_AUTO: {
         int want = ok ? !auto_on : dir > 0;
         if (want != auto_on || ok)
-            put_s(status, !set_auto(want) ? "could not write KPHB\\AUTO.ON"
+            put_s(status, !set_auto(want) ? "could not write AUTO.ON: card locked?"
                           : want ? "auto launch on: opens after power-on" : "auto launch off");
         return 0;
     }
@@ -1577,9 +1519,8 @@ void app_main(const kphb_api_t *a) {
     }
     for (;;) {
         api->sleep_ms(50);
-        /* GREEN + the chosen button (settings: AF/AE-L, Fx1, Fx2 or Fx3) is the hotkey. GREEN + INFO still works (the
-         * tests use it), but stock also opens its control panel on INFO */
-        int combo = api->key_is_down(KPHB_KEY_GREEN) && (api->key_is_down(KPHB_KEY_INFO) || hotkey_down()) &&
+        /* GREEN + the chosen button (settings: AF/AE-L, Fx1, Fx2, Fx3 or MENU) is the hotkey */
+        int combo = api->key_is_down(KPHB_KEY_GREEN) && hotkey_down() &&
                     !api->key_is_down(KPHB_KEY_SWS) && !api->key_is_down(KPHB_KEY_SWR);
         held = combo ? held + 50u : 0u;
         if (held >= HOLD_MS) {

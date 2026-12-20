@@ -66,10 +66,10 @@ def main():
                 q.run(1800 - q.guest_ms(), turbo=True)
 
             q.hold("green")
-            q.hold("info")
+            q.hold("afstart")
             assert q.wait(r"\[MENU\] open", 3000), q.text()[-1500:]
             q.hold("green", False)
-            q.hold("info", False)
+            q.hold("afstart", False)
             q.run(400)
 
             kp_app.menu_goto(q, "Grad ND")   # the mods tab, its row

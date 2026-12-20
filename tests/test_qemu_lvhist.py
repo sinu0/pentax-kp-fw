@@ -41,10 +41,10 @@ def main():
             def menu_ok_on_histogram():
                 seen = len(q.log)  # only a [MENU] open after these holds counts (an older one is in the log)
                 q.hold("green")
-                q.hold("info")
+                q.hold("afstart")
                 assert q.wait(r"\[MENU\] open", 3000, seen), q.text()[-1500:]
                 q.hold("green", False)
-                q.hold("info", False)
+                q.hold("afstart", False)
                 q.run(500)
                 kp_app.menu_goto(q, "Histogram")   # the mods tab, its row
                 for k in ("ok", "menu"):
@@ -55,7 +55,7 @@ def main():
             menu_ok_on_histogram()
             assert q.wait(r"\[LVHIST\] running", 3000, at), q.text()[-1500:]
             q.run(800)
-            q.press("menu", 150)   # leave the control panel the GREEN+INFO hotkey opened
+            q.press("menu", 150)   # leave the control panel the GREEN + AF hotkey opened
             q.run(800)
             at = len(q.log)
             q.hold("live")

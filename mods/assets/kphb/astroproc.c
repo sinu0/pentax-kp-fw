@@ -16,19 +16,23 @@
  */
 #include <stdint.h>
 #include "kphb_api.h"
+#include "kpx_theme.h"
 #include "font8x16.h"
 
 #define W KPHB_LCD_W
 #define H KPHB_LCD_H
 
-#define C_BG   0xFF121622u
-#define C_BAR  0xFF342458u
-#define C_SEL  0xFF40A4F0u
-#define C_TEXT 0xFFF0F0F0u
-#define C_DIM  0xFF98A0B4u
-#define C_OK   0xFF60E878u
-#define C_WARN 0xFFF0D050u
-#define C_DARK 0xFF101010u
+/* the launcher's theme (kpx_theme.h, KPHB\THEME.CFG), read at start */
+#define C_BG   (kpx_pal->bg)
+#define C_BAR  (kpx_pal->line)
+#define C_SEL  (kpx_pal->hi)
+#define C_TEXT (kpx_pal->text)
+#define C_DIM  (kpx_pal->dim)
+#define C_OK   (kpx_pal->ok)
+#define C_WARN (kpx_accent)
+#define C_DARK (kpx_pal->bg)
+#define C_ROW  (kpx_pal->line)    /* an unselected box */
+#define C_OFF  (kpx_pal->muted)   /* an empty bar */
 
 static const char *const PARAM_NAMES[6] = {
     "Background Darkness",
@@ -325,13 +329,13 @@ static void draw(int sel, const uint8_t lv[6]) {
     char num[8];
     for (int i = 0; i < 6; i++) {
         int y = 64 + i * 48;
-        uint32_t bg = i == sel ? C_SEL : 0xFF202638u;
+        uint32_t bg = i == sel ? C_SEL : C_ROW;
         uint32_t fg = i == sel ? C_DARK : C_TEXT;
         fill(20, y, W - 40, 40, bg);
         text(32, y + 4, PARAM_NAMES[i], fg, 2);
         /* 5-step bar indicator */
         for (int b = 0; b < 5; b++) {
-            uint32_t bc = b < (int)lv[i] ? (i == sel ? C_DARK : C_OK) : 0xFF384050u;
+            uint32_t bc = b < (int)lv[i] ? (i == sel ? C_DARK : C_OK) : C_OFF;
             fill(450 + b * 36, y + 10, 28, 20, bc);
         }
         put_u(num, lv[i]);
@@ -360,6 +364,7 @@ static void wait_release(void) {
 __attribute__((section(".text.entry")))
 void app_main(const kphb_api_t *a) {
     api = a;
+    kpx_theme_load(api);
     fb = (uint32_t *)api->alloc(W * H * 4u);
     if (!fb) api->exit_task();
     uint32_t ow, oh, op, ofb = api->osd_get_fb(&ow, &oh, &op);

@@ -10,7 +10,7 @@ Usage:
     .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --mode hello
     .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --mode patcher
     .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --mode doom
-    .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --mode launcher [--mods|--no-mods] [--films DIR]   (GREEN+INFO menu)
+    .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --mode launcher [--mods|--no-mods] [--films DIR]   (GREEN + AF menu)
     .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --enable-script-mode
 """
 import argparse
@@ -215,7 +215,7 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
             put_films(films, sd)
         else:
             print("no film set: film looks and 3D LUTs left out")
-        print(f"prepared ZERO-FLASH launcher card at {sd} (hold GREEN + +/- for the menu{', mods on' if mods else ', mods off'})")
+        print(f"prepared ZERO-FLASH launcher card at {sd} (hold GREEN + AF for the menu{', mods on' if mods else ', mods off'})")
     else:
         raise ValueError(f"unknown mode: {mode}")
 

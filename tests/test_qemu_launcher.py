@@ -1,5 +1,5 @@
 """Launcher menu (KPx, docs/launcher-menu-plan.md phase 1) on QEMU MTTCG, zero-flash on stock fw 1.31:
-boot -> camera (mode 1) -> GREEN + Fx3 (+/-) opens the menu on the looks tab bar (its colours on the LCD) -> LEFT/RIGHT change
+boot -> camera (mode 1) -> GREEN + Fx3 (+/-, the hotkey from HOTKEY.CFG) opens the menu on the looks tab bar (its colours on the LCD) -> LEFT/RIGHT change
 the tab -> looks changes the look set, its strength and 3D LUTs; OK on a preset below selects that Custom Image -> mods starts
 and stops an overlay -> settings: the theme (mixed included), mods at boot, auto launch, the hotkey, the DebugMode label and USB as stock,
 MODS.INI written at once -> mods, tools: Doom runs, ERASE comes back -> Doom again (same
@@ -56,14 +56,16 @@ def main():
             "Cross Processing -> Fuji ETERNA 250D / Kodak 2395 print\r\n",
             newline="")
         shots = Path(os.environ.get("KP_SHOTS") or td)
+        # the hotkey from the card: GREEN + Fx3 (+/-). The default, GREEN + AF/AE-L, opens the menu in QEMU too, but
+        # AF turns the emulated LCD off before the menu pauses the camera, so the screen checks below would see black
+        (sd / "KPHB/HOTKEY.CFG").write_text("fx3\r\n", newline="")
         with Session(sdcard=sd, root=root, lens="kaf") as q:
-            assert q.wait(r"\[MENU\] resident", 15_000), q.text()[-1500:]
+            assert q.wait(r"\[MENU\] resident: hold GREEN \+ Fx3 \(\+/-\) to open", 15_000), q.text()[-1500:]
             assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
             if q.guest_ms() < 1800:
                 q.run(1800 - q.guest_ms(), turbo=True)   # the CC scans keys from about 1.5 s
             camera = q.screendump(Path(td) / "camera.png")[2]
 
-            # the default hotkey: GREEN + Fx3 (+/-)
             q.hold("green")
             q.hold("xvavset")
             assert q.wait(r"\[MENU\] open", 3000), q.text()[-1500:]
@@ -77,7 +79,7 @@ def main():
             # selected; the ground beside the panel and the empty panel
             at_xy = [pixel(menu, *xy) for xy in ((715, 300), (500, 300), (600, 100), (tab_x(0), 45), (tab_x(1), 45),
                                                  (360, 85))]
-            assert at_xy == [BG, PANEL, PANEL, SEL, BG, SEL], at_xy
+            assert at_xy == [BG, PANEL, PANEL, SEL, BG, SEL], (at_xy, q.text()[-2500:])
             assert not (sd / "KPHB/CRASH.TXT").exists()   # three tabs: looks, mods, settings
 
             def press(*keys):
@@ -194,10 +196,9 @@ def main():
                 assert q.wait(rf"\[MENU\] auto launch {want} \(1\)", 3000, at), q.text()[-1500:]
                 assert (sd / "KPHB/AUTO.ON").exists() == (want == "on")
                 q.run(500)
-            # row 4: the hotkey (KPHB/HOTKEY.CFG, none = fx3): OK steps to af/ae-l (after fx3: the first), left back
+            # row 4: the hotkey (KPHB/HOTKEY.CFG, fx3 on this card): OK steps to menu, left back
             press("down")
-            assert not (sd / "KPHB/HOTKEY.CFG").exists()
-            for key, want in (("ok", "afael"), ("left", "fx3")):
+            for key, want in (("ok", "menu"), ("left", "fx3")):
                 at = len(q.log)
                 q.press(key, 120)
                 assert q.wait(rf"\[MENU\] hotkey {want} \(1\)", 3000, at), q.text()[-1500:]
@@ -278,10 +279,12 @@ def main():
             q.press("menu", 150)
             assert q.wait(r"New Mode Id 74$", 5000, at), q.text()[-2000:]
 
-        # auto launch on: the next power-on opens the menu by itself, with no key held
+        # auto launch on: the next power-on opens the menu by itself, with no key held; without HOTKEY.CFG the hotkey
+        # is the default, GREEN + AF/AE-L
         (sd / "KPHB/AUTO.ON").write_text("on\r\n", newline="")
+        (sd / "KPHB/HOTKEY.CFG").unlink()
         with Session(sdcard=sd, root=root, lens="kaf") as q:
-            assert q.wait(r"\[MENU\] resident", 15_000), q.text()[-1500:]
+            assert q.wait(r"\[MENU\] resident: hold GREEN \+ AF/AE-L to open", 15_000), q.text()[-1500:]
             assert q.wait(r"\[MENU\] auto launch$", 10_000), q.text()[-1500:]
             assert q.wait(r"\[MENU\] open", 3000), q.text()[-1500:]
             q.run(500)
@@ -289,7 +292,7 @@ def main():
             assert pixel(img, tab_x(0), 45) == SEL, "auto launch: the menu is not on the LCD"
             q.press("sws", 150)
             assert q.wait(r"\[MENU\] close", 5000), q.text()[-2000:]
-    print("qemu launcher ok: tab bar, looks (Custom Image by OK), mods, settings (autosave, mixed, auto launch, hotkey), Doom x2, half-press, stock MENU")
+    print("qemu launcher ok: tab bar, looks (Custom Image by OK), mods, settings (autosave, mixed, auto launch, hotkey; default AF/AE-L), Doom x2, half-press, stock MENU")
 
 
 if __name__ == "__main__":

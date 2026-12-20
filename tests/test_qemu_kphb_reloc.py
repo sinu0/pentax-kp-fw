@@ -49,9 +49,9 @@ with tempfile.TemporaryDirectory(prefix="kp-reloc-") as td:
             q.hold("live", False)
             lever("movie")
             at = len(q.log)                      # the menu in movie standby (crashed on the KP)
-            q.hold("green"); q.hold("info")
+            q.hold("green"); q.hold("afstart")
             assert q.wait(r"\[MENU\] open", 4000, at), q.text()[-1500:]
-            q.hold("green", False); q.hold("info", False)
+            q.hold("green", False); q.hold("afstart", False)
             q.run(1000)
             q.hold("menu"); q.run(300); q.hold("menu", False)
             assert q.wait(r"\[MENU\] close", 5000, at), q.text()[-1500:]

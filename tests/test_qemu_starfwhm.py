@@ -69,10 +69,10 @@ def main():
             def toggle_starfwhm():
                 seen = len(q.log)  # only a [MENU] open after these holds counts (an older one is in the log)
                 q.hold("green")
-                q.hold("info")
+                q.hold("afstart")
                 assert q.wait(r"\[MENU\] open", 3000, seen), q.text()[-1500:]
                 q.hold("green", False)
-                q.hold("info", False)
+                q.hold("afstart", False)
                 q.run(400)
                 kp_app.menu_goto(q, "Star FWHM")   # the mods tab, its row
                 for k in ("ok", "menu"):
@@ -83,7 +83,7 @@ def main():
             toggle_starfwhm()
             assert q.wait(r"\[STARFWHM\] running", 3000, at), q.text()[-1500:]
             q.run(700)
-            q.press("menu", 150)  # close control panel opened by GREEN+INFO
+            q.press("menu", 150)  # close control panel opened by GREEN + AF
             q.run(700)
 
             at = len(q.log)
