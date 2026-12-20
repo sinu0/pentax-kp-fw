@@ -82,6 +82,11 @@ static int palette;   /* the one drawn with: the chosen one, or with mixed the t
 #define C_HI     (T->hi)      /* the selection */
 #define C_TRIM   (T->trim)    /* name and frame corners */
 #define C_MARK   (T->mark)    /* edited, not saved */
+/* the accent (the "*" of a 3D LUT look): the opposite colour of each theme, in THEMES order */
+static const uint32_t ACCENT[] = {RGB(0xFF, 0xD6, 0x0A), RGB(0x00, 0x8C, 0xFF), RGB(0xFF, 0xD6, 0x0A),
+                                  RGB(0x00, 0x8C, 0xFF), RGB(0xFF, 0x2B, 0xD6), RGB(0xFF, 0xD6, 0x0A)};
+#define C_ACCENT (ACCENT[palette])
+typedef char accent_size_check[sizeof(ACCENT) / sizeof(ACCENT[0]) == N_THEMES ? 1 : -1];
 #define C_OK     (T->ok)
 #define C_ERR    RGB(0xFF, 0x50, 0x50)
 #define C_WHITE  0xFFF0F0F0u   /* blue screen only */
@@ -296,7 +301,7 @@ static int slant(int x, int y, const char *s, uint32_t c, int sc) { return glyph
 /* The header's KPx (the launcher's name): heavy geometric letters, italic, the x's down stroke with an inline stripe.
  * Runs per row (count, then start/length pairs), made by logo/kpx.py. The former KPX+ is kept in logo/kpxplus.h. */
 #include "logo/kpx.h"
-#define KPX_VERSION "0.6"
+#define KPX_VERSION "0.7"
 static int logo(int x, int y, uint32_t c) {
     const uint8_t *q = LOGO_RUNS;
     for (int r = 0; r < LOGO_H; r++)
@@ -457,6 +462,7 @@ static int set_custom_image(int i) {
 }
 static char films[N_STYLES][52];
 static uint8_t film_lut_only[N_STYLES];   /* the look is a 3D LUT alone ("(Adobe ..."): stock with LUTs off */
+static uint8_t film_lut[N_STYLES];        /* the look adds a 3D LUT to its base ("(with 3D LUT)") */
 static int n_films;                       /* -1: no FILMS.TXT on the card */
 
 /* --- look set and strength (agent `style`; KPHB\STYLE.CFG = "<set> <pct>", no file = film 100) --- */
@@ -506,7 +512,7 @@ static void load_films(void) {
     static char buf[4096];
     uint32_t h = 0, size = 0;
     n_films = -1;
-    for (int i = 0; i < N_STYLES; i++) films[i][0] = film_lut_only[i] = 0;
+    for (int i = 0; i < N_STYLES; i++) films[i][0] = film_lut_only[i] = film_lut[i] = 0;
     if (!style_set) {   /* pentax: every style is the camera's own */
         n_films = 0;
         return;
@@ -536,6 +542,7 @@ static void load_films(void) {
             copy_str(films[i], v, n, sizeof(films[i]));
             for (v += n; *v; v++)
                 if (starts(v, "(lut only") || starts(v, "(Adobe")) film_lut_only[i] = 1;   /* "(Adobe": older files */
+                else if (starts(v, "(with 3D LUT")) film_lut[i] = 1;
             n_films++;
         }
         line = next ? end + 1 : end;
@@ -1057,17 +1064,16 @@ static int row_help(const row_t *rw, int max) {
         int i = rw->idx;
         p = put_s(line, STYLES[i]);
         p = put_s(p, ": ");
-        if (film_shown(i)) {
+        if (film_shown(i)) {   /* the 3D LUT only where the look has one */
             short_film(p, films[i], 0);
             while (*p) p++;
-            put_s(put_s(p, ". "), look_desc(films[i]));
+            p = put_s(put_s(p, ". "), look_desc(films[i]));
+            if (film_lut_only[i]) put_s(p, " A 3D LUT look.");
+            else if (film_lut[i]) put_s(p, lut_on ? " With a 3D LUT." : " Its 3D LUT is off: base look only.");
         } else {
             p = put_s(p, films[i][0] ? "3D LUT look, shown with 3D LUTs on. Now stock: " : "the camera's own. ");
             put_s(p, STOCK_DESC[i]);
         }
-        while (*p) p++;
-        put_s(p, i == custom_image() ? " In use." : " OK: use it.");
-        c = C_TEXT;
         break;
     }
     case R_BOARD: {
@@ -1152,12 +1158,15 @@ static void draw_rows(int tab, int sel) {
         case R_FILM: {   /* italic; "*" in front: a 3D LUT alone; the box: the camera's Custom Image, OK selects it */
             int k = rw->idx, shown_ = film_shown(k);
             check_box(y, k == custom_image(), on_sel ? C_DARK : (shown_ ? C_TEXT : C_DIM));
-            if (shown_ && film_lut_only[k]) short_film(put_s(v, "*"), films[k], FILM_CHARS - 1);
-            else if (shown_) short_film(v, films[k], FILM_CHARS);
+            int fx = 330;
+            if (shown_ && film_lut_only[k]) {   /* the "*" in the theme's accent */
+                short_film(v, films[k], FILM_CHARS - 1);
+                fx = slant(fx, y, "*", on_sel ? C_DARK : C_ACCENT, 2);
+            } else if (shown_) short_film(v, films[k], FILM_CHARS);
             else put_s(v, films[k][0] ? "stock (luts off)" : (n_films < 0 ? "?" : "stock"));
             slant(100, y, str_eq_n("Cross Processing", STYLES[k], 16) ? "Cross Process" : STYLES[k],
                   on_sel ? C_DARK : (shown_ ? C_TEXT : C_DIM), 2);
-            slant(330, y, v, on_sel ? C_DARK : !shown_ ? C_DIM : C_TEXT, 2);
+            slant(fx, y, v, on_sel ? C_DARK : !shown_ ? C_DIM : C_TEXT, 2);
             break;
         }
         case R_BOARD: slant(100, y, "KPx v" KPX_VERSION ", board, uptime", on_sel ? C_DARK : C_TEXT, 2); break;
