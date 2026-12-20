@@ -1,7 +1,8 @@
 /*
  * KPx, the KPHB launcher menu (docs/launcher-menu-plan.md, phase 1): a resident task started by the zero-flash loader.
  *
- * Sleeps in 50 ms steps. GREEN + an AF button (AF, AF mode, AF area) held for 300 ms (not while the shutter is pressed) opens the menu: the stock
+ * Sleeps in 50 ms steps. GREEN + the hotkey button (settings: Fx3 = +/- by default, Fx1, Fx2 or AF/AE-L) held for 300 ms
+ * (not while the shutter is pressed) opens the menu: the stock
  * camera tasks are paused (api->camera_pause), the menu draws on its own OSD1 buffer, and closes with MENU, ERASE, a
  * half-press of the shutter (or the power switch) back to the camera. It opens with the tab bar focused: LEFT/RIGHT
  * change the tab, DOWN or OK go into the list, UP from the first row goes back to the tab bar; INFO is the next tab.
@@ -119,7 +120,7 @@ static const char *const TAB_DESC[N_TAB_IDS] = {
     "preset selects it in the camera. * = a 3D LUT look, it needs 3D LUTs on.",
     "Apps and camera mods by topic. Apps start at once; mods (tagged restart) apply at the next start, with mods at "
     "boot on. Most are untested on a camera: try one at a time.",
-    "Menu theme, mods at boot, auto launch, the DebugMode label and USB; at the end the board and a key tester. "
+    "Menu theme, mods at boot, auto launch, the hotkey, the DebugMode label and USB; at the end the board and a key tester. "
     "Every change is saved at once.",
     "The fault the agent caught last. OK deletes CRASH.TXT.",
 };
@@ -156,8 +157,10 @@ static const struct { uint8_t id; const char *name; } KEYS[] = {
     {KPHB_KEY_ERASE, "ERASE"}, {KPHB_KEY_RAW, "RAW"}, {KPHB_KEY_MOVIE, "MOVIE"}, {KPHB_KEY_GREEN, "GREEN"},
     {KPHB_KEY_AFSTART, "AF"}, {KPHB_KEY_SWS, "HALF"}, {KPHB_KEY_SWR, "SHUTTER"}, {KPHB_KEY_MENU, "MENU"},
     {KPHB_KEY_DISP, "PLAY"}, {KPHB_KEY_LIGHT, "LIGHT"}, {KPHB_KEY_GPS, "GPS"}, {KPHB_KEY_DOOR, "DOOR"},
+    {KPHB_KEY_XVAVSET, "+/-"},
 };
 #define N_KEYS (sizeof(KEYS) / sizeof(KEYS[0]))
+typedef char keys_size_check[N_KEYS <= 32u ? 1 : -1];
 
 /* --- MODS.INI (keys and ranges as patcher.c accepts them) --- */
 
@@ -360,10 +363,10 @@ static void keep_osd(void) {
 
 /* uptime seconds and the held keys: the board and key tester rows redraw when this changes */
 static uint32_t info_state(void) {
-    uint32_t s = api->ticks_ms() / 1000u;
+    uint32_t held = 0;
     for (uint32_t i = 0; i < N_KEYS; i++)
-        if (api->key_is_down(KEYS[i].id)) s ^= 1u << (i + 12u);
-    return s;
+        if (api->key_is_down(KEYS[i].id)) held |= 1u << i;
+    return (api->ticks_ms() / 1000u) * 2654435761u ^ held;
 }
 
 /* --- APPS.INI --- */
@@ -697,6 +700,47 @@ static int set_mods(int on) {
 #define AUTO_DELAY_MS 2500u   /* after the menu task starts: the camera's own screen is up by then */
 static uint8_t auto_on;
 
+/* The hotkey: GREEN + a second button, chosen in settings (KPHB\HOTKEY.CFG: afael, fx1, fx2 or fx3; no file or an
+ * unknown word = fx3, the +/- button). GREEN + INFO always works too (the tests use it). */
+#define HOTKEY_CFG "C:\\KPHB\\HOTKEY.CFG"
+enum { HK_AFAEL, HK_FX1, HK_FX2, HK_FX3, N_HK };
+static const char *const HK_CFG[N_HK] = {"afael", "fx1", "fx2", "fx3"};
+static const char *const HK_NAME[N_HK] = {"af/ae-l", "fx1 (raw)", "fx2 erase", "fx3 (+/-)"};
+static const char *const HK_LONG[N_HK] = {"GREEN + AF/AE-L", "GREEN + Fx1 (RAW)", "GREEN + Fx2 (ERASE)", "GREEN + Fx3 (+/-)"};
+static int hotkey = HK_FX3;
+static void load_hotkey(void) {
+    char b[16];
+    uint32_t h = 0, size = 0, n = 0;
+    hotkey = HK_FX3;
+    if (!api->file_open(HOTKEY_CFG, KPHB_O_RDONLY, &h)) return;
+    api->file_size(h, &size);
+    if (size >= sizeof(b)) size = sizeof(b) - 1u;
+    if (!api->file_read(h, b, size)) size = 0;
+    api->file_close(h);
+    b[size] = 0;
+    while (b[n] > ' ') n++;
+    for (int i = 0; i < N_HK; i++)
+        if (n && str_eq_n(b, HK_CFG[i], n) && !HK_CFG[i][n]) hotkey = i;
+}
+static int set_hotkey(int i) {
+    char cfg[16];
+    put_s(put_s(cfg, HK_CFG[i]), "\r\n");
+    int ok = write_file(HOTKEY_CFG, cfg);
+    if (ok) hotkey = i;
+    api->printf("[MENU] hotkey %s (%d)\n", HK_CFG[i], ok);
+    return ok;
+}
+/* the chosen second button is down (AF/AE-L: also the AF mode buttons, as before) */
+static int hotkey_down(void) {
+    switch (hotkey) {
+    case HK_AFAEL:
+        return api->key_is_down(KPHB_KEY_AFSTART) || api->key_is_down(KPHB_KEY_AFMODE) || api->key_is_down(KPHB_KEY_AFMDSEL);
+    case HK_FX1: return api->key_is_down(KPHB_KEY_RAW) != 0;
+    case HK_FX2: return api->key_is_down(KPHB_KEY_ERASE) != 0;
+    default: return api->key_is_down(KPHB_KEY_XVAVSET) != 0;
+    }
+}
+
 static int set_auto(int on) {
     int ok = on ? write_file(AUTO_ON_PATH, "open the KPx launcher at power-on (launcher menu)\r\n")
                 : (api->file_delete(AUTO_ON_PATH), !file_exists(AUTO_ON_PATH));
@@ -851,7 +895,7 @@ static void check_box(int y, int on, uint32_t c) {
 }
 
 /* --- the rows of the list tabs (built at each open: build_rows) --- */
-enum { R_APP, R_MOD, R_LOOKSET, R_STRENGTH, R_LUT, R_THEME, R_MASTER, R_AUTO, R_DEBUG, R_FILM, R_BOARD, R_KEYS, R_HEAD };
+enum { R_APP, R_MOD, R_LOOKSET, R_STRENGTH, R_LUT, R_THEME, R_MASTER, R_AUTO, R_HOTKEY, R_DEBUG, R_FILM, R_BOARD, R_KEYS, R_HEAD };
 typedef struct { uint8_t kind, idx; } row_t;
 #define MAX_ROWS 40
 static row_t rows[TAB_CRASH][MAX_ROWS];   /* the list tabs: all but crash */
@@ -875,6 +919,7 @@ static void build_rows(void) {
     add_row(TAB_SETTINGS, R_THEME, 0);
     add_row(TAB_SETTINGS, R_MASTER, 0);
     add_row(TAB_SETTINGS, R_AUTO, 0);
+    add_row(TAB_SETTINGS, R_HOTKEY, 0);
     add_row(TAB_SETTINGS, R_DEBUG, MOD_DEBUG);
     for (int i = 0; i < n_apps; i++)
         if (apps[i].cat == CAT_SETTINGS) add_row(TAB_SETTINGS, R_APP, i);
@@ -1055,7 +1100,11 @@ static int row_help(const row_t *rw, int max) {
                     "Caution: most are untested on a camera!");
         break;
     case R_AUTO:
-        put_s(line, "Open this menu by itself after power-on, instead of holding GREEN + AF. Half-press closes it as usual.");
+        put_s(line, "Open this menu by itself after power-on, instead of holding the hotkey. Half-press closes it as usual.");
+        break;
+    case R_HOTKEY:
+        put_s(put_s(put_s(line, "The button held with GREEN to open this menu: AF/AE-L, Fx1 (RAW), Fx2 (ERASE) or Fx3 "
+                                "(+/-). Now "), HK_LONG[hotkey]), ". Works at once.");
         break;
     case R_DEBUG:
         put_s(line, "The red DebugMode label on the screen. OK on/off; after a restart, with mods at boot on.");
@@ -1151,6 +1200,7 @@ static void draw_rows(int tab, int sel) {
             check_box(y, auto_on, auto_on ? c : off);
             setting(y, "Auto launch", auto_on ? "on" : "off", auto_on ? c : off);
             break;
+        case R_HOTKEY: setting(y, "Hotkey green +", HK_NAME[hotkey], c); break;
         case R_DEBUG:
             setting(y, "DebugMode label", debug_label_shown() ? "on" : "off", c);
             label(628, y + 8, "restart", on_sel ? C_DARK : mod_changed(MOD_DEBUG) ? C_MARK : C_MUTED, 1);
@@ -1357,6 +1407,12 @@ static int row_key(const row_t *rw, int ok, int dir) {
                                           : "on, but no KPHB\\PATCHER.KPH on the card");
         return 0;
     }
+    case R_HOTKEY: {
+        int k = (hotkey + (ok ? 1 : dir) + N_HK) % N_HK;
+        if (set_hotkey(k)) put_s(put_s(status, "hotkey "), HK_LONG[k]);
+        else put_s(status, "could not write KPHB\\HOTKEY.CFG");
+        return 0;
+    }
     case R_AUTO: {
         int want = ok ? !auto_on : dir > 0;
         if (want != auto_on || ok)
@@ -1394,6 +1450,7 @@ static void menu_load(int tab) {
     build_rows();
     mods_master = !file_exists(MODS_OFF_PATH);
     auto_on = (uint8_t)file_exists(AUTO_ON_PATH);
+    load_hotkey();
     lut_on = (uint8_t)!file_exists(LUT_OFF_PATH);
     bsod = tab == TAB_CRASH;   /* crash_new() just copied the record from the agent */
     if (!bsod) load_crash();
@@ -1498,7 +1555,8 @@ void app_main(const kphb_api_t *a) {
         api->exit_task();
     }
     load_apps();
-    api->printf("[MENU] resident: hold GREEN+AF to open\n");
+    load_hotkey();
+    api->printf("[MENU] resident: hold %s to open\n", HK_LONG[hotkey]);
     uint32_t held = 0;
     if (file_exists(AUTO_ON_PATH)) {   /* auto launch: once per power-on, after the camera's own screen is up */
         api->sleep_ms(AUTO_DELAY_MS);
@@ -1507,11 +1565,9 @@ void app_main(const kphb_api_t *a) {
     }
     for (;;) {
         api->sleep_ms(50);
-        /* GREEN + an AF button is the hotkey: stock ignores it. GREEN + INFO still works (the tests use it), but stock
-         * also opens its control panel on INFO */
-        int combo = api->key_is_down(KPHB_KEY_GREEN) &&
-                    (api->key_is_down(KPHB_KEY_INFO) || api->key_is_down(KPHB_KEY_AFSTART) || api->key_is_down(KPHB_KEY_AFMODE) ||
-                     api->key_is_down(KPHB_KEY_AFMDSEL)) &&
+        /* GREEN + the chosen button (settings: AF/AE-L, Fx1, Fx2 or Fx3) is the hotkey. GREEN + INFO still works (the
+         * tests use it), but stock also opens its control panel on INFO */
+        int combo = api->key_is_down(KPHB_KEY_GREEN) && (api->key_is_down(KPHB_KEY_INFO) || hotkey_down()) &&
                     !api->key_is_down(KPHB_KEY_SWS) && !api->key_is_down(KPHB_KEY_SWR);
         held = combo ? held + 50u : 0u;
         if (held >= HOLD_MS) {

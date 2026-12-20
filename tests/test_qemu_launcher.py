@@ -1,7 +1,7 @@
 """Launcher menu (KPx, docs/launcher-menu-plan.md phase 1) on QEMU MTTCG, zero-flash on stock fw 1.31:
-boot -> camera (mode 1) -> GREEN+INFO opens the menu on the looks tab bar (its colours on the LCD) -> LEFT/RIGHT change
+boot -> camera (mode 1) -> GREEN + Fx3 (+/-) opens the menu on the looks tab bar (its colours on the LCD) -> LEFT/RIGHT change
 the tab -> looks changes the look set, its strength and 3D LUTs; OK on a preset below selects that Custom Image -> mods starts
-and stops an overlay -> settings: the theme (mixed included), mods at boot, auto launch, the DebugMode label and USB as stock,
+and stops an overlay -> settings: the theme (mixed included), mods at boot, auto launch, the hotkey, the DebugMode label and USB as stock,
 MODS.INI written at once -> mods, tools: Doom runs, ERASE comes back -> Doom again (same
 slot) -> a half-press closes the menu -> the stock MENU key opens mode 74. While the menu or an app is up the camera must
 not change mode or take a picture. Skips without a QEMU build or DOOM1.WAD."""
@@ -63,12 +63,13 @@ def main():
                 q.run(1800 - q.guest_ms(), turbo=True)   # the CC scans keys from about 1.5 s
             camera = q.screendump(Path(td) / "camera.png")[2]
 
+            # the default hotkey: GREEN + Fx3 (+/-)
             q.hold("green")
-            q.hold("info")
+            q.hold("xvavset")
             assert q.wait(r"\[MENU\] open", 3000), q.text()[-1500:]
             mark = len(q.log)
             q.hold("green", False)
-            q.hold("info", False)
+            q.hold("xvavset", False)
             q.run(500)
             menu = q.screendump(Path(td) / "menu.png")[2]
             assert menu != camera, "the menu is not on the LCD"
@@ -153,9 +154,9 @@ def main():
             q.run(500)
             assert pixel(shot("mods-off2.png"), 76, 145) == SEL
 
-            # settings: theme, mods at boot, auto launch, DebugMode label, USB connect, USB as stock
+            # settings: theme, mods at boot, auto launch, hotkey, DebugMode label, USB connect, USB as stock
             press("info")
-            # row 1: the theme (KPHB/THEME.CFG; none = electric mint). Right: baby pink, row 4's text (DebugMode label) in it; left: back
+            # row 1: the theme (KPHB/THEME.CFG; none = electric mint). Right: baby pink, row 4's text (hotkey) in it; left: back
             for key, want in (("right", "pink"), ("left", "mint")):
                 at = len(q.log)
                 q.press(key, 120)
@@ -194,7 +195,16 @@ def main():
                 assert q.wait(rf"\[MENU\] auto launch {want} \(1\)", 3000, at), q.text()[-1500:]
                 assert (sd / "KPHB/AUTO.ON").exists() == (want == "on")
                 q.run(500)
-            # row 4: DebugMode label off = debug_banner=none in MODS.INI, written at once (no Save row); on again
+            # row 4: the hotkey (KPHB/HOTKEY.CFG, none = fx3): OK steps to af/ae-l (after fx3: the first), left back
+            press("down")
+            assert not (sd / "KPHB/HOTKEY.CFG").exists()
+            for key, want in (("ok", "afael"), ("left", "fx3")):
+                at = len(q.log)
+                q.press(key, 120)
+                assert q.wait(rf"\[MENU\] hotkey {want} \(1\)", 3000, at), q.text()[-1500:]
+                assert (sd / "KPHB/HOTKEY.CFG").read_text().strip() == want
+                q.run(500)
+            # row 5: DebugMode label off = debug_banner=none in MODS.INI, written at once (no Save row); on again
             n = n_mods()
             press("down")
             for want in ("debug_banner=none", "#debug_banner=none"):
@@ -204,7 +214,7 @@ def main():
                 ini = (sd / "KPHB/MODS.INI").read_text().splitlines()
                 assert len(ini) == n + 1 and ini[-1] == want, ini
                 q.run(500)
-            # row 6 (below USB connect): USB as stock, saved at once
+            # row 7 (below USB connect): USB as stock, saved at once
             press("down", "down")
             at = len(q.log)
             q.press("ok", 120)
@@ -256,7 +266,7 @@ def main():
             assert "New Mode Id" not in inside and "IMGP" not in inside, inside[-2000:]
 
             # the Custom Image chosen on the looks tab: the camera applies it once it runs again and comes back to its
-            # standby screen (modes 0, 259, 1), so the control panel the INFO hotkey opened is gone; MENU opens mode 74
+            # standby screen (modes 0, 259, 1), so any stock screen the hotkey opened is gone; MENU opens mode 74
             at_close = len(q.log)
             assert q.wait(r"New Mode Id 1$", 5000, at_close), q.text()[-2000:]
             preset = re.search(r":\s*0x([0-9a-f]+)", q.qmp.hmp("xp /1bx 0x410848F6"))
@@ -277,7 +287,7 @@ def main():
             assert pixel(img, tab_x(0), 45) == SEL, "auto launch: the menu is not on the LCD"
             q.press("sws", 150)
             assert q.wait(r"\[MENU\] close", 5000), q.text()[-2000:]
-    print("qemu launcher ok: tab bar, looks (Custom Image by OK), mods, settings (autosave, mixed, auto launch), Doom x2, half-press, stock MENU")
+    print("qemu launcher ok: tab bar, looks (Custom Image by OK), mods, settings (autosave, mixed, auto launch, hotkey), Doom x2, half-press, stock MENU")
 
 
 if __name__ == "__main__":

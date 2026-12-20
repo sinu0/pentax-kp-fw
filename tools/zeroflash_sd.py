@@ -215,7 +215,7 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
             put_films(films, sd)
         else:
             print("no film set: film looks and 3D LUTs left out")
-        print(f"prepared ZERO-FLASH launcher card at {sd} (hold GREEN+AF for the menu{', mods on' if mods else ', mods off'})")
+        print(f"prepared ZERO-FLASH launcher card at {sd} (hold GREEN + +/- for the menu{', mods on' if mods else ', mods off'})")
     else:
         raise ValueError(f"unknown mode: {mode}")
 
