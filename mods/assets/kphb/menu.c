@@ -76,13 +76,13 @@ static const char *const TAB_NAME[N_TAB_IDS] = {"looks", "mods", "settings", "cr
 static const uint8_t TAB_PALETTE[N_TAB_IDS] = {2, 0, THEME_YELLOW, 1};   /* blue, mint, yellow, pink */
 /* the console's text while the tab bar has the focus */
 static const char *const TAB_DESC[N_TAB_IDS] = {
-    "The looks of the Custom Image presets: look set, strength and 3D LUTs, then what each preset looks like. OK on a "
-    "preset selects it in the camera. * = a 3D LUT look, it needs 3D LUTs on.",
-    "Apps and camera mods by topic. Apps start at once; mods (tagged restart) apply at the next start, with mods at "
-    "boot on. Most are untested on a camera: try one at a time.",
-    "Menu theme, mods at boot, auto launch, the hotkey, the DebugMode label and USB; at the end the board and a key tester. "
-    "Every change is saved at once.",
-    "The fault the agent caught last. OK deletes CRASH.TXT.",
+    "Select sets of looks, strength and 3D LUTs. Press OK to "
+    "activate. Looks are also loaded into camera's image presets. "
+    "Looks marked with * need 3D LUTs enabled.",
+    "Apps and camera mods by topic. Apps start at once; mods apply at the next start, with mods at "
+    "boot on. Not fully tested on camera.",
+    "Theme and general settings, a key code displayer.",
+    "The fault the script caught last. OK deletes CRASH.TXT.",
 };
 /* The mods tab's topics, in this order; an app (APPS.INI cat=) or a mod (MOD_CAT) is in one of them, or on settings */
 enum { CAT_LIVE, CAT_FOCUS, CAT_ASTRO, CAT_MOVIE, CAT_IMAGE, CAT_TOOLS, N_CATS, CAT_SETTINGS = 0xFE, CAT_NONE = 0xFF };
@@ -330,6 +330,9 @@ static uint32_t retake_log;   /* the first few retakes are logged with what was 
 
 /* 1 when OSD1 shows ours exactly as osd_set_fb set it, except maybe its address */
 static int osd_layer_ours(void) {
+#ifdef KPX_SIM
+    return 0;   /* the browser preview has no OSD1 registers: show() always goes through osd_set_fb */
+#endif
     /* the fields as the stock driver masks them: running = TRG & 3 == 3 (0x4064e0e4), 10 area bits, format bits 0..2 */
     return (OSD1_REG(OSD1_TRG) & 3u) == 3u && (OSD1_REG(OSD1_AREN) & 0x3FFu) == 1u && (OSD1_REG(OSD1_IDT) & 7u) == 0u &&
            (OSD1_REG(OSD1_ISIZE0) & 0x3FFFFFFFu) == ((uint32_t)H << 16 | (uint32_t)W) &&
@@ -352,6 +355,9 @@ static void show(void) {
 /* Keep OSD1 on our buffer and running: something outside the paused tasks may still stop it, switch its areas or flip
  * it to a stock buffer. */
 static void keep_osd(void) {
+#ifdef KPX_SIM
+    return;
+#endif
     if (!shown) return;
     uint32_t sa = OSD1_REG(OSD1_SA0);
     if (sa == (uint32_t)shown && osd_layer_ours()) return;
@@ -754,7 +760,7 @@ static uint8_t auto_on;
 #define HOTKEY_CFG "C:\\KPHB\\HOTKEY.CFG"
 enum { HK_AFAEL, HK_FX1, HK_FX2, HK_FX3, HK_MENU, N_HK };
 static const char *const HK_CFG[N_HK] = {"afael", "fx1", "fx2", "fx3", "menu"};
-static const char *const HK_NAME[N_HK] = {"af/ae-l", "fx1 (raw)", "fx2 erase", "fx3 (+/-)", "menu"};
+static const char *const HK_NAME[N_HK] = {"af/ae-l", "fx1 (raw)", "fx2 (erase)", "fx3 (+/-)", "menu"};
 static const char *const HK_LONG[N_HK] = {"GREEN + AF/AE-L", "GREEN + Fx1 (RAW)", "GREEN + Fx2 (ERASE)", "GREEN + Fx3 (+/-)",
                                           "GREEN + MENU"};
 static int hotkey = HK_AFAEL;
@@ -1120,8 +1126,7 @@ static int row_help(const row_t *rw, int max) {
     }
     case R_MOD: put_s(put_s(line, MOD_HELP[rw->idx]), " OK on/off, left/right value. Applies after a restart."); break;
     case R_LOOKSET:
-        put_s(line, "Which looks the Custom Image presets get: pentax (the camera's own), or a set on the card. "
-                    "Re-select Custom Image in camera menu to apply.");
+        put_s(line, "The selected set of looks to be applied to the Custom Images of camera.");
         break;
     case R_STRENGTH:
         put_s(line, "How much of the look set replaces the camera's look, 0 to 100 %. Re-select Custom Image in camera menu to apply.");
