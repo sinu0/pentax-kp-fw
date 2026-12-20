@@ -428,7 +428,7 @@ static const char *const STYLES[] = {"Bright", "Natural", "Portrait", "Landscape
  * per STYLES entry (kp2 tools/kpfilms.py PRESET). Set: the firmware's own remote command `camctl_setci N` (debug shell),
  * which also switches the image pipeline (preset byte 0x410848F6, when the menu gives the camera back); writing setting
  * 0xE6 alone does not. The agent runs it (AGENT.IN `shell ...`): run from the menu's own task, the menu no longer
- * opened afterwards (QEMU). The looks tab redraws each second (live_state), so the box follows.
+ * opened afterwards (QEMU). Sent once at close (ci_apply); the looks tab redraws each second (live_state).
  * Its N is the remote API's order (QEMU, fw 1.31: 0 Natural .. 4 Vibrant, 5 Radiant, 6 Muted, 7 Bleach Bypass,
  * 8 Reversal Film, 9 Monochrome, 10 Cross Processing, 12 Flat). */
 static const uint8_t STYLE_PRESET[] = {1, 0, 2, 3, 4, 8, 5, 10, 7, 6, 11, 9};
@@ -462,6 +462,17 @@ static int set_custom_image(int i) {
     char cmd[32];
     put_s(put_u(put_s(cmd, "shell camctl_setci "), STYLE_SETCI[i]), "\n");
     return write_file("C:\\KPHB\\AGENT.IN", cmd);
+}
+/* OK on a preset only chooses it (ci_pending); the camera gets one camctl_setci, for the last choice, once the menu
+ * has given it back (ci_apply). Sent at each OK while the stock tasks were paused, a quick run of choices queued
+ * preset loads, and a KP crashed in UiService during one (docs/handoff.md, 2026-12-20). */
+static int ci_pending = -1;
+static int ci_shown(void) { return ci_pending >= 0 ? ci_pending : custom_image(); }
+static void ci_apply(void) {
+    if (ci_pending < 0) return;
+    int good = set_custom_image(ci_pending);
+    api->printf("[MENU] custom image %s (%d) %s\n", STYLES[ci_pending], STYLE_PRESET[ci_pending], good ? "sent" : "failed");
+    ci_pending = -1;
 }
 static char films[N_STYLES][52];
 static uint8_t film_lut_only[N_STYLES];   /* the look is a 3D LUT alone ("(Adobe ..."): stock with LUTs off */
@@ -1207,7 +1218,7 @@ static void draw_rows(int tab, int sel) {
             break;
         case R_FILM: {   /* italic; "*" in front: a 3D LUT alone; the box: the camera's Custom Image, OK selects it */
             int k = rw->idx, shown_ = film_shown(k);
-            check_box(y, k == custom_image(), on_sel ? C_DARK : (shown_ ? C_TEXT : C_DIM));
+            check_box(y, k == ci_shown(), on_sel ? C_DARK : (shown_ ? C_TEXT : C_DIM));
             int fx = 330;
             if (shown_ && film_lut_only[k]) {   /* the "*" in the theme's accent */
                 short_film(v, films[k], FILM_CHARS - 1);
@@ -1354,12 +1365,11 @@ static int row_key(const row_t *rw, int ok, int dir) {
         if (mod_on[m] != before_on || mod_val[m] != before_val) say_saved();   /* at the end of its range: nothing */
         return 0;
     }
-    case R_FILM: {   /* OK: the camera's Custom Image becomes this preset, at once */
+    case R_FILM: {   /* OK: chooses this preset; the camera switches to it when the menu closes (ci_apply) */
         if (!ok) return 0;
-        int good = set_custom_image(rw->idx);
-        api->printf("[MENU] custom image %s (%d) %s\n", STYLES[rw->idx], STYLE_PRESET[rw->idx], good ? "sent" : "failed");
-        char *p = put_s(status, good ? "Custom Image: " : "could not write AGENT.IN: ");
-        copy_str(p, STYLES[rw->idx], 16, sizeof(status) - (uint32_t)(p - status));
+        ci_pending = rw->idx == custom_image() ? -1 : rw->idx;   /* back to the one in use: nothing to send */
+        api->printf("[MENU] custom image %s (%d) chosen\n", STYLES[rw->idx], STYLE_PRESET[rw->idx]);
+        copy_str(put_s(status, "Custom Image at close: "), STYLES[rw->idx], 16, sizeof(status) - 23u);
         return 0;
     }
     case R_DEBUG:   /* off = the patcher writes "none" over the label; on = stock */
@@ -1449,6 +1459,7 @@ static void menu_load(int tab) {
     palette = theme >= THEME_MIXED ? 0 : theme;
     build_rows();
     mods_master = !file_exists(MODS_OFF_PATH);
+    ci_pending = -1;
     auto_on = (uint8_t)file_exists(AUTO_ON_PATH);
     load_hotkey();
     lut_on = (uint8_t)!file_exists(LUT_OFF_PATH);
@@ -1539,6 +1550,7 @@ static void menu_session(int tab) {
     wait_release();
     api->camera_pause(0);
     api->printf("[MENU] close (OSD1 taken back %u times)\n", retakes);
+    ci_apply();   /* the preset chosen in the menu, now that the camera runs again */
 }
 
 __attribute__((section(".text.entry")))

@@ -5,7 +5,8 @@
  *   - the SD card: an in-memory file table (APPS.INI, FILMS.TXT per look set, THEME.CFG, MODS.INI, STYLE.CFG, ...);
  *   - keys: the key tester sees what the page holds down (sim_hold);
  *   - apps: an overlay starts and stops, a full-screen app "runs" at once and the page is told (js_app);
- *   - the Custom Image: OK on a preset (looks tab) writes AGENT.IN `shell camctl_setci N`, as on the camera; here that sets it.
+ *   - the Custom Image: OK on a preset (looks tab) chooses it; at close (sim_close) the menu writes AGENT.IN
+ *     `shell camctl_setci N`, as on the camera; here that sets it.
  */
 #include <stdint.h>
 #include <stdarg.h>
@@ -235,7 +236,10 @@ __attribute__((export_name("sim_open"))) void sim_open(void) {
     draw(s_tab, s_sel);
 }
 
-__attribute__((export_name("sim_close"))) void sim_close(void) { s_open = 0; }
+__attribute__((export_name("sim_close"))) void sim_close(void) {
+    if (s_open) ci_apply();   /* as menu_session: the chosen preset goes to the camera at close */
+    s_open = 0;
+}
 __attribute__((export_name("sim_is_open"))) int sim_is_open(void) { return s_open; }
 
 /* k: 0 up, 1 down, 2 left, 3 right, 4 ok, 5 info (menu.c K_*) */

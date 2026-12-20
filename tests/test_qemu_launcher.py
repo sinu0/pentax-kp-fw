@@ -131,15 +131,14 @@ def main():
             q.run(500)
 
             # the presets below (DOWN past their heading): the film per Custom Image style, from FILMS.TXT. LEFT/RIGHT
-            # change nothing (mods at boot stays off); OK on a style selects it in the camera: the agent runs camctl_setci,
-            # the setting follows at once, the image pipeline's preset byte when the menu gives the camera back
+            # change nothing (mods at boot stays off); OK on a style only chooses it (its box filled): the menu sends one
+            # camctl_setci, for the last choice, when it closes (checked after the half-press below)
             press("down")
             assert q.wait(r"\[MENU\] 4 films in FILMS\.TXT", 100), q.text()[-1500:]
             at = len(q.log)
             press("ok", "right", "down", "ok")   # Bright -> Natural
-            assert q.wait(r"\[MENU\] custom image Natural \(0\) sent", 1000, at), q.text()[-1500:]
-            assert q.wait(r"setci complete", 3000, at), q.text()[-1500:]
-            q.run(1200)   # the looks tab redraws each second: Natural's box filled
+            assert q.wait(r"\[MENU\] custom image Natural \(0\) chosen", 1000, at), q.text()[-1500:]
+            assert not q.wait(r"custom image .* sent|setci complete", 1200, at), q.text()[-1500:]   # nothing sent yet
             assert (sd / "KPHB/MODS.OFF").exists() and not q.wait(r"\[MENU\] (mods|theme|looks|MODS)", 100, at)
             shot("presets.png")
 
@@ -263,11 +262,14 @@ def main():
             q.press("sws", 150)   # a half-press of the shutter closes the menu (and takes no picture)
             assert q.wait(r"\[MENU\] close", 5000), q.text()[-2000:]
             inside = "\n".join(line for _, line in q.log[mark:])
+            inside = inside[:inside.index("[MENU] close")]
             assert "New Mode Id" not in inside and "IMGP" not in inside, inside[-2000:]
 
             # the Custom Image chosen on the looks tab: the camera applies it once it runs again and comes back to its
             # standby screen (modes 0, 259, 1), so any stock screen the hotkey opened is gone; MENU opens mode 74
             at_close = len(q.log)
+            assert q.wait(r"\[MENU\] custom image Natural \(0\) sent", 3000, mark), q.text()[-2000:]
+            assert q.wait(r"setci complete", 5000, mark), q.text()[-2000:]
             assert q.wait(r"New Mode Id 1$", 5000, at_close), q.text()[-2000:]
             preset = re.search(r":\s*0x([0-9a-f]+)", q.qmp.hmp("xp /1bx 0x410848F6"))
             assert preset and int(preset.group(1), 16) == 0, preset   # Natural
