@@ -437,13 +437,13 @@ static int custom_image(void) {
     return -1;
 }
 
-static int write_file(const char *path, const char *s);
+static int agent_cmd(const char *cmd);
 
 static int set_custom_image(int i) {
     if (i < 0 || i >= N_STYLES) return 0;
     char cmd[32];
     put_s(put_u(put_s(cmd, "shell camctl_setci "), STYLE_SETCI[i]), "\n");
-    return write_file("C:\\KPHB\\AGENT.IN", cmd);
+    return agent_cmd(cmd);
 }
 /* OK on a preset only chooses it (ci_pending); the camera gets one camctl_setci, for the last choice, once the menu
  * has given it back (ci_apply). Sent at each OK while the stock tasks were paused, a quick run of choices queued
@@ -622,6 +622,8 @@ static int save_mods(void) {
  * C:\KPHB\LUT.OFF on the card = the agent grades no still with a 3D LUT (FILMS\Pnn.LUT / LUT.BIN), also after a
  * power cycle; no file = on. The running agent hears it through AGENT.IN (`lut master on|off`, polled every 250 ms). */
 #define LUT_OFF_PATH "C:\\KPHB\\LUT.OFF"
+#define AGENT_IN "C:\\KPHB\\AGENT.IN"
+
 static uint8_t lut_on = 1;
 
 static int file_exists(const char *path) {
@@ -641,11 +643,22 @@ static int write_file(const char *path, const char *s) {
     return ok;
 }
 
+/* Queues a command line for the agent: appended, so commands written before its next poll (250 ms) are all kept
+ * (the agent deletes AGENT.IN after it reads it). Creates the file when there is none. */
+static int agent_cmd(const char *cmd) {
+    uint32_t h = 0, n = 0;
+    while (cmd[n]) n++;
+    if (!api->file_open(AGENT_IN, KPHB_O_APPEND, &h) && !api->file_open(AGENT_IN, KPHB_O_CREATE, &h)) return 0;
+    int ok = api->file_write(h, cmd, n);
+    api->file_close(h);
+    return ok;
+}
+
 /* 1 when the card file and the agent command were written */
 static int set_lut(int on) {
     int ok = on ? (api->file_delete(LUT_OFF_PATH), !file_exists(LUT_OFF_PATH))
                 : write_file(LUT_OFF_PATH, "3D LUT grading off (launcher menu)\r\n");
-    ok &= write_file("C:\\KPHB\\AGENT.IN", on ? "lut master on\n" : "lut master off\n");
+    ok &= agent_cmd(on ? "lut master on\n" : "lut master off\n");
     if (ok) lut_on = (uint8_t)on;
     api->printf("[MENU] 3D LUTs %s (%d)\n", on ? "on" : "off", ok);
     return ok;
@@ -665,7 +678,7 @@ static int set_style(int set, int pct) {
     p = put_u(p, (uint32_t)pct);
     put_s(p, "\n");
     int ok = write_file(STYLE_CFG, cfg);
-    ok &= write_file("C:\\KPHB\\AGENT.IN", cmd);
+    ok &= agent_cmd(cmd);
     if (ok) {
         style_set = (uint8_t)set;
         style_pct = (uint8_t)pct;
@@ -1527,14 +1540,15 @@ static int menu_key(int k, int *tab_p, int *sel_p) {
         sel = sel < 0 ? -1 : next_row(tab, -1, 1);   /* the focus stays on the tab bar, or the first row */
         if (sel < -1) sel = -1;
         status[0] = 0;
-    } else if (sel < 0) {   /* OK on the tab bar: into the list */
-        if (ok && next_row(tab, -1, 1) >= 0) sel = next_row(tab, -1, 1);
-    } else {
-        if (ok && tab == TAB_CRASH && crash[0]) {
+    } else if (ok && tab == TAB_CRASH) {   /* the crash tab has no rows: OK deletes the record */
+        if (crash[0]) {
             int gone = api->file_delete("C:\\KPHB\\CRASH.TXT");
             crash[0] = 0;
             put_s(status, gone ? "CRASH.TXT deleted" : "no CRASH.TXT on the card");
         }
+    } else if (sel < 0) {   /* OK on the tab bar: into the list */
+        if (ok && next_row(tab, -1, 1) >= 0) sel = next_row(tab, -1, 1);
+    } else {
         if (sel < tab_rows(tab) && needs_warning(&rows[tab][sel], ok)) {
             warn_row = rows[tab][sel];
             warn_open = 1;

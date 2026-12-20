@@ -44,6 +44,7 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - Seen once in QEMU (2026-11-30, test_qemu_mjpeg): an MJPEG `SAVED` log line had a NUL for the backslash in `C:\KPHB` (the clip was saved; log lost) — a possible stray write into the app's path buffer.
 - Note: the running Studio on 8732 serves `studio/web` from disk; restart it to get the matching server (else the AF badge can come back on after a shot with AF held).
 
+- [ ] Rebuild `mods/assets/kphb/menu.kphb` (`python3 mods/assets/kphb/build.py`, needs `llvm-objcopy`) after the review fixes in `menu.c` (crash-tab OK, appended AGENT.IN); then `./kp test quick`
 - [ ] Owner: remove old test leftovers in /tmp (~420 MB RAM): `kp-sess-ss-*`, `kpemu-files-*`, `kpemu-media-*`, old `kp-agent-*`/`kp-modeach-*` (only when no test runs)
 - [x] Studio: `/api/state` stays `connected` for up to 20 s while a stopped (SIGSTOP) QEMU or hung camera times out the first call (now `connected:false` after 6 s)
 - [x] Studio: the thumb cache key is the camera path only (now the listed size is part of the URL and key)

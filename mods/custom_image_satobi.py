@@ -19,11 +19,14 @@ KF_ADDR = {"satobi": 0x40A27CF4, "harubeni": 0x40A27D06, "katen": 0x40A27D18, "k
 def kf_matrix(name):
     path = os.environ.get("KP_KF_MAIN")
     if not path:
-        raise SystemExit("custom_image_satobi: set KP_KF_MAIN to your decompressed KF 1.33 main image")
+        raise ValueError("custom_image_satobi: set KP_KF_MAIN to your decompressed KF 1.33 main image")
     main = Path(path).read_bytes()
-    m = struct.unpack_from("<9h", main, KF_ADDR[name] - KF_RAM)
+    try:
+        m = struct.unpack_from("<9h", main, KF_ADDR[name] - KF_RAM)
+    except struct.error as e:
+        raise ValueError(f"custom_image_satobi: {path} is too short for a KF 1.33 main image") from e
     if any(sum(m[3 * r:3 * r + 3]) != 8192 for r in range(3)):
-        raise SystemExit(f"custom_image_satobi: no KF 1.33 matrix at 0x{KF_ADDR[name]:08x} in {path}")
+        raise ValueError(f"custom_image_satobi: no KF 1.33 matrix at 0x{KF_ADDR[name]:08x} in {path}")
     return m
 
 

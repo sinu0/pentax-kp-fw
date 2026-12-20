@@ -1,4 +1,5 @@
 """Tests for tools/kpmod.py and the shipped mods. Run: .venv/bin/python -I tests/test_kpmod.py  (about 1.5 min)"""
+import os
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,8 @@ from test_pfw import camera_validate  # noqa: E402
 from tools import kpmod  # noqa: E402
 
 KPMOD = [sys.executable, "-I", str(ROOT / "tools/kpmod.py")]
-MODS = sorted(p.stem for p in kpmod.MODS.glob("*.py"))
+NEEDS_KF = {"custom_image_satobi"}  # reads the owner's KF 1.33 image (KP_KF_MAIN); no such data in the repo
+MODS = sorted(p.stem for p in kpmod.MODS.glob("*.py") if os.environ.get("KP_KF_MAIN") or p.stem not in NEEDS_KF)
 
 
 def fails(what, fn, *args):
