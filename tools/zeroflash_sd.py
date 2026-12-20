@@ -65,7 +65,7 @@ APPS_INI = (
     "[Tone curve]\r\nbin=C:\\KPHB\\APPS\\TONECURV.KPHB\r\nbg=1\r\ncat=live\r\ndesc=tone curve of the live view\r\n\r\n"
     "[Subject tracker]\r\nbin=C:\\KPHB\\APPS\\LVTRACK.KPHB\r\nbg=1\r\ncat=live\r\ndesc=live view: RAW locks onto a subject and tracks it\r\n\r\n"
     "[Focus stack]\r\nbin=C:\\KPHB\\APPS\\FOCSTACK.KPHB\r\nbg=1\r\ncat=focus\r\nwarn=1\r\ndesc=RAW shoots N frames, the focus steps between them\r\n\r\n"
-    "[Star FWHM]\r\nbin=C:\\KPHB\\APPS\\STARFWHM.KPHB\r\nbg=1\r\ncat=astro\r\ndesc=astro: star size in live view, for focusing\r\n\r\n"
+    "[Star full width half max]\r\nbin=C:\\KPHB\\APPS\\STARFWHM.KPHB\r\nbg=1\r\ncat=astro\r\ndesc=astro: star size in live view, for focusing\r\n\r\n"
     "[Star AF]\r\nbin=C:\\KPHB\\APPS\\STARAF.KPHB\r\nbg=1\r\ncat=astro\r\nwarn=1\r\ndesc=astro: RAW in live view sweeps focus to the sharpest star\r\n\r\n"
     "[Astrotracer T3]\r\nbin=C:\\KPHB\\APPS\\ASTRO3.KPHB\r\nbg=1\r\ncat=astro\r\nwarn=1\r\ndesc=astro: drift calibration on the stars, no GPS (RAW in LV)\r\n\r\n"
     "[MJPEG video]\r\nbin=C:\\KPHB\\APPS\\MJPEG.KPHB\r\nbg=1\r\ncat=movie\r\nwarn=1\r\ndesc=2K-3K, 1080p50/60, slow motion to 360p200. RAW rec, GREEN mode\r\n\r\n"

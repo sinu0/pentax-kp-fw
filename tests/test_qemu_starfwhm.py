@@ -54,7 +54,7 @@ def main():
         root, sd = kp_app.prepare("launcher", Path(td))
         # Put Star FWHM first in APPS.INI for direct launch testing
         (sd / "KPHB/APPS.INI").write_text(
-            "[Star FWHM]\r\nbin=C:\\KPHB\\APPS\\STARFWHM.KPHB\r\nbg=1\r\ndesc=Star FWHM\r\n",
+            "[Star full width half max]\r\nbin=C:\\KPHB\\APPS\\STARFWHM.KPHB\r\nbg=1\r\ndesc=Star FWHM\r\n",
             newline="",
         )
         clip = Path(td) / "star.mp4"
@@ -74,7 +74,7 @@ def main():
                 q.hold("green", False)
                 q.hold("afstart", False)
                 q.run(400)
-                kp_app.menu_goto(q, "Star FWHM")   # the mods tab, its row
+                kp_app.menu_goto(q, "Star full width half max")   # the mods tab, its row
                 for k in ("ok", "menu"):
                     q.press(k, 120)
                     q.run(300)

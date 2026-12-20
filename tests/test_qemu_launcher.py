@@ -1,7 +1,7 @@
 """Launcher menu (KPx, docs/launcher-menu-plan.md phase 1) on QEMU MTTCG, zero-flash on stock fw 1.31:
 boot -> camera (mode 1) -> GREEN + Fx3 (+/-, the hotkey from HOTKEY.CFG) opens the menu on the looks tab bar (its colours on the LCD) -> LEFT/RIGHT change
 the tab -> looks changes the look set, its strength and 3D LUTs; OK on a preset below selects that Custom Image -> mods starts
-and stops an overlay -> settings: the theme (mixed included), mods at boot, auto launch, the hotkey, the DebugMode label and USB as stock,
+and stops an overlay -> settings: the theme (mixed included), mods at boot, auto launch, the hotkey, the DebugMode label and USB (stock by RIGHT, connect by OK),
 MODS.INI written at once -> mods, tools: Doom runs, ERASE comes back -> Doom again (same
 slot) -> a half-press closes the menu -> the stock MENU key opens mode 74. While the menu or an app is up the camera must
 not change mode or take a picture. Skips without a QEMU build or DOOM1.WAD."""
@@ -155,7 +155,7 @@ def main():
             q.run(500)
             assert pixel(shot("mods-off2.png"), 76, 145) == SEL
 
-            # settings: theme, mods at boot, auto launch, hotkey, DebugMode label, USB connect, USB as stock
+            # settings: theme, mods at boot, auto launch, hotkey, DebugMode label, USB (as stock + connect)
             press("info")
             # row 1: the theme (KPHB/THEME.CFG; none = electric mint). Right: baby pink, row 4's text (hotkey) in it; left: back
             for key, want in (("right", "pink"), ("left", "mint")):
@@ -214,12 +214,17 @@ def main():
                 ini = (sd / "KPHB/MODS.INI").read_text().splitlines()
                 assert len(ini) == n + 1 and ini[-1] == want, ini
                 q.run(500)
-            # row 7 (below USB connect): USB as stock, saved at once
-            press("down", "down")
+            # row 6: USB. RIGHT = stock (usb_normal, saved at once), OK = USB connect now
+            press("down")
             at = len(q.log)
-            q.press("ok", 120)
+            q.press("right", 120)
             assert q.wait(r"\[MENU\] MODS.INI saved \(1\)", 3000, at), q.text()[-1500:]
             assert "usb_normal=1" in (sd / "KPHB/MODS.INI").read_text().splitlines()
+            q.run(500)
+            at = len(q.log)
+            q.press("ok", 120)
+            assert q.wait(r"\[USB\] asked the agent for usbstart", 5000, at), q.text()[-1500:]
+            assert q.wait(r"\[MENU\] back from USB connect", 5000, at), q.text()[-1500:]
             q.run(500)
             shot("settings.png")
 

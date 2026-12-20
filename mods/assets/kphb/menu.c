@@ -93,7 +93,7 @@ static const char *const CAT_NAME[N_HEADS] = {"live view", "focus & af", "astro"
 static int n_tabs;   /* 4 while there is a crash record (or was, at open), else 3 */
 
 typedef struct {
-    char name[24];
+    char name[32];
     char bin[64];
     char desc[64];
     int bg;        /* bg=1: runs in the background beside the camera (overlays) */
@@ -103,6 +103,7 @@ typedef struct {
 
 static app_t apps[MAX_APPS];
 static int n_apps;
+static int usb_app = -1;   /* the USB connect app in APPS.INI, run by OK on the USB row */
 static int running = -1;   /* the overlay this menu started and has not stopped (overlays never end by themselves) */
 static char status[48];
 static char crash[1024];   /* the last [CRASH] record */
@@ -145,15 +146,15 @@ static const mod_def_t MODS[] = {
     {"afc_sensitivity",     "AF.C Sensitivity",   1,    5,  1,    5, AFC_CHOICES, 0},     /* K-3 III 5-level AF.C */
     {"lv_af_speed",         "LV AF speed",     5000,12000,500, 9000, 0, 0},               /* still LV screw-drive */
     {"eye_af_side",         "Eye AF (LV face)",   1,    2,  1,    1, EYE_CHOICES, 0},     /* off = stock auto */
-    {"focus_limit_pulses",  "Focus Limit pls",  500,16000,500, 3000, 0, 0},               /* universal AF limiter */
+    {"focus_limit_pulses",  "Focus limit pulses", 500,16000,500, 3000, 0, 0},               /* universal AF limiter */
     /* video */
-    {"bitrate_factor_pct",  "Bitrate %",        100,  200, 10,  150, 0, 0},
+    {"bitrate_factor_pct",  "Movie bitrate",    100,  200, 10,  150, 0, 0},
     {"zebra_high",          "Zebra high",       200,  255,  5,  235, 0, 0},
     {"zebra_low",           "Zebra low",          0,   64,  4,   16, 0, 0},
     {"movie_af_speed",      "Movie AF speed",   400, 2500, 50, 1250, 0, 0},
-    {"movie_af_wobble_pct", "Movie AF wobble %", 25,  150,  5,   75, 0, 0},
+    {"movie_af_wobble_pct", "Movie AF wobble",  25,  150,  5,   75, 0, 0},
     /* astro */
-    {"astrotracer_speed_pct","AstroTracer %",    25,  100, 25,   50, 0, 0},               /* 50 = Type 2 half-speed */
+    {"astrotracer_speed_pct","AstroTracer speed", 25,  100, 25,   50, 0, 0},               /* 50 = Type 2 half-speed */
     /* system */
     {"usb_normal",          "USB as stock",       1,    1,  1,    1, 0, 0},               /* MSC/PTP instead of "PC DEBUG" */
     {"debug_banner",        "DebugMode label",    0,    1,  1,    0, BANNER_CHOICES, 1},  /* text value */
@@ -170,6 +171,7 @@ static const uint8_t MOD_CAT[] = {CAT_IMAGE, CAT_FOCUS, CAT_FOCUS, CAT_FOCUS, CA
 static const uint8_t MOD_WARN[] = {0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 1, 0, 0};
 typedef char mod_warn_size_check[sizeof(MOD_WARN) / sizeof(MOD_WARN[0]) == N_MODS ? 1 : -1];
 typedef char mod_cat_size_check[sizeof(MOD_CAT) / sizeof(MOD_CAT[0]) == N_MODS ? 1 : -1];
+#define MOD_USB (N_MODS - 2)     /* usb_normal: the settings row USB (R_USB), with the USB connect app */
 #define MOD_DEBUG (N_MODS - 1)   /* debug_banner: choices ".", "none"; on with "none" = no label */
 /* the console's text for each mod (" Applies after a restart." follows) */
 static const char *const MOD_HELP[] = {
@@ -868,7 +870,7 @@ static void check_box(int y, int on, uint32_t c) {
 }
 
 /* --- the rows of the list tabs (built at each open: build_rows) --- */
-enum { R_APP, R_MOD, R_LOOKSET, R_STRENGTH, R_LUT, R_THEME, R_MASTER, R_AUTO, R_HOTKEY, R_DEBUG, R_FILM, R_BOARD, R_KEYS, R_HEAD };
+enum { R_APP, R_MOD, R_LOOKSET, R_STRENGTH, R_LUT, R_THEME, R_MASTER, R_AUTO, R_HOTKEY, R_DEBUG, R_USB, R_FILM, R_BOARD, R_KEYS, R_HEAD };
 typedef struct { uint8_t kind, idx; } row_t;
 #define MAX_ROWS 40
 static row_t rows[TAB_CRASH][MAX_ROWS];   /* the list tabs: all but crash */
@@ -894,10 +896,15 @@ static void build_rows(void) {
     add_row(TAB_SETTINGS, R_AUTO, 0);
     add_row(TAB_SETTINGS, R_HOTKEY, 0);
     add_row(TAB_SETTINGS, R_DEBUG, MOD_DEBUG);
+    /* USB: one row for the USB as stock mod (LEFT/RIGHT, at the next start) and the USB connect app (OK, now) */
+    usb_app = -1;
     for (int i = 0; i < n_apps; i++)
-        if (apps[i].cat == CAT_SETTINGS) add_row(TAB_SETTINGS, R_APP, i);
+        if (has(apps[i].bin, "USBCONN")) usb_app = i;
+    add_row(TAB_SETTINGS, R_USB, MOD_USB);
+    for (int i = 0; i < n_apps; i++)
+        if (apps[i].cat == CAT_SETTINGS && i != usb_app) add_row(TAB_SETTINGS, R_APP, i);
     for (int m = 0; m < N_MODS; m++)
-        if (MOD_CAT[m] == CAT_SETTINGS) add_row(TAB_SETTINGS, R_MOD, m);
+        if (MOD_CAT[m] == CAT_SETTINGS && m != MOD_USB) add_row(TAB_SETTINGS, R_MOD, m);
     add_row(TAB_SETTINGS, R_HEAD, HEAD_BOARD);
     add_row(TAB_SETTINGS, R_BOARD, 0);
     add_row(TAB_SETTINGS, R_KEYS, 0);
@@ -1079,6 +1086,10 @@ static int row_help(const row_t *rw, int max) {
         put_s(put_s(put_s(line, "The button held with GREEN to open this menu: AF/AE-L, Fx1 (RAW), Fx2 (ERASE), Fx3 "
                                 "(+/-) or MENU. Now "), HK_LONG[hotkey]), ". Works at once.");
         break;
+    case R_USB:
+        put_s(line, "USB cable in: debug (PC DEBUG) or stock (drive, PTP). Left/right: after a restart. "
+                    "OK: connect now (PTP).");
+        break;
     case R_DEBUG:
         put_s(line, "The red DebugMode label on the screen. OK on/off; after a restart, with mods at boot on.");
         break;
@@ -1174,6 +1185,10 @@ static void draw_rows(int tab, int sel) {
             setting(y, "Auto launch", auto_on ? "on" : "off", auto_on ? c : off);
             break;
         case R_HOTKEY: setting(y, "Hotkey green +", HK_NAME[hotkey], c); break;
+        case R_USB:
+            setting(y, "USB", mod_on[MOD_USB] ? "stock" : "debug", c);
+            label(628, y + 8, "restart", on_sel ? C_DARK : mod_changed(MOD_USB) ? C_MARK : C_MUTED, 1);
+            break;
         case R_DEBUG:
             setting(y, "DebugMode label", debug_label_shown() ? "on" : "off", c);
             label(628, y + 8, "restart", on_sel ? C_DARK : mod_changed(MOD_DEBUG) ? C_MARK : C_MUTED, 1);
@@ -1225,7 +1240,7 @@ static int next_row(int tab, int sel, int dir) {
         const row_t *rw = &rows[tab][sel];
         if (rw->kind == R_HEAD) continue;
         if (rw->kind == R_APP) api->printf("[MENU] at %s\n", apps[rw->idx].name);
-        else if (rw->kind == R_MOD) api->printf("[MENU] at %s\n", MODS[rw->idx].key);
+        else if (rw->kind == R_MOD || rw->kind == R_USB) api->printf("[MENU] at %s\n", MODS[rw->idx].key);
         return sel;
     }
     return sel < 0 ? -1 : -2;
@@ -1235,21 +1250,22 @@ static int next_row(int tab, int sel, int dir) {
 static int warn_open, warn_yes;
 static row_t warn_row;
 #define WARN_X 60
-#define WARN_Y 110
+#define WARN_Y 95
 #define WARN_W 600
-#define WARN_H 250
+#define WARN_H 285
 static void draw_warning(void) {
     fill(WARN_X, WARN_Y, WARN_W, WARN_H, C_BG);
     box(WARN_X, WARN_Y, WARN_W, WARN_H, C_ERR, 3);
-    text(WARN_X + 24, WARN_Y + 18, "untested!", C_ERR, 3);
+    text(WARN_X + 24, WARN_Y + 18, "Untested!", C_ERR, 3);
     text(WARN_X + 24, WARN_Y + 78, warn_row.kind == R_APP ? apps[warn_row.idx].name : MODS[warn_row.idx].label, C_TEXT, 2);
-    text(WARN_X + 24, WARN_Y + 114, "proceed with caution! it drives", C_ERR, 2);
-    text(WARN_X + 24, WARN_Y + 144, "the camera's motors or encoder.", C_ERR, 2);
+    text(WARN_X + 24, WARN_Y + 114, "Proceed with caution!", C_ERR, 2);
+    text(WARN_X + 24, WARN_Y + 144, "Switch off and/or pull battery", C_ERR, 2);
+    text(WARN_X + 24, WARN_Y + 174, "if camera gets stuck.", C_ERR, 2);
     for (int b = 0; b < 2; b++) {   /* cancel, ok */
         int x = WARN_X + 24 + b * 290, on = b == warn_yes;
-        if (on) fill(x, WARN_Y + 190, 262, 42, C_ERR);
-        else box(x, WARN_Y + 190, 262, 42, C_ERR, 2);
-        text(x + (b ? 115 : 83), WARN_Y + 197, b ? "ok" : "cancel", on ? C_BG : C_ERR, 2);
+        if (on) fill(x, WARN_Y + 222, 262, 42, C_ERR);
+        else box(x, WARN_Y + 222, 262, 42, C_ERR, 2);
+        text(x + (b ? 115 : 83), WARN_Y + 229, b ? "ok" : "cancel", on ? C_BG : C_ERR, 2);
     }
 }
 
@@ -1326,7 +1342,7 @@ static int row_key(const row_t *rw, int ok, int dir) {
             api->printf("[MENU] background %s rc=%d\n", a->bin, rc);
             if (rc == 1) running = rw->idx;
             else if (rc == 0) running = -1;
-            char *p = put_s(status, rc == 1 ? "started (shows in live view): " :
+            char *p = put_s(status, rc == 1 ? "started: " :
                                     rc == 0 ? "stopping: " : rc == -1 ? "another overlay runs: " : "failed: ");
             copy_str(p, a->name, sizeof(a->name), sizeof(status) - (uint32_t)(p - status));
             return 0;
@@ -1357,6 +1373,22 @@ static int row_key(const row_t *rw, int ok, int dir) {
         copy_str(put_s(status, "Custom Image at close: "), STYLES[rw->idx], 16, sizeof(status) - 23u);
         return 0;
     }
+    case R_USB:   /* LEFT/RIGHT: debug or stock at the next start (usb_normal); OK: USB connect now */
+        if (dir) {
+            if (mod_on[MOD_USB] != (dir > 0)) {
+                mod_on[MOD_USB] = (uint8_t)(dir > 0);
+                mod_val[MOD_USB] = 1;
+                say_saved();
+            }
+            return 0;
+        }
+        if (usb_app < 0) {
+            put_s(status, "no USB connect in APPS.INI");
+            return 0;
+        } else {
+            row_t app = {R_APP, (uint8_t)usb_app};
+            return row_key(&app, 1, 0);
+        }
     case R_DEBUG:   /* off = the patcher writes "none" over the label; on = stock */
         if (debug_label_shown()) {
             mod_on[MOD_DEBUG] = 1;
@@ -1462,7 +1494,10 @@ enum { K_UP, K_DOWN, K_LEFT, K_RIGHT, K_OK, K_INFO };
  * starting: switching off, stopping and changing a value need none. */
 static int needs_warning(const row_t *rw, int ok) {
     if (!ok) return 0;
-    if (rw->kind == R_APP) return apps[rw->idx].warn && !(apps[rw->idx].bg && running == rw->idx);
+    if (rw->kind == R_APP) {   /* an overlay: not when it stops, nor when another overlay runs (it cannot start) */
+        const app_t *ap = &apps[rw->idx];
+        return ap->warn && !(ap->bg && running >= 0);
+    }
     if (rw->kind == R_MOD) return MOD_WARN[rw->idx] && !mod_on[rw->idx];
     return 0;
 }
