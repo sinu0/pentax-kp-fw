@@ -103,25 +103,28 @@ static uint32_t *bufs[2], *shown;
 static uint32_t retakes;   /* times OSD1 was found on another buffer (a stock flip): logged at close */
 
 /* The tabs. The list tabs hold rows of any kind (apps, mods, settings); about and crash draw their own page. */
-enum { TAB_LOOKS, TAB_INFO, TAB_MODS, TAB_SETTINGS, TAB_CRASH, N_TAB_IDS };
-static const char *const TABS[N_TAB_IDS] = {"looks", "info", "mods", "settings", "crash"};
-static const char *const TAB_NAME[N_TAB_IDS] = {"looks", "info", "mods", "settings", "crash"};
-/* the mixed themes: one palette per tab (looks, info, mods, settings, crash) */
-static const uint8_t TAB_PALETTE[N_TAB_IDS] = {2, 1, 0, THEME_YELLOW, 1};   /* blue, pink, mint, yellow */
+enum { TAB_LOOKS, TAB_MODS, TAB_SETTINGS, TAB_CRASH, N_TAB_IDS };
+static const char *const TABS[N_TAB_IDS] = {"looks", "mods", "settings", "crash"};
+static const char *const TAB_NAME[N_TAB_IDS] = {"looks", "mods", "settings", "crash"};
+/* the mixed themes: one palette per tab (looks, mods, settings, crash) */
+static const uint8_t TAB_PALETTE[N_TAB_IDS] = {2, 0, THEME_YELLOW, 1};   /* blue, mint, yellow, pink */
 /* the console's text while the tab bar has the focus */
 static const char *const TAB_DESC[N_TAB_IDS] = {
-    "The looks of the Custom Image presets: look set, strength and 3D LUTs. Changes work at once.",
-    "What each Custom Image preset looks like, the board and a key tester. OK on a preset selects it in the camera "
-    "(its box is filled). * = a 3D LUT look, it needs 3D LUTs on.",
+    "The looks of the Custom Image presets: look set, strength and 3D LUTs, then what each preset looks like. OK on a "
+    "preset selects it in the camera. * = a 3D LUT look, it needs 3D LUTs on.",
     "Apps and camera mods by topic. Apps start at once; mods (tagged restart) apply at the next start, with mods at "
     "boot on. Most are untested on a camera: try one at a time.",
-    "Menu theme, mods at boot, auto launch, the DebugMode label and USB. Every change is saved at once.",
+    "Menu theme, mods at boot, auto launch, the DebugMode label and USB; at the end the board and a key tester. "
+    "Every change is saved at once.",
     "The fault the agent caught last. OK deletes CRASH.TXT.",
 };
 /* The mods tab's topics, in this order; an app (APPS.INI cat=) or a mod (MOD_CAT) is in one of them, or on settings */
 enum { CAT_LIVE, CAT_FOCUS, CAT_ASTRO, CAT_MOVIE, CAT_IMAGE, CAT_TOOLS, N_CATS, CAT_SETTINGS = 0xFE, CAT_NONE = 0xFF };
-static const char *const CAT_NAME[N_CATS] = {"live view", "focus & af", "astro", "movie", "image", "tools"};
-static int n_tabs;   /* 5 while there is a crash record (or was, at open), else 4 */
+/* the list headings: the topics, then the presets (looks) and the board (settings) */
+enum { HEAD_PRESETS = N_CATS, HEAD_BOARD, N_HEADS };
+static const char *const CAT_NAME[N_HEADS] = {"live view", "focus & af", "astro", "movie", "image", "tools",
+                                              "custom image presets", "board & keys"};
+static int n_tabs;   /* 4 while there is a crash record (or was, at open), else 3 */
 
 typedef struct {
     char name[24];
@@ -287,7 +290,7 @@ static int glyphs(int x, int y, const char *s, uint32_t c, int sc, int lower, in
 
 static int text(int x, int y, const char *s, uint32_t c, int sc) { return glyphs(x, y, s, c, sc, 0, 0); }
 static int label(int x, int y, const char *s, uint32_t c, int sc) { return glyphs(x, y, s, c, sc, 1, 0); }
-/* italic = read only (the Info tab); upright = something OK / LEFT / RIGHT changes */
+/* italic = read only (presets, board, key tester); upright = something OK / LEFT / RIGHT changes */
 static int slant(int x, int y, const char *s, uint32_t c, int sc) { return glyphs(x, y, s, c, sc, 1, 1); }
 
 /* The header's KPx (the launcher's name): heavy geometric letters, italic, the x's down stroke with an inline stripe.
@@ -350,7 +353,7 @@ static void keep_osd(void) {
     }
 }
 
-/* what the info tab shows: uptime seconds and the held keys; it is redrawn only when this changes */
+/* uptime seconds and the held keys: the board and key tester rows redraw when this changes */
 static uint32_t info_state(void) {
     uint32_t s = api->ticks_ms() / 1000u;
     for (uint32_t i = 0; i < N_KEYS; i++)
@@ -417,7 +420,7 @@ static const char *const STYLES[] = {"Bright", "Natural", "Portrait", "Landscape
  * per STYLES entry (kp2 tools/kpfilms.py PRESET). Set: the firmware's own remote command `camctl_setci N` (debug shell),
  * which also switches the image pipeline (preset byte 0x410848F6, when the menu gives the camera back); writing setting
  * 0xE6 alone does not. The agent runs it (AGENT.IN `shell ...`): run from the menu's own task, the menu no longer
- * opened afterwards (QEMU). The info tab redraws each second, so the box follows.
+ * opened afterwards (QEMU). The looks tab redraws each second (live_state), so the box follows.
  * Its N is the remote API's order (QEMU, fw 1.31: 0 Natural .. 4 Vibrant, 5 Radiant, 6 Muted, 7 Bleach Bypass,
  * 8 Reversal Film, 9 Monochrome, 10 Cross Processing, 12 Flat). */
 static const uint8_t STYLE_PRESET[] = {1, 0, 2, 3, 4, 8, 5, 10, 7, 6, 11, 9};
@@ -860,6 +863,8 @@ static void build_rows(void) {
     add_row(TAB_LOOKS, R_LOOKSET, 0);
     add_row(TAB_LOOKS, R_STRENGTH, 0);
     add_row(TAB_LOOKS, R_LUT, 0);
+    add_row(TAB_LOOKS, R_HEAD, HEAD_PRESETS);
+    for (int i = 0; i < N_STYLES; i++) add_row(TAB_LOOKS, R_FILM, i);
     add_row(TAB_SETTINGS, R_THEME, 0);
     add_row(TAB_SETTINGS, R_MASTER, 0);
     add_row(TAB_SETTINGS, R_AUTO, 0);
@@ -868,6 +873,9 @@ static void build_rows(void) {
         if (apps[i].cat == CAT_SETTINGS) add_row(TAB_SETTINGS, R_APP, i);
     for (int m = 0; m < N_MODS; m++)
         if (MOD_CAT[m] == CAT_SETTINGS) add_row(TAB_SETTINGS, R_MOD, m);
+    add_row(TAB_SETTINGS, R_HEAD, HEAD_BOARD);
+    add_row(TAB_SETTINGS, R_BOARD, 0);
+    add_row(TAB_SETTINGS, R_KEYS, 0);
     for (int c = 0; c < N_CATS; c++) {   /* mods tab: a heading per topic that has something, its apps, its mods */
         int head = n_rows[TAB_MODS];
         add_row(TAB_MODS, R_HEAD, c);
@@ -877,9 +885,6 @@ static void build_rows(void) {
             if (MOD_CAT[m] == c) add_row(TAB_MODS, R_MOD, m);
         if (n_rows[TAB_MODS] == head + 1) n_rows[TAB_MODS] = head;   /* empty topic: no heading */
     }
-    for (int i = 0; i < N_STYLES; i++) add_row(TAB_INFO, R_FILM, i);
-    add_row(TAB_INFO, R_BOARD, 0);
-    add_row(TAB_INFO, R_KEYS, 0);
 }
 
 static int debug_label_shown(void) { return !(mod_on[MOD_DEBUG] && mod_val[MOD_DEBUG] == 1); }
@@ -989,7 +994,7 @@ static const char *look_desc(const char *film) {
     return "";
 }
 
-/* A film name as it fits the Info tab's column: without "(...)" details and a trailing " print", ".." if still long
+/* A film name as it fits the presets' column: without "(...)" details and a trailing " print", ".." if still long
  * (chars: the column; 0 = no limit). FILMS.TXT keeps the full text. */
 #define FILM_CHARS 22
 static void short_film(char *dst, const char *src, uint32_t chars) {
@@ -1028,12 +1033,13 @@ static int row_help(const row_t *rw, int max) {
     case R_MOD: put_s(put_s(line, MOD_HELP[rw->idx]), " OK on/off, left/right value. Applies after a restart."); break;
     case R_LOOKSET:
         put_s(line, "Which looks the Custom Image presets get: pentax (the camera's own), or a set on the card. "
-                    "Then re-select the Custom Image.");
+                    "Re-select Custom Image in camera menu to apply.");
         break;
     case R_STRENGTH:
-        put_s(line, "How much of the look set replaces the camera's look, 0 to 100 %. Then re-select the Custom Image.");
+        put_s(line, "How much of the look set replaces the camera's look, 0 to 100 %. Re-select Custom Image in camera menu to apply.");
         break;
-    case R_LUT: put_s(line, "3D LUT film grading of JPEGs, the finest colour, about 4 s more per shot. Works at once."); break;
+    case R_LUT: put_s(line, "Apply advanced 3D LUT film grading to JPEGs, adds ca. 4 s per shot processing time. "
+                       "Not supported by all looks."); break;
     case R_THEME:
         put_s(line, "The colours of this menu: electric mint, baby pink, plasma blue, signal yellow, midnight, or mixed: one colour per tab.");
         break;
@@ -1099,7 +1105,7 @@ static void draw_rows(int tab, int sel) {
     for (int r = 0; r < VIS_ROWS && top + r < n; r++) {
         int i = top + r, y = ROW_Y + r * ROW_H, on_sel = i == sel;
         const row_t *rw = &rows[tab][i];
-        if (rw->kind == R_HEAD) {   /* a topic of the mods tab: its name and a rule, never selected */
+        if (rw->kind == R_HEAD) {   /* a heading (a topic of the mods tab, the presets, the board): a rule, never selected */
             int x = label(40, y + 1, CAT_NAME[rw->idx], C_TRIM, 2) + 12;
             fill(x, y + 16, 688 - x, 1, C_LINE);
             continue;
@@ -1171,6 +1177,14 @@ static void draw_crash(void) {
 
 static int tab_rows(int tab) { return tab < TAB_CRASH ? n_rows[tab] : 0; }
 
+/* What the open menu redraws on by itself: the board and key tester rows on the uptime and the held keys (only while
+ * selected), the looks tab each second (the Custom Image box follows the camera). Else 0. */
+static uint32_t live_state(int tab, int sel) {
+    if (sel >= 0 && sel < tab_rows(tab) && (rows[tab][sel].kind == R_BOARD || rows[tab][sel].kind == R_KEYS))
+        return info_state();
+    return tab == TAB_LOOKS ? api->ticks_ms() / 1000u : 0;
+}
+
 /* The row after (dir 1) or before (dir -1) `sel`, headings skipped. Before the first: -1 (the tab bar); after the last,
  * or on a tab without rows: -2. Logs an app or mod row (tests find their row by name). */
 static int next_row(int tab, int sel, int dir) {
@@ -1204,7 +1218,7 @@ static void draw(int tab, int sel) {
     if (unsaved) label(576, 6, "restart", C_MARK, 2);
     else text(568, 14, "v" KPX_VERSION "  fw 1.31", C_DIM, 1);
 
-    /* tabs share the width: 172 px each for four, 136 for five */
+    /* tabs share the width: 231 px each for three, 172 for four */
     int tw = ratio(W - 16 - (n_tabs - 1) * 5, n_tabs), numbered = n_tabs < 7;
     for (int i = 0; i < n_tabs; i++) {
         int x = 8 + i * (tw + 5);
@@ -1341,7 +1355,7 @@ static int row_key(const row_t *rw, int ok, int dir) {
                           : want ? "auto launch on: opens after power-on" : "auto launch off");
         return 0;
     }
-    default:   /* info rows (films, board, key tester) and headings: only to read */
+    default:   /* the board, the key tester and headings: only to read */
         return 0;
     }
 }
@@ -1374,7 +1388,7 @@ static void menu_load(int tab) {
     lut_on = (uint8_t)!file_exists(LUT_OFF_PATH);
     bsod = tab == TAB_CRASH;   /* crash_new() just copied the record from the agent */
     if (!bsod) load_crash();
-    n_tabs = crash[0] ? 5 : 4;
+    n_tabs = crash[0] ? 4 : 3;
 }
 
 enum { K_UP, K_DOWN, K_LEFT, K_RIGHT, K_OK, K_INFO };
@@ -1432,8 +1446,8 @@ static void menu_session(int tab) {
         if (api->key_is_down(KPHB_KEY_MENU) || api->key_is_down(KPHB_KEY_ERASE) || api->key_is_down(KPHB_KEY_SWS)) break;
         if (main_on && !api->key_is_down(KPHB_KEY_MAIN)) break;
         int dirty = 0;
-        if (tab == TAB_INFO && info_state() != info) {
-            info = info_state();
+        if (live_state(tab, sel) != info) {
+            info = live_state(tab, sel);
             dirty = 1;
         }
         for (int k = 0; k < 6; k++) {

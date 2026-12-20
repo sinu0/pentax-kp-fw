@@ -1,7 +1,7 @@
 """Launcher menu (KPx, docs/launcher-menu-plan.md phase 1) on QEMU MTTCG, zero-flash on stock fw 1.31:
 boot -> camera (mode 1) -> GREEN+INFO opens the menu on the looks tab bar (its colours on the LCD) -> LEFT/RIGHT change
-the tab -> looks changes the look set, its strength and 3D LUTs -> info (OK on a style selects that Custom Image) -> mods starts
-and stops an overlay -> settings: the theme (mixed included), mods at boot, the DebugMode label and USB as stock,
+the tab -> looks changes the look set, its strength and 3D LUTs; OK on a preset below selects that Custom Image -> mods starts
+and stops an overlay -> settings: the theme (mixed included), mods at boot, auto launch, the DebugMode label and USB as stock,
 MODS.INI written at once -> mods, tools: Doom runs, ERASE comes back -> Doom again (same
 slot) -> a half-press closes the menu -> the stock MENU key opens mode 74. While the menu or an app is up the camera must
 not change mode or take a picture. Skips without a QEMU build or DOOM1.WAD."""
@@ -31,8 +31,8 @@ def n_mods():
 
 
 def tab_x(i):
-    """Middle of tab i when there are four (menu.c draw: 172 px wide, 5 apart from x 8)."""
-    return 8 + i * 177 + 150
+    """Middle of tab i when there are three (menu.c draw: 231 px wide, 5 apart from x 8)."""
+    return 8 + i * 236 + 115
 
 
 def pixel(pixels, x, y):
@@ -77,7 +77,7 @@ def main():
             at_xy = [pixel(menu, *xy) for xy in ((715, 300), (500, 300), (600, 100), (tab_x(0), 45), (tab_x(1), 45),
                                                  (360, 85))]
             assert at_xy == [BG, PANEL, PANEL, SEL, BG, SEL], at_xy
-            assert not (sd / "KPHB/CRASH.TXT").exists()   # four tabs: looks, info, mods, settings
+            assert not (sd / "KPHB/CRASH.TXT").exists()   # three tabs: looks, mods, settings
 
             def press(*keys):
                 for k in keys:
@@ -89,7 +89,7 @@ def main():
 
             # LEFT/RIGHT on the tab bar change the tab
             press("right")
-            assert [pixel(shot("bar-info.png"), tab_x(i), 45) for i in (0, 1)] == [BG, SEL]
+            assert [pixel(shot("bar-mods.png"), tab_x(i), 45) for i in (0, 1)] == [BG, SEL]
             press("left")
             assert pixel(shot("bar-looks.png"), tab_x(0), 45) == SEL
 
@@ -129,18 +129,18 @@ def main():
             assert not (sd / "KPHB/LUT.OFF").exists() and " master on" in (sd / "KPHB/AGENT.OUT").read_text()
             q.run(500)
 
-            # info (INFO: the next tab, the first row): the film per Custom Image style, from FILMS.TXT. LEFT/RIGHT change
-            # nothing (mods at boot stays off); OK on a style selects it in the camera: the agent runs camctl_setci, the
-            # setting follows at once, the image pipeline's preset byte when the menu gives the camera back
-            press("info")
+            # the presets below (DOWN past their heading): the film per Custom Image style, from FILMS.TXT. LEFT/RIGHT
+            # change nothing (mods at boot stays off); OK on a style selects it in the camera: the agent runs camctl_setci,
+            # the setting follows at once, the image pipeline's preset byte when the menu gives the camera back
+            press("down")
             assert q.wait(r"\[MENU\] 4 films in FILMS\.TXT", 100), q.text()[-1500:]
             at = len(q.log)
             press("ok", "right", "down", "ok")   # Bright -> Natural
             assert q.wait(r"\[MENU\] custom image Natural \(0\) sent", 1000, at), q.text()[-1500:]
             assert q.wait(r"setci complete", 3000, at), q.text()[-1500:]
-            q.run(1200)   # the info tab redraws each second: Natural's box filled
+            q.run(1200)   # the looks tab redraws each second: Natural's box filled
             assert (sd / "KPHB/MODS.OFF").exists() and not q.wait(r"\[MENU\] (mods|theme|looks|MODS)", 100, at)
-            shot("info.png")
+            shot("presets.png")
 
             # mods: topics with apps and mods; the first row is Histogram (live view, below its heading): a check box
             # (inside: 76,145), filled while it runs
@@ -213,7 +213,7 @@ def main():
             q.run(500)
             shot("settings.png")
 
-            press("info", "info", "info")   # no crash record: looks, info, mods (its first row)
+            press("info", "info")   # no crash record: looks, mods (its first row)
             q.run(150)
 
             def run_app(steps, started, ended):
@@ -255,7 +255,7 @@ def main():
             inside = "\n".join(line for _, line in q.log[mark:])
             assert "New Mode Id" not in inside and "IMGP" not in inside, inside[-2000:]
 
-            # the Custom Image chosen on the info tab: the camera applies it once it runs again and comes back to its
+            # the Custom Image chosen on the looks tab: the camera applies it once it runs again and comes back to its
             # standby screen (modes 0, 259, 1), so the control panel the INFO hotkey opened is gone; MENU opens mode 74
             at_close = len(q.log)
             assert q.wait(r"New Mode Id 1$", 5000, at_close), q.text()[-2000:]
@@ -277,7 +277,7 @@ def main():
             assert pixel(img, tab_x(0), 45) == SEL, "auto launch: the menu is not on the LCD"
             q.press("sws", 150)
             assert q.wait(r"\[MENU\] close", 5000), q.text()[-2000:]
-    print("qemu launcher ok: tab bar, looks, info (Custom Image by OK), mods, settings (autosave, mixed, auto launch), Doom x2, half-press, stock MENU")
+    print("qemu launcher ok: tab bar, looks (Custom Image by OK), mods, settings (autosave, mixed, auto launch), Doom x2, half-press, stock MENU")
 
 
 if __name__ == "__main__":

@@ -3,9 +3,9 @@
  * camera replaced by this file. The page (kp2-films launcher/) seeds the card files, sends keys and clicks, and shows
  * the 720x480 frame buffer the menu draws. Nothing of the camera is simulated but what the menu reads and writes:
  *   - the SD card: an in-memory file table (APPS.INI, FILMS.TXT per look set, THEME.CFG, MODS.INI, STYLE.CFG, ...);
- *   - keys: the key tester and the info tab see what the page holds down (sim_hold);
+ *   - keys: the key tester sees what the page holds down (sim_hold);
  *   - apps: an overlay starts and stops, a full-screen app "runs" at once and the page is told (js_app);
- *   - the Custom Image: OK on the info tab writes AGENT.IN `shell camctl_setci N`, as on the camera; here that sets it.
+ *   - the Custom Image: OK on a preset (looks tab) writes AGENT.IN `shell camctl_setci N`, as on the camera; here that sets it.
  */
 #include <stdint.h>
 #include <stdarg.h>
@@ -231,7 +231,7 @@ __attribute__((export_name("sim_open"))) void sim_open(void) {
     status[0] = 0;
     shown = 0;
     s_open = 1;
-    s_info = info_state();
+    s_info = live_state(s_tab, s_sel);
     draw(s_tab, s_sel);
 }
 
@@ -251,10 +251,10 @@ __attribute__((export_name("sim_hold"))) void sim_hold(uint32_t id, int down) {
     if (id < sizeof(keys)) keys[id] = (uint8_t)(down != 0);
 }
 
-/* as the menu loop: the info tab redraws when its clock or the held keys change. 1: redrawn */
+/* as the menu loop: redraws when live_state changes (looks: each second; board, key tester). 1: redrawn */
 __attribute__((export_name("sim_tick"))) int sim_tick(void) {
-    if (!s_open || s_tab != TAB_INFO || info_state() == s_info) return 0;
-    s_info = info_state();
+    if (!s_open || live_state(s_tab, s_sel) == s_info) return 0;
+    s_info = live_state(s_tab, s_sel);
     draw(s_tab, s_sel);
     return 1;
 }
