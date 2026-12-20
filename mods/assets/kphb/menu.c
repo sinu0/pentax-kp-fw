@@ -97,6 +97,7 @@ typedef struct {
     char bin[64];
     char desc[64];
     int bg;        /* bg=1: runs in the background beside the camera (overlays) */
+    int warn;      /* warn=1: drives the camera's hardware (focus motor, encoder): a warning before it starts */
     uint8_t cat;   /* cat=live|focus|astro|movie|image|tools|settings; without it: live for bg=1, else tools */
 } app_t;
 
@@ -163,6 +164,11 @@ static const mod_def_t MODS[] = {
  * settings row "DebugMode label" (on/off), not a row of its own. */
 static const uint8_t MOD_CAT[] = {CAT_IMAGE, CAT_FOCUS, CAT_FOCUS, CAT_FOCUS, CAT_FOCUS, CAT_MOVIE,
                                   CAT_LIVE, CAT_LIVE, CAT_MOVIE, CAT_MOVIE, CAT_ASTRO, CAT_SETTINGS, CAT_NONE};
+/* the mods that drive the hardware (AF and SR motors, the movie encoder): a warning before one is switched on.
+ * By MODS order: lv_af_speed, focus_limit_pulses, bitrate_factor_pct, movie_af_speed, movie_af_wobble_pct,
+ * astrotracer_speed_pct. */
+static const uint8_t MOD_WARN[] = {0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 1, 0, 0};
+typedef char mod_warn_size_check[sizeof(MOD_WARN) / sizeof(MOD_WARN[0]) == N_MODS ? 1 : -1];
 typedef char mod_cat_size_check[sizeof(MOD_CAT) / sizeof(MOD_CAT[0]) == N_MODS ? 1 : -1];
 #define MOD_DEBUG (N_MODS - 1)   /* debug_banner: choices ".", "none"; on with "none" = no label */
 /* the console's text for each mod (" Applies after a restart." follows) */
@@ -331,6 +337,15 @@ static uint32_t info_state(void) {
 
 /* --- APPS.INI --- */
 
+/* APPS.INI without warn= (cards from before 2026-12-20): the apps that move the focus motor or run the encoder */
+static int has(const char *s, const char *needle);
+static int app_warn_default(const char *bin) {
+    static const char *const RISKY[] = {"FOCSTACK", "STARAF", "FINEFOC", "MJPEG", "ASTRO3"};
+    for (uint32_t i = 0; i < sizeof(RISKY) / sizeof(RISKY[0]); i++)
+        if (has(bin, RISKY[i])) return 1;
+    return 0;
+}
+
 static void load_apps(void) {
     static char buf[4096];
     uint32_t h = 0, size = 0;
@@ -353,6 +368,7 @@ static void load_apps(void) {
                 copy_str(cur->name, line + 1, len - 2, sizeof(cur->name));
                 cur->bin[0] = cur->desc[0] = 0;
                 cur->bg = 0;
+                cur->warn = -1;   /* no warn= line (older APPS.INI): by its file name (app_warn_default) */
                 cur->cat = CAT_NONE;
             }
         } else if (cur && len > 4 && line[0] == 'b' && line[1] == 'i' && line[2] == 'n' && line[3] == '=') {
@@ -366,6 +382,8 @@ static void load_apps(void) {
                     (c == CAT_FOCUS && str_eq_n(v, "focus", n))) cur->cat = (uint8_t)c;
         } else if (cur && len > 4 && starts(line, "tab=")) {   /* older cards: only settings is kept */
             if (str_eq_n(line + 4, "settings", len - 4)) cur->cat = CAT_SETTINGS;
+        } else if (cur && len >= 6 && starts(line, "warn=")) {
+            cur->warn = line[5] == '1';
         } else if (cur && len >= 4 && line[0] == 'b' && line[1] == 'g' && line[2] == '=') {
             cur->bg = line[3] == '1';
         } else if (cur && len > 5 && line[0] == 'd' && line[1] == 'e' && line[2] == 's' && line[3] == 'c' && line[4] == '=') {
@@ -373,8 +391,10 @@ static void load_apps(void) {
         }
         line = *end ? end + 1 : end;
     }
-    for (int i = 0; i < n_apps; i++)
+    for (int i = 0; i < n_apps; i++) {
         if (apps[i].cat == CAT_NONE) apps[i].cat = apps[i].bg ? CAT_LIVE : CAT_TOOLS;
+        if (apps[i].warn < 0) apps[i].warn = app_warn_default(apps[i].bin);
+    }
     api->printf("[MENU] %d apps in APPS.INI\n", n_apps);
 }
 
@@ -1211,6 +1231,28 @@ static int next_row(int tab, int sel, int dir) {
     return sel < 0 ? -1 : -2;
 }
 
+/* The warning before a feature that drives the hardware starts: a box in the crash red over the menu */
+static int warn_open, warn_yes;
+static row_t warn_row;
+#define WARN_X 60
+#define WARN_Y 110
+#define WARN_W 600
+#define WARN_H 250
+static void draw_warning(void) {
+    fill(WARN_X, WARN_Y, WARN_W, WARN_H, C_BG);
+    box(WARN_X, WARN_Y, WARN_W, WARN_H, C_ERR, 3);
+    text(WARN_X + 24, WARN_Y + 18, "untested!", C_ERR, 3);
+    text(WARN_X + 24, WARN_Y + 78, warn_row.kind == R_APP ? apps[warn_row.idx].name : MODS[warn_row.idx].label, C_TEXT, 2);
+    text(WARN_X + 24, WARN_Y + 114, "proceed with caution! it drives", C_ERR, 2);
+    text(WARN_X + 24, WARN_Y + 144, "the camera's motors or encoder.", C_ERR, 2);
+    for (int b = 0; b < 2; b++) {   /* cancel, ok */
+        int x = WARN_X + 24 + b * 290, on = b == warn_yes;
+        if (on) fill(x, WARN_Y + 190, 262, 42, C_ERR);
+        else box(x, WARN_Y + 190, 262, 42, C_ERR, 2);
+        text(x + (b ? 115 : 83), WARN_Y + 197, b ? "ok" : "cancel", on ? C_BG : C_ERR, 2);
+    }
+}
+
 static void draw(int tab, int sel) {
     if (bsod) {
         draw_bsod();
@@ -1260,6 +1302,7 @@ static void draw(int tab, int sel) {
     }
     fill(8, CON_Y, W - 16, 1, C_LINE);
     if (status[0]) con_text(4, 1, status, status_color());
+    if (warn_open) draw_warning();
     show();
 }
 
@@ -1402,6 +1445,7 @@ static void menu_load(int tab) {
     build_rows();
     mods_master = !file_exists(MODS_OFF_PATH);
     ci_pending = -1;
+    warn_open = 0;
     auto_on = (uint8_t)file_exists(AUTO_ON_PATH);
     load_hotkey();
     lut_on = (uint8_t)!file_exists(LUT_OFF_PATH);
@@ -1414,9 +1458,29 @@ enum { K_UP, K_DOWN, K_LEFT, K_RIGHT, K_OK, K_INFO };
 
 /* One press of UP, DOWN, LEFT, RIGHT, OK or INFO in the open menu (not on the blue screen); updates tab and sel.
  * 1: an app ran full screen (its last key is not a press here). */
+/* Does OK on this row start something that drives the hardware? Then the warning first. Only switching on or
+ * starting: switching off, stopping and changing a value need none. */
+static int needs_warning(const row_t *rw, int ok) {
+    if (!ok) return 0;
+    if (rw->kind == R_APP) return apps[rw->idx].warn && !(apps[rw->idx].bg && running == rw->idx);
+    if (rw->kind == R_MOD) return MOD_WARN[rw->idx] && !mod_on[rw->idx];
+    return 0;
+}
+
 static int menu_key(int k, int *tab_p, int *sel_p) {
     int tab = *tab_p, sel = *sel_p, ran = 0;
     int ok = k == K_OK, dir = k == K_LEFT ? -1 : k == K_RIGHT ? 1 : 0;
+    if (warn_open) {   /* the warning: LEFT/RIGHT pick cancel or ok, OK takes it, any other key cancels */
+        if (dir) warn_yes = dir > 0;
+        else {
+            int go = ok && warn_yes;
+            api->printf("[MENU] warning %s\n", go ? "ok" : "cancel");
+            warn_open = 0;
+            if (go) ran = row_key(&warn_row, 1, 0);
+            else put_s(status, "cancelled");
+        }
+        return ran;
+    }
     if (k == K_UP && sel >= 0) sel = next_row(tab, sel, -1);   /* above the first row: the tab bar (-1) */
     else if (k == K_DOWN) {
         int to = next_row(tab, sel, 1);
@@ -1436,7 +1500,12 @@ static int menu_key(int k, int *tab_p, int *sel_p) {
             crash[0] = 0;
             put_s(status, gone ? "CRASH.TXT deleted" : "no CRASH.TXT on the card");
         }
-        if ((ok || dir) && sel < tab_rows(tab) && row_key(&rows[tab][sel], ok, dir)) ran = 1;
+        if (sel < tab_rows(tab) && needs_warning(&rows[tab][sel], ok)) {
+            warn_row = rows[tab][sel];
+            warn_open = 1;
+            warn_yes = 0;   /* cancel is the default */
+            api->printf("[MENU] warning %s\n", warn_row.kind == R_APP ? apps[warn_row.idx].name : MODS[warn_row.idx].key);
+        } else if ((ok || dir) && sel < tab_rows(tab) && row_key(&rows[tab][sel], ok, dir)) ran = 1;
     }
     *tab_p = tab;
     *sel_p = sel;

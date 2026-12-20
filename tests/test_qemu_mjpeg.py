@@ -157,9 +157,9 @@ def toggle_app(q: Session) -> None:
     q.hold("afstart", False)
     q.run(400)
     kp_app.menu_goto(q, "MJPEG Video")   # the mods tab, its row
-    for k in ("ok", "menu"):
-        q.press(k, 120)
-        q.run(300)
+    kp_app.menu_ok(q)   # past the "untested!" warning
+    q.press("menu", 120)
+    q.run(300)
 
 
 def no_firmware_errors(q: Session) -> None:

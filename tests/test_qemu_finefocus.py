@@ -42,7 +42,7 @@ def main():
 
             kp_app.menu_goto(q, "Fine Focus")   # the mods tab, its row
             at = len(q.log)
-            q.press("ok", 150)
+            kp_app.menu_ok(q)   # past the "untested!" warning
             assert q.wait(r"\[FINEFOCUS\] open", 5000, at), q.text()[-1500:]
             q.run(300)
 

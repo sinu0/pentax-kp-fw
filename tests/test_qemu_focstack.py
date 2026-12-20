@@ -46,9 +46,9 @@ def main():
                 q.hold("afstart", False)
                 q.run(400)
                 kp_app.menu_goto(q, "Focus Stack")   # the mods tab, its row
-                for k in ("ok", "menu"):
-                    q.press(k, 120)
-                    q.run(300)
+                kp_app.menu_ok(q)   # past the "untested!" warning
+                q.press("menu", 120)
+                q.run(300)
 
             at = len(q.log)
             toggle()
