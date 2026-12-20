@@ -132,6 +132,15 @@ def main():
             assert not (sd / "KPHB/LUT.OFF").exists() and " master on" in (sd / "KPHB/AGENT.OUT").read_text()
             q.run(500)
 
+            # the stock ScreenLcdController stops OSD1 (TRG = 2) or switches its areas at run time, which showed live view
+            # through the menu: the menu sees the layer stopped and takes it back within a frame or so
+            at = len(q.log)
+            (sd / "KPHB/AGENT.IN").write_text("poke32 0x200C7100 2\n")
+            assert q.wait(r"\[AGENT\] done", 3000, at), q.text()[-1500:]
+            assert q.wait(r"\[MENU\] OSD1 retaken: sa 0x[0-9a-f]+ trg 0x2 ", 2000, at), q.text()[-1500:]
+            q.run(100)
+            assert pixel(shot("osd-retaken.png"), tab_x(0), 45) == SEL, "menu not back on OSD1"
+
             # the presets below (DOWN past their heading): the film per Custom Image style, from FILMS.TXT. LEFT/RIGHT
             # change nothing (mods at boot stays off); OK on a style only chooses it (its box filled): the menu sends one
             # camctl_setci, for the last choice, when it closes (checked after the half-press below)

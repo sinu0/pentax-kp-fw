@@ -314,19 +314,54 @@ static uint32_t status_color(void) {
     return C_TEXT;
 }
 
-/* double buffered: draw() fills the hidden buffer, show() puts it on screen in one register update */
+/* LCD OSD1 registers (as the loader's osd_set_fb writes them). The stock ScreenLcdController (0x406bf1d0) stops and
+ * starts the layer (TRG, 0x4064e160 / 0x4064e114) and switches its areas (AREN, 0x4064e328) at run time, and the
+ * stock GUI flips SA0 to its own buffers: any of these shows the camera's view (live view) through the menu. */
+#define OSD1_REG(o)  (*(volatile uint32_t *)(0x200C7000u + (o)))
+#define OSD1_TRG     0x100u
+#define OSD1_RPGCTL  0x110u
+#define OSD1_IDT     0x200u
+#define OSD1_ISIZE0  0x400u
+#define OSD1_SA0     0x440u
+#define OSD1_HGA0    0x4C0u
+#define OSD1_AREN    0x540u
+
+static uint32_t retake_log;   /* the first few retakes are logged with what was changed */
+
+/* 1 when OSD1 shows ours exactly as osd_set_fb set it, except maybe its address */
+static int osd_layer_ours(void) {
+    /* the fields as the stock driver masks them: running = TRG & 3 == 3 (0x4064e0e4), 10 area bits, format bits 0..2 */
+    return (OSD1_REG(OSD1_TRG) & 3u) == 3u && (OSD1_REG(OSD1_AREN) & 0x3FFu) == 1u && (OSD1_REG(OSD1_IDT) & 7u) == 0u &&
+           (OSD1_REG(OSD1_ISIZE0) & 0x3FFFFFFFu) == ((uint32_t)H << 16 | (uint32_t)W) &&
+           (OSD1_REG(OSD1_HGA0) & 0xFFFFu) == KPHB_LCD_PITCH;
+}
+
+/* double buffered: draw() fills the hidden buffer, show() puts it on screen in one register update. While the layer is
+ * ours only SA0 changes (latched at the next frame); restarting the running layer on every redraw made it blink. */
 static void show(void) {
     api->dcache_clean(fb, W * H * 4u);
-    api->osd_set_fb((uint32_t)fb, W, H, KPHB_LCD_PITCH);
+    if (shown && osd_layer_ours()) {
+        OSD1_REG(OSD1_SA0) = (uint32_t)fb;
+        OSD1_REG(OSD1_RPGCTL) = 1u;
+    } else {
+        api->osd_set_fb((uint32_t)fb, W, H, KPHB_LCD_PITCH);
+    }
     shown = fb;
 }
 
-/* Keep OSD1 on our buffer: something outside the paused tasks may still flip it to a stock buffer. */
+/* Keep OSD1 on our buffer and running: something outside the paused tasks may still stop it, switch its areas or flip
+ * it to a stock buffer. */
 static void keep_osd(void) {
-    if (shown && api->osd_get_fb(0, 0, 0) != (uint32_t)shown) {
-        api->osd_set_fb((uint32_t)shown, W, H, KPHB_LCD_PITCH);
-        retakes++;
+    if (!shown) return;
+    uint32_t sa = OSD1_REG(OSD1_SA0);
+    if (sa == (uint32_t)shown && osd_layer_ours()) return;
+    if (retake_log < 4u) {
+        retake_log++;
+        api->printf("[MENU] OSD1 retaken: sa 0x%x trg 0x%x aren 0x%x idt 0x%x\n", sa, OSD1_REG(OSD1_TRG),
+                    OSD1_REG(OSD1_AREN), OSD1_REG(OSD1_IDT));
     }
+    api->osd_set_fb((uint32_t)shown, W, H, KPHB_LCD_PITCH);
+    retakes++;
 }
 
 /* uptime seconds and the held keys: the board and key tester rows redraw when this changes */
@@ -1581,6 +1616,7 @@ static void menu_session(int tab) {
     int sel = -1;   /* -1: the tab bar */
     uint32_t info = 0;
     retakes = 0;
+    retake_log = 0;
     shown = 0;
     uint8_t prev[6] = {1, 1, 1, 1, 1, 1};   /* held at open: not a press */
     static const uint8_t nav[6] = {KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_LEFT, KPHB_KEY_RIGHT, KPHB_KEY_OK, KPHB_KEY_INFO};
@@ -1610,8 +1646,8 @@ static void menu_session(int tab) {
             prev[k] = down;
         }
         if (dirty) draw(tab, sel);
-        else keep_osd();
-        api->sleep_ms(10);
+        keep_osd();
+        api->sleep_ms(4);   /* a stock change shows for at most about one frame */
     }
     api->osd_set_fb(ofb, ow, oh, op);
     shown = 0;
