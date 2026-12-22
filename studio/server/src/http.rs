@@ -442,7 +442,7 @@ pub(crate) fn byte_range(h: &str, total: u64) -> Option<(u64, u64)> {
     let (a, b) = h.strip_prefix("bytes=")?.split_once('-')?;
     let last = total.checked_sub(1)?;
     let (s, e) = if a.is_empty() { (total.saturating_sub(b.parse().ok()?), last) } else { (a.parse().ok()?, b.parse().map_or(last, |e: u64| e.min(last))) };
-    (s <= e).then_some((s, e.min(s + RANGE_MAX - 1)))
+    (s <= e).then_some((s, e.min(s.saturating_add(RANGE_MAX - 1))))
 }
 const RANGE_MAX: u64 = 8 << 20;
 
