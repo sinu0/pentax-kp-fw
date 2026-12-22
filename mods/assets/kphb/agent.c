@@ -2833,7 +2833,7 @@ static void exc_hook(uint32_t *f) {
         }
         cr_str("\n[CRASH] task ");
         cr_dec((uint32_t)tid);
-        cr_str(" parked; the camera runs on without it, power-cycle it when done\n");
+        cr_str(" parked; the camera runs on without it, power-cycle it when done\n[CRASH] mods off at the next start (safe mode), on again after it\n");
         g_crash[g_crash_len] = 0;
         __asm__ volatile("dmb" ::: "memory");
         g_crash_full = 1;
@@ -2871,6 +2871,9 @@ static void crash_drain(void) {   /* app_main only */
     log_push_str(g_crash);
     api->printf("%s", g_crash);
     frame_dump(CRASH_PATH, g_crash, g_crash_len);
+    /* the boot mark again (the stable start may have deleted it): the next boot runs without MODS.INI (patcher.c) */
+    uint32_t h = 0;
+    if (api->file_open("C:\\KPHB\\BOOTING", KPHB_O_CREATE, &h)) api->file_close(h);
     g_crash_full = 0;
 }
 
@@ -2895,6 +2898,21 @@ static int crash_test(int fw) {
     return t;
 }
 
+/* Safe mode (patcher.c): the boot is stable once the GUI has had a mode for 5 s and no fault was caught; then the
+ * boot mark goes. A fault before that keeps it, a later fault writes it again (crash_drain), so the next boot runs
+ * without MODS.INI; a hang after 5 s without a fault is not caught. MENU.KPHB does the same. */
+static void boot_mark_tick(void) {
+    static uint32_t t0, done;
+    uint32_t mode = get_gui_mode_id();
+    if (done || mode == 0u || mode == 0xFFFFFFFFu) return;   /* no GUI mode yet */
+    uint32_t now = api->ticks_ms();
+    if (!t0) t0 = now | 1u;
+    if (now - t0 < 5000u) return;
+    done = 1;
+    if (g_sh && g_sh[KPHB_SH_CRASH_SEQ]) return;
+    if (api->file_delete("C:\\KPHB\\BOOTING")) api->printf("[AGENT] stable start: C:\\KPHB\\BOOTING deleted\n");
+}
+
 __attribute__((section(".text.entry")))
 void app_main(const kphb_api_t *a) {
     api = a;
@@ -2910,6 +2928,7 @@ void app_main(const kphb_api_t *a) {
         uart_ring_drain();
         diag_drain();
         crash_drain();
+        boot_mark_tick();
         process_rpc_if_pending();
         dial_watch();
         usb_deferred_tick();

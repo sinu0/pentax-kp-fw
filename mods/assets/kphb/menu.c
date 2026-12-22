@@ -550,6 +550,27 @@ static void menu_session(int tab) {
     api->printf("[MENU] close (OSD1 taken back %u times)\n", retakes);
 }
 
+/* Safe mode (patcher.c): the same stable point as AGENT.KPHB's boot_mark_tick, for a card without the agent */
+#define FW_GUI_FACTORY      0x4101FDE0u   /* *(+4) = GuiApp*, *(GuiApp+0xac) = GuiModeManager* */
+#define FW_GUI_ACTIVE_MODE  0x406ED14Cu   /* uint GuiModeManager::GetActiveModeId(mgr) */
+
+static void boot_mark_tick(void) {
+    static uint32_t t0, done;
+    if (done) return;
+    uint32_t gui = *(const volatile uint32_t *)(FW_GUI_FACTORY + 4u);
+    if (gui < 0x40000000u || gui >= 0x80000000u) return;   /* no GuiApp in DRAM yet */
+    uint32_t mgr = *(const volatile uint32_t *)(gui + 0xACu);
+    if (mgr < 0x40000000u || mgr >= 0x80000000u) return;
+    uint32_t mode = ((uint32_t (*)(uint32_t))FW_GUI_ACTIVE_MODE)(mgr);
+    if (mode == 0u || mode == 0xFFFFFFFFu) return;   /* no GUI mode yet */
+    uint32_t now = api->ticks_ms();
+    if (!t0) t0 = now | 1u;
+    if (now - t0 < 6000u) return;   /* 1 s after the agent's 5 s: not two deletes of one file at once */
+    done = 1;
+    if (KPHB_HAS(api, shared) && api->shared && api->shared[KPHB_SH_CRASH_SEQ]) return;
+    if (api->file_delete("C:\\KPHB\\BOOTING")) api->printf("[MENU] stable start: C:\\KPHB\\BOOTING deleted\n");
+}
+
 __attribute__((section(".text.entry")))
 void app_main(const kphb_api_t *a) {
     api = a;
@@ -579,5 +600,6 @@ void app_main(const kphb_api_t *a) {
             api->printf("[MENU] showing a caught crash\n");
             menu_session(3);
         }
+        boot_mark_tick();
     }
 }
