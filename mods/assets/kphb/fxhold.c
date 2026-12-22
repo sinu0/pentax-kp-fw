@@ -116,11 +116,11 @@ void app_main(const kphb_api_t *a) {
     load_config(&key_id, &set_id, &hold_val);
     api->printf("[FXHOLD] running key=0x%02x setting=0x%x hold=%u\n", key_id, set_id, hold_val);
 
-    int active = 0;
+    int active = 0, was_on = api->key_is_down(KPHB_KEY_MAIN) != 0u;
     uint32_t saved_val = 0;
     while (!api->stop_requested()) {
         int combo = api->key_is_down(KPHB_KEY_GREEN) && api->key_is_down(KPHB_KEY_INFO);
-        int down = !combo && (api->key_is_down(key_id) != 0u);
+        int down = !combo && (api->key_is_down(key_id) != 0u) && !(was_on && !api->key_is_down(KPHB_KEY_MAIN));   /* power off: restore first */
         if (down && !active) {
             if (get_setting(set_id, &saved_val) && set_setting(set_id, hold_val)) {
                 active = 1;

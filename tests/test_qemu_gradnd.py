@@ -89,6 +89,15 @@ def main():
             assert q.wait(r"\[GRADND\] close", 5000, at), q.text()[-1500:]
             assert q.wait(r"\[MENU\] back from Grad ND rc=0", 5000, at), q.text()[-1500:]
 
+            # Power switch off inside the app: it closes, so the paused camera can run and turn off
+            q.run(400)
+            at = len(q.log)
+            q.press("ok", 150)
+            assert q.wait(r"\[GRADND\] open", 5000, at), q.text()[-1500:]
+            q.run(400)
+            q.hold("main", False)
+            assert q.wait(r"\[GRADND\] close", 5000, at), q.text()[-1500:]
+
         out_path = gdir / "OUT.DNG"
         assert out_path.exists(), "OUT.DNG not created"
         raw = out_path.read_bytes()

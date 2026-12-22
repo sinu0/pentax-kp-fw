@@ -68,6 +68,17 @@ def main():
             toggle()
             assert q.wait(r"\[FXHOLD\] stopped", 5000, at), q.text()[-1500:]
 
+            # Power switch off while RAW is held: the setting comes back before the camera saves its settings
+            q.run(400)
+            at = len(q.log)
+            toggle()
+            assert q.wait(r"\[FXHOLD\] running", 4000, at), q.text()[-1500:]
+            q.run(400)
+            q.hold("raw", True)
+            assert q.wait(r"\[FXHOLD\] active: set 0xda=2", 3000, at), q.text()[-1500:]
+            q.hold("main", False)
+            assert q.wait(r"\[FXHOLD\] released: restored 0xda=\d+", 3000, at), q.text()[-1500:]
+
     print("qemu fxhold ok: RAW hold switched 0xDA->2, release restored original value, clean stop")
 
 

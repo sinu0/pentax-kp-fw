@@ -363,6 +363,7 @@ void app_main(const kphb_api_t *a) {
     fb = (uint32_t *)api->alloc(W * H * 4u);
     if (!fb) api->exit_task();
     uint32_t ow, oh, op, ofb = api->osd_get_fb(&ow, &oh, &op);
+    int main_on = api->key_is_down(KPHB_KEY_MAIN) != 0u;
 
     int sel = 0;
     uint8_t lv[6];
@@ -376,6 +377,7 @@ void app_main(const kphb_api_t *a) {
     uint8_t prev[5] = {1, 1, 1, 1, 1};
     for (;;) {
         if (api->key_is_down(KPHB_KEY_ERASE) || api->key_is_down(KPHB_KEY_MENU)) break;
+        if (main_on && !api->key_is_down(KPHB_KEY_MAIN)) break;   /* power switch: the paused camera must run to turn off */
         int dirty = 0;
         for (int k = 0; k < 5; k++) {
             uint8_t d = (uint8_t)api->key_is_down(nav[k]);
