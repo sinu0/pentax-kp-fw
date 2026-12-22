@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix="kp-reloc-") as td:
 
             def intact():
                 for name in ("AGENT", "MENU"):
-                    ok, where = kp_e2e.module_intact(name, f"{name}.KPHB")
+                    ok, where = kp_e2e.module_intact(name)
                     assert ok, where
             intact()
 
