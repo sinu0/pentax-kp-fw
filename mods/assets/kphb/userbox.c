@@ -5,7 +5,9 @@
  * Files: C:\KPHB\USERBOX\BOX1.UBX .. BOX8.UBX (16-byte header + 430 setting bytes = 446 B).
  * Never touches common/system/calibration settings (>= 0x1AE).
  * Controls: UP/DOWN choose slot, RIGHT save current settings to slot, OK load slot (or save
- * if empty), ERASE/MENU return to launcher.
+ * if empty), ERASE/MENU return to launcher. The CC (drive, metering, AF mode) takes a loaded box when the control panel
+ * closes, which the launcher's GREEN+INFO opened (docs/sysparam.md "Push"); pushing it from here would wait for ever
+ * for the tasks the launcher suspended.
  */
 #include <stdint.h>
 #include "kphb_api.h"
@@ -142,9 +144,8 @@ static int save_slot_file(int idx) {
     api->file_mkdir("C:\\KPHB\\USERBOX");
     char path[40];
     slot_path(idx, path);
-    api->file_delete(path);
-    uint32_t h = 0;
-    if (!api->file_open(path, KPHB_O_CREATE, &h)) return 0;
+    uint32_t h = 0;   /* over the old box, same size: on a full card a delete first would lose it */
+    if (!api->file_open(path, KPHB_O_RDWR, &h) && !api->file_open(path, KPHB_O_CREATE, &h)) return 0;
     int ok = api->file_write(h, &f, sizeof(f));
     api->file_close(h);
     return ok;
@@ -215,6 +216,7 @@ void app_main(const kphb_api_t *a) {
     fb = (uint32_t *)api->alloc(W * H * 4u);
     if (!fb) api->exit_task();
     uint32_t ow, oh, op, ofb = api->osd_get_fb(&ow, &oh, &op);
+    int main_on = api->key_is_down(KPHB_KEY_MAIN) != 0u;
     status[0] = 0;
     if (!read_current_settings(cur_set)) {
         put_s(status, "SettingDataService unavailable");
@@ -228,6 +230,7 @@ void app_main(const kphb_api_t *a) {
     uint8_t prev[4] = {1, 1, 1, 1};
     for (;;) {
         if (api->key_is_down(KPHB_KEY_ERASE) || api->key_is_down(KPHB_KEY_MENU)) break;
+        if (main_on && !api->key_is_down(KPHB_KEY_MAIN)) break;   /* power switch: the paused camera must run to turn off */
         int dirty = 0;
         for (int k = 0; k < 4; k++) {
             uint8_t d = (uint8_t)api->key_is_down(nav[k]);
