@@ -177,9 +177,9 @@ def kphb_where():
     return int(m.group(1), 16), mods
 
 
-def module_intact(name, card_name):
+def module_intact(name):
     """The module's code in RAM equals its file on the card moved to where the loader put it (first 2 KB)."""
-    blob = card_file(f"C:\\KPHB\\{card_name}")
+    blob = card_file(f"C:\\KPHB\\{name}.KPH")
     link, size, flags = (int.from_bytes(blob[o:o + 4], "little") for o in (8, 12, 24))
     img = bytearray(blob[32:32 + size])
     load = link
@@ -213,8 +213,8 @@ def c_catcher():
 
 def c_modules():
     notes = []
-    for name, f in (("AGENT", "AGENT.KPHB"), ("MENU", "MENU.KPHB")):
-        ok, where = module_intact(name, f)
+    for name in ("AGENT", "MENU"):
+        ok, where = module_intact(name)
         need(ok, f"{where}: code in RAM differs from the card file (old build loaded, or overwritten)")
         notes.append(where)
     return "code = card files: " + ", ".join(notes)
@@ -268,8 +268,8 @@ def c_lv_movie_cycles():
     lever("movie", False); enter("live"); time.sleep(1)
     m = state()["gui_mode"]
     leave("live")
-    for name, f in (("AGENT", "AGENT.KPHB"), ("MENU", "MENU.KPHB")):
-        ok, where = module_intact(name, f)
+    for name in ("AGENT", "MENU"):
+        ok, where = module_intact(name)
         need(ok, f"{where} changed in RAM after an LV/movie cycle")
     return f"LV -> movie -> LV, live view in {m}, modules intact"
 

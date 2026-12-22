@@ -13,6 +13,7 @@ the patcher and homebrew have their own QEMU tests.
 
 Run as `.venv/bin/python -I tests/test_zeroflash.py`.
 """
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -24,7 +25,18 @@ from emu.targets.qemu import QEMU, Session  # noqa: E402
 from tools import zeroflash_sd  # noqa: E402
 
 
+def check_short_names():
+    """A FAT32 card opens only 8.3 names on the KP (GitHub issue #2): every file on the launcher card has one."""
+    with tempfile.TemporaryDirectory(prefix="kp-names-") as td:
+        zeroflash_sd.prepare_sd(Path(td), "launcher", mods=True)
+        files = [p.relative_to(td) for p in Path(td).rglob("*")]
+        assert {"KPHB/MENU.KPH", "KPHB/AGENT.KPH", "KPHB/PATCHER.KPH", "KPHB/APPS/MJPEG.KPH"} <= {str(p) for p in files}, files
+        long = [str(p) for p in files if not re.fullmatch(r"[^.]{1,8}(\.[^.]{1,3})?", p.name)]
+        assert not long, f"not 8.3: {long}"
+
+
 def main():
+    check_short_names()
     if not (QEMU.exists() and (ROOT / "mods/assets/kphb/doom.kphb").exists() and zeroflash_sd.DOOM_WAD.exists()):
         print("skip")
         return

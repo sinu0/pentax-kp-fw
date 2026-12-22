@@ -292,7 +292,8 @@ static int save_mods(void) {
 
 static int has_patcher(void) {
     uint32_t h = 0;
-    if (!api->file_open("C:\\KPHB\\PATCHER.KPHB", KPHB_O_RDONLY, &h)) return 0;
+    if (!api->file_open("C:\\KPHB\\PATCHER.KPH", KPHB_O_RDONLY, &h) &&   /* the 8.3 name, as the loader */
+        !api->file_open("C:\\KPHB\\PATCHER.KPHB", KPHB_O_RDONLY, &h)) return 0;
     api->file_close(h);
     return 1;
 }
@@ -518,7 +519,7 @@ static void menu_session(int tab) {
                     int ok = save_mods();
                     put_s(status, !ok ? "could not write MODS.INI"
                                       : (has_patcher() ? "saved: restart the camera to apply"
-                                                       : "saved, but no KPHB\\PATCHER.KPHB on the card"));
+                                                       : "saved, but no KPHB\\PATCHER.KPH on the card"));
                 }
                 if (k == 4 && tab == 0 && sel < n_apps && apps[sel].bg) {
                     int rc = KPHB_HAS(api, spawn_kphb) ? api->spawn_kphb(apps[sel].bin) : -1;

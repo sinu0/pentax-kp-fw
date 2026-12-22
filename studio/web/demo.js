@@ -269,8 +269,8 @@ export function createDemo({ onFrame, onEvent }) {
   const FS = {
     "C:\\": [["DCIM", 1], ["KPHB", 1], ["MISC", 1]],
     "C:\\DCIM": folders.map((f) => [f.split("\\").pop(), 1]),
-    "C:\\KPHB": [["APPS", 1], ["AGENT.KPHB", 0, 16620], ["AGENT.LOG", 0, 4210]],
-    "C:\\KPHB\\APPS": [["HELLO.KPHB", 0, 2048], ["LVHIST.KPHB", 0, 6144], ["DOOM.KPHB", 0, 412000], ["USBCONN.KPHB", 0, 3072]],
+    "C:\\KPHB": [["APPS", 1], ["AGENT.KPH", 0, 16620], ["AGENT.LOG", 0, 4210]],
+    "C:\\KPHB\\APPS": [["HELLO.KPH", 0, 2048], ["LVHIST.KPH", 0, 6144], ["DOOM.KPH", 0, 412000], ["USBCONN.KPH", 0, 3072]],
     "C:\\MISC": [],
     "A:\\": [["SYSTEM", 1], ["ERRLOG.TXT", 0, 1834]],
     "A:\\SYSTEM": [["SETTING.BIN", 0, 760]],
@@ -365,7 +365,7 @@ export function createDemo({ onFrame, onEvent }) {
           const e = ls(query.get("path"));
           return e ? ok({ entries: e }) : fail(`no such folder ${query.get("path")}`, 404);
         }
-        case "/api/sync": await sleep(600); return ok({ files: ["C:\\KPHB\\AGENT.KPHB", "C:\\KPHB\\APPS\\LVHIST.KPHB"] });
+        case "/api/sync": await sleep(600); return ok({ files: ["C:\\KPHB\\AGENT.KPH", "C:\\KPHB\\APPS\\LVHIST.KPH"] });
         case "/api/cmd": {
           const out = [];
           for (const line of body.lines || []) {
