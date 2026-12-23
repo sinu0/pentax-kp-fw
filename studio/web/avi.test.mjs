@@ -1,15 +1,16 @@
 // node --test studio/web/*.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseAvi, isVideo } from "./avi.js";
+import { parseAvi, isVideo, wavParts } from "./avi.js";
 
 const le = (n) => [n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >>> 24) & 255];
 const tag = (s) => [...s].map((c) => c.charCodeAt(0));
 const chunk = (id, data) => [...tag(id), ...le(data.length), ...data, ...(data.length & 1 ? [0] : [])];
 const list = (type, data, size = 4 + data.length) => [...tag("LIST"), ...le(size), ...tag(type), ...data];
 
+const FMT = [1, 0, 2, 0, ...le(48000), ...le(192000), 4, 0, 16, 0];
 // the recorder's layout: hdrl (avih, strl/strh), JUNK, movi with odd-sized frames, idx1
-function avi({ frames, rate = 60000, scale = 1000, moviSize, idx = true, vprp }) {
+function avi({ frames, rate = 60000, scale = 1000, moviSize, idx = true, vprp, sound }) {
   const avih = new Array(56).fill(0);
   avih.splice(0, 4, ...le(Math.round(1e9 / rate)));
   avih.splice(32, 8, ...le(640), ...le(368));
@@ -17,8 +18,8 @@ function avi({ frames, rate = 60000, scale = 1000, moviSize, idx = true, vprp })
   strh.splice(0, 4, ...tag("vids"));
   strh.splice(20, 8, ...le(scale), ...le(rate));
   const props = vprp ? chunk("vprp", [...new Array(20).fill(0), vprp[1] & 255, vprp[1] >> 8, vprp[0] & 255, vprp[0] >> 8, ...new Array(44).fill(0)]) : [];
-  const hdrl = list("hdrl", [...chunk("avih", avih), ...list("strl", [...chunk("strh", strh), ...props])]);
-  const movi = list("movi", frames.flatMap((f) => chunk("00dc", f)), moviSize);
+  const hdrl = list("hdrl", [...chunk("avih", avih), ...list("strl", [...chunk("strh", strh), ...props]), ...(sound ? list("strl", [...chunk("strh", [...tag("auds"), ...new Array(52).fill(0)]), ...chunk("strf", FMT)]) : [])]);
+  const movi = list("movi", frames.flatMap((f, i) => [...(sound?.[i] ? chunk("01wb", sound[i]) : []), ...chunk("00dc", f)]), moviSize);
   const body = [...tag("AVI "), ...hdrl, ...chunk("JUNK", new Array(30).fill(0)), ...movi, ...(idx ? chunk("idx1", new Array(16 * frames.length).fill(0)) : [])];
   return new Uint8Array([...tag("RIFF"), ...le(body.length), ...body]).buffer;
 }
@@ -55,6 +56,16 @@ test("parseAvi: an empty chunk (a sensor frame the recorder missed) repeats the 
 test("parseAvi: display aspect from vprp (x in the high word), none without it", () => {
   assert.equal(parseAvi(avi({ frames: F, vprp: [3, 2] })).aspect, 1.5);
   assert.equal(parseAvi(avi({ frames: F })).aspect, 0);
+});
+
+test("wavParts: the PCM chunks between the frames become one WAV; none without a sound stream", async () => {
+  const b = avi({ frames: F, sound: [null, [1, 2, 3, 4], [5, 6, 7, 8, 9, 10, 11, 12]] }), a = parseAvi(b);
+  assert.equal(a.frames.length, 3);
+  assert.equal(a.fps, 60); // the sound stream's rate is not the picture's
+  const w = new Uint8Array(await new Blob(wavParts(b, a)).arrayBuffer());
+  assert.deepEqual([...w], [...tag("RIFF"), ...le(48), ...tag("WAVEfmt "), ...le(16), ...FMT, ...tag("data"), ...le(12), 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  const m = avi({ frames: F });
+  assert.equal(wavParts(m, parseAvi(m)), null);
 });
 
 test("isVideo", () => {

@@ -4,7 +4,7 @@ import { $, $$, el, S, on, emit, api, showError, files, addFiles, ratings, rate,
 import { previewSize, rawWbQuery, lookPrefs } from "./look.js";
 import { backupChip, sharpness, rgbaToGray, histRgba, fmtBytes, galleryFilter, zoomPan, panClamp, renderName, safeName } from "./logic.js";
 import { COLORS, COLOR_HEX } from "./client-logic.js";
-import { isVideo, parseAvi } from "./avi.js";
+import { isVideo, parseAvi, wavParts } from "./avi.js";
 
 export const selected = () => selB;
 let folder = null, list = [], side = false, selA = null, selB = null, compare = false, loaded = false, loadTok = 0;
@@ -215,6 +215,7 @@ async function show() {
 // ---- video: .MOV in a <video> (Range from /api/file), .AVI (MJPEG) fetched and drawn frame by frame on a canvas ----
 let vplay = null; // the AVI being shown; a new object per file, so a late fetch or frame can tell it is stale
 function stopVideo() {
+  if (vplay?.snd) { vplay.snd.pause(); URL.revokeObjectURL(vplay.snd.src); }
   vplay = null;
   $("#g-mov").pause();
   $("#g-mov").removeAttribute("src");
@@ -254,6 +255,8 @@ async function showVideo(f) {
   if (vplay !== me || !buf) return;
   let a;
   try { a = parseAvi(buf); } catch (e) { return fail(e.message); }
+  const wav = wavParts(buf, a);
+  const snd = (me.snd = wav && new Audio(URL.createObjectURL(new Blob(wav, { type: "audio/wav" }))));
   const last = a.frames.length - 1;
   let i = 0, t0 = 0, busy = false;
   const draw = async (k) => { // frame k, dropped when a newer clip was opened meanwhile
@@ -269,17 +272,19 @@ async function showVideo(f) {
   };
   const tick = (t) => {
     if (vplay !== me || !me.playing) return;
-    const want = Math.min(last, Math.floor(((t - t0) * a.fps) / 1000)); // frames the decoder cannot keep up with are skipped
+    if (snd && !snd.paused && !snd.ended) t0 = t - snd.currentTime * 1000; // the picture follows the sound
+    const want = Math.min(last, Math.max(0, Math.floor(((t - t0) * a.fps) / 1000))); // frames the decoder cannot keep up with are skipped
     if (want !== i && !busy) { busy = true; i = want; draw(i).finally(() => { busy = false; }); }
-    if (i === last && !busy) { me.playing = false; btn.textContent = "Play"; return; }
+    if (i === last && !busy) { me.playing = false; btn.textContent = "Play"; return; } // the sound of the last frame plays on
     requestAnimationFrame(tick);
   };
   btn.onclick = () => {
     me.playing = !me.playing;
     btn.textContent = me.playing ? "Pause" : "Play";
-    if (!me.playing) return;
+    if (!me.playing) return snd?.pause();
     if (i >= last) { i = 0; draw(0); }
     t0 = performance.now() - (i * 1000) / a.fps;
+    if (snd) { snd.currentTime = i / a.fps; snd.play().catch(() => {}); } // refused: the picture plays alone
     requestAnimationFrame(tick);
   };
   btn.disabled = false;
