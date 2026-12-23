@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from emu.targets.qemu import QEMU, Session  # noqa: E402
-from tools import kp_app  # noqa: E402
+from tools import kp_app, mods_ini  # noqa: E402
 
 SERVER = ROOT / "studio/server/target/release/kp-studio"
 
@@ -212,6 +212,17 @@ def main():
             assert exp["mode"] == "Av", exp
             assert api.post("/api/dial", {"dial": "md", "val": 255})[0] == 200   # end the emulation: the dial is QEMU's again
             print(f"mode dial: md 4 -> {exp}")
+
+            # runtime mods (the Mods card in the Dev tab): on, the word in RAM, all off
+            def mod(args):
+                code, r = api.post("/api/cmd", {"lines": [f"mod {args}"]})
+                assert code == 200 and r["out"].startswith("mod ok"), r
+                return mods_ini.states(r["out"]), int(q.qmp.hmp("xp /1wx 0x4052255c").split(":")[1], 16)
+            got, word = mod("zebra_high 240")
+            assert got["zebra_high"]["state"] == "on" and word == 0xE30020F0, (got, hex(word))
+            got, word = mod("off")
+            assert all(m["state"] == "off" for m in got.values()) and word == 0xE5D02000, (got, hex(word))
+            print("mods: zebra_high on and all off over /api/cmd, seen in RAM")
 
             code, ls = api.get("/api/ls?path=" + urllib.parse.quote("C:\\KPHB"))
             assert code == 200 and "AGENT.KPH" in {e["name"] for e in ls["entries"]}, ls

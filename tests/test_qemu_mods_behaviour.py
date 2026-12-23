@@ -12,7 +12,7 @@ those). Both with AUTO_TEST_MODE / a face the QEMU KP does not have on its own:
   live view. QEMU has no face engine (0x24140000), so gdb puts one face with two eyes into the face data that
   ContrastAfService copies each frame (+0x13460, right after FUN_409abee4 in FUN_405cd97c). A half press then programs
   the AF detect unit's windows (0x20042400 + 0x80 i): stock (word 0x83A01003, poked back by the agent) 3 windows,
-  face + eye 1 + eye 2; eye_af_side=1 two, face + eye 1; eye_af_side=2 (poked live) two, face + eye 2.
+  face + eye 1 + eye 2; eye_af_side=1 two, face + eye 1; eye_af_side=2 (switched live) two, face + eye 2.
 Which physical eye is "eye 1" is the face library's order and needs the KP. Skips without QEMU or gdb."""
 import json
 import shutil
@@ -30,7 +30,6 @@ from tools import kp_app  # noqa: E402
 
 PATCHES = json.loads((ROOT / "tools/mods_patches.json").read_text())
 AUTO_TEST = 0x40416E00      # AUTO_TEST_MODE getter (CameraModeData +0x14), docs/developers-mode.md
-EYE_WORD = 0x405CD638       # FUN_405cd5ec movhi r1, #3 (EyeDetectStatus 3 = both eyes); patcher.c EYE_BOTH_STATUS
 AF_WIN = 0x20042400         # AF detect unit area i at + 0x80 i: +0x0c top, +0x10 left, +0x14 height, +0x18 width
 # gdb: one face with two eyes (main face block of ContrastAfService, docs/features.md 6), in the 720 x 480 AF space times
 # the service's scale (+0x15d60); offsets from the flag at +0x13460: face +4..+0x10, eye 1 +0x1c..+0x28, eye 2 +0x2c..+0x38
@@ -112,9 +111,9 @@ def eye_af(tmp):
             assert q.wait(r"New Mode Id 3$", 20_000), q.text()[-1500:]
             q.run(2000)
             res = {1: half_press(q)}
-            agent(q, sd, f"poke32 {EYE_WORD:#x} 0x83A01002")   # eye_af_side=2, as the Mods tab applies it live
+            agent(q, sd, "mod eye_af_side 2")   # live, as the Mods tab does it
             res[2] = half_press(q)
-            agent(q, sd, f"poke32 {EYE_WORD:#x} 0x83A01003")   # the stock word
+            agent(q, sd, "mod eye_af_side off")
             res["stock"] = half_press(q)
             q.hold("live", False)
         finally:

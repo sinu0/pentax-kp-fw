@@ -6,8 +6,8 @@
  * (or the power switch) back to the camera.
  *   Apps tab: the entries of C:\KPHB\APPS.INI ([Name] / bin= / desc= / bg=1); OK runs one (api->exec_kphb) and
  *   comes back; a bg=1 app (an overlay) starts in the background instead (api->spawn_kphb) and OK again stops it.
- *   Mods tab: the runtime mods of C:\KPHB\MODS.INI (patcher.kphb applies them at the next boot): OK turns one
- *   on/off, LEFT/RIGHT change its value, "Save" writes the file; lines it does not know (patch32=...) are kept.
+ *   Mods tab: the runtime mods as PATCHER.KPHB holds them (kphb_mods.h): OK turns one on/off and LEFT/RIGHT change
+ *   its value, both at once in RAM; "Save" keeps the choice for the next start (C:\KPHB\MODS.INI); "All off".
  *   Info tab: board version, uptime and the keys held now (a live key tester).
  *   Crash tab: the last record of the agent's exception catcher (C:\KPHB\CRASH.TXT); OK deletes it. When the agent
  *   catches a fault (it parks the faulting task, the camera runs on) the menu opens on this tab by itself.
@@ -16,7 +16,7 @@
  * Needs KPHB API v2 (loader_ram.bin).
  */
 #include <stdint.h>
-#include "kphb_api.h"
+#include "kphb_mods.h"
 #include "kphb_shell.h"
 #include "font8x16.h"
 
@@ -67,47 +67,8 @@ static const struct { uint8_t id; const char *name; } KEYS[] = {
 };
 #define N_KEYS (sizeof(KEYS) / sizeof(KEYS[0]))
 
-/* --- MODS.INI (keys and ranges as patcher.c accepts them) --- */
-
-typedef struct {
-    const char *key, *label;
-    int16_t min, max, step, def;
-    const char *const *choices;  /* optional labels for (val - min); NULL = numeric */
-    uint8_t is_text;             /* 1: MODS.INI stores choices[val - min] instead of integer */
-} mod_def_t;
-
-static const char *const EYE_CHOICES[]    = {"right", "left"};
-static const char *const BANNER_CHOICES[] = {".", "none"};
-static const char *const CIM_CHOICES[]    = {"satobi", "harubeni", "katen", "kyushu", "fuyuno", "gold"};
-static const char *const MONO_CHOICES[]   = {"std", "hard", "soft", "red", "orange", "yellow"};
-static const char *const AFC_CHOICES[]    = {"1:sticky", "2:calm", "3:stock", "4:fast", "5:snappy"};
-static const char *const CROP_CHOICES[]   = {"1.3x", "1.7x"};
-
-static const mod_def_t MODS[] = {
-    {"bitrate_factor_pct",  "Bitrate %",        100,  200, 10,  150, 0, 0},
-    {"no_25min_limit",      "No 25 min limit",    1,    1,  1,    1, 0, 0},
-    {"zebra_high",          "Zebra high",       200,  255,  5,  235, 0, 0},
-    {"zebra_low",           "Zebra low",          0,   64,  4,   16, 0, 0},
-    {"movie_af_speed",      "Movie AF speed",   400, 2500, 50, 1250, 0, 0},
-    {"movie_af_wobble_pct", "Movie AF wobble %", 25,  150,  5,   75, 0, 0},
-    {"lv_af_speed",         "LV AF speed",     5000,12000,500, 9000, 0, 0},               /* still LV screw-drive */
-    {"focus_limit_pulses",  "Focus Limit pls",  500,16000,500, 3000, 0, 0},               /* universal AF limiter */
-    {"eye_af_side",         "Eye AF (LV face)",   1,    2,  1,    1, EYE_CHOICES, 0},     /* off = stock auto */
-    {"afc_sensitivity",     "AF.C Sensitivity",   1,    5,  1,    5, AFC_CHOICES, 0},     /* K-3 III 5-level AF.C */
-    {"astrotracer_speed_pct","AstroTracer %",    25,  100, 25,   50, 0, 0},               /* 50 = Type 2 half-speed */
-    {"custom_image_radiant","Radiant -> KF",      0,    5,  1,    0, CIM_CHOICES, 1},     /* 6 KF v1.33 looks */
-    {"custom_image_mono",   "Muted -> Mono",      0,    5,  1,    1, MONO_CHOICES, 1},    /* K-3 III Mono / filters */
-    {"crop_43_mode",        "Crop 4:3 ->",        0,    1,  1,    1, CROP_CHOICES, 1},    /* K-3 III 1.3x / 1.7x */
-    {"usb_normal",          "USB as stock",       1,    1,  1,    1, 0, 0},               /* MSC/PTP instead of "PC DEBUG" */
-    {"debug_banner",        "DebugMode label",    0,    1,  1,    0, BANNER_CHOICES, 1},  /* text value */
-};
-#define N_MODS ((int)(sizeof(MODS) / sizeof(MODS[0])))
-#define MODS_HEADER "# Pentax KP fw 1.31 runtime mods (applied in RAM at boot, zero NAND writes)"
-
-static uint8_t mod_on[N_MODS];
-static int16_t mod_val[N_MODS];
-static char mods_extra[2048];   /* the lines of MODS.INI that are not ours, kept as they were */
-static uint32_t extra_len;
+static const kphb_modrec_t *rec;   /* the patcher's mods; 0: no PATCHER.KPH of this card set */
+static int n_mods;                 /* rows: without the last one (patch32= lines), which "All off" covers */
 
 /* --- text and drawing --- */
 
@@ -122,6 +83,12 @@ static char *put_u(char *p, uint32_t v) {
     int n = 0;
     do { tmp[n++] = (char)('0' + v % 10u); v /= 10u; } while (v);
     while (n) *p++ = tmp[--n];
+    *p = 0;
+    return p;
+}
+
+static char *put_x(char *p, uint32_t v) {
+    for (int i = 28; i >= 0; i -= 4) *p++ = "0123456789abcdef"[(v >> i) & 15u];
     *p = 0;
     return p;
 }
@@ -224,84 +191,42 @@ static void load_apps(void) {
     api->printf("[MENU] %d apps in APPS.INI\n", n_apps);
 }
 
-static void load_mods(void) {
-    static char buf[4096];
-    uint32_t h = 0, size = 0;
-    for (int i = 0; i < N_MODS; i++) {
-        mod_on[i] = 0;
-        mod_val[i] = MODS[i].def;
-    }
-    extra_len = 0;
-    if (!api->file_open("C:\\KPHB\\MODS.INI", KPHB_O_RDONLY, &h)) return;
-    api->file_size(h, &size);
-    if (size > sizeof(buf) - 1u) size = sizeof(buf) - 1u;
-    if (!api->file_read(h, buf, size)) size = 0;
-    api->file_close(h);
-    buf[size] = 0;
-    for (char *line = buf; *line;) {
-        char *end = line;
-        while (*end && *end != '\n') end++;
-        uint32_t len = (uint32_t)(end - line);
-        if (len && line[len - 1] == '\r') len--;
-        int off = line[0] == '#', known = 0;
-        uint32_t eq = (uint32_t)off;
-        while (eq < len && line[eq] != '=') eq++;
-        for (int i = 0; eq < len && i < N_MODS; i++) {
-            if (!str_eq_n(line + off, MODS[i].key, eq - (uint32_t)off)) continue;
-            known = 1;
-            mod_on[i] = !off;
-            const char *v = line + eq + 1;
-            uint32_t vn = len - eq - 1;
-            if (MODS[i].is_text && MODS[i].choices) {
-                int matched = MODS[i].def;
-                for (int c = MODS[i].min; c <= MODS[i].max; c++) {
-                    if (str_eq_n(v, MODS[i].choices[c - MODS[i].min], vn)) { matched = c; break; }
-                }
-                mod_val[i] = (int16_t)matched;
-            } else {
-                mod_val[i] = (int16_t)parse_int(v, vn);
-            }
-            if (mod_val[i] < MODS[i].min || mod_val[i] > MODS[i].max) mod_val[i] = MODS[i].def;
-        }
-        if (!known && len && !str_eq_n(line, MODS_HEADER, len) && extra_len + len + 2u < sizeof(mods_extra)) {
-            for (uint32_t i = 0; i < len; i++) mods_extra[extra_len++] = line[i];
-            mods_extra[extra_len++] = '\r';
-            mods_extra[extra_len++] = '\n';
-        }
-        line = *end ? end + 1 : end;
-    }
+/* --- Mods tab --- */
+
+static int mod_choice(const kphb_mod_t *m) {   /* the wanted value as a number (is_text: min + index of the choice) */
+    uint32_t n = 0;
+    while (m->val[n]) n++;
+    if (!m->is_text) return parse_int(m->val, n);
+    for (int c = m->min; c <= m->max; c++)
+        if (str_eq_n(m->val, m->choices[c - m->min], n)) return c;
+    return m->def;
 }
 
-/* 1 when C:\KPHB\MODS.INI was written */
-static int save_mods(void) {
-    static char out[4096];
-    char *end = out + sizeof(out) - 4u;
-    char *p = put_s(out, MODS_HEADER "\r\n");
-    for (int i = 0; i < N_MODS && p + 64 < end; i++) {
-        if (!mod_on[i]) *p++ = '#';
-        p = put_s(p, MODS[i].key);
-        *p++ = '=';
-        if (MODS[i].is_text && MODS[i].choices) p = put_s(p, MODS[i].choices[mod_val[i] - MODS[i].min]);
-        else p = put_u(p, (uint32_t)mod_val[i]);
-        p = put_s(p, "\r\n");
-    }
-    for (uint32_t i = 0; i < extra_len && p < end; i++) *p++ = mods_extra[i];
-    *p = 0;
-    uint32_t h = 0;
-    api->file_delete("C:\\KPHB\\MODS.INI");
-    if (!api->file_open("C:\\KPHB\\MODS.INI", KPHB_O_CREATE, &h)) return 0;
-    int ok = api->file_write(h, out, (uint32_t)(p - out));
-    api->file_close(h);
-    api->printf("[MENU] MODS.INI saved (%d)\n", ok);
-    return ok;
+/* Switch mod i (n_mods: all off) through the patcher and say in `status` what it did. */
+static void mod_switch(int i, const char *val) {
+    int rc = rec->set(api, i < n_mods ? (uint32_t)i : rec->n_mods, val);
+    if (rc == KPHB_MOD_FAILED && rec->bad_va) {
+        char *p = put_s(status, "refused, nothing changed: 0x");
+        p = put_x(p, rec->bad_va);
+        p = put_s(p, " holds 0x");
+        put_x(p, rec->bad_val);
+    } else if (rc == KPHB_MOD_FAILED) put_s(status, "refused, nothing changed: no memory");
+    else if (rc == KPHB_MOD_RESTART) put_s(status, i < n_mods ? "needs a restart: Save, then switch the camera off and on"
+                                                              : "off, but \"restart\" ones only after Save and a restart");
+    else if (rc < 0) put_s(status, "no such value");
+    else put_s(status, i == n_mods ? "all off now" : rec->mods[i].live == KPHB_MOD_UNKNOWN
+                       ? "changed in RAM; not known if the camera follows before a restart" : val ? "on now" : "off now");
 }
 
-static int has_patcher(void) {
-    uint32_t h = 0;
-    if (!api->file_open("C:\\KPHB\\PATCHER.KPH", KPHB_O_RDONLY, &h) &&   /* the 8.3 name, as the loader */
-        !api->file_open("C:\\KPHB\\PATCHER.KPHB", KPHB_O_RDONLY, &h)) return 0;
-    api->file_close(h);
-    return 1;
+static void mod_step(int i, int dir) {
+    kphb_mod_t *m = &rec->mods[i];
+    char v[sizeof(m->val)];
+    int n = mod_choice(m) + dir * m->step;
+    n = n < m->min ? m->min : (n > m->max ? m->max : n);
+    if (m->is_text) put_s(v, m->choices[n - m->min]);
+    else put_u(v, (uint32_t)n);
+    if (m->want) mod_switch(i, v);
+    else put_s(m->val, v);
 }
 
 static void load_crash(void) {
@@ -556,7 +481,8 @@ static void draw(int tab, int sel) {
         text(100 + i * 124, 8, TABS[i], i == tab ? C_DARK : C_TEXT, 2);
     }
     if (tab == 1) {
-        int total = N_MODS + 1;
+        int total = rec ? n_mods + 2 : 0;
+        if (!rec) text(24, 80, "no KPHB\\PATCHER.KPH on the card", C_DIM, 2);
         int top = sel >= VIS_ROWS ? sel - VIS_ROWS + 1 : 0;
         if (top + VIS_ROWS > total) top = total > VIS_ROWS ? total - VIS_ROWS : 0;
         for (int r = 0; r < VIS_ROWS && top + r < total; r++) {
@@ -564,22 +490,24 @@ static void draw(int tab, int sel) {
             int y = 60 + r * 36;
             uint32_t c = i == sel ? C_DARK : C_TEXT;
             if (i == sel) fill(8, y, W - 16, 36, C_SEL);
-            if (i == N_MODS) {
-                text(24, y + 2, "Save", c, 2);
+            if (i >= n_mods) {
+                text(24, y + 2, i == n_mods ? "Save for the next start" : "All off", c, 2);
                 continue;
             }
-            text(24, y + 2, mod_on[i] ? "[x]" : "[ ]", c, 2);
-            text(88, y + 2, MODS[i].label, mod_on[i] ? c : (i == sel ? C_DARK : C_DIM), 2);
-            char v[16];
-            if (MODS[i].choices) put_s(v, MODS[i].choices[mod_val[i] - MODS[i].min]);
-            else if (MODS[i].min == MODS[i].max) put_s(v, "");
-            else put_u(v, (uint32_t)mod_val[i]);
-            text(544, y + 2, v, c, 2);
+            const kphb_mod_t *m = &rec->mods[i];
+            int st = kphb_mod_state(m);
+            uint32_t dim = i == sel ? C_DARK : C_DIM;
+            text(24, y + 2, m->want ? "[x]" : "[ ]", c, 2);
+            text(88, y + 2, m->label, m->want ? c : dim, 2);
+            text(400, y + 2, st == KPHB_MOD_FAILED ? "failed" : st == KPHB_MOD_RESTART ? "restart" : st == KPHB_MOD_OFF ? "off"
+                             : m->live == KPHB_MOD_UNKNOWN ? "on ?" : "on", st == KPHB_MOD_OFF ? dim : c, 2);
+            if (m->choices) text(544, y + 2, m->is_text ? m->val : m->choices[mod_choice(m) - m->min], c, 2);
+            else if (m->min != m->max) text(544, y + 2, m->val, c, 2);
         }
         if (top > 0) text(W - 28, 60, "^", C_DIM, 2);
         if (top + VIS_ROWS < total) text(W - 28, 60 + (VIS_ROWS - 1) * 36, "v", C_DIM, 2);
         text(24, H - 56, status, C_TEXT, 1);
-        text(24, H - 32, "OK on/off  LEFT/RIGHT value  Save: applied at next start  INFO tab", C_DIM, 1);
+        text(24, H - 32, "OK on/off now  LEFT/RIGHT value  Save: keep for the next start  INFO tab", C_DIM, 1);
     } else if (tab == 0 || tab == 4) {
         int n = tab ? n_scripts : n_apps;
         if (!n) text(24, 80, tab ? "no C:\\script\\*.TTL" : "no C:\\KPHB\\APPS.INI", C_DIM, 2);
@@ -648,8 +576,9 @@ static void wait_release(void) {
 static void menu_session(int tab) {
     uint32_t ow, oh, op, ofb = api->osd_get_fb(&ow, &oh, &op);
     int main_on = api->key_is_down(KPHB_KEY_MAIN) != 0;
-    /* Read MODS.INI before pausing stock tasks to avoid contending on FileSystemService locks */
-    load_mods();
+    /* May load the patcher: before pausing stock tasks, to avoid contending on FileSystemService locks */
+    rec = kphb_modrec(api, 1);
+    n_mods = rec ? (int)rec->n_mods - 1 : 0;
     load_scripts();
     bsod = tab == 3;   /* opened by a caught fault: crash_new() just copied the record from the agent */
     if (!bsod) load_crash();
@@ -684,7 +613,7 @@ static void menu_session(int tab) {
             }
             if (down && !prev[k]) {
                 dirty = 1;
-                int rows = tab == 0 ? n_apps : (tab == 1 ? N_MODS + 1 : (tab == 4 ? n_scripts : 0));
+                int rows = tab == 0 ? n_apps : (tab == 1 ? (rec ? n_mods + 2 : 0) : (tab == 4 ? n_scripts : 0));
                 if (k == 0 && sel > 0) sel--;
                 if (k == 1 && sel + 1 < rows) sel++;
                 if (k == 5) {
@@ -692,23 +621,19 @@ static void menu_session(int tab) {
                     sel = 0;
                     status[0] = 0;
                 }
-                if (tab == 1 && (k == 2 || k == 3) && sel < N_MODS) {
-                    const mod_def_t *m = &MODS[sel];
-                    int v = mod_val[sel] + (k == 3 ? m->step : -m->step);
-                    mod_val[sel] = (int16_t)(v < m->min ? m->min : (v > m->max ? m->max : v));
+                if (tab == 1 && rec && (k == 2 || k == 3) && sel < n_mods) mod_step(sel, k == 3 ? 1 : -1);
+                if (tab == 1 && rec && k == 4 && sel < n_mods) mod_switch(sel, rec->mods[sel].want ? 0 : rec->mods[sel].val);
+                if (tab == 1 && rec && k == 4 && sel == n_mods + 1) mod_switch(n_mods, 0);
+                if (tab == 1 && rec && k == 4 && sel == n_mods) {
+                    int ok = rec->save(api);
+                    api->printf("[MENU] MODS.INI saved (%d)\n", ok);
+                    put_s(status, ok ? "saved for the next start" : "could not write MODS.INI");
                 }
-                if (tab == 1 && k == 4 && sel < N_MODS) mod_on[sel] ^= 1u;
                 if (tab == 4 && k == 4 && sel < n_scripts) leave = script_start(scripts[sel]);
                 if (tab == 3 && k == 4 && crash[0]) {
                     int ok = api->file_delete("C:\\KPHB\\CRASH.TXT");
                     crash[0] = 0;
                     put_s(status, ok ? "CRASH.TXT deleted" : "no CRASH.TXT on the card");
-                }
-                if (tab == 1 && k == 4 && sel == N_MODS) {
-                    int ok = save_mods();
-                    put_s(status, !ok ? "could not write MODS.INI"
-                                      : (has_patcher() ? "saved: restart the camera to apply"
-                                                       : "saved, but no KPHB\\PATCHER.KPH on the card"));
                 }
                 if (k == 4 && tab == 0 && sel < n_apps && apps[sel].bg) {
                     int rc = KPHB_HAS(api, spawn_kphb) ? api->spawn_kphb(apps[sel].bin) : -1;
@@ -761,8 +686,8 @@ static void autostart_tick(void) {
     static uint32_t t0, done;
     uint32_t mode;
     if (done || !gui_mode(&mode)) return;
-    uint32_t now = api->ticks_ms();
-    if (!t0) t0 = now | 1u;
+    uint32_t now = api->ticks_ms() | 1u;   /* odd, as in boot_mark_tick */
+    if (!t0) t0 = now;
     if (now - t0 < 1500u) return;
     done = 1;
     const app_t *app = 0;
@@ -770,7 +695,7 @@ static void autostart_tick(void) {
         if (apps[i].bg && apps[i].autorun) app = &apps[i];
     if (!app || !KPHB_HAS(api, spawn_kphb)) return;
     const volatile uint32_t *sh = KPHB_HAS(api, shared) ? api->shared : 0;
-    const volatile kphb_modrec_t *rec = kphb_modrec_find(sh);
+    const kphb_modrec_t *rec = kphb_modrec(api, 0);
     if ((rec && rec->safe) || (sh && sh[KPHB_SH_CRASH_SEQ]) || api->key_is_down(KPHB_KEY_GREEN)) {
         api->printf("[MENU] autostart left out: %s\n", app->bin);
         return;
@@ -782,8 +707,8 @@ static void boot_mark_tick(void) {
     static uint32_t t0, done;
     uint32_t mode;
     if (done || !gui_mode(&mode)) return;
-    uint32_t now = api->ticks_ms();
-    if (!t0) t0 = now | 1u;
+    uint32_t now = api->ticks_ms() | 1u;   /* odd, so t0 is never 0 and never ahead of now */
+    if (!t0) t0 = now;
     if (now - t0 < 6000u) return;   /* 1 s after the agent's 5 s: not two deletes of one file at once */
     done = 1;
     if (KPHB_HAS(api, shared) && api->shared && api->shared[KPHB_SH_CRASH_SEQ]) return;

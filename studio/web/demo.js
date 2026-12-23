@@ -82,6 +82,16 @@ const STARS = params.has("stars"); // &stars: star field whose blur follows the 
 const FLASH = params.has("flash"); // &flash: a lightning-like flash every 5 s, for the trap's lightning mode
 const COMPOSE = params.has("compose"), APO_S = Number(params.get("apo")) || 60;
 const DENY = /^(MED_(NF|MW|MRW|MINIT|DEL|FW|FP|RM|COPY|UTEST|DMTEST)|SYS_(WRITE|VENDOR|CC|CRASH))|^\S*(FORMAT|FWUP|NAND|EEPROM|FLASH)/i;
+// the agent's `mod` answer: key|label|state|takes|want|min|max|step|t or n|choices|value (logic.js parseMods)
+const MODS = ["zebra_high|Zebra high|on|live|1|200|255|5|n||235", "eye_af_side|Eye AF (LV face)|off|live|0|1|2|1|n|right,left|1",
+  "afc_sensitivity|AF.C Sensitivity|off|unknown|0|1|5|1|n|1:sticky,2:calm,3:stock,4:fast,5:snappy|5", "debug_banner|DebugMode label|off|restart|0|0|1|1|t|.,none|."].map((r) => r.split("|"));
+function demoMod(key, val) {
+  for (const m of MODS) if (key === "off" || (m[0] === key && val)) {
+    const on = key !== "off" && val !== "off";
+    [m[2], m[4], m[10]] = [m[3] === "restart" ? (on ? "restart" : "off") : on ? "on" : "off", on ? "1" : "0", on ? val : m[10]];
+  }
+  return ["mod ok", ...MODS.map((m) => m.join("|"))].join("\r\n");
+}
 const LOGS = ["GuiApp: mode 3 LiveView", "AF: contrast scan done", "SettingDataService: sync", "ExtComApp: PTP op 0x9F0A", "lens: drive done", "FS: free clusters updated"];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -371,7 +381,7 @@ export function createDemo({ onFrame, onEvent }) {
           for (const line of body.lines || []) {
             const [cmd, ...rest] = line.trim().split(/\s+/), arg = rest.join(" ");
             if (cmd === "shell" && DENY.test(arg)) return fail(`shell refused: "${arg}" is on the denylist`, 403);
-            out.push(cmd === "shell" ? `[demo shell] ${arg}: ok` : cmd === "spawn" || cmd === "run" ? "rc 0" : `ok ${line}`);
+            out.push(cmd === "mod" ? demoMod(...rest) : cmd === "shell" ? `[demo shell] ${arg}: ok` : cmd === "spawn" || cmd === "run" ? "rc 0" : `ok ${line}`);
           }
           return ok({ out: out.join("\n") });
         }

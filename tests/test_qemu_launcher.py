@@ -1,6 +1,6 @@
 """Launcher menu (docs/launcher-menu-plan.md phase 1) on QEMU MTTCG, zero-flash on stock fw 1.31:
-boot -> camera (mode 1) -> GREEN+INFO opens the menu (its colours on the LCD) -> the Mods tab turns a mod on and saves
-MODS.INI -> Hello runs and comes back -> Doom runs, ERASE comes back ->
+boot -> camera (mode 1) -> GREEN+INFO opens the menu (its colours on the LCD) -> the Mods tab turns a mod on (in RAM at once), saves
+MODS.INI and turns all off -> Hello runs and comes back -> Doom runs, ERASE comes back ->
 Doom again (same slot) -> MENU closes the menu -> the stock MENU key opens mode 74. While the menu or an app is up the
 camera must not change mode or take a picture. Skips without a QEMU build or DOOM1.WAD."""
 import re
@@ -12,17 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from emu.targets.qemu import QEMU, Session  # noqa: E402
-from tools import kp_app, zeroflash_sd  # noqa: E402
+from tools import kp_app, mods_ini, zeroflash_sd  # noqa: E402
 
 
 BAR, BG, SEL = (0x1C, 0x3F, 0x6B), (0x16, 0x1E, 0x2A), (0xE8, 0x9B, 0x2C)   # menu.c C_BAR, C_BG, C_SEL as RGB
-
-
-def n_mods():
-    """Rows in menu.c's MODS[] table (the Save row comes after them)."""
-    src = (ROOT / "mods/assets/kphb/menu.c").read_text()
-    table = src[src.index("MODS[] = {"):]
-    return table[:table.index("\n};")].count('\n    {"')
 
 
 def pixel(pixels, x, y):
@@ -57,18 +50,32 @@ def main():
                 [pixel(menu, *xy) for xy in ((714, 24), (700, 300), (700, 80))]
 
             # Mods tab: OK turns the first mod on, Save (below the mods) writes MODS.INI with the others commented out
-            n = n_mods()
+            n = len(mods_ini.defaults())
             q.press("info", 150)
             q.run(300)
             mods_tab = q.screendump(Path(td) / "mods.png")[2]
             assert [pixel(mods_tab, *xy) for xy in ((300, 6), (700, 70), (700, 300))] == [SEL, SEL, BG], "Mods tab"
-            for k in ["ok"] + ["down"] * n + ["ok"]:
+            words = mods_ini.live()[0][3]   # the first mod's (tag, va, size, stock, new)
+
+            def ram():
+                return [int(q.qmp.hmp(f"xp /1wx {va:#x}").split(":")[1], 16) for _, va, *_ in words]
+            q.press("ok", 120)
+            q.run(300)
+            assert ram() == [w[4] for w in words], "OK in the Mods tab changes RAM at once"
+            on = q.screendump(Path(td) / "mods_on.png")[2]
+            assert on != mods_tab, "the tab shows the new state"
+            for k in ["down"] * n + ["ok"]:
                 q.press(k, 120)
                 q.run(150)
             assert q.wait(r"\[MENU\] MODS.INI saved \(1\)", 3000, mark), q.text()[-1500:]
             ini = (sd / "KPHB/MODS.INI").read_text().splitlines()
             assert ini[1:4] == ["bitrate_factor_pct=150", "#no_25min_limit=1", "#zebra_high=235"], ini
             assert len(ini) == n + 1 and ini[-1].startswith("#debug_banner="), ini
+            for k in ("down", "ok"):   # All off: RAM only, MODS.INI keeps what was saved
+                q.press(k, 120)
+                q.run(300)
+            assert ram() == [w[3] for w in words], "All off restores the stock words at once"
+            assert (sd / "KPHB/MODS.INI").read_text().splitlines() == ini
             for _ in range(4):   # Info, Crash, Scripts, then back to Apps
                 q.press("info", 150)
                 q.run(300)

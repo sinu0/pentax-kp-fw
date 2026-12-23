@@ -568,6 +568,14 @@ input[type="range"] { accent-color: #c9c5bb; }
 .fs-list a, .fs-list button { padding: 0; border: 0; background: none; color: var(--text); text-decoration: none; text-align: left; }
 .fs-list button { color: var(--amber); }
 .fs-list a:hover, .fs-list button:hover { text-decoration: underline; }
+.mods { max-height: 340px; }
+.mods[aria-busy] { opacity: .6; }
+.mods li { align-items: center; }
+.mods label { flex: 1; min-width: 0; }
+.mods input[type="number"], .mods select { width: 90px; }
+.mods .small { width: 128px; color: var(--dim); }
+.mod-on .small { color: var(--text); }
+.mod-restart .small, .mod-failed .small, #mods-msg.err { color: var(--amber); }
 .apps { display: flex; flex-wrap: wrap; gap: 6px; }
 .log .err { color: var(--amber); }
 .log .cam { color: var(--text); }

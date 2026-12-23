@@ -116,7 +116,7 @@ The flashed mods above have no safe mode. The runtime mods that `patcher.kphb` a
 
 - **Mark.** The patcher creates the empty file `C:\KPHB\BOOTING` after it reads `MODS.INI` and before it patches anything.
 - **Stable start.** `AGENT.KPHB` and `MENU.KPHB` (whichever runs; both try) delete the mark 5 s after the GUI first has a mode (the menu 6 s) (259 or 1, the status screen; 2 or 3 with the lever in LV or movie), as long as the agent caught no fault in that time. A caught fault keeps the mark, and one caught later (the blue screen) writes it again and says so (`[CRASH] mods off at the next start`), so a mod that faults is off at the next boot and back on at the one after.
-- **Mark found at boot.** The previous boot did not reach the stable start. The patcher applies no `MODS.INI` line, writes `SAFE MODE: previous boot did not finish (C:\KPHB\BOOTING found); mods off` to `PATCHER.LOG` and the UART, puts `SAFE MODE` in the status screen's debug banner, and deletes the mark. The boot after that tries the mods again (decision #39). To turn off a mod that hangs every boot, use one of those safe boots: menu (GREEN+INFO), Mods tab, Save.
+- **Mark found at boot.** The previous boot did not reach the stable start. The patcher applies no `MODS.INI` line, writes `SAFE MODE: previous boot did not finish (C:\KPHB\BOOTING found); mods off` to `PATCHER.LOG` and the UART, puts `SAFE MODE` in the status screen's debug banner, and deletes the mark. The boot after that tries the mods again (decision #39). To turn off a mod that hangs every boot, use one of those safe boots: menu (GREEN+INFO), Mods tab, untick it, Save. A mod can still be switched on live in a safe boot.
 - **When it is off.** No mark is written without `MODS.INI` (the loader does not start the patcher), with the flash loader (`api->shared` is 0), or with neither `AGENT.KPHB` nor `MENU.KPHB` on the card (nothing would clear it).
 - **Costs.** Switching the camera off, or pulling the battery, within ~5 s of the status screen makes the next boot a safe one (once). Per boot: one empty file created and one deleted in `C:\KPHB`; firmware files are never touched.
 - **Not covered.** A hang caused by the agent, the menu or an app (they still load in safe mode), and a hang without a caught fault that comes later than 5 s after the GUI is up.
@@ -125,9 +125,39 @@ Test: `tests/test_qemu_safe_mode.py` (three boots: mark made and cleared by the 
 
 ## Mods in the crash record
 
-The blue screen and `CRASH.TXT` of `AGENT.KPHB` say which runtime mods were on in this boot: `mods on: <MODS.INI keys with at least one patch applied>`, `mods: none`, or `mods: none (safe mode)`. When the faulting PC lies in a word one of them patched, a line `pc is in words patched by mod <key>` follows (a fault a mod causes elsewhere is not named; `patch32=` lines are all called `patch32`).
+The blue screen and `CRASH.TXT` of `AGENT.KPHB` say which runtime mods are on at the moment of the fault: `mods on: <MODS.INI keys whose words are in RAM>`, `mods: none`, or `mods: none (safe mode)`. When the faulting PC lies in a word one of them patched, a line `pc is in words patched by mod <key>` follows (a fault a mod causes elsewhere is not named; `patch32=` lines are all called `patch32`).
 
-The patcher keeps the keys and patched addresses in its own memory (`kphb_modrec_t`, `kphb_api.h`); the agent finds it through the loader's module table and prepares the text at start, so the fault handler only copies it. Nothing is read from the card: a `PATCHER.LOG` of an earlier boot cannot leak in. Not covered: words changed later over USB (`./kp e2e mods`). `PATCHER.KPHB` and `AGENT.KPHB` belong to one card sync; an older patcher shows `mods: unknown`.
+The patcher keeps the keys and patched addresses in its own memory (`kphb_modrec_t`, `kphb_mods.h`); the agent finds it through the loader's module table and builds the text when the fault is caught, so a mod switched live a moment before is in it. Nothing is read from the card: a `PATCHER.LOG` of an earlier boot cannot leak in. Not covered: words changed by hand with `poke32`. `PATCHER.KPHB`, `AGENT.KPHB` and `MENU.KPHB` belong to one card sync; an older patcher shows `mods: unknown`.
+
+## Live switching
+
+A mod goes on or off in RAM at once from the launcher's Mods tab, from Prism Studio (Developer, "Mods") and from the agent's `mod` command; `MODS.INI` is only written by "Save for the next start" (`mod save`). There is no daemon task, so nothing runs while no mod is being switched: the patcher's block stays allocated after the boot, and its record carries two functions (`set`, `save`) that the menu and the agent call in their own tasks. Without `MODS.INI` the loader does not start the patcher; the menu or the agent then loads `PATCHER.KPH` when it is first needed.
+
+- **All or none.** Every word is compared with what the mod expects (stock when switching on, the mod's own value when switching off) before anything is written. One mismatch: nothing changes, the state is "failed", and the answer names the address and the value found. The words are written with the core's dispatch locked and read back; a bad read-back puts the old words back. Boot follows the same rule per mod.
+- **Caches.** Writes go through the read/write alias; then D-cache clean by line, PL310 clean and invalidate, and 8 KB of `bx lr` stubs run to push the old lines out of the L1 I-cache (user mode cannot do ICIALLU and no firmware SVC does it; `mjpeg.c` does the same on the KP). This reaches the DC core's caches only, not the CC core's.
+- **States.** `off`, `on`, `restart` (wanted, but not in RAM: read at start only, or `MODS.INI` was skipped or loaded late), `failed`. "All off" also takes back `patch32=` / `patch16=` lines.
+- **Agent.** `mod` lists; `mod KEY VALUE`, `mod KEY off`, `mod off`, `mod save` (`agent.c`; parsed by `tools/mods_ini.py states()` and `studio/web/logic.js parseMods`).
+
+What takes effect live. "QEMU runs it" is an instruction trace of a launcher boot, live view, a half press and a recording start: the patched function runs again after the boot, so a changed word is read. It does not show the effect on a picture.
+
+| Mod | Class | Evidence |
+|---|---|---|
+| `bitrate_factor_pct` | live, from the next recording | `GetTargetBitRate` 0x409AA9FC; QEMU runs it at each LV entry, movie standby and REC start |
+| `no_25min_limit` | live | clip budget `FUN_408e72e8`; QEMU runs it in standby and at REC start. The second place, `StoreUnitData` 0x408E8E50, runs per GOP: from the code only |
+| `zebra_high`, `zebra_low` | live, from the next LV entry | QEMU: the LCD alarm register follows both ways. KP 2026-11-27: on -> off seen; off -> on open |
+| `movie_af_speed`, `movie_af_wobble_pct` | live | code only: read per call under `ContrastAfService::Perform`; the traced half presses did not reach them |
+| `lv_af_speed`, `focus_limit_pulses` | live | `FUN_405ca3b0`, `FUN_405c7ec0`; QEMU runs them in each LV AF |
+| `eye_af_side` | live | QEMU: the AF windows change in the same live view (`test_qemu_mods_behaviour.py`) |
+| `custom_image_radiant`, `custom_image_mono` | live, from the next picture | KP 2026-11-27: A/B shots differ at once |
+| `afc_sensitivity` | unknown | runs on the CC core about every 5 ms, so its I-cache may keep the stock instructions |
+| `astrotracer_speed_pct` | unknown | CC core as well; not reached in QEMU |
+| `crop_43_mode` | unknown | `FUN_405074b4` runs at each LV entry, but the KP's menu offers no 4:3, so an effect was never seen |
+| `usb_normal` | needs restart | two words that depend on each other, read when the USB order is chosen. On a launcher boot a plug reaches neither path (`docs/usb-live.md`), so there it may do nothing even after a restart |
+| `debug_banner` | needs restart | KP 2026-11-27: the label is built at boot, a live change did not show |
+
+"Unknown" mods do change in RAM and show as `on ?` (Studio: "on, effect not known").
+
+Test: `tests/test_qemu_mods_live.py` (each mod on, off, on, off against the 16 MB image in guest memory, a changed word, all off, crash record, save and reboot, safe boot). QEMU has no caches: that part only the KP can prove.
 
 ## Card copy in QEMU
 

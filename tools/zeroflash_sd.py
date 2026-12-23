@@ -153,8 +153,9 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
             ini = ini[ini.index("[Hello]"):]
             print(f"no {DOOM_WAD} or doom.kphb (mods/assets/kphb/doom/build_doom.py): Doom left out")
         (sd / "KPHB/APPS.INI").write_text(ini, newline="")
-        if mods:   # the loader runs PATCHER.KPHB at every boot while MODS.INI exists
-            shutil.copy2(KPHB_DIR / "patcher.kphb", sd / "KPHB/PATCHER.KPHB")
+        # the loader runs it at every boot while MODS.INI exists; else the menu's Mods tab or the agent loads it
+        shutil.copy2(KPHB_DIR / "patcher.kphb", sd / "KPHB/PATCHER.KPHB")
+        if mods:
             if not (sd / "KPHB/MODS.INI").exists():
                 (sd / "KPHB/MODS.INI").write_text(DEFAULT_MODS_INI)
         for app in list((sd / "KPHB").rglob("*.KPHB")):   # 8.3 names: a FAT32 card opens no others on the KP; the loader tries X.KPH for X.KPHB
@@ -168,7 +169,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("sd", type=Path, help="target SD card mount directory")
     ap.add_argument("--mode", choices=("dump", "hello", "patcher", "doom", "launcher"), default="dump")
-    ap.add_argument("--mods", action="store_true", help="launcher: also PATCHER.KPHB + MODS.INI (runtime mods at boot)")
+    ap.add_argument("--mods", action="store_true", help="launcher: also a default MODS.INI (runtime mods at boot)")
     ap.add_argument("--dump-req", help="override C:\\DUMP.REQ contents (e.g. '130\\r\\n' or '130 rom\\r\\n')")
     ap.add_argument("--enable-script-mode", action="store_true",
                     help="write DEVELOP.MOD + 00078380.581 to enable SCRIPT_EN_MODE + DEBUG_MODE once")

@@ -472,7 +472,7 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 ### Autostart (`auto=1` in APPS.INI, docs/launcher-menu-plan.md)
 - [x] The launcher starts one background app at power-on, not in safe mode (test_qemu_safe_mode)
 - [ ] KP (owner): add `auto=1` under an app with `bg=1` (for example MJPEG Video), restart: it runs without a visit to the menu; hold GREEN while switching on: it does not
-- [ ] The agent keeps its own copy of the PATCHER record search; use `kphb_modrec_find` there once `live-mods` is merged
+- [x] One search for the PATCHER record (`kphb_modrec` in kphb_mods.h) for the menu and the agent
 
 ### Mod daemon (plan 2026-11-27, owner's idea; RAM and card files only, no NAND)
 One small resident task that alone writes firmware RAM for the mods, so mods turn on and off without a restart and a
@@ -519,11 +519,15 @@ checked before the write and read back after, as `./kp e2e mods` does from the h
 - [x] Map the camera menu pages (tabs, lines, key paths) so an agent can drive menus through `/api/key` + `/api/screen.png` (`docs/menu-map.md`, `tools/menu_walk.py`: 17 pages, modes 74..90)
 - [x] Menu map: sub-screens behind OK (ids, lines) and the movie-lever variants of the tabs: `docs/menu-map.md`, `tools/menu_walk.py sub|movie`
 - [x] Keep the per-mod word table in step with its one source, `patcher.c`: `tests/test_qemu_mods_each.py` fails when `tools/mods_patches.json` is stale; `--save KEY` updates only that key
-- [ ] Write the daemon task with its mailbox (on, off, state, all off) in QEMU; the patcher becomes its boot client
-- [ ] Make the menu's Mods tab and Studio (through the agent) clients: a change takes at once, MODS.INI only remembers it for the next boot
+- [x] Write the daemon task with its mailbox (on, off, state, all off) in QEMU; the patcher becomes its boot client (2026-12-23, without a task: the resident patcher's record has `set` / `save`, called by the menu and the agent; `docs/mods.md` "Live switching", `tests/test_qemu_mods_live.py`)
+- [x] Make the menu's Mods tab and Studio (through the agent) clients: a change takes at once, MODS.INI only remembers it for the next boot (2026-12-23; remembering is the explicit Save, decision #45)
 - [x] Add a safe mode: a BOOTING mark on the card at start, cleared after a stable start; found at boot -> start without mods (`docs/mods.md` "Safe mode", decision #39, `tests/test_qemu_safe_mode.py`)
+- [x] Safe mode: the agent and the menu deleted the `BOOTING` mark at once instead of after 5 / 6 s whenever the GUI's first mode was seen on an even millisecond (`now - t0` wrapped), about every other boot; fixed 2026-12-23, `tests/test_qemu_safe_mode.py`
 - [ ] KP (with the owner) safe mode: sync patcher/agent/menu from emu-level1 as one set to a launcher card with `MODS.INI`; (1) boot, status screen, wait 15 s: `C:\KPHB\BOOTING` is gone; (2) create an empty `C:\KPHB\BOOTING`, boot: `SAFE MODE` in the debug banner and in `PATCHER.LOG`, no mod effect, mark gone; (3) boot again: mods back
 - [x] Show the mods that were on in the blue screen and CRASH.TXT; name the mod whose words hold the faulting PC (`docs/mods.md` "Mods in the crash record")
 - [ ] KP (with the owner): sync PATCHER/AGENT as one set, run `crashtest` with mods on: blue screen and `CRASH.TXT` list them
-- [ ] Invalidate the I-cache after a code word changes, from the exception handler's privileged mode (user mode cannot ICIALLU)
-- [ ] Measure the daemon's CPU cost in QEMU (instructions per second while idle) and the KP's LV frame rate with it running
+- [x] Invalidate the I-cache after a code word changes (2026-12-23: old lines pushed out by running 8 KB of stubs, as `mjpeg.c` does on the KP; the DC core only)
+- [x] Measure the daemon's CPU cost in QEMU (instructions per second while idle) and the KP's LV frame rate with it running (not needed: no task was added)
+- [ ] KP (owner): sync PATCHER, AGENT and MENU as one set; in the Mods tab turn `zebra_high` on, enter LV with Highlight Alert on: the threshold changed without a restart; All off, enter LV again: stock (needs the I-cache part, which QEMU cannot show)
+- [ ] KP (owner): the same from Studio's Mods card (Developer), then Save, power-cycle: the saved mods are on
+- [ ] KP (owner): check whether `afc_sensitivity` and `astrotracer_speed_pct` take effect live (they run on the CC core, whose I-cache the patcher does not reach), then set their class in `patcher.c` `g_mods[]`

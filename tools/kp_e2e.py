@@ -459,11 +459,11 @@ def shot_jpg(key, tag):
     return dst
 
 
-def mod_shots(key, patches):
+def mod_shots(key, line, patches):
     needs, measure, ok = MOD_SHOT[key]
-    mod_set(patches, True)
+    mod_set(line, patches, True)
     on = measure(shot_jpg(key, "on"))
-    mod_set(patches, False)
+    mod_set(line, patches, False)
     off = measure(shot_jpg(key, "off"))
     print(f"    mod on: {on}; mod off: {off} (pictures in ext/e2e/mods/)")
     need(ok(on, off), f"mod on {on}, off {off}: not the expected difference (is the camera set to {needs}?)")
@@ -491,15 +491,6 @@ MOD_PROBE = {
 }
 
 
-def poke(va, size, val):
-    if size == 2:   # poke32 is word-wide: merge the half-word into its word
-        a, sh = va & ~3, (va & 2) * 8
-        w = int.from_bytes(peek(a, 4), "little")
-        va, val = a, (w & ~(0xFFFF << sh)) | (val << sh)
-    out = cmd(f"poke32 {va:#x} {val:#x}")
-    need(" ok 0x" in f" {out}", f"poke32 {va:#x}: {out.strip()}")
-
-
 def mod_state(patches):
     """'on' when every patched word holds the mod's value, 'off' when every one holds stock, else Fail."""
     got = [int.from_bytes(peek(va, size), "little") for _, va, size, _, _ in patches]
@@ -511,12 +502,11 @@ def mod_state(patches):
         f"{t} @{va:#x}={g:#x} (stock {o:#x}, mod {n:#x})" for g, (t, va, _, o, n) in zip(got, patches) if g not in (o, n)))
 
 
-def mod_set(patches, on):
-    """Turn a mod on or off in RAM, live (the patcher's own words, checked before and read back after)."""
-    if mod_state(patches) == ("on" if on else "off"):
-        return
-    for tag, va, size, old, new in patches:
-        poke(va, size, new if on else old)
+def mod_set(line, patches, on):
+    """Turn a mod on or off in RAM, live, through the agent's `mod` command (the patcher checks every word first)."""
+    key, val = line.split("=", 1)
+    out = cmd(f"mod {key} {val if on else 'off'}")
+    need(out.startswith("mod ok"), f"mod {key}: {out.splitlines()[0]}")
     need(mod_state(patches) == ("on" if on else "off"), "the words did not all take")
 
 
@@ -540,11 +530,11 @@ def mod_case(key, line, patches):
             raise Skip(BOOT_ONLY[key])
         was = mod_state(patches)
         boot = "on from boot (MODS.INI): no off -> on contrast in this case; " if was == "on" else ""
-        mod_set(patches, True)
+        mod_set(line, patches, True)
         try:
             print(f"    {line}: {len(patches)} words on in RAM, live" + (" (already on from boot)" if was == "on" else ""))
             if key in MOD_SHOT:
-                return f"{boot}{len(patches)} words; {mod_shots(key, patches)}"
+                return f"{boot}{len(patches)} words; {mod_shots(key, line, patches)}"
             if key in MOD_PROBE:
                 return f"{boot}{len(patches)} words; {mod_probe(key)}"
             print(f"    Look: {MOD_LOOK.get(key, 'no visible check known')}")
@@ -552,7 +542,7 @@ def mod_case(key, line, patches):
             need(seen is not False, "the words are on in RAM, but the effect is not there")
             return f"{boot}{len(patches)} words" + ("" if seen else ", effect not checked")
         finally:
-            mod_set(patches, was == "on")
+            mod_set(line, patches, was == "on")
     return run
 
 

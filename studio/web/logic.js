@@ -690,3 +690,17 @@ export function frameIntervals(recent, dtMs, n = 9) {
   const sorted = [...next].sort((a, b) => a - b);
   return { recent: next, intervalMs: sorted[(sorted.length - 1) >> 1] };
 }
+
+// ---- runtime mods (mods.js) ----
+// The agent's `mod` answer: "mod ok|err ...", then per mod key|label|state|takes|want|min|max|step|t or n|choices|value.
+export function parseMods(out) {
+  const [head = "", ...rows] = out.trim().split(/\r?\n/);
+  const mods = rows.map((r) => r.trim().split("|")).filter((f) => f.length >= 11).map(([key, label, state, takes, want, min, max, step, kind, choices, ...val]) => {
+    const names = choices ? choices.split(",") : [];
+    return { key, label, state, takes, want: want === "1", min: +min, max: +max, step: +step, value: val.join("|"),
+      options: names.map((text, i) => ({ text, value: kind === "t" ? text : String(+min + i) })) };
+  });
+  return { ok: head.startsWith("mod ok"), msg: head.replace(/^mod (ok|err) ?/, ""), mods };
+}
+// What the state column says; "unknown" mods change in RAM, but nobody has seen whether the camera follows at once.
+export const modStateText = (m) => m.state === "restart" ? "needs restart" : m.state === "on" && m.takes === "unknown" ? "on, effect not known" : m.state;
