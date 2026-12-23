@@ -55,8 +55,12 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
    **Pre-record (`prerec_s=N`):** the same block used as a loop (`loop_room`): each frame pushes out the oldest ones, by place
    and by count (N s of sensor frames). RAW, a half press of the shutter or leaving live view stops it and `loop_close` writes
    what is kept, oldest first, with a fresh index. N is an upper limit: 3K reserves ~14 MB per second and the block leaves 64 MB of
-   the pool free. The screen shows `PRE-REC` once at the start and is not redrawn. In the GREEN list INFO steps it: off, 3, 5, 10 s, 5 s + motion. `tests/test_mjpeg_prerec.py` checks the loop
+   the pool free. The screen shows `PRE-REC` once at the start and is not redrawn. In the GREEN list INFO steps it: off, 3, 5, 10 s, 5 s + ON, 5 s + motion. `tests/test_mjpeg_prerec.py` checks the loop
    on the host, `run_prerec_steps` in QEMU.
+   **Pre-record that goes on (`prerec_go=1`, "5 s + ON" in the list):** RAW does not end the clip but starts it: what the loop
+   holds becomes its beginning (`loop_go`), and the block stays in use as one ring of bytes that the writer task empties from the
+   oldest one (`go_write`) while new frames go in behind (`go_room`). One more RAW ends it. A card that is too slow costs frames
+   only when the whole block is full (`drop=`). The SAVED line has `go`. Not together with `motion`.
    **Clip on movement (`motion=1..9` with `prerec_s`):** from 1 s after the start the loop looks at the LCD's live view picture
    12 times a second (24 x 16 cells, `kphb_motion.h`, the same detector as Motion Shot). Four moved cells end the clip a third
    of N seconds later, so two thirds of it show what came before; then the next clip is armed, at most 20 after one RAW. No
@@ -97,6 +101,7 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
   override_sensor=1   # 1=enable sensor mode switching, 0=keep stock LV mode 0x06
   burst_s=3           # slow-mo presets 6..9: seconds into RAM, then to the card; 0 = stream to the card (0..60)
   prerec_s=0          # pre-record, every preset: RAW arms a loop in RAM, the next RAW writes the last N s (0..30, 0 = off)
+  prerec_go=0         # 1: that RAW writes them and goes on recording, one more RAW ends the clip
   motion=0            # with prerec_s: a movement saves the clip by itself (1..9 = sensitivity, 0 = off)
   sound=1             # 1 (default) = 48 kHz stereo sound from the camera's microphone; 0 = silent clips (docs below)
   ring_mb=32          # RAM between capture and the card writer, 4 blocks (8..256)

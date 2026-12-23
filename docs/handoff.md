@@ -512,6 +512,8 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] KP (owner): Astro Process on a real night-sky DNG: how it looks, how many seconds
 
 ### Pre-record (`prerec_s` in MJPEG.INI, docs/mjpeg-video.md)
+- [x] Pre-record that goes on (`prerec_go=1`, "5 s + ON" in the list): RAW keeps the seconds before and records on until the next RAW (`test_mjpeg_prerec.py` 400 clips with slow cards, `run_prerec_steps`)
+- [ ] KP (owner): "5 s + ON" with 1080p60 and 3K 24p, 20 s after RAW: `drop=0`? The highest `wmax=`, and does the picture run smoothly over the moment of the press?
 - [x] RAW arms a loop in RAM, the next RAW (or a half press, or leaving live view) writes the last N seconds, every preset
 - [ ] KP (owner): `prerec_s=5`, presets 12 and 6: arm, wait 20 s, RAW; the clip holds the last 5 s, `miss=` stays as in a normal clip
 - [x] Set `prerec_s` in the app's own list (GREEN, then INFO: off, 3, 5, 10 s)

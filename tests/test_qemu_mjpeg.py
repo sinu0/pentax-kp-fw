@@ -690,6 +690,36 @@ def run_prerec_steps(q: Session, sd: Path, clip: Path) -> None:
             assert q.wait(r"\[MJPEG\] preset -> 12 .* pre=3s \(same\)", 8000, at), q.text()[-1500:]
             assert "prerec_s=3\n" in (sd / "KPHB/MJPEG.INI").read_text()
             q.run(500)
+
+    # "5 s + ON" in the list (5, 10, then that): RAW keeps what came before and goes on, the next RAW ends the clip
+    at = len(q.log)
+    q.press("green", 150)
+    assert q.wait(r"\[MJPEG\] list open", 8000, at), q.text()[-1500:]
+    q.run(200)
+    for k in ("info", "info", "info", "ok"):
+        q.press(k, 150)
+        q.run(200)
+    assert q.wait(r"\[MJPEG\] preset -> 12 .* pre=5s goes on \(same\)", 8000, at), q.text()[-1500:]
+    ini = (sd / "KPHB/MJPEG.INI").read_text()
+    assert "prerec_s=5\n" in ini and "prerec_go=1\n" in ini and "motion=0\n" in ini, ini
+    q.run(500)
+    press_raw(q)
+    assert q.wait(r"REC START .* burst=1x", 10_000, at), q.text()[-1500:]
+    q.run(3000)
+    q.press("raw", 150)
+    assert q.wait(r"\[MJPEG\] goes on: \d+ frames", 5000, at), q.text()[-1500:]
+    before = int(re.findall(r"goes on: (\d+) frames", q.text())[-1])
+    q.run(3000)
+    q.press("raw", 150)
+    assert q.wait(r"\[MJPEG\] SAVED .*MJP_0003\.AVI", 60_000, at), q.text()[-2500:]
+    line = saved_line(q.text(), "MJP_0003.AVI")
+    f, cap = re.search(r" f=(\d+) cap=([\d.]+)fps", line).groups()
+    assert " stop=raw" in line and " go " in line and " drop=0 " in line and "ERROR" not in line, line
+    assert 60 <= before <= 90 and before + 66 <= int(f) <= before + 90 and abs(float(cap) - 23.97) < 0.5, (before, line)
+    freed = re.findall(r"buffer freed: pool free (\d+) -> (\d+)", q.text())[-1]
+    assert int(freed[1]) >= int(freed[0]) - 65536, freed
+    verify_avi(sd / "KPHB/MJPEG/MJP_0003.AVI", 2992, 1680, None, None, q.text())
+    print(f"  ok  pre-record that goes on: {before} frames before RAW, {f} in the clip, cap {cap} fps, {line.split(' stop=')[1]}")
     no_firmware_errors(q)
 
 

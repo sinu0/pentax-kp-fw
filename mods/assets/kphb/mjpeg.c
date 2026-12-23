@@ -38,6 +38,7 @@
  *   override_sensor=1|0    (apply preset sensor drive mode on next LV entry; default 1)
  *   burst_s=0..60          (slow-mo presets 6..9: record N s into RAM, then write the AVI; 0 = stream; default 3)
  *   prerec_s=0..30         (pre-record, every preset: RAW arms a loop in RAM, the next RAW writes the last N s; default 0)
+ *   prerec_go=0|1          (with prerec_s: that RAW goes on recording after the N s, one more RAW ends the clip; default 0)
  *   motion=0..9            (with prerec_s: a movement ends the clip after a third of the N s, so it shows what came before
  *                           too, and the next one is armed; 1..9 = sensitivity as in MOTION.INI, 0 = off, default)
  *   ring_mb=8..256         (RAM between the capture and the card writer task, 4 blocks; default 32)
@@ -215,6 +216,7 @@ static uint32_t g_max_frames    = 0u;
 static uint32_t g_override_sens = 1u;
 static uint32_t g_ring_mb       = 32u;
 static uint32_t g_prerec_s      = 0u;     /* > 0: loop in RAM, the stop writes the last N s */
+static uint32_t g_prerec_go     = 0u;     /* 1: RAW writes them and goes on recording, not with motion */
 static uint32_t g_motion        = 0u;     /* pre-record: sensitivity 1..9, a movement triggers the clip */
 static uint32_t g_sound         = 1u;     /* 48 kHz stereo sound track, not in slow motion */
 static uint32_t g_burst_s       = 3u;     /* slow-mo presets: seconds into RAM, then to the card; 0 = stream */
@@ -1460,8 +1462,40 @@ static volatile uint32_t g_wr_done;    /* movi bytes on the card */
 static int   g_wr_tid;
 static void *g_wr_stk;
 
+/* Pre-record that goes on: the RAM block stays one ring of bytes. The writer empties it from the oldest byte while the
+ * recording loop, whose priority is higher, fills it behind the newest. sub and done count movi bytes, so full and empty differ. */
+#define GO_NONE 0xFFFFFFFFu
+static uint32_t g_go;                                      /* the writer task works on that ring */
+static volatile uint32_t g_go_sub, g_go_rd, g_go_wrap;     /* bytes put in; the next one to write; where the lap ends, if it did */
+
+/* Writes one piece; 0 = nothing to do now */
+static int go_write(void) {
+    uint32_t n = g_go_sub - g_wr_done;
+    __asm__ volatile("dmb" : : : "memory");
+    uint32_t end = g_go_wrap, rd = g_go_rd;
+    if (!n || g_wr_err) return 0;
+    if (rd == end) {
+        g_go_rd = 0u;       /* in this order: go_room takes rd < pos for "no lap end" */
+        __asm__ volatile("dmb" : : : "memory");
+        g_go_wrap = GO_NONE;
+        return 1;
+    }
+    if (n >= end - rd) n = end - rd;
+    else if (n < WR_CHUNK_BYTES && g_wr_run) return 0;     /* a whole piece soon */
+    if (n >= 2u * WR_CHUNK_BYTES) n = WR_CHUNK_BYTES;
+    uint32_t t0 = api->ticks_ms();
+    if (!api->file_write(g_wr_fh, g_ring + rd, n)) { g_wr_err = 1u; return 0; }
+    t0 = api->ticks_ms() - t0;
+    if (t0 > g_wr_max_ms) g_wr_max_ms = t0;
+    g_wr_done += n;
+    __asm__ volatile("dmb" : : : "memory");
+    g_go_rd = rd + n;
+    return 1;
+}
+
 static void writer_task(uint32_t exinf) {
     (void)exinf;
+    while (g_go && (g_wr_run || (!g_wr_err && g_go_sub != g_wr_done))) api->sleep_ms(go_write() ? 1u : 2u);
     while (g_wr_run || g_ring_tail != g_ring_head) {
         if (g_ring_tail == g_ring_head) { api->sleep_ms(2u); continue; }
         __asm__ volatile("dmb" : : : "memory");
@@ -1685,6 +1719,7 @@ typedef struct {
     uint32_t pos, movi_bytes, frames, max_frame, t_first, t_last, dropped;
     uint32_t vd, dups;  /* sensor frame index of the last chunk; empty chunks written */
     uint32_t burst;  /* 1: one block (g_ring, g_blk_size) filled in RAM, no writer; full = stop */
+    uint32_t go;     /* pre-record that went on: the block is a ring of bytes, which the writer task empties */
     uint32_t keep;   /* pre-record: the block is a loop of at most this many frames; g_idx_off = place in the block */
     uint32_t first, wrap_end, base;  /* oldest frame kept, end of the previous lap, first frame of the rate measurement */
 } rec_t;
@@ -1813,6 +1848,33 @@ static void loop_close(rec_t *r, uint32_t per_us, uint32_t seg[2][2]) {
     r->t_first = r->t_last - (n ? udiv32((n - 1u) * per_us, 1000u) : 0u);
 }
 
+static void go_submit(rec_t *r) {
+    __asm__ volatile("dmb" : : : "memory");
+    g_go_sub = r->movi_bytes;
+}
+
+/* The loop becomes the start of a clip that goes on */
+static void loop_go(rec_t *r, uint32_t per_us) {
+    uint32_t seg[2][2];
+    loop_close(r, per_us, seg);
+    g_go_rd   = seg[0][0];
+    g_go_wrap = seg[1][1] ? r->wrap_end : GO_NONE;
+    go_submit(r);
+    r->first = r->base = r->keep = r->burst = 0u;
+    r->go = 1u;
+}
+
+/* Room for the next n bytes in one piece at r->pos; 0 = the card is behind */
+static int go_room(rec_t *r, uint32_t n) {
+    uint32_t rd = g_go_rd;
+    if (g_go_wrap != GO_NONE && rd >= r->pos) return r->pos + n <= rd;
+    if (r->pos + n <= g_blk_size) return 1;
+    if (n > rd) return 0;
+    g_go_wrap = r->pos;
+    r->pos = 0u;
+    return 1;
+}
+
 static int store_frame(const uint8_t *jpg, uint32_t n, uint32_t t_cap, uint32_t vd) {
     rec_t *r = &g_rec;
     uint32_t gap = r->frames ? vd - r->vd - 1u : 0u;
@@ -1824,7 +1886,9 @@ static int store_frame(const uint8_t *jpg, uint32_t n, uint32_t t_cap, uint32_t 
         loop_room(r, gap + 1u, chunk, t_cap);
     } else if (r->frames + gap >= MAX_FRAMES ||
         AVI_HDR_SIZE + r->movi_bytes + chunk + (r->frames + gap + 1u) * 32u + 8u >= MAX_AVI_BYTES) return 0;
-    if (r->cur && r->pos + chunk + (r->burst && !r->keep && g_aud_on ? AUD_TAIL_MAX : 0u) > g_blk_size) {  /* hand the full block to the writer */
+    if (r->go) {
+        if (!go_room(r, chunk)) { r->dropped++; return 1; }
+    } else if (r->cur && r->pos + chunk + (r->burst && !r->keep && g_aud_on ? AUD_TAIL_MAX : 0u) > g_blk_size) {  /* hand the full block to the writer */
         if (r->burst) return 0;
         ring_submit(r->pos);
         r->cur = (uint8_t *)0;
@@ -1842,6 +1906,7 @@ static int store_frame(const uint8_t *jpg, uint32_t n, uint32_t t_cap, uint32_t 
     r->vd = vd;
     r->t_last = t_cap;
     if (n > r->max_frame) r->max_frame = n;
+    if (r->go) go_submit(r);
     return 1;
 }
 
@@ -1854,7 +1919,12 @@ static void store_tail(rec_t *r, uint32_t per_us) {
     uint32_t n = aud_due(end, AUD_TAIL_MAX - 8u);
     if (!n) return;
     if (r->keep) loop_room(r, 0u, 8u + n, r->t_last);
-    else if (r->cur && r->pos + 8u + n > g_blk_size) {
+    else if (r->go) {
+        while (!go_room(r, 8u + n)) {
+            if (g_wr_err) return;
+            api->sleep_ms(2);
+        }
+    } else if (r->cur && r->pos + 8u + n > g_blk_size) {
         ring_submit(r->pos);
         r->cur = (uint8_t *)0;
     }
@@ -1865,6 +1935,7 @@ static void store_tail(rec_t *r, uint32_t per_us) {
         r->pos = 0u;
     }
     put_audio(r, n);
+    if (r->go) go_submit(r);
 }
 
 /* Five Y words (centre, quadrant centres) all 0xFFFFFFFF = an unwritten LV buffer; lines invalidated first */
@@ -1970,7 +2041,7 @@ static void record_avi_session(void) {
     int sound = g_sound && !(pr->is_slowmo && g_slowmo_fps);  /* no sound that would play slower than it was */
     build_avi_header(g_avi_hdr, out_w, out_h, play_x1000, 0u, target_bytes, 0u, 0u, sound, 0u);
     g_ring_head = g_ring_tail = 0u;
-    g_wr_err = g_wr_done = 0u;
+    g_wr_err = g_wr_done = g_go = 0u;
     g_wr_max_ms = 0u;
     if (!api->file_write(fh, g_avi_hdr, AVI_HDR_SIZE) || (!burst && !writer_start(fh))) {
         api->file_close(fh);
@@ -2040,7 +2111,7 @@ static void record_avi_session(void) {
     char *st = put_s(g_status, path + 14); /* "MJP_NNNN.AVI" */
     if (r->keep) {
         st = put_s(st, g_motion ? " MOTION: waits, RAW ends, keeps " : " PRE-REC: RAW keeps last ");
-        st = put_u(st, g_prerec_s); put_s(st, " s");
+        st = put_u(st, g_prerec_s); put_s(st, g_prerec_go && !g_motion ? " s, goes on" : " s");
     }
     hud_draw(1, &src, 0u, 0u, 0u, 0u);
     api->printf("[MJPEG] REC START %s %ux%u (src %ux%u rot %u) preset=%u (%s) target=%uKB %s=%ux%uKB pool free=%u max=%u\n",
@@ -2054,7 +2125,17 @@ static void record_avi_session(void) {
         /* Stop on fresh RAW press, on the shutter button, or when live view ends */
         uint32_t raw_down = api->key_is_down(KPHB_KEY_RAW);
         if (!raw_down) raw_was_down = 0u;
-        else if (!raw_was_down && enc_n) { why = "raw"; break; }
+        else if (!raw_was_down && enc_n) {
+            if (!r->keep || !r->frames || !g_prerec_go || g_motion) { why = "raw"; break; }
+            raw_was_down = 1u;
+            g_go = 1u;
+            g_go_sub = 0u;
+            if (!writer_start(fh)) { why = "no writer"; break; }  /* the N s are saved all the same */
+            loop_go(r, per_us);
+            burst = 0u;
+            put_s(g_status, path + 14);
+            api->printf("[MJPEG] goes on: %u frames, %u KB before\n", r->frames, r->movi_bytes >> 10);
+        }
         if (api->key_is_down(KPHB_KEY_SWS) || api->key_is_down(KPHB_KEY_SWR)) { why = "shutter"; break; }
         uint32_t now0 = api->ticks_ms();
         if (now0 - t_lv >= 50u) {
@@ -2157,7 +2238,7 @@ static void record_avi_session(void) {
         }
         now = api->ticks_ms();
         if (now - t_hud >= 500u && !burst) {  /* no redraw in the seconds of a 100..200 fps burst: ~2 ms of a 5 ms frame */
-            uint32_t dt = (now > t_start) ? (now - t_start) : 1u;
+            uint32_t t_rec = r->go ? r->t_first : t_start, dt = (now > t_rec) ? (now - t_rec) : 1u;
             if (pr->cap_fps_x10 >= 1000u || pr->use_debug_lv) {  /* 100+ fps & 3K: LV AE integrating over N frames (SVR) divides the rate */
                 uint32_t lvs = lv_service(), fe = ram_ptr(lvs) ? *(const volatile uint32_t *)(lvs + 0xA38u) : 0u;
                 uint32_t svr = ram_ptr(fe) ? *(const volatile uint16_t *)(fe + 0x18u) : 0u;
@@ -2221,7 +2302,7 @@ static void record_avi_session(void) {
         }
     } else {
         /* Hand over the last block and wait for the card */
-        if (r->cur && r->pos) ring_submit(r->pos);
+        if (r->cur && r->pos && !r->go) ring_submit(r->pos);
         put_s(g_status, "Writing...");
         hud_draw(1, &src, frames, 0u, 0u, 0u);
         writer_stop();
@@ -2342,7 +2423,7 @@ static void record_avi_session(void) {
     p = put_s(p, " rst="); p = put_u(p, g_vd_rst);
     p = put_s(p, " drop="); p = put_u(p, dropped);
     p = put_s(p, " miss="); p = put_u(p, missed);
-    p = put_s(p, burst ? " burst" : " blk="); if (!burst) p = put_u(p, g_ring_head);
+    p = put_s(p, burst ? " burst" : r->go ? " go" : " blk="); if (!burst && !r->go) p = put_u(p, g_ring_head);
     p = put_s(p, " wmax="); p = put_u(p, g_wr_max_ms);
     p = put_s(p, "ms");
     if (sound) {  /* ms of sound, ms of it that is silence for want of sound */
@@ -2403,6 +2484,8 @@ static void load_config(void) {
                 } else if (str_eq(p, "burst_s")) {
                     uint32_t v = parse_u32(val);
                     if (v <= 60u) g_burst_s = v;
+                } else if (str_eq(p, "prerec_go")) {
+                    g_prerec_go = parse_u32(val) ? 1u : 0u;
                 } else if (str_eq(p, "prerec_s")) {
                     uint32_t v = parse_u32(val);
                     if (v <= 30u) g_prerec_s = v;
@@ -2447,7 +2530,7 @@ static int starts_with(const char *s, const char *pre) {
 
 /* Put the picked preset, quality and pre-record into MJPEG.INI for the next start; every other line stays as it was */
 static void save_choice(void) {
-    static char in[INI_MAX], out[INI_MAX + 72u];
+    static char in[INI_MAX], out[INI_MAX + 96u];
     uint32_t h = 0u, sz = 0u;
     if (api->file_open(INI_PATH, KPHB_O_RDONLY, &h)) {
         int ok = api->file_size(h, &sz) && sz < sizeof(in) && (!sz || api->file_read(h, in, sz));
@@ -2458,13 +2541,14 @@ static void save_choice(void) {
     char *p = put_s(out, "preset=");
     p = put_u(p, g_preset); p = put_s(p, "\r\nquality_pct="); p = put_u(p, g_quality_pct);
     p = put_s(p, "\r\nprerec_s="); p = put_u(p, g_prerec_s);
+    p = put_s(p, "\r\nprerec_go="); p = put_u(p, g_prerec_go);
     p = put_s(p, "\r\nmotion="); p = put_u(p, g_motion); p = put_s(p, "\r\n");
     for (const char *l = in; *l;) {
         const char *e = l;
         while (*e && *e != '\n') e++;
         if (*e) e++;
         if (!starts_with(l, "preset=") && !starts_with(l, "quality_pct=") && !starts_with(l, "prerec_s=") &&
-            !starts_with(l, "motion="))
+            !starts_with(l, "prerec_go=") && !starts_with(l, "motion="))
             for (const char *c = l; c < e; c++) *p++ = *c;
         l = e;
     }
@@ -2488,7 +2572,7 @@ static int green_tap(void) {
     return tap;
 }
 
-static void list_draw(uint32_t sel, uint32_t q, uint32_t pre, uint32_t mot) {
+static void list_draw(uint32_t sel, uint32_t q, uint32_t pre, uint32_t go, uint32_t mot) {
     char line[64], *p;
     hud_box(0u, 0u, OSD_W, OSD_H, 0xFF101010u);
     hud_text(16u, 8u, "MJPEG VIDEO: PRESET", 0xFF60C0FFu, 1u);
@@ -2503,7 +2587,7 @@ static void list_draw(uint32_t sel, uint32_t q, uint32_t pre, uint32_t mot) {
         hud_text(330u, y, line, i == sel ? 0xFFFFFFFFu : 0xFF909090u, 2u);
     }
     p = put_s(line, "< QUALITY "); p = put_u(p, q); p = put_s(p, "% >   PRE-RECORD ");
-    if (pre) { p = put_u(p, pre); put_s(p, mot ? " s MOTION" : " s"); } else put_s(p, "OFF");
+    if (pre) { p = put_u(p, pre); put_s(p, mot ? " s MOTION" : go ? " s + ON" : " s"); } else put_s(p, "OFF");
     hud_text(16u, 422u, line, 0xFF80FF80u, 2u);
     hud_text(16u, 458u, "UP/DOWN preset   LEFT/RIGHT quality   INFO pre-record   OK use it   MENU or GREEN cancel", 0xFF909090u, 1u);
     api->dcache_clean(g_osd_fb, OSD_W * OSD_H * 4u);
@@ -2520,10 +2604,10 @@ static int preset_list(void) {
         if (depth > 1) api->camera_pause(0);
         return 0;
     }
-    uint32_t w, h, pitch, fb = api->osd_get_fb(&w, &h, &pitch), sel = g_preset, q = g_quality_pct, pre = g_prerec_s, mot = g_motion, was = 0xFFu, act = 0u;
+    uint32_t w, h, pitch, fb = api->osd_get_fb(&w, &h, &pitch), sel = g_preset, q = g_quality_pct, pre = g_prerec_s, go = g_prerec_go, mot = g_motion, was = 0xFFu, act = 0u;
     osd0_hide();
     api->printf("[MJPEG] list open\n");
-    list_draw(sel, q, pre, mot);
+    list_draw(sel, q, pre, go, mot);
     while (!act && !api->stop_requested()) {
         uint32_t now = 0u;
         for (uint32_t i = 0u; i < sizeof(keys); i++) now |= (api->key_is_down(keys[i]) ? 1u : 0u) << i;
@@ -2533,13 +2617,14 @@ static int preset_list(void) {
         if (hit & 2u)  sel = sel + 1u < N_PRESETS ? sel + 1u : 0u;
         if ((hit & 4u) && q >= 60u)  q -= 10u;
         if ((hit & 8u) && q <= 140u) q += 10u;
-        if (hit & 128u) {   /* off, 3, 5, 10 s, then 5 s that a movement saves */
-            if (pre >= 10u && !mot) { pre = 5u; mot = 5u; }
-            else if (mot) pre = mot = 0u;
+        if (hit & 128u) {   /* off, 3, 5, 10 s, 5 s and on until the next RAW, 5 s that a movement saves */
+            if (mot) pre = go = mot = 0u;
+            else if (go) { pre = 5u; go = 0u; mot = 5u; }
+            else if (pre >= 10u) { pre = 5u; go = 1u; }
             else pre = pre < 3u ? 3u : pre < 5u ? 5u : 10u;
         }
         act = (hit >> 4) & 7u;
-        if (hit & 143u) list_draw(sel, q, pre, mot);
+        if (hit & 143u) list_draw(sel, q, pre, go, mot);
         else if (api->osd_get_fb(0, 0, 0) != (uint32_t)g_osd_fb) api->osd_set_fb((uint32_t)g_osd_fb, OSD_W, OSD_H, KPHB_LCD_PITCH);
         api->sleep_ms(20);
     }
@@ -2554,12 +2639,12 @@ static int preset_list(void) {
     api->camera_pause(0);
     mem_zero(g_osd_fb, OSD_W * OSD_H * 4u);
     int changed = (act & 1u) && sel != g_preset;
-    if ((act & 1u) && (changed || q != g_quality_pct || pre != g_prerec_s || mot != g_motion)) {
-        g_preset = sel; g_quality_pct = q; g_prerec_s = pre; g_motion = mot;
+    if ((act & 1u) && (changed || q != g_quality_pct || pre != g_prerec_s || go != g_prerec_go || mot != g_motion)) {
+        g_preset = sel; g_quality_pct = q; g_prerec_s = pre; g_prerec_go = go; g_motion = mot;
         save_choice();
     }
     api->printf("[MJPEG] preset -> %u (%s) q=%u%% pre=%us%s%s\n", g_preset, PRESETS[g_preset].name, g_quality_pct, g_prerec_s,
-                g_motion ? " motion" : "",
+                g_motion ? " motion" : g_prerec_go ? " goes on" : "",
                 changed ? "" : " (same)");
     return changed;
 }
