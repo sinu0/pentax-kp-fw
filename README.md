@@ -88,7 +88,8 @@ Put the card in and switch the camera on normally. Hold **GREEN + INFO** to open
 - fine focus and focus stacking;
 - MJPEG video up to 3K with sound, 720p100 slow motion, pre-record and a clip on movement;
 - a time-lapse whose exposure follows the light from day to night;
-- star trails, HDR, less noise, focus stacks, graduated ND and an astro look from the DNG shots on the card;
+- a long exposure from live-view frames, without an ND filter or shutter wear;
+- star trails, star stacks, HDR, less noise, focus stacks, graduated ND and an astro look from the DNG shots on the card;
 - a picture whenever something moves;
 - subject tracking in live view;
 - USER mode banks;

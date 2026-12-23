@@ -15,11 +15,12 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 
 ## Night 2026-12-23 (owner away, camera untouched): what is new and only tested in QEMU
 
-- **Apps:** Trails ND HDR Focus (star trails, comet, average, hand-held HDR / low noise, focus stack with a map of the shots, star stack), Time-lapse from day to night, Motion Shot, LV waveform instead of the histogram, USER Mode BOX that knows the lens, up to three background apps at once, `auto=1`.
+- **Apps:** Trails ND HDR Focus (star trails, comet, average, hand-held HDR / low noise, focus stack with a map of the shots, star stack: round stars from a tripod), Live ND (a long exposure from live-view frames), Time-lapse from day to night, Motion Shot, LV waveform instead of the histogram, USER Mode BOX that knows the lens, up to three background apps at once, `auto=1`.
 - **MJPEG video:** sound, pre-record (also one that goes on after RAW), a clip on movement, 3K 24p timing.
 - **Launcher:** groups, opens where it was left, what each mod does, safe mode after a boot that did not finish.
-- **Emulator:** movie recording to a MOV, faces, lens ROMs that match the lens, faster boot with a full lens ROM. **Studio:** time-lapse that follows the light, player for MJPEG clips with sound.
-- **First on the KP, lowest risk first:** (1) safe mode, with PATCHER, AGENT and MENU copied as one set; (2) the launcher and one app start each, since the Thumb loader never ran on the KP; (3) the DNG apps, which only read shots and write new files, noting the seconds; (4) MJPEG: `sound=0`, then `sound=1`, then pre-record; (5) Time-lapse, 5 frames; (6) Fine Focus and Stack, Motion Shot. The details are the open `KP (owner)` tasks below.
+- **Emulator:** movie recording to a MOV, movies play in playback, faces, lens ROMs that match the lens, faster boot with a full lens ROM. **Studio:** time-lapse that follows the light, player for MJPEG clips with sound.
+- **Loader fix that matters on the KP:** opening the launcher or an app could stop a camera task that held a lock, and the app then hung (`docs/launcher-menu-plan.md`). The loader and the apps go to the card as one set.
+- **First on the KP, lowest risk first:** (1) safe mode, with PATCHER, AGENT and MENU copied as one set; (2) the launcher and one app start each, since the Thumb loader never ran on the KP; (3) the DNG apps, which only read shots and write new files, noting the seconds; (4) MJPEG: `sound=0`, then `sound=1`, then pre-record; (5) Time-lapse, 5 frames; (6) Fine Focus and Stack, Motion Shot; (7) Live ND. The details are the open `KP (owner)` tasks below.
 - **Decisions for the owner:** #43 to #48 in `docs/decisions.md`.
 
 ## Next KP session (owner present), in this order
