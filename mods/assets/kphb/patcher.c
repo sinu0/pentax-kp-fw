@@ -23,6 +23,11 @@
  *   patch16=0xADDR,0xOLD,0xNEW    # generic 16-bit patch (for tables)
  *
  * Writes summary log to UART and C:\KPHB\PATCHER.LOG.
+ *
+ * Safe mode (docs/mods.md): with the RAM loader and AGENT.KPHB or MENU.KPHB on the card, the patcher creates
+ * C:\KPHB\BOOTING before it patches and those resident apps delete it after a stable start. A mark found here means
+ * the previous boot never got there: this boot applies no mods, shows "SAFE MODE" in the debug banner and deletes
+ * the mark, so the next boot tries the mods again.
  */
 #include <stdint.h>
 #include "kphb_api.h"
@@ -41,6 +46,8 @@
 #define DEBUG_PANEL_Y      0x405B3D80u  /* movw r0, #0x180 (384): panel y */
 
 static uint32_t g_rw_base = RAM_RW_FALLBACK;
+
+#define BOOT_MARK          "C:\\KPHB\\BOOTING"
 
 /* Verified fw 1.31 addresses (from mods/ and emu/targets/bitrate.py) */
 #define BITRATE_ADDR_0     0x409AAA2Cu  /* movw   r4, #21000 (cond=0xE AL) */
@@ -245,11 +252,42 @@ static void log_dec(logbuf_t *lb, uint32_t v) {
     lb->buf[lb->len] = '\0';
 }
 
+static kphb_modrec_t g_rec = { .magic0 = KPHB_MODREC_M0, .magic1 = KPHB_MODREC_M1 };   /* read by the agent */
+static const char *g_key;   /* the MODS.INI key being applied; 0: not a mod (the safe mode banner) */
+
+/* A patch of g_key took: note the key once and the place, for the agent's crash record. */
+static void mod_record(uint32_t va, uint32_t len) {
+    if (!g_key) return;
+    char *s = g_rec.names;
+    uint32_t at = 0;
+    while (s[at]) {
+        uint32_t i = 0;
+        while (g_key[i] && s[at + i] == g_key[i]) i++;
+        if (!g_key[i] && (!s[at + i] || s[at + i] == ',')) break;
+        while (s[at] && s[at] != ',') at++;
+        while (s[at] == ',' || s[at] == ' ') at++;
+    }
+    if (!s[at]) {
+        uint32_t n = 0;
+        while (g_key[n]) n++;
+        if (at + n + 3u > sizeof(g_rec.names)) return;
+        if (at) { s[at++] = ','; s[at++] = ' '; }
+        for (uint32_t i = 0; i <= n; i++) s[at + i] = g_key[i];
+    }
+    if (g_rec.n < KPHB_MODREC_WORDS) {
+        g_rec.w[g_rec.n].va = va;
+        g_rec.w[g_rec.n].len = (uint16_t)len;
+        g_rec.w[g_rec.n].name = (uint16_t)at;
+        g_rec.n++;
+    }
+}
+
 static void apply_patch32_logged(const kphb_api_t *api, logbuf_t *lb,
                                  const char *tag, uint32_t va, uint32_t oldv, uint32_t newv,
                                  uint32_t *ok_cnt, uint32_t *err_cnt) {
     int rc = patch_u32(va, oldv, newv);
     if (rc == 1) {
+        mod_record(va, 4u);
         (*ok_cnt)++;
         log_str(lb, "OK  "); log_str(lb, tag); log_str(lb, " @"); log_hex(lb, va);
         log_str(lb, " "); log_hex(lb, oldv); log_str(lb, " -> "); log_hex(lb, newv); log_str(lb, "\r\n");
@@ -266,6 +304,7 @@ static void apply_patch16_logged(const kphb_api_t *api, logbuf_t *lb,
                                  uint32_t *ok_cnt, uint32_t *err_cnt) {
     int rc = patch_u16(va, oldv, newv);
     if (rc == 1) {
+        mod_record(va, 2u);
         (*ok_cnt)++;
         log_str(lb, "OK  "); log_str(lb, tag); log_str(lb, " @"); log_hex(lb, va);
         log_str(lb, " "); log_dec(lb, oldv); log_str(lb, " -> "); log_dec(lb, newv); log_str(lb, "\r\n");
@@ -300,6 +339,13 @@ static uint32_t u32_div100_to_f32(uint32_t x) {
         }
     }
     return ((127u + exp) << 23) | mant;
+}
+
+static int file_exists(const kphb_api_t *api, const char *path) {
+    uint32_t h = 0;
+    if (!api->file_open(path, KPHB_O_RDONLY, &h)) return 0;
+    api->file_close(h);
+    return 1;
 }
 
 void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
@@ -341,6 +387,28 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
     log_str(&lb, "RW_BASE "); log_hex(&lb, g_rw_base); log_str(&lb, "\r\n");
 
     uint32_t ok_cnt = 0, err_cnt = 0;
+    /* Safe mode needs someone to clear the mark: only the RAM loader starts AGENT.KPHB / MENU.KPHB */
+    uint32_t mh = 0;
+    int guarded = KPHB_HAS(api, shared) && api->shared &&
+                  (file_exists(api, "C:\\KPHB\\AGENT.KPH") || file_exists(api, "C:\\KPHB\\MENU.KPH") ||   /* 8.3 names first, as the loader */
+                   file_exists(api, "C:\\KPHB\\AGENT.KPHB") || file_exists(api, "C:\\KPHB\\MENU.KPHB"));
+    int mark = guarded && file_exists(api, BOOT_MARK);
+    if (mark && !api->file_delete(BOOT_MARK)) {
+        /* a mark nobody can delete (card locked) would keep every boot safe: apply the mods instead */
+        log_str(&lb, "SAFE MODE skipped: C:\\KPHB\\BOOTING cannot be deleted (card locked?); mods on\r\n");
+        api->printf("[PATCHER] SAFE MODE skipped: C:\\KPHB\\BOOTING cannot be deleted; mods on\n");
+    } else if (mark) {   /* one boot without mods, then the next one tries them again */
+        log_str(&lb, "SAFE MODE: previous boot did not finish (C:\\KPHB\\BOOTING found); mods off\r\n");
+        api->printf("[PATCHER] SAFE MODE: previous boot did not finish (C:\\KPHB\\BOOTING found); mods off\n");
+        /* "SAFE MODE" in the status screen's debug banner (the words debug_banner= writes) */
+        apply_patch32_logged(api, &lb, "dbg_banner0", DEBUG_BANNER_VA + 0u, 0x75626544u, 0x45464153u, &ok_cnt, &err_cnt);
+        apply_patch32_logged(api, &lb, "dbg_banner1", DEBUG_BANNER_VA + 4u, 0x646F4D67u, 0x444F4D20u, &ok_cnt, &err_cnt);
+        apply_patch32_logged(api, &lb, "dbg_banner2", DEBUG_BANNER_VA + 8u, 0x00000065u, 0x00000045u, &ok_cnt, &err_cnt);
+        ini[0] = '\0';   /* skip every MODS.INI line */
+        g_rec.safe = 1;
+    } else if (guarded && api->file_open(BOOT_MARK, KPHB_O_CREATE, &mh)) {
+        api->file_close(mh);   /* an empty file: the smallest card write */
+    }
     char *p = ini;
     while (*p) {
         char *line = p;
@@ -360,6 +428,7 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
         trim_end(val);
 
         uint32_t num = 0;
+        g_key = key;
         if (str_eq(key, "bitrate_factor_pct") && parse_u32(val, &num, (const char **)0)) {
             if (num >= 100u && num <= 200u) {
                 uint32_t b0 = udivmod32(21000u * num + 50u, 100u, (uint32_t *)0);

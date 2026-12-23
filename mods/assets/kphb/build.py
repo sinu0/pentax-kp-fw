@@ -9,7 +9,7 @@ DIR = Path(__file__).resolve().parent
 KPHB_MAGIC = 0x4248504B
 KPHB_API_VER = 2
 # One fixed address per app: the A9 I-cache is not invalidated between apps, so a slot never changes code in a boot
-SLOTS = {"doom": 0x48000000, "hello": 0x48800000, "menu": 0x48A00000, "lvhist": 0x48B00000, "patcher": 0x48C00000, "agent": 0x48D00000, "usbconn": 0x48E00000, "userbox": 0x49000000, "starfwhm": 0x49100000, "tonecurve": 0x49200000, "finefocus": 0x49300000, "fxhold": 0x49400000, "staraf": 0x49500000, "afhv": 0x49600000, "astro3": 0x49700000, "gradnd": 0x49800000, "astroproc": 0x49900000, "lvtrack": 0x49A00000, "focstack": 0x49B00000, "mjpeg": 0x49C00000}  # loader: 0x48F00000
+SLOTS = {"doom": 0x48000000, "hello": 0x48800000, "menu": 0x48A00000, "lvhist": 0x48B00000, "patcher": 0x48C00000, "agent": 0x48D00000, "usbconn": 0x48E00000, "userbox": 0x49000000, "starfwhm": 0x49100000, "tonecurve": 0x49200000, "fxhold": 0x49400000, "staraf": 0x49500000, "afhv": 0x49600000, "astro3": 0x49700000, "gradnd": 0x49800000, "astroproc": 0x49900000, "lvtrack": 0x49A00000, "focstack": 0x49B00000, "mjpeg": 0x49C00000, "fwlog": 0x49300000}  # loader: 0x48F00000
 
 CFLAGS_COMMON = [
     "--target=armv7a-none-eabi",
@@ -77,7 +77,7 @@ SECTIONS {
     # `SYS_rcftb ... 0x4000` reads at most 0x4000 - 0x30 B (FUN_4073e0cc); a longer file takes a Data Abort in the
     # Script task (the "file too big" Log in FUN_4073dd20 prints its size as %s), so the padded file must fit 0x3FD0.
     padded = raw + b"\x00" * ((-len(raw)) % 4096)
-    assert len(padded) <= 0x3FD0, f"loader_ram.bin is {len(padded)} B: SYS_rcftb loads at most 0x3FD0 B (startup.ttl)"
+    assert len(padded) <= 0x3FD0, f"loader_ram.bin is {len(padded)} B ({len(raw)} before padding): SYS_rcftb loads at most 0x3FD0 B (startup.ttl)"
     out.write_bytes(padded)
     print(f"built {out.name}: {out.stat().st_size} bytes (load=0x{load_addr:08x}, raw={len(raw)}, relocs={len(relocs)})")
     return out
@@ -245,8 +245,6 @@ if __name__ == "__main__":
         build_app("starfwhm", [DIR / "starfwhm.c"], SLOTS["starfwhm"], stack_size=16384)
     if (DIR / "tonecurve.c").exists():
         build_app("tonecurve", [DIR / "tonecurve.c"], SLOTS["tonecurve"], stack_size=16384)
-    if (DIR / "finefocus.c").exists():
-        build_app("finefocus", [DIR / "finefocus.c"], SLOTS["finefocus"], stack_size=16384)
     if (DIR / "fxhold.c").exists():
         build_app("fxhold", [DIR / "fxhold.c"], SLOTS["fxhold"], stack_size=8192)
     if (DIR / "staraf.c").exists():
@@ -262,6 +260,8 @@ if __name__ == "__main__":
     if (DIR / "lvtrack.c").exists():
         build_app("lvtrack", [DIR / "lvtrack.c"], SLOTS["lvtrack"], stack_size=16384)
     if (DIR / "focstack.c").exists():
-        build_app("focstack", [DIR / "focstack.c"], SLOTS["focstack"], stack_size=8192)
+        build_app("focstack", [DIR / "focstack.c"], SLOTS["focstack"], stack_size=16384)
     if (DIR / "mjpeg.c").exists():
         build_app("mjpeg", [DIR / "mjpeg.c"], SLOTS["mjpeg"], stack_size=16384)
+    if (DIR / "fwlog.c").exists():
+        build_app("fwlog", [DIR / "fwlog.c"], SLOTS["fwlog"])

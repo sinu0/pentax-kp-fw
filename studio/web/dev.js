@@ -68,10 +68,10 @@ $("#fs-up").onclick = () => ls(parentPath(cwd));
 const APPS = "C:\\KPHB\\APPS";
 async function loadApps() {
   const j = await apiRaw(`/api/ls?path=${encodeURIComponent(APPS)}`);
-  const apps = j.ok === false ? [] : j.entries.filter((x) => !x.dir && /\.kphb$/i.test(x.name));
-  $("#apps").replaceChildren(...apps.map((x) => el("button", { className: "chip", textContent: `spawn ${x.name.replace(/\.kphb$/i, "")}`,
+  const apps = j.ok === false ? [] : j.entries.filter((x) => !x.dir && /\.kphb?$/i.test(x.name));
+  $("#apps").replaceChildren(...apps.map((x) => el("button", { className: "chip", textContent: `spawn ${x.name.replace(/\.kphb?$/i, "")}`,
     title: `spawn ${joinPath(APPS, x.name)} (starts or toggles the app)`, onclick: () => run([`spawn ${joinPath(APPS, x.name)}`]) })));
-  if (!apps.length) $("#apps").append(el("span", { className: "dim small", textContent: j.ok === false ? `No app list: ${j.error}` : `No .KPHB files in ${APPS}` }));
+  if (!apps.length) $("#apps").append(el("span", { className: "dim small", textContent: j.ok === false ? `No app list: ${j.error}` : `No .KPH files in ${APPS}` }));
 }
 $("#apps-reload").onclick = loadApps;
 $("#sync").onclick = async () => {

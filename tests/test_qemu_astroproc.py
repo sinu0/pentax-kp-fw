@@ -104,6 +104,15 @@ def main():
             assert q.wait(r"\[ASTROPROC\] close", 5000, at), q.text()[-1500:]
             assert q.wait(r"\[MENU\] back from Astro Process rc=0", 5000, at), q.text()[-1500:]
 
+            # Power switch off inside the app: it closes, so the paused camera can run and turn off
+            q.run(400)
+            at = len(q.log)
+            q.press("ok", 150)
+            assert q.wait(r"\[ASTROPROC\] open", 5000, at), q.text()[-1500:]
+            q.run(400)
+            q.hold("main", False)
+            assert q.wait(r"\[ASTROPROC\] close", 5000, at), q.text()[-1500:]
+
         out_path = adir / "OUT.PPM"
         assert out_path.exists() and out_path.stat().st_size == len(make_night_sky_ppm(w, h))
 

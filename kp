@@ -64,6 +64,9 @@ e2e)   [ -x "$PY" ] || { echo "run ./kp setup" >&2; exit 1; }; exec "$PY" -I "$R
 ./kp view [options]        camera in the browser: http://127.0.0.1:8765/  (--lens kaf, --dial M, --sdcard DIR, --window)
 ./kp app doom|hello|patcher|launcher [options]
                            an SD app on stock firmware, zero-flash, as on the camera (card in ext/kp-app/<app>/sd)
+./kp app --card SD_DIR [--check]
+                           boot with a copy of that card (SD_DIR is only read), then PATCHER.LOG / SOUND.LOG of the card
+                           and of QEMU side by side (--check: headless, no viewer)
 ./kp run [options]         boot headless for scripts (--until REGEX, --ms N, --screendump FILE.png)
 ./kp card SD_DIR --mode doom|dump|hello|patcher|launcher
                            make a zero-flash SD card for the REAL camera (--enable-script-mode: the one-time unlock card)

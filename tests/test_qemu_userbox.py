@@ -90,11 +90,46 @@ def main():
             assert q.wait(r"\[USERBOX\] loaded BOX1 ok=1 changed=[1-9]", 5000, at), q.text()[-1500:]
             q.run(300)
 
+            at = len(q.log)
+            q.press("right", 150)   # over the existing file
+            assert q.wait(r"\[USERBOX\] saved BOX1 ok=1", 5000, at), q.text()[-1500:]
+            q.run(300)
+
             # Exit back to launcher
             at = len(q.log)
             q.press("erase", 150)
             assert q.wait(r"\[USERBOX\] close", 5000, at), q.text()[-1500:]
             assert q.wait(r"\[MENU\] back from USER Mode BOX rc=0", 5000, at), q.text()[-1500:]
+
+            # A box with another drive mode reaches the CC (it shoots by its own copy) once launcher and panel are closed
+            def cc_drive():   # ModeInformationService (docs/kp-shots.md), byte 0x0c: 0 Single, 1 Cont H
+                def u32(a):
+                    return int(q.qmp.hmp(f"xp /1wx {a:#x}").split(":")[1], 16)
+                svc = u32(0x41049D84 + 0x10)
+                idx = u32(svc + 0x14)
+                return u32(u32(svc + 0xC + 4 * ((~idx if idx & 0x8000 else idx) & 1)) + 4 + 0xC) & 0xFF
+
+            box1 = (sd / "KPHB/USERBOX/BOX1.UBX").read_bytes()
+            data = bytearray(box1[16:16 + 0x1AE])
+            assert cc_drive() == 0 and data[0] == 0, (cc_drive(), data[0])
+            data[0x00] = data[0x01] = data[0x13A] = 1
+            (sd / "KPHB/USERBOX/BOX2.UBX").write_bytes(box1[:12] + struct.pack("<I", fnv_csum(bytes(data))) + bytes(data) + b"\0\0")
+            q.run(300)
+            q.press("ok", 150)   # the launcher is still on this app: reopen it, the new BOX2 is read
+            q.run(700)
+            q.press("down", 150)
+            q.run(300)
+            at = len(q.log)
+            q.press("ok", 150)
+            assert q.wait(r"\[USERBOX\] loaded BOX2 ok=1 changed=[1-9]", 5000, at), q.text()[-1500:]
+            q.run(300)
+            for k, line in (("erase", r"\[MENU\] back from"), ("menu", r"\[MENU\] close"), ("menu", r"New Mode Id 1$")):
+                q.run(300)
+                at = len(q.log)
+                q.press(k, 150)
+                assert q.wait(line, 5000, at), q.text()[-1500:]
+            q.run(1500)
+            assert cc_drive() == 1, f"the CC's drive mode is {cc_drive()}, not 1"
 
         # Verify BOX1.UBX persisted cleanly to the host SD directory on Session close
         box1 = sd / "KPHB/USERBOX/BOX1.UBX"
@@ -105,7 +140,7 @@ def main():
         assert (magic, ver, cnt) == (0x5842504B, 1, 0x1AE), (hex(magic), ver, cnt)
         assert csum == fnv_csum(raw[16:16 + 0x1AE]), "BOX1.UBX checksum mismatch"
 
-    print("qemu userbox ok: saved BOX1.UBX, loaded BOX2, restored BOX1, verified checksum on SD")
+    print("qemu userbox ok: saved BOX1.UBX, loaded BOX2, restored BOX1, drive mode reached the CC, verified checksum on SD")
 
 
 if __name__ == "__main__":

@@ -49,14 +49,17 @@ from pathlib import Path
 KPHB_DIR = Path(__file__).resolve().parents[1] / "mods/assets/kphb"
 SYNC = {
     "loader_ram.bin": "C:\\KPHB\\LOADER.BIN",
-    "menu.kphb":      "C:\\KPHB\\MENU.KPHB",
-    "agent.kphb":     "C:\\KPHB\\AGENT.KPHB",
-    "patcher.kphb":   "C:\\KPHB\\PATCHER.KPHB",
-    "hello.kphb":     "C:\\KPHB\\APPS\\HELLO.KPHB",
-    "lvhist.kphb":    "C:\\KPHB\\APPS\\LVHIST.KPHB",
-    "doom.kphb":      "C:\\KPHB\\APPS\\DOOM.KPHB",
-    "usbconn.kphb":   "C:\\KPHB\\APPS\\USBCONN.KPHB",
-    "mjpeg.kphb":     "C:\\KPHB\\APPS\\MJPEG.KPHB",
+    "menu.kphb":      "C:\\KPHB\\MENU.KPH",
+    "agent.kphb":     "C:\\KPHB\\AGENT.KPH",
+    "patcher.kphb":   "C:\\KPHB\\PATCHER.KPH",
+    "hello.kphb":     "C:\\KPHB\\APPS\\HELLO.KPH",
+    "lvhist.kphb":    "C:\\KPHB\\APPS\\LVHIST.KPH",
+    "doom.kphb":      "C:\\KPHB\\APPS\\DOOM.KPH",
+    "usbconn.kphb":   "C:\\KPHB\\APPS\\USBCONN.KPH",
+    "mjpeg.kphb":     "C:\\KPHB\\APPS\\MJPEG.KPH",
+    "focstack.kphb":  "C:\\KPHB\\APPS\\FOCSTACK.KPH",
+    "staraf.kphb":    "C:\\KPHB\\APPS\\STARAF.KPH",
+    "fwlog.kphb":     "C:\\KPHB\\APPS\\FWLOG.KPH",
 }
 
 CMD, DATA, RESP, EVENT = 1, 2, 3, 4

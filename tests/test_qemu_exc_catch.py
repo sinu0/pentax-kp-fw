@@ -5,6 +5,8 @@ for what is not caught: no `Exception detected` dump appears. Run: .venv/bin/pyt
 Skips without a QEMU build."""
 import os
 import re
+import shutil
+import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -16,9 +18,14 @@ from tools import kp_app, kp_usb
 if not QEMU.exists():
     print(f"skip: needs {QEMU}")
     sys.exit(0)
+FW_PC = 0x406ED150   # the word `crashtest fw` faults in (fw 1.31)
 with tempfile.TemporaryDirectory(prefix="kp-exc-") as td:
     root, sd = kp_app.prepare("launcher", Path(td))
     (sd / "KPHB/HOSTLINK.ON").write_text("test\r\n")
+    # two mods; patch32 rewrites the faulting firmware word with itself, so the record must name it
+    shutil.copy2(ROOT / "mods/assets/kphb/patcher.kphb", sd / "KPHB/PATCHER.KPH")
+    old = struct.unpack_from("<I", (root / "main.bin").read_bytes(), FW_PC - 0x40000000)[0]
+    (sd / "KPHB/MODS.INI").write_text(f"zebra_high=235\r\npatch32={FW_PC:#x},{old:#x},{old:#x}\r\n")
     sock = Path(td) / "hl.sock"
     with Session(sdcard=sd, root=root, lens="kaf", args=["-chardev", f"socket,id=hostlink,path={sock},server=on,wait=off"]) as q:
         assert q.wait(r"\[AGENT\] USB PTP session start.*order 0x19", 30_000), q.text()[-1500:]
@@ -52,9 +59,15 @@ with tempfile.TemporaryDirectory(prefix="kp-exc-") as td:
                 assert info["gui_mode"] == 1, info
                 seq, text = cam.kphb_log(0)
                 seen.append(text.count("[CRASH] data abort"))
+                record = text[text.rindex("[CRASH] data abort"):]
+                assert "[CRASH] mods on: zebra_high, patch32" in record, record
+                assert ("pc is in words patched by mod patch32" in record) == (arg == "fw"), record
             q.run(500)
             crash = (sd / "KPHB/CRASH.TXT").read_text()
             assert "(firmware)" in crash and "parked" in crash, crash
+            assert "mods on: zebra_high, patch32" in crash and len(crash) < 1024, crash   # MENU copies 1023 bytes
+            print(crash)
+            assert "mods off at the next start" in crash and (sd / "KPHB/BOOTING").exists(), "a caught fault must leave the boot mark (safe mode next)"
         assert not any("Exception detected" in l for _, l in q.log), "the stock handler ran"
     assert seen == [1, 2], seen
     print("qemu exception catcher ok: a fault in agent code and one in firmware code each parked only their task; "

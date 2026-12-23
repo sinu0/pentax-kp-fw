@@ -110,6 +110,29 @@ Read this before flashing.
 - **Heat.** The 25-minute cap may protect the body. The thermal stop has not been found.
 - **The whole system.** A patch that is right in one function can still break a caller that the mod's `verify` does not run.
 
+## Safe mode (runtime mods from `MODS.INI`, RAM loader)
+
+The flashed mods above have no safe mode. The runtime mods that `patcher.kphb` applies at boot from `C:\KPHB\MODS.INI` (launcher card, `./kp card --mode launcher --mods`) have one: a camera whose mods hang it at boot starts without them at the next power-on, with no PC.
+
+- **Mark.** The patcher creates the empty file `C:\KPHB\BOOTING` after it reads `MODS.INI` and before it patches anything.
+- **Stable start.** `AGENT.KPHB` and `MENU.KPHB` (whichever runs; both try) delete the mark 5 s after the GUI first has a mode (the menu 6 s) (259 or 1, the status screen; 2 or 3 with the lever in LV or movie), as long as the agent caught no fault in that time. A caught fault keeps the mark, and one caught later (the blue screen) writes it again and says so (`[CRASH] mods off at the next start`), so a mod that faults is off at the next boot and back on at the one after.
+- **Mark found at boot.** The previous boot did not reach the stable start. The patcher applies no `MODS.INI` line, writes `SAFE MODE: previous boot did not finish (C:\KPHB\BOOTING found); mods off` to `PATCHER.LOG` and the UART, puts `SAFE MODE` in the status screen's debug banner, and deletes the mark. The boot after that tries the mods again (decision #39). To turn off a mod that hangs every boot, use one of those safe boots: menu (GREEN+INFO), Mods tab, Save.
+- **When it is off.** No mark is written without `MODS.INI` (the loader does not start the patcher), with the flash loader (`api->shared` is 0), or with neither `AGENT.KPHB` nor `MENU.KPHB` on the card (nothing would clear it).
+- **Costs.** Switching the camera off, or pulling the battery, within ~5 s of the status screen makes the next boot a safe one (once). Per boot: one empty file created and one deleted in `C:\KPHB`; firmware files are never touched.
+- **Not covered.** A hang caused by the agent, the menu or an app (they still load in safe mode), and a hang without a caught fault that comes later than 5 s after the GUI is up.
+
+Test: `tests/test_qemu_safe_mode.py` (three boots: mark made and cleared by the agent; leftover mark -> safe mode; no agent -> cleared by the menu).
+
+## Mods in the crash record
+
+The blue screen and `CRASH.TXT` of `AGENT.KPHB` say which runtime mods were on in this boot: `mods on: <MODS.INI keys with at least one patch applied>`, `mods: none`, or `mods: none (safe mode)`. When the faulting PC lies in a word one of them patched, a line `pc is in words patched by mod <key>` follows (a fault a mod causes elsewhere is not named; `patch32=` lines are all called `patch32`).
+
+The patcher keeps the keys and patched addresses in its own memory (`kphb_modrec_t`, `kphb_api.h`); the agent finds it through the loader's module table and prepares the text at start, so the fault handler only copies it. Nothing is read from the card: a `PATCHER.LOG` of an earlier boot cannot leak in. Not covered: words changed later over USB (`./kp e2e mods`). `PATCHER.KPHB` and `AGENT.KPHB` belong to one card sync; an older patcher shows `mods: unknown`.
+
+## Card copy in QEMU
+
+`./kp app --card SD_DIR` boots QEMU with a copy of that card directory (`ext/kp-app/card/sd`, made anew each time; `SD_DIR` is only read) and, when the viewer ends, prints `PATCHER.LOG` and `SOUND.LOG` of the card and of the QEMU run side by side; `--check` does a headless boot to the GUI instead of the viewer. Both logs are removed from the copy before the boot. A `BOOTING` mark on the card is copied too, so that run is a safe-mode boot. Test: `tests/test_qemu_app_card.py`. shortcut: the SDHCI image holds at most 16 files in the card's root directory (`emu/kp/fatimage.py`).
+
 ## Flashing (manual, owner only)
 
 There is **no known recovery** if the camera does not boot afterwards: the updater is part of the main firmware, so a camera with a bad main stream cannot load another file. That likely means a service visit. The tool cannot make this safe; it can only make mistakes less likely.

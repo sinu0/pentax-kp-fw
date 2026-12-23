@@ -126,6 +126,8 @@ Extend `kphb_api_t` backward-compatibly (`version = 2`, keeping all v1 fields in
 - [ ] Choose a menu hotkey the stock GUI ignores: INFO of GREEN+INFO opens the control panel (mode 28) before the menu pauses the GUI, so the camera returns there
 - [ ] Add `fw_rw_base()` to the API (moved out of phase 1: the patcher keeps its own 0xB0000000 window until the Mods tab needs it)
 
+**File names (2026-12-23):** on the card the apps are `.KPH`, not `.KPHB`: on a FAT32 card the KP opens only 8.3 names (GitHub issue #2). The loader tries `X.KPH` first, then `X.KPHB`, so `APPS.INI` and older cards keep working. New files on the card need 8.3 names too.
+
 **Phase 1 as built (2026-11-26):** loader API v2 = `camera_pause(pause)` (nested, waits for shutter release) and
 `exec_kphb(path)` (0 ok, -1 busy, -2 bad file, -3 slot held other code this boot); no exit code. Apps had fixed slots
 (`build.py` `SLOTS`: Doom 0x48000000, Hello 0x48800000, Menu 0x48A00000, Patcher 0x48C00000, loader 0x48F00000) and the

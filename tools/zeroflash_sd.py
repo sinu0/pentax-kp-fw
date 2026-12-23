@@ -65,7 +65,6 @@ APPS_INI = (
     "[USER Mode BOX]\r\nbin=C:\\KPHB\\APPS\\USERBOX.KPHB\r\ndesc=K-3 III USER BOX: save/load 8 setting banks (0..0x1AD) on SD card\r\n\r\n"
     "[Star FWHM]\r\nbin=C:\\KPHB\\APPS\\STARFWHM.KPHB\r\nbg=1\r\ndesc=Astrophoto Assist: live star FWHM focus readout in live view; OK stops\r\n\r\n"
     "[Tone Curve]\r\nbin=C:\\KPHB\\APPS\\TONECURV.KPHB\r\nbg=1\r\ndesc=K-3 III Tone Curve overlay in live view (ISP gamma / LV curve); OK stops\r\n\r\n"
-    "[Fine Focus]\r\nbin=C:\\KPHB\\APPS\\FINEFOC.KPHB\r\ndesc=Astrophoto Assist: calibrated micromotion focus stepper (LEFT/RIGHT, OK zero)\r\n\r\n"
     "[Fx While Pressed]\r\nbin=C:\\KPHB\\APPS\\FXHOLD.KPHB\r\nbg=1\r\ndesc=K-3 III While Pressed: hold RAW/Fx to override setting (FXHOLD.INI); OK stops\r\n\r\n"
     "[Star AF]\r\nbin=C:\\KPHB\\APPS\\STARAF.KPHB\r\nbg=1\r\ndesc=Astrophoto Assist: live Star AF V-curve sweep (press RAW in LV); OK stops\r\n\r\n"
     "[AF Point H/V]\r\nbin=C:\\KPHB\\APPS\\AFHV.KPHB\r\nbg=1\r\ndesc=K-3 III AF Point Memory: separate OVF AF point for H/V orientation; OK stops\r\n\r\n"
@@ -73,8 +72,9 @@ APPS_INI = (
     "[Grad ND]\r\nbin=C:\\KPHB\\APPS\\GRADND.KPHB\r\ndesc=K-3 III Grad ND Shooting: 2-shot tilted smoothstep DNG/PPM blender\r\n\r\n"
     "[Astro Process]\r\nbin=C:\\KPHB\\APPS\\ASTROPRC.KPHB\r\ndesc=K-3 III Astrophoto Processing: 6-stage sky/clarity/star/cast/fringe/vign\r\n\r\n"
     "[LV Tracker]\r\nbin=C:\\KPHB\\APPS\\LVTRACK.KPHB\r\nbg=1\r\ndesc=Live View SAD Subject Tracker: press RAW in LV to lock & track target\r\n\r\n"
-    "[Focus Stack]\r\nbin=C:\\KPHB\\APPS\\FOCSTACK.KPHB\r\nbg=1\r\ndesc=Auto Focus Bracketing: press RAW to shoot N frames + micromotion steps\r\n\r\n"
-    "[MJPEG Video]\r\nbin=C:\\KPHB\\APPS\\MJPEG.KPHB\r\nbg=1\r\ndesc=HW MJPEG AVI: 2K/2.5K/3K, 1080p50/60, 720p100..360p200 slow-mo + bench (RAW rec, GREEN preset list)\r\n"
+    "[Fine Focus and Stack]\r\nbin=C:\\KPHB\\APPS\\FOCSTACK.KPHB\r\nbg=1\r\ndesc=Live view, AF lever on AF: RAW opens focus steps and the stack; OK stops\r\n\r\n"
+    "[MJPEG Video]\r\nbin=C:\\KPHB\\APPS\\MJPEG.KPHB\r\nbg=1\r\ndesc=HW MJPEG AVI: 2K/2.5K/3K, 1080p50/60, 720p100..360p200 slow-mo + bench (RAW rec, GREEN preset list)\r\n\r\n"
+    "[Firmware log]\r\nbin=C:\\KPHB\\APPS\\FWLOG.KPHB\r\nbg=1\r\ndesc=Appends the camera's own log to KPHB/FW.LOG (hangs, resets); OK again stops\r\n"
 )
 
 
@@ -98,8 +98,9 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
 
     # Clean stale triggers from other modes
     (sd / "DUMP.REQ").unlink(missing_ok=True)
-    for stale in ("AUTOEXEC.BIN", "MENU.KPHB", "PATCHER.KPHB", "AGENT.KPHB"):   # MENU.KPHB wins over AUTOEXEC.BIN at boot
+    for stale in ("AUTOEXEC.BIN", "MENU.KPHB", "PATCHER.KPHB", "AGENT.KPHB", "APPS/FINEFOC.KPHB"):   # MENU.KPHB wins over AUTOEXEC.BIN at boot; FINEFOC drove the lens outside live view
         (sd / "KPHB" / stale).unlink(missing_ok=True)
+        (sd / "KPHB" / stale).with_suffix(".KPH").unlink(missing_ok=True)
 
     if mode == "dump":
         req = dump_req if dump_req is not None else "130\r\n"
@@ -128,7 +129,6 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
         shutil.copy2(KPHB_DIR / "userbox.kphb", sd / "KPHB/APPS/USERBOX.KPHB")
         shutil.copy2(KPHB_DIR / "starfwhm.kphb", sd / "KPHB/APPS/STARFWHM.KPHB")
         shutil.copy2(KPHB_DIR / "tonecurve.kphb", sd / "KPHB/APPS/TONECURV.KPHB")
-        shutil.copy2(KPHB_DIR / "finefocus.kphb", sd / "KPHB/APPS/FINEFOC.KPHB")
         shutil.copy2(KPHB_DIR / "fxhold.kphb", sd / "KPHB/APPS/FXHOLD.KPHB")
         shutil.copy2(KPHB_DIR / "staraf.kphb", sd / "KPHB/APPS/STARAF.KPHB")
         shutil.copy2(KPHB_DIR / "afhv.kphb", sd / "KPHB/APPS/AFHV.KPHB")
@@ -138,6 +138,7 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
         shutil.copy2(KPHB_DIR / "lvtrack.kphb", sd / "KPHB/APPS/LVTRACK.KPHB")
         shutil.copy2(KPHB_DIR / "focstack.kphb", sd / "KPHB/APPS/FOCSTACK.KPHB")
         shutil.copy2(KPHB_DIR / "mjpeg.kphb", sd / "KPHB/APPS/MJPEG.KPHB")
+        shutil.copy2(KPHB_DIR / "fwlog.kphb", sd / "KPHB/APPS/FWLOG.KPHB")
         ini = APPS_INI
         if DOOM_WAD.exists() and (KPHB_DIR / "doom.kphb").exists():   # doom.kphb: built locally (GPL doomgeneric)
             shutil.copy2(KPHB_DIR / "doom.kphb", sd / "KPHB/APPS/DOOM.KPHB")
@@ -150,6 +151,8 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
             shutil.copy2(KPHB_DIR / "patcher.kphb", sd / "KPHB/PATCHER.KPHB")
             if not (sd / "KPHB/MODS.INI").exists():
                 (sd / "KPHB/MODS.INI").write_text(DEFAULT_MODS_INI)
+        for app in list((sd / "KPHB").rglob("*.KPHB")):   # 8.3 names: a FAT32 card opens no others on the KP; the loader tries X.KPH for X.KPHB
+            app.replace(app.with_suffix(".KPH"))
         print(f"prepared ZERO-FLASH launcher card at {sd} (hold GREEN+INFO for the menu{', mods on' if mods else ''})")
     else:
         raise ValueError(f"unknown mode: {mode}")
