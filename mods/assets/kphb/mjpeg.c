@@ -1544,6 +1544,7 @@ static uint32_t  g_aud_svc, g_aud_drv, g_aud_old_listener;
 static uint8_t  *g_aud_raw;                /* pool block, 0 = the input is not ours */
 static uint8_t  *g_aud_ring;
 static volatile uint32_t g_aud_requeue, g_aud_full;  /* listener: put buffers back / buffers filled so far */
+static volatile uint8_t  g_aud_ended;      /* listener: the recording has stopped, no more calls */
 static uint32_t g_aud_dead;                /* no chunk for 200 ms: silence for the rest of the clip */
 static uint32_t g_aud_at, g_aud_got, g_aud_tgot;  /* chunk being filled, chunks complete, ms of the last one */
 static uint32_t g_aud_t0, g_aud_win, g_aud_win_n; /* ms of sample 0; its next estimate */
@@ -1558,6 +1559,10 @@ static uint32_t aud_listener(void *self, uint32_t event, uint32_t tag) {  /* in 
     (void)self; (void)tag;
     if (event == 1u && g_aud_requeue)
         ((void (*)(uint32_t, au_desc_t *))FW_AU_REC_QUEUE)(g_aud_svc, &g_aud_desc[g_aud_full++ & (AUD_BUFS - 1u)]);
+    if (event == 2u) {  /* the last call: the stock movie may start right after it, so give the listener back here */
+        *(volatile uint32_t *)(g_aud_svc + 0xC8u) = g_aud_old_listener;
+        g_aud_ended = 1u;
+    }
     return 0u;
 }
 static const uint32_t g_aud_listener_vt[4] = { 0u, 0u, (uint32_t)aud_listener, 0u };
@@ -1574,17 +1579,22 @@ static int movie_lv(void) {
     return ram_ptr(lv) && *(const volatile uint8_t *)(lv + 0x959Cu);
 }
 
-/* Give the input back: idle, the old listener, the queue empty. At most 240 ms (the buffer being filled) */
-static void aud_stop(void) {
-    if (!g_aud_raw) return;
+/* Ask for the stop: the service goes idle and gives the input back when the buffer being filled is full (240 ms) */
+static void aud_ask_stop(void) {
     g_aud_requeue = 0u;
     __asm__ volatile("dmb" : : : "memory");
     ((int (*)(uint32_t))FW_AU_REC_STOP)(g_aud_svc);
-    if (!aud_wait(g_aud_svc + AU_REC_STATE, 1u, 400u)) {  /* the DMA had stopped, so no interrupt ends the recording: do it here */
+}
+
+/* After aud_ask_stop: wait for the end, free the ring */
+static void aud_stop(void) {
+    if (!g_aud_raw) return;
+    /* not for the idle state: the service sets it before it tells the listener about the buffers left */
+    if (!aud_wait((uint32_t)&g_aud_ended, 1u, 400u)) {  /* the DMA had stopped, so no interrupt ends the recording: do it here */
         ((void (*)(uint32_t))FW_AU_REC_CLEAR)(g_aud_svc);
         ((void (*)(uint32_t))FW_AU_REC_IDLE)(g_aud_svc);
+        *(volatile uint32_t *)(g_aud_svc + 0xC8u) = g_aud_old_listener;
     }
-    *(volatile uint32_t *)(g_aud_svc + 0xC8u) = g_aud_old_listener;
     if (*(volatile uint32_t *)(g_aud_drv + 0x68u)) api->sleep_ms(35);  /* a chunk may still be on its way into the ring */
     api->free(g_aud_raw);
     g_aud_raw = (uint8_t *)0;
@@ -1629,9 +1639,10 @@ static int aud_start(void) {
         ((void (*)(uint32_t, au_desc_t *))FW_AU_REC_QUEUE)(g_aud_svc, &g_aud_desc[i]);
     }
     g_aud_full = 0u;
+    g_aud_ended = 0u;
     g_aud_requeue = 1u;
     ((int (*)(uint32_t))FW_AU_REC_START)(g_aud_svc);
-    if (!aud_wait(g_aud_drv + AU_DRV_REC, 2u, 200u)) { aud_stop(); why = "the input did not start"; goto none; }
+    if (!aud_wait(g_aud_drv + AU_DRV_REC, 2u, 200u)) { aud_ask_stop(); aud_stop(); why = "the input did not start"; goto none; }
     g_aud_t0 = g_aud_tgot = api->ticks_ms();
     g_aud_at = (uint32_t)g_aud_ring;
     g_aud_got = g_aud_dead = g_aud_win_n = 0u;
@@ -2184,7 +2195,7 @@ static void record_avi_session(void) {
     if (sound) {
         uint32_t cnt = r->frames - r->base, span = r->t_last - r->t_first;  /* the rate the header gets */
         store_tail(r, cnt > 24u && span < 4000000u ? udiv32(span * 1000u, cnt - 1u) : per_us);
-        aud_stop();
+        aud_ask_stop();
     }
     uint32_t seg[2][2] = { { 0u, r->pos }, { 0u, 0u } };
     if (r->keep) loop_close(r, per_us, seg);
@@ -2218,15 +2229,6 @@ static void record_avi_session(void) {
     api->free(g_ring);
     g_ring = (uint8_t *)0;
     g_blk_size = 0u;
-    uint32_t pool_free1 = 0u, pool_big1 = 0u;
-    pool_info(&pool_free1, &pool_big1);
-    {
-        char m[96];
-        char *q = put_s(m, "[MJPEG] buffer freed: pool free ");
-        q = put_u(q, pool_free0); q = put_s(q, " -> "); q = put_u(q, pool_free1);
-        q = put_s(q, " (max "); q = put_u(q, pool_big1); put_s(q, ")\r\n");
-        log_append(m);
-    }
 
     /* Card full or write error: keep the chunks that reached the card, the index goes over the torn rest */
     if (g_wr_err) {
@@ -2271,6 +2273,13 @@ static void record_avi_session(void) {
         if (ipos > 0u) idx_ok &= api->file_write(fh, g_wbuf, ipos) != 0;
         if (!idx_ok) { g_wr_err = 1u; idx1_bytes = 0u; }
     }
+    uint32_t end = AVI_HDR_SIZE + movi_bytes + 8u + idx1_bytes, fsz = 0u;
+    if (g_wr_err && idx1_bytes && api->file_size(fh, &fsz) && fsz >= end + 8u) {
+        uint8_t junk[8];  /* players read on behind the index: the torn frames and sound there are not theirs */
+        put_4cc(junk, 'J', 'U', 'N', 'K');
+        put_le32(junk + 4u, fsz - end - 8u);
+        api->file_write(fh, junk, 8u);
+    }
 
     /* Finalize RIFF/AVI header at offset 0 */
     /* capture span, not the card flush; all frames taken, also those a card error cut off */
@@ -2278,11 +2287,28 @@ static void record_avi_session(void) {
     uint32_t cap_x1000 = (r->frames >= 2u) ? fps_x1000(r->frames - 1u, t_last - t_first) : 0u;
     if (cap_x1000 >= 1000u && !(pr->is_slowmo && g_slowmo_fps)) play_x1000 = cap_x1000;
     else if (pr->is_slowmo && g_slowmo_fps) play_x1000 = g_slowmo_fps * 1000u;
+    if (sound && !g_wr_err && snd_bytes >= 192u) {
+        /* The sound runs on its own clock: over half a frame apart (long clip), the picture takes the sound's length.
+         * Over 1/32 apart it is not the clock: the measured rate stays. */
+        uint32_t s = fps_x1000(frames, udiv32(snd_bytes, 192u));
+        uint32_t d = s > play_x1000 ? s - play_x1000 : play_x1000 - s;
+        if (d < play_x1000 >> 5 && 2u * frames * d > play_x1000) play_x1000 = s;
+    }
     build_avi_header(g_avi_hdr, out_w, out_h, play_x1000, frames, max_frame_sz, movi_bytes, idx1_bytes, sound, snd_bytes);
     api->file_seek(fh, 0, KPHB_SEEK_SET);
     if (!api->file_write(fh, g_avi_hdr, AVI_HDR_SIZE)) g_wr_err = 1u;
     api->file_close(fh);
     if (!frames) api->file_delete(path);
+    aud_stop();  /* only now: the power switch leaves little time to finish the file */
+    uint32_t pool_free1 = 0u, pool_big1 = 0u;
+    pool_info(&pool_free1, &pool_big1);
+    {
+        char m[96];
+        char *q = put_s(m, "[MJPEG] buffer freed: pool free ");
+        q = put_u(q, pool_free0); q = put_s(q, " -> "); q = put_u(q, pool_free1);
+        q = put_s(q, " (max "); q = put_u(q, pool_big1); put_s(q, ")\r\n");
+        log_append(m);
+    }
 
     uint32_t mbps_x10 = udiv32(udiv32(r->movi_bytes, 1024u) * 10u, cap_ms);
     uint32_t avg_enc = enc_n ? udiv32(enc_ms_sum, enc_n) : 0u;

@@ -74,10 +74,12 @@ def check_sound(path: Path, line: str, frames: int, fps: float) -> None:
     """Index, headers and sound of a finished clip; `snd=ms/silent ms` in its log line says that it has a sound track."""
     data = path.read_bytes()
     idx = 0xFFC + int.from_bytes(data[0xFF8:0xFFC], "little")
-    assert data[idx:idx + 4] == b"idx1" and idx + 8 + int.from_bytes(data[idx + 4:idx + 8], "little") == len(data), "idx1 size"
+    end = idx + 8 + int.from_bytes(data[idx + 4:idx + 8], "little")
+    torn = "WRITE ERROR" in line  # what a failed write left stays behind the index
+    assert data[idx:idx + 4] == b"idx1" and (end <= len(data) if torn else end == len(data)), (idx, end, len(data))
     at, sizes = 4, {b"00dc": [], b"01wb": []}
     ahead = 0.0
-    for o in range(idx + 8, len(data), 16):  # the index lists every chunk, in order, nothing between them
+    for o in range(idx + 8, end, 16):  # the index lists every chunk, in order, nothing between them
         cc, off, n = data[o:o + 4], int.from_bytes(data[o + 8:o + 12], "little"), int.from_bytes(data[o + 12:o + 16], "little")
         assert off == at and data[0xFFC + off:0xFFC + off + 8] == cc + n.to_bytes(4, "little"), (cc, off, at, n)
         sizes[cc].append(n)
@@ -96,7 +98,7 @@ def check_sound(path: Path, line: str, frames: int, fps: float) -> None:
     pcm = array.array("h", raw.stdout)
     assert not raw.stderr and len(pcm) * 2 == sum(sizes[b"01wb"]) == int.from_bytes(data[0x154:0x158], "little") * 4, raw.stderr
     off = len(pcm) / 96000 - frames / fps
-    assert abs(off) < 1 / fps, f"{path.name}: sound {off * 1000:.1f} ms longer than the picture ({frames} frames at {fps})"
+    assert (-1 / fps - 0.03 if torn else -1 / fps) < off < 1 / fps, f"{path.name}: sound {off * 1000:.1f} ms longer than the picture ({frames} frames at {fps})"
     left, silent = pcm[::2], int(snd[2]) * 48
     tone = [i for i in range(48, len(left)) if left[i] != left[i - 48]]  # 1 kHz at 48 kHz: the same every 48 samples
     if silent:
@@ -138,7 +140,8 @@ def verify_avi(path: Path, exp_w: int, exp_h: int, exp_frames: int | None, exp_f
     assert " drop=0 " in line and "ERROR" not in line, f"{path.name}: frames dropped in an unloaded run: {line}"
     hdr = path.read_bytes()[:0x100]
     mpf, scale, rate = (int.from_bytes(hdr[o:o + 4], "little") for o in (0x20, 0x80, 0x84))
-    want = cap if exp_fps is None else exp_fps
+    # with sound the picture may take the sound's length (its own clock; the emulator's ms clock is up to 2 % off it)
+    want = exp_fps or (play if " snd=" in line and abs(play - cap) < cap / 32 else cap)
     assert cap > 0, f"{path.name}: no measured capture fps in the log"
     assert abs(play - want) < 0.011, f"{path.name}: play {play} != {want} (cap {cap})"
     assert abs(rate / scale - want) < 0.011, f"{path.name}: strh rate/scale {rate}/{scale} != {want}"
@@ -318,6 +321,7 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
         assert q.wait(rf"\[MJPEG\] SAVED C:\\KPHB\\MJPEG\\{name}", 35_000, at_rec), q.text()[-2500:]
         avi = sd / "KPHB/MJPEG" / name
         st = verify_avi(avi, w, h, 3, fps, q.text())
+        assert q.wait(r"\[MJPEG\] yw ctl=", 10_000, at_lv), q.text()[-2000:]  # every entry's diag lines, for the checks at the end
         print(f"  ok  {name} ({label}): {w}x{h} @ {st['r_frame_rate']}, 3 frames, {avi.stat().st_size} B")
 
     # 3. Preset 2: 2.5K Scope 1:1 unbinned (mode 0x09 -> 6000x1200 -> 2560x1088 @ 30p)
@@ -555,9 +559,12 @@ def card_full(q: Session, sd: Path, record, seq: int) -> None:
     frames = int(re.search(r" f=(\d+)", line)[1])
     data = avi.read_bytes()
     assert frames > 3 and len(data) <= limit, (line, len(data))
-    check_sound(avi, line, frames, 24)
+    check_sound(avi, line, frames, int.from_bytes(data[0x84:0x88], "little") / 1000)
     dec = subprocess.run(["ffmpeg", "-v", "error", "-i", str(avi), "-f", "null", "-"], capture_output=True, text=True)
     assert dec.returncode == 0 and not dec.stderr.strip(), dec.stderr
+    n = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-count_packets", "-show_entries", "stream=nb_read_packets",
+                        "-of", "csv=p=0", str(avi)], capture_output=True, text=True, check=True).stdout.strip()
+    assert int(n) == frames, f"{n} pictures played, {frames} in the index: torn data behind the index"
     print(f"  ok  card write failed mid-clip: {frames} frames kept, index matches, decodes; {line.split(' stop=')[1]}")
 
 
@@ -833,6 +840,7 @@ def run_sound_steps(q: Session, sd: Path, clip: Path) -> None:
     assert re.search(r" snd=\d+/0 ", line), line
     q.run(3000)
     assert state() == 12, f"level meter not running again after the clip: {state()}"
+    verify_avi(sd / f"KPHB/MJPEG/MJP_{seq:04d}.AVI", 1920, 800, None, None, q.text())
     print(f"  ok  clip in movie live view, the level meter is back: {line.split('wmax=')[1]}")
     movies = [movie.record(q, 1000)]            # the stock recorder, the app still on
     # A full press while a clip runs: the clip ends and the stock movie starts, with sound
@@ -850,6 +858,19 @@ def run_sound_steps(q: Session, sd: Path, clip: Path) -> None:
         movie.check(mov, log, red=False)
     print("  ok  stock movies after a clip, and out of a running one: sound unbroken")
     assert read_u32(q, svc + 0xC8) == listener
+
+    # The power switch mid-clip: the clip is finished before the supply goes
+    q.run(3000)
+    press_raw(q)
+    q.run(1000)
+    at = len(q.log)
+    q.hold("main", False)
+    assert q.wait(r"PPU and DC/DC Shut Down", 15_000, at), q.text()[-1500:]
+    seq += 1
+    line = saved_line(q.text(), f"MJP_{seq:04d}.AVI")
+    assert re.search(r" snd=\d+/0 ", line), line
+    verify_avi(sd / f"KPHB/MJPEG/MJP_{seq:04d}.AVI", 1920, 800, None, None, q.text())
+    print(f"  ok  power switch mid-clip: {line.split('wmax=')[1]}")
     no_firmware_errors(q)
 
 
