@@ -473,6 +473,8 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [x] A real KP file packed again is the same file byte for byte; greens equal to ffmpeg's (`test_dng_codec.py`, needs `ext/samples`)
 - [x] Star Trails app (INFO: lighten, or the mean of all shots as behind an ND filter); both apps take the newest DCIM folder's last DNGs, so nothing has to be copied or renamed
 - [ ] KP (owner): 3 DNG shots, then Star Trails with "Last 3 shots", then Grad ND: open `KPHB/TRAILS/TR0001.DNG` and `KPHB/GRADND/OUT.DNG` in a raw converter; note the seconds (QEMU instruction count: about 2 s per 24 MP shot plus the card)
+- [x] Star Trails takes hot pixels out from five shots on: they stand alone in the darkest value over the series (0.2 s more per 24 MP shot under icount; 420 pixels of 24.8 million on daylight shots)
+- [ ] KP (owner): Star Trails on a real night series: no coloured dots left, stars near the pole not dimmed
 - [ ] The preview inside the new DNG is still the first shot's: encode a new one with the hardware codec
 - [x] Astro Process takes the last DNG shot (half size, KP white balance and colours) and writes `KPHB\ASTRO\ASnnnn.BMP`; the colours follow the camera's own preview (correlation 0.98), darker, because the DNG's BaselineExposure (+0.5 EV) and the camera's tone curve are not applied
 - [ ] KP (owner): Astro Process on a real night-sky DNG: how it looks, how many seconds

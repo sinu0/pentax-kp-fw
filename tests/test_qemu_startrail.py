@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Star Trails (`startrail.kphb`) on QEMU: made-up shots in the KP's DNG layout with a star that moves one step per shot and
-its own noise floor. The saved DNG has every star, the brightest floor (or the mean), the header and preview of the first shot; a torn
+its own noise floor. The saved DNG has every star, the brightest floor (or the mean), no hot pixels (five shots or more), the header and preview of the first shot; a torn
 shot is counted as unread; the shots themselves are not touched."""
 import random
 import sys
@@ -15,6 +15,7 @@ from tests.dng_sample import make_kp_dng, read_kp_dng  # noqa: E402
 from tools import kp_app  # noqa: E402
 
 W, H, SHOTS = 96, 64, 6
+HOT = ((10, 10), (45, 33), (90, 5))
 
 
 def main():
@@ -25,6 +26,10 @@ def main():
     shots = [[[140 + rnd.randrange(40) for _ in range(W)] for _ in range(H)] for _ in range(SHOTS)]
     for i, rows in enumerate(shots):
         rows[20 + i][30 + 2 * i] = 9000 + i
+        for x, y in HOT:                                # the same in every shot
+            rows[y][x] = 3000 + rnd.randrange(200)
+        for dx, dy, v in ((0, 0, 6000), (1, 0, 2000), (-1, 0, 2000), (0, 1, 2000), (0, -1, 2000)):
+            rows[50 + dy][70 + dx] = v                  # a star at the pole: it stays, but lights the pixels beside it
     with tempfile.TemporaryDirectory(prefix="kp-trails-") as td:
         root, sd = kp_app.prepare("launcher", Path(td))
         (sd / "KPHB/APPS.INI").write_text("[Star Trails]\r\nbin=C:\\KPHB\\APPS\\STARTRL.KPHB\r\ndesc=t\r\n", newline="")
@@ -64,13 +69,15 @@ def main():
                     q.run(400)
                     continue
                 n = SHOTS - first
-                assert q.wait(rf"\[TRAILS\] saved C:\\KPHB\\TRAILS\\{name}\.DNG \w+ {W}x{H} shots={n - unread} unread={unread}", 15_000, at), \
+                assert q.wait(rf"\[TRAILS\] saved C:\\KPHB\\TRAILS\\{name}\.DNG \w+ {W}x{H} shots={n - unread} unread={unread} hot={3 if n - unread >= 5 else 0}", 15_000, at), \
                     q.text()[-1500:]
                 q.run(400)
                 got = read_kp_dng((sd / f"KPHB/TRAILS/{name}.DNG").read_bytes())
                 used = [s for i, s in enumerate(shots) if i >= first and i != 3]
                 mean = name == "TR0002"
                 want = [[(sum(v) + len(v) // 2) // len(v) if mean else max(v) for v in zip(*(s[y] for s in used))] for y in range(H)]
+                for x, y in HOT if len(used) >= 5 else ():
+                    want[y][x] = (want[y][x - 2] + want[y][x + 2] + 1) // 2
                 assert got == want, [(y, x) for y in range(H) for x in range(W) if got[y][x] != want[y][x]][:5]
                 print(f"  ok  {name}.DNG: {'mean' if mean else 'brightest'} of {len(used)} shots, {unread} unread")
             at = len(q.log)

@@ -20,8 +20,8 @@ them are in [features.md](features.md); native-menu ideas in [native-menu.md](na
 - **Waveform and false colour** on the camera, as Studio has them: waveform is cheap at 10 Hz; false colour needs per-pixel work
   on the display layer, so only for a frozen frame. S and M.
 - **Focus map after a stack**: which frame is sharp where, from the reduced previews, so a gap shows before the tripod moves. M.
-- **Star trails and lighten blend in the camera** from a series of DNGs: built 2026-12-23 (`startrail.kphb`). Open: closing the gaps
-  between shots, subtracting a dark frame, a preview of the result. S each.
+- **Star trails and lighten blend in the camera** from a series of DNGs: built 2026-12-23 (`startrail.kphb`). Hot pixels go out
+  without a dark frame (five shots or more). Open: closing the gaps between shots, a preview of the result. S each.
 - **Hyperfocal and depth-of-field box** from the lens position, focal length and aperture. S, but the distance table of a lens is
   only as good as its ROM.
 - **Studio: record MJPEG over USB** straight to the computer, with no card limit: the feed already carries JPEGs. M.

@@ -6,6 +6,8 @@
  * Interactive app from the Launcher's Apps tab. Works on the raw values: C:\KPHB\TRAILS\TRnnnn.DNG keeps the header, EXIF,
  * colours and white balance of the first shot of the series, so any raw converter opens it as a KP picture. The small
  * preview inside is still the first shot. The shots themselves are only read.
+ * From five shots on, hot pixels are taken out without a dark frame: the sky moves and they do not, so they stand alone in the
+ * darkest value of every pixel over the series.
  */
 #include <stdint.h>
 #include "kphb_api.h"
@@ -22,6 +24,8 @@ static const kphb_api_t *api;
 #define C_TEXT 0xFFF0F0F0u
 #define C_DIM  0xFF98A4B4u
 #define C_WARN 0xFFF0D050u
+#define HOT_SHOTS 5u
+#define HOT_MIN 200      /* of 16126 steps above the neighbours */
 #define MAX_DNG (64u * 1024u * 1024u)
 
 static uint32_t *fb;
@@ -127,8 +131,31 @@ static uint32_t reciprocal(uint32_t n) {
     return r ? q + 1u : q;
 }
 
+/* Row y of the picture: hot pixels get the mean of the two next ones of their colour. How many. */
+static uint32_t cool_row(const uint16_t *low, uint32_t w, uint32_t h, uint32_t y, uint16_t *out) {
+    const int32_t p = (int32_t)w;
+    uint32_t n = 0;
+    if (y < 3u || y + 3u >= h) return 0u;
+    for (uint32_t x = 3; x + 3u < w; x++) {
+        const uint16_t *c = low + y * w + x;
+        int32_t v = c[0] - HOT_MIN;
+        if (v <= c[-2] || v <= c[2] || v <= c[-2 * p] || v <= c[2 * p]) continue;
+        int32_t e = c[-2] > c[2] ? c[-2] : c[2], a = c[-1] - c[-3], b = c[1] - c[3], u = c[-p] - c[-3 * p], d = c[p] - c[3 * p];
+        e = (c[0] - e) >> 3;
+        /* a star that hardly moves (near the pole) or a lamp also lights the pixels beside it */
+        if (a > e || b > e || u > e || d > e) continue;
+        out[x] = (uint16_t)((out[x - 2u] + out[x + 2u] + 1u) >> 1);
+        n++;
+    }
+    return n;
+}
+
+static void darkest(uint16_t *low, const uint16_t *row, uint32_t w) {
+    for (uint32_t x = 0; x < w; x++) if (row[x] < low[x]) low[x] = row[x];
+}
+
 /* Rows 0..rows-1 of a shot added to the sums, or taken out again; the rows that could be read */
-static uint32_t add_rows(const dng_t *d, const uint8_t *b, uint32_t rows, int out, uint32_t *sum, uint16_t *row) {
+static uint32_t add_rows(const dng_t *d, const uint8_t *b, uint32_t rows, int out, uint32_t *sum, uint16_t *row, uint16_t *low) {
     dng_rd_t r;
     dng_read_start(&r, d, b);
     for (uint32_t y = 0; y < rows; y++, sum += d->w) {
@@ -136,6 +163,7 @@ static uint32_t add_rows(const dng_t *d, const uint8_t *b, uint32_t rows, int ou
         if (r.bad || (!out && !(y & 255u) && leave())) return y;
         if (out) for (uint32_t x = 0; x < d->w; x++) sum[x] -= row[x];
         else for (uint32_t x = 0; x < d->w; x++) sum[x] += row[x];
+        if (low && !out) darkest(low + y * d->w, row, d->w);
     }
     return rows;
 }
@@ -145,7 +173,8 @@ static const char *blend(void) {
     const uint32_t first = dcim.n - count;
     const char *err = "Not enough memory";
     uint8_t *b0 = 0, *b = 0, *strip = 0;
-    uint16_t *sum = 0, *row = 0;
+    uint16_t *sum = 0, *row = 0, *low = 0;
+    uint32_t hot = 0;
     uint32_t *tot = 0;     /* average: the sums; `sum` is the picture in lighten mode */
     uint32_t sz0 = 0, sz = 0, done = 0, skipped = 0, t0 = api->ticks_ms();
     dng_t *d0 = (dng_t *)api->alloc(2u * sizeof(dng_t)), *d = d0 + 1;
@@ -169,12 +198,14 @@ static const char *blend(void) {
                 row = (uint16_t *)api->alloc(d0->w * 2u);
                 if (!(average ? (void *)tot : (void *)sum) || !row) goto out;
                 for (uint32_t k = 0; average && k < n; k++) tot[k] = 0u;
+                if (count >= HOT_SHOTS) low = (uint16_t *)api->alloc(n * 2u);   /* without it the hot pixels stay */
+                for (uint32_t k = 0; low && k < n; k++) low[k] = 0xFFFFu;
             }
             if (average) {
-                uint32_t got = add_rows(cur, b, d0->h, 0, tot, row);
+                uint32_t got = add_rows(cur, b, d0->h, 0, tot, row, low);
                 if (got < d0->h && leave()) { err = "Stopped"; goto out; }
                 if (got < d0->h && !i) { err = "Cannot read the first shot"; goto out; }
-                if (got < d0->h) add_rows(cur, b, got, 1, tot, row);   /* a torn shot must not darken the lower part */
+                if (got < d0->h) add_rows(cur, b, got, 1, tot, row, 0);   /* a torn shot must not darken the lower part */
                 done += got == d0->h;
                 r.bad = 0u;
             } else {
@@ -185,6 +216,7 @@ static const char *blend(void) {
                 dng_row(&r, cur, i ? row : s);
                 if (r.bad) break;
                 for (uint32_t x = 0; i && x < d0->w; x++) if (row[x] > s[x]) s[x] = row[x];
+                if (low) darkest(low + y * d0->w, i ? row : s, d0->w);
                 if (!(y & 255u) && leave()) { err = "Stopped"; goto out; }
             }
             if (r.bad && !i) { err = "Cannot read the first shot"; goto out; }
@@ -210,7 +242,9 @@ static const char *blend(void) {
             const uint32_t *s = tot + y * d0->w;
             for (uint32_t x = 0; average && x < d0->w; x++)
                 row[x] = done == 1u ? (uint16_t)s[x] : (uint16_t)((uint64_t)(s[x] + (done >> 1)) * scale >> 32);
-            dng_put_row(&o, d0, average ? row : sum + y * d0->w);
+            uint16_t *line = average ? row : sum + y * d0->w;
+            if (low && done >= HOT_SHOTS) hot += cool_row(low, d0->w, d0->h, y, line);
+            dng_put_row(&o, d0, line);
         }
         len = dng_write_end(&o);
         if (!len) { err = "Cannot pack the picture"; goto out; }
@@ -218,13 +252,16 @@ static const char *blend(void) {
         if (!save(b0, d0, strip, len, b0 + rest, sz0 - rest, path)) { err = "Cannot write (card full?)"; goto out; }
     }
     p = put_s(status, "Saved "); p = put_s(p, path + 15); p = put_s(p, " of "); p = put_u(p, done); p = put_s(p, " shots");
-    if (skipped) { p = put_s(p, ", unread: "); put_u(p, skipped); }
-    api->printf("[TRAILS] saved %s %s %ux%u shots=%u unread=%u %u ms\n", path, average ? "average" : "lighten", d0->w, d0->h, done, skipped, api->ticks_ms() - t0);
+    if (skipped) { p = put_s(p, ", unread: "); p = put_u(p, skipped); }
+    if (hot) { p = put_s(p, ", hot pixels: "); put_u(p, hot); }
+    api->printf("[TRAILS] saved %s %s %ux%u shots=%u unread=%u hot=%u %u ms\n", path, average ? "average" : "lighten", d0->w, d0->h, done, skipped, hot,
+                api->ticks_ms() - t0);
     err = 0;
 out:
     if (strip) api->free(strip);
     if (row) api->free(row);
     if (sum) api->free(sum);
+    if (low) api->free(low);
     if (tot) api->free(tot);
     if (b) api->free(b);
     if (b0 && b0 != b) api->free(b0);
