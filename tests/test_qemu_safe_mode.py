@@ -1,7 +1,8 @@
 """Safe mode (QEMU, docs/mods.md "Safe mode"): a launcher card with PATCHER.KPHB and MODS.INI.
 Boot 1: the patcher applies the mod and creates C:\\KPHB\\BOOTING; the agent deletes it 5 s after the GUI has a
 mode. Boot 2, with a BOOTING mark left over: no mod word patched, the SAFE MODE line in PATCHER.LOG, "SAFE MODE" in
-the debug banner, and the mark deleted (not created again). Boot 3, without AGENT.KPHB: the mods are back and the
+the debug banner, and the mark deleted (not created again). The `auto=1` app starts by itself in boots 1 and 3, not in
+boot 2. Boot 3, without AGENT.KPHB: the mods are back and the
 menu deletes the mark.
 Run: .venv/bin/python -I tests/test_qemu_safe_mode.py. Skips without a QEMU build."""
 import shutil
@@ -35,6 +36,8 @@ def card(base):
     (root / "main.bin").write_bytes(mb)
     shutil.copy2(ROOT / "mods/assets/kphb/patcher.kphb", sd / "KPHB/PATCHER.KPH")
     (sd / "KPHB/MODS.INI").write_text("zebra_high=235\r\n")
+    (sd / "KPHB/APPS.INI").write_text("[Hello]\r\nbin=C:\\KPHB\\APPS\\HELLO.KPHB\r\nauto=1\r\n\r\n"   # no bg=1: not started
+                                     "[Histogram]\r\nbin=C:\\KPHB\\APPS\\LVHIST.KPHB\r\nbg=1\r\nauto=1\r\n", newline="")
     return root, sd
 
 
@@ -49,6 +52,7 @@ def mods_boot(sd, root, clearer):
         t_gui = q.guest_ms()
         q.run(3000)
         assert mark.exists(), "mark deleted before the stable point"
+        assert "[MENU] autostart C:\\KPHB\\APPS\\LVHIST.KPHB rc=1" in q.text(), q.text()[-1500:]
         if clearer == "AGENT":
             assert any("[AGENT] mods on: zebra_high" in l for _, l in q.log), q.text()[-1500:]
         assert q.wait(rf"\[{clearer}\] stable start: C:\\KPHB\\BOOTING deleted", 15_000), q.text()[-1500:]
@@ -79,6 +83,7 @@ def main():
             assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
             q.run(12_000)
             assert not mark.exists(), "boot 2: a mark was created in safe mode"
+            assert "[MENU] autostart left out" in q.text() and "LVHIST.KPHB rc=" not in q.text(), q.text()[-1500:]
         log = (sd / "KPHB/PATCHER.LOG").read_text()
         assert SAFE_LINE in log and "zebra" not in log, log
         print("  ok  boot 2: leftover mark -> SAFE MODE logged, banner, no mod words, mark deleted")
