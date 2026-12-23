@@ -75,7 +75,7 @@ One line per file in `docs/`. Each file's own header says what it covers and how
 ## Plans and logs
 
 - [night-shift-prompt](night-shift-prompt.md): Prompt template for an autonomous overnight work session.
-- [progress/](progress/): Night-shift session logs; currently `night-2026-11-27.md`.
+- [progress/](progress/): Closed tasks and run logs: `night-2026-11-27.md`, [done-2026-12-23.md](progress/done-2026-12-23.md) (moved out of the handoff).
 
 ## Historical (kept for reference; check against newer docs before relying on them)
 

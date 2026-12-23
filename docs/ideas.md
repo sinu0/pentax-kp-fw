@@ -2,7 +2,7 @@
 
 For the owner to choose from; nothing here is started unless it says so. Each idea rests on something that already works; the last
 column is the first step, always in QEMU. Size: S = hours, M = days, L = a week or more. Sony-style features and what blocks
-them are in [features.md](features.md); native-menu ideas in [native-menu.md](native-menu.md).
+them are in [features.md](features.md).
 
 ## Best value for the work
 
