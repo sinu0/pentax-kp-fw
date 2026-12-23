@@ -24,13 +24,13 @@
  */
 #include <stdint.h>
 #include "kphb_api.h"
+#include "kphb_shell.h"
 
 /* --- Verified fw 1.31 addresses --- */
 #define FW_ACRE_TSK         0x40326ECCu
 #define FW_EXT_TSK          0x40316B74u
 #define FW_DEL_TSK          0x403272F4u
 #define FW_KEY_EMULATE      0x40A57538u   /* (id, val): keys 0..52, fd=0x2c, rd=0x2d, md=0x0e, sfd=0x2f */
-#define FW_SHELL_EXEC       0x4073E4E4u   /* int Shell_ExecuteLine(const char *line) */
 #define FW_USB_DETECT       0x409C2B4Cu   /* int USB_Detect(void) -> 1 if sw_usb (0x1a) active */
 #define FW_GET_FILESVC      0x4073F0C0u   /* GetFileService() -> *(ret + 0x10) = FileSystemService* */
 #define FW_FS_FIND_FIRST    0x40703598u   /* (fs, dir, pattern, attr, find_ctx) -> ok */
@@ -185,17 +185,6 @@ static int streq(const char *a, const char *b) {
     return *a == *b;
 }
 
-static char to_upper(char c) {
-    return (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
-}
-
-static int starts_with_ci(const char *s, const char *pre) {
-    while (*pre) {
-        if (to_upper(*s++) != to_upper(*pre++)) return 0;
-    }
-    return 1;
-}
-
 static int contains_fwdc_root(const char *path) {
     /* Refuse any path with a component named FWDC* (also "C:\\FWDC232B.BIN\\" with a trailing separator) */
     if (starts_with_ci(path, "FWDC")) return 1;
@@ -203,43 +192,6 @@ static int contains_fwdc_root(const char *path) {
         if ((*p == '\\' || *p == '/') && starts_with_ci(p + 1, "FWDC")) return 1;
     }
     return 0;
-}
-
-static int contains_ci(const char *s, const char *sub) {
-    for (; *s; s++) {
-        const char *a = s, *b = sub;
-        while (*b && to_upper(*a) == to_upper(*b)) a++, b++;
-        if (!*b) return 1;
-    }
-    return 0;
-}
-
-static int shell_cmd_safe(const char *line) {
-    /* Defense in depth: block shell commands that could touch NAND, flash, EEPROM, calibration, or erase all media */
-    static const char *const blocked_pre[] = {
-        "MED_NF", "MED_MW", "MED_MRW", "MED_MINIT", "MED_DEL", "MED_FW", "MED_FP",
-        "MED_RM", "MED_COPY", "MED_UTEST", "MED_DMTEST",
-        "SYS_WRITE", "SYS_VENDOR", "SYS_CC", "SYS_CRASH",
-    };
-    static const char *const blocked_sub[] = {
-        "FORMAT", "FWUP", "NAND", "EEPROM", "FLASH",
-    };
-    while (*line == ' ' || *line == '\t') line++;
-    for (uint32_t i = 0; i < sizeof(blocked_pre) / sizeof(blocked_pre[0]); i++) {
-        if (starts_with_ci(line, blocked_pre[i])) return 0;
-    }
-    /* Check only the command token (first word) for dangerous substrings */
-    char tok[48];
-    uint32_t n = 0;
-    while (line[n] && line[n] != ' ' && line[n] != '\t' && n < sizeof(tok) - 1u) {
-        tok[n] = line[n];
-        n++;
-    }
-    tok[n] = 0;
-    for (uint32_t i = 0; i < sizeof(blocked_sub) / sizeof(blocked_sub[0]); i++) {
-        if (contains_ci(tok, blocked_sub[i])) return 0;
-    }
-    return 1;
 }
 
 static int path_write_ok(const char *path) {

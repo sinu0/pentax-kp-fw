@@ -89,6 +89,7 @@ Put the card in and switch the camera on normally. Hold **GREEN + INFO** to open
 - MJPEG video up to 3K, with 720p100 slow motion;
 - subject tracking in live view;
 - USER mode banks;
+- a Scripts tab for your own `C:\script\*.TTL` files (`docs/launcher-menu-plan.md`);
 - Doom.
 
 Without a card the camera starts stock.

@@ -11,17 +11,20 @@
  *   Info tab: board version, uptime and the keys held now (a live key tester).
  *   Crash tab: the last record of the agent's exception catcher (C:\KPHB\CRASH.TXT); OK deletes it. When the agent
  *   catches a fault (it parks the faulting task, the camera runs on) the menu opens on this tab by itself.
+ *   Scripts tab: C:\script\*.TTL; OK checks the whole file, closes the menu and runs it beside the camera (script_task).
  * INFO goes to the next tab.
  * Needs KPHB API v2 (loader_ram.bin).
  */
 #include <stdint.h>
 #include "kphb_api.h"
+#include "kphb_shell.h"
 #include "font8x16.h"
 
 #define W        KPHB_LCD_W
 #define H        KPHB_LCD_H
 #define MAX_APPS 20
 #define VIS_ROWS 9
+#define N_TABS   5
 #define HOLD_MS  300u
 
 /* 0xAABBGGRR */
@@ -46,7 +49,7 @@ typedef struct {
 
 static app_t apps[MAX_APPS];
 static int n_apps;
-static char status[48];
+static char status[80];
 static char crash[1024];   /* the last [CRASH] record */
 static int bsod;           /* the menu was opened by a caught fault: a blue screen until a key */
 #define C_BSOD   0xFFAA0000u   /* 0xAABBGGRR: the classic #0000AA */
@@ -323,6 +326,180 @@ static int crash_new(void) {
     return 1;
 }
 
+/* --- Scripts tab: C:\script\*.TTL --- */
+
+#define FW_ACRE_TSK        0x40326ECCu
+#define FW_KEY_EMULATE     0x40A57538u   /* (id, val): 0 down, 1 up, 0xFF the hardware owns the key again */
+#define FW_GET_FILESVC     0x4073F0C0u   /* *(ret + 0x10) = FileSystemService* */
+#define FW_FS_FIND_FIRST   0x40703598u   /* as agent.c fsls_scan */
+#define FW_FS_FIND_NEXT    0x40703640u
+#define FW_FS_FIND_CLOSE   0x407036B8u
+#define FW_FIND_INFO_INIT  0x404F4E00u
+#define FW_FIND_INFO_DTOR  0x404F4E64u
+#define SCRIPT_DIR         "C:\\script"
+
+/* What a script may send, after the shared filter. That one is a deny list for a person at a computer; a file needs an
+ * allow list: SYS_reg, SYS_dmafill, SYS_rcf, SYS_script, MED_mkdir A:... pass the deny list and can reach the NAND.
+ * rlsdrv_rls is out: in QEMU JigTestRelease does not return and leaves a mirror or charge drive on (decision #43). */
+static const char *const SCRIPT_CMDS[] = {"camctl_drivefocus", "camctl_rlvaf", "camctl_rlvmag", "SW_sws", "SW_swr", "SW_menu"};
+static const uint8_t SCRIPT_KEYS[] = {KPHB_KEY_SWR, KPHB_KEY_SWS, KPHB_KEY_MENU};   /* what the SW_ ones hold down */
+
+static char scripts[MAX_APPS][13];
+static int n_scripts;
+static char script[4096], script_name[13], script_end[80];   /* the file being run; how the last one ended */
+static volatile int script_run, script_stop, menu_up;
+static volatile uint32_t script_line;
+
+static void load_scripts(void) {
+    static uint8_t ctx[0x48];
+    uint32_t svc = ((uint32_t (*)(void))FW_GET_FILESVC)();
+    void *fs = svc ? *(void **)(svc + 0x10u) : 0;
+    n_scripts = 0;
+    if (!fs) return;
+    for (uint32_t i = 0; i < sizeof(ctx); i++) ctx[i] = 0;
+    ((void (*)(void *))FW_FIND_INFO_INIT)(ctx + 0x18);
+    int ok = ((int (*)(void *, const char *, const char *, uint32_t, void *))FW_FS_FIND_FIRST)(fs, SCRIPT_DIR, "*", 0, ctx);
+    for (int guard = 0; ok && guard < 512 && n_scripts < MAX_APPS; guard++) {
+        const char *name = (const char *)(ctx + 0x1C);   /* 8.3 */
+        uint32_t n = 0;
+        while (n < 12u && name[n]) n++;
+        if (n > 4u && starts_with_ci(name + n - 4, ".TTL")) copy_str(scripts[n_scripts++], name, n, sizeof(scripts[0]));
+        ok = ((int (*)(void *, void *))FW_FS_FIND_NEXT)(fs, ctx);
+    }
+    ((void (*)(void *, void *))FW_FS_FIND_CLOSE)(fs, ctx);
+    ((void (*)(void *))FW_FIND_INFO_DTOR)(ctx + 0x18);
+}
+
+static int script_cmd_ok(const char *cmd) {
+    if (!shell_cmd_safe(cmd)) return 0;
+    uint32_t n = 0;
+    while (cmd[n] && cmd[n] != ' ') n++;
+    for (uint32_t i = 0; i < sizeof(SCRIPT_CMDS) / sizeof(SCRIPT_CMDS[0]); i++)
+        if (str_eq_n(cmd, SCRIPT_CMDS[i], n)) return 1;
+    return 0;
+}
+
+/* The next statement: 1 sendln "..." (its text in cmd), 2 mpause (ms), 0 end of file, -1 anything else (the line in cmd). */
+static int ttl_next(const char **pp, uint32_t *line, char *cmd, uint32_t max, uint32_t *ms) {
+    const char *p = *pp;
+    int kind = -1;
+    for (; *p; p++) {
+        if (*p == ';') while (p[1] && p[1] != '\n') p++;
+        else if (*p == '\n') ++*line;
+        else if (*p != ' ' && *p != '\t' && *p != '\r') break;
+    }
+    if (!*p) return 0;
+    uint32_t n = 0;
+    while (p[n] && p[n] != '\r' && p[n] != '\n') n++;
+    copy_str(cmd, p, n, max);
+    const char *end = p + n;
+    int send = starts_with_ci(p, "sendln");
+    if (send || starts_with_ci(p, "mpause")) {
+        p += 6;
+        while (*p == ' ' || *p == '\t') p++;
+        const char *arg = p;
+        if (send && (*p == '"' || *p == '\'')) {
+            for (p++; p < end && *p != *arg; p++) {}
+            if (p < end && (uint32_t)(p - arg) <= max) {
+                copy_str(cmd, arg + 1, (uint32_t)(p++ - arg) - 1u, max);
+                kind = 1;
+            }
+        } else if (!send) {
+            while (*p >= '0' && *p <= '9') p++;
+            if (p > arg && p - arg <= 5) {   /* at most 99999 ms */
+                *ms = (uint32_t)parse_int(arg, (uint32_t)(p - arg));
+                kind = 2;
+            }
+        }
+        while (*p == ' ' || *p == '\t') p++;
+        if (p < end && *p != ';') kind = -1;
+    }
+    *pp = end;
+    return kind;
+}
+
+/* Runs `script` while the menu is closed: camctl_* wait without a timeout for an answer from the tasks the open menu has
+ * suspended. A task of its own, so that a command that never returns does not take the menu with it. */
+static void script_task(void) {
+    static char cmd[128];
+    for (;;) {
+        while (!script_run) api->sleep_ms(50);
+        const char *p = script;
+        uint32_t line = 1, ms = 0, sent = 0;
+        int k, rc = 0, keys = 0, main_on = api->key_is_down(KPHB_KEY_MAIN) != 0;
+        while ((k = ttl_next(&p, &line, cmd, sizeof(cmd), &ms)) > 0) {
+            script_line = line;
+            for (uint32_t t = 0; menu_up || (k == 2 && t < ms); t += 10u) {
+                if (script_stop || (main_on && !api->key_is_down(KPHB_KEY_MAIN))) break;
+                api->sleep_ms(10);
+            }
+            if (script_stop || (main_on && !api->key_is_down(KPHB_KEY_MAIN))) break;
+            if (k == 2) continue;
+            rc = ((int (*)(const char *))FW_SHELL_EXEC)(cmd);
+            sent++;
+            keys |= cmd[0] == 'S';   /* SW_... */
+            api->printf("[MENU] script line %u: %s rc=%d\n", line, cmd, rc);
+        }
+        for (int i = 0; keys && i < 2; i++) {   /* up, then the hardware's again: never leave the shutter held */
+            for (uint32_t j = 0; j < sizeof(SCRIPT_KEYS); j++)
+                ((int (*)(uint32_t, uint32_t))FW_KEY_EMULATE)(SCRIPT_KEYS[j], i ? 0xFFu : 1u);
+            api->sleep_ms(30);
+        }
+        char *q = put_s(put_s(script_end, script_name), k > 0 ? ": stopped at line " : ": done, commands ");
+        put_u(q, k > 0 ? line : sent);
+        api->printf("[MENU] script %s\n", script_end);
+        script_run = 0;
+    }
+}
+
+/* Check every line first, then start; 0 with the reason in `status` when nothing was started. */
+static int script_start(const char *name) {
+    static int tid;
+    char path[32], cmd[128];
+    uint32_t h = 0, size = 0, line = 1, ms;
+    int k, ok = 0;
+    if (script_run) {
+        script_stop = 1;
+        put_s(status, "stopping");
+        return 0;
+    }
+    put_s(put_s(path, SCRIPT_DIR "\\"), name);
+    if (api->file_open(path, KPHB_O_RDONLY, &h)) {
+        ok = api->file_size(h, &size) && size < sizeof(script) && api->file_read(h, script, size);
+        api->file_close(h);
+    }
+    if (!ok) {
+        put_s(status, "cannot read it, empty, or over 4 KB");
+        return 0;
+    }
+    script[size] = 0;
+    const char *p = script;
+    while ((k = ttl_next(&p, &line, cmd, sizeof(cmd), &ms)) > 0 && (k == 2 || script_cmd_ok(cmd))) {}
+    if (k) {
+        char *q = put_u(put_s(status, "refused, line "), line);
+        q = put_s(q, ": ");
+        copy_str(q, cmd, sizeof(cmd), sizeof(status) - (uint32_t)(q - status));
+        api->printf("[MENU] script %s %s\n", name, status);
+        return 0;
+    }
+    if (tid <= 0) {
+        static struct { uint32_t atr, exinf, task; int pri; uint32_t stksz, stk; } c = {2u /* TA_ACT */, 0, 0, 20, 0x8000u, 0};
+        c.task = (uint32_t)script_task;
+        c.stk = (uint32_t)api->alloc(c.stksz);
+        tid = c.stk ? ((int (*)(const void *))FW_ACRE_TSK)(&c) : 0;
+        if (tid <= 0) {
+            if (c.stk) api->free((void *)c.stk);
+            put_s(status, "no task or memory for the script");
+            return 0;
+        }
+    }
+    put_s(script_name, name);
+    script_stop = 0;
+    script_line = 0;
+    script_run = 1;
+    return 1;
+}
+
 /* --- screens --- */
 
 /* The record's lines one by one ("[CRASH] " stripped, at most n-1 chars); returns the next line or 0. */
@@ -370,10 +547,10 @@ static void draw(int tab, int sel) {
     fill(0, 0, W, H, C_BG);
     fill(0, 0, W, 48, C_BAR);
     text(16, 8, "KPHB", C_TEXT, 2);
-    static const char *const TABS[4] = {"Apps", "Mods", "Info", "Crash"};
-    for (int i = 0; i < 4; i++) {
-        if (i == tab) fill(120 + i * 128, 4, 120, 40, C_SEL);
-        text(136 + i * 128, 8, TABS[i], i == tab ? C_DARK : C_TEXT, 2);
+    static const char *const TABS[N_TABS] = {"Apps", "Mods", "Info", "Crash", "Scripts"};
+    for (int i = 0; i < N_TABS; i++) {
+        if (i == tab) fill(96 + i * 124, 4, 120, 40, C_SEL);
+        text(100 + i * 124, 8, TABS[i], i == tab ? C_DARK : C_TEXT, 2);
     }
     if (tab == 1) {
         int total = N_MODS + 1;
@@ -400,21 +577,27 @@ static void draw(int tab, int sel) {
         if (top + VIS_ROWS < total) text(W - 28, 60 + (VIS_ROWS - 1) * 36, "v", C_DIM, 2);
         text(24, H - 56, status, C_TEXT, 1);
         text(24, H - 32, "OK on/off  LEFT/RIGHT value  Save: applied at next start  INFO tab", C_DIM, 1);
-    } else if (tab == 0) {
-        if (!n_apps) text(24, 80, "no C:\\KPHB\\APPS.INI", C_DIM, 2);
+    } else if (tab == 0 || tab == 4) {
+        int n = tab ? n_scripts : n_apps;
+        if (!n) text(24, 80, tab ? "no C:\\script\\*.TTL" : "no C:\\KPHB\\APPS.INI", C_DIM, 2);
         int top = sel >= VIS_ROWS ? sel - VIS_ROWS + 1 : 0;
-        if (top + VIS_ROWS > n_apps) top = n_apps > VIS_ROWS ? n_apps - VIS_ROWS : 0;
-        for (int r = 0; r < VIS_ROWS && top + r < n_apps; r++) {
+        if (top + VIS_ROWS > n) top = n > VIS_ROWS ? n - VIS_ROWS : 0;
+        for (int r = 0; r < VIS_ROWS && top + r < n; r++) {
             int i = top + r;
             int y = 64 + r * 36;
             if (i == sel) fill(8, y, W - 16, 36, C_SEL);
-            text(24, y + 2, apps[i].name, i == sel ? C_DARK : C_TEXT, 2);
+            text(24, y + 2, tab ? scripts[i] : apps[i].name, i == sel ? C_DARK : C_TEXT, 2);
         }
         if (top > 0) text(W - 28, 64, "^", C_DIM, 2);
-        if (top + VIS_ROWS < n_apps) text(W - 28, 64 + (VIS_ROWS - 1) * 36, "v", C_DIM, 2);
-        if (sel < n_apps) text(24, H - 76, apps[sel].desc, C_DIM, 1);
-        text(24, H - 56, status, C_TEXT, 1);
-        text(24, H - 32, "UP/DOWN choose  OK run  INFO next tab  MENU close", C_DIM, 1);
+        if (top + VIS_ROWS < n) text(W - 28, 64 + (VIS_ROWS - 1) * 36, "v", C_DIM, 2);
+        if (!tab && sel < n) text(24, H - 76, apps[sel].desc, C_DIM, 1);
+        if (tab && script_run) {
+            char line[64];
+            put_u(put_s(put_s(line, script_name), " is running, OK stops it: line "), script_line);
+            text(24, H - 76, line, C_SEL, 1);
+        }
+        text(24, H - 56, tab && !status[0] ? script_end : status, C_TEXT, 1);
+        text(24, H - 32, tab ? "OK close the menu and run  INFO next tab  MENU close" : "UP/DOWN choose  OK run  INFO next tab  MENU close", C_DIM, 1);
     } else if (tab == 3) {
         if (!crash[0]) text(24, 80, "no crash caught", C_DIM, 2);
         int y = 60;
@@ -464,12 +647,14 @@ static void menu_session(int tab) {
     int main_on = api->key_is_down(KPHB_KEY_MAIN) != 0;
     /* Read MODS.INI before pausing stock tasks to avoid contending on FileSystemService locks */
     load_mods();
+    load_scripts();
     bsod = tab == 3;   /* opened by a caught fault: crash_new() just copied the record from the agent */
     if (!bsod) load_crash();
+    menu_up = 1;
     api->camera_pause(1);
     api->printf("[MENU] open\n");
     status[0] = 0;
-    int sel = 0;
+    int sel = 0, leave = 0;
     uint32_t info = 0;
     retakes = 0;
     shown = 0;
@@ -477,7 +662,7 @@ static void menu_session(int tab) {
     static const uint8_t nav[6] = {KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_LEFT, KPHB_KEY_RIGHT, KPHB_KEY_OK, KPHB_KEY_INFO};
     draw(tab, sel);
     wait_release();
-    for (;;) {
+    while (!leave) {
         if (api->key_is_down(KPHB_KEY_MENU) || api->key_is_down(KPHB_KEY_ERASE)) break;
         if (main_on && !api->key_is_down(KPHB_KEY_MAIN)) break;
         int dirty = 0;
@@ -496,11 +681,11 @@ static void menu_session(int tab) {
             }
             if (down && !prev[k]) {
                 dirty = 1;
-                int rows = tab == 0 ? n_apps : (tab == 1 ? N_MODS + 1 : 0);
+                int rows = tab == 0 ? n_apps : (tab == 1 ? N_MODS + 1 : (tab == 4 ? n_scripts : 0));
                 if (k == 0 && sel > 0) sel--;
                 if (k == 1 && sel + 1 < rows) sel++;
                 if (k == 5) {
-                    tab = (tab + 1) % 4;
+                    tab = (tab + 1) % N_TABS;
                     sel = 0;
                     status[0] = 0;
                 }
@@ -510,6 +695,7 @@ static void menu_session(int tab) {
                     mod_val[sel] = (int16_t)(v < m->min ? m->min : (v > m->max ? m->max : v));
                 }
                 if (tab == 1 && k == 4 && sel < N_MODS) mod_on[sel] ^= 1u;
+                if (tab == 4 && k == 4 && sel < n_scripts) leave = script_start(scripts[sel]);
                 if (tab == 3 && k == 4 && crash[0]) {
                     int ok = api->file_delete("C:\\KPHB\\CRASH.TXT");
                     crash[0] = 0;
@@ -548,6 +734,7 @@ static void menu_session(int tab) {
     shown = 0;
     wait_release();
     api->camera_pause(0);
+    menu_up = 0;
     api->printf("[MENU] close (OSD1 taken back %u times)\n", retakes);
 }
 
