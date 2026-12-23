@@ -11,12 +11,14 @@
  *   5. Fringe Reduction     - suppresses purple/magenta chromatic aberration star halos
  *   6. Shading (Vignette)   - radial r^2 corner illumination lift
  *
- * Reads C:\KPHB\ASTRO\IN.PPM (24-bit RGB P6), applies all 6 integer fixed-point stages,
- * and writes C:\KPHB\ASTRO\OUT.PPM.
+ * Works on the last DNG shot: half size (one pixel per 2 x 2 raw cell, 3008 x 2000), the shot's white balance, the KP's
+ * colours in sRGB, then all 6 integer fixed-point stages; the result is C:\KPHB\ASTRO\ASnnnn.BMP, nnnn = the shot's number.
+ * A picture C:\KPHB\ASTRO\IN.PPM (24-bit RGB P6) is taken instead when there is one: the result is OUT.PPM.
  */
 #include <stdint.h>
 #include "kphb_api.h"
 #include "font8x16.h"
+#include "kphb_dng.h"
 
 #define W KPHB_LCD_W
 #define H KPHB_LCD_H
@@ -40,8 +42,9 @@ static const char *const PARAM_NAMES[6] = {
 };
 
 static const kphb_api_t *api;
+#include "kphb_dcim.h"
 static uint32_t *fb;
-static char status[72];
+static char status[96];
 
 static uint32_t udiv(uint32_t n, uint32_t d) {
     if (!d) return 0u;
@@ -170,32 +173,174 @@ static void measure_metrics(const uint8_t *rgb, uint32_t w, uint32_t h,
     *out_peak = peak;
 }
 
-static int run_process(const uint8_t lv[6]) {
-    uint32_t h = 0, sz = 0;
-    if (!api->file_open("C:\\KPHB\\ASTRO\\IN.PPM", KPHB_O_RDONLY, &h)) {
-        put_s(status, "Missing C:\\KPHB\\ASTRO\\IN.PPM");
-        api->printf("[ASTROPROC] missing IN.PPM\n");
-        return 0;
-    }
-    if (!api->file_size(h, &sz) || sz == 0u || sz > 32u * 1024u * 1024u) {
-        api->file_close(h);
-        put_s(status, "Invalid IN.PPM size");
-        return 0;
-    }
-    uint8_t *buf = (uint8_t *)api->alloc(sz);
-    if (!buf) { api->file_close(h); return 0; }
-    int ok = api->file_read(h, buf, sz);
-    api->file_close(h);
-    if (!ok) { api->free(buf); return 0; }
+#define MAX_DNG (64u * 1024u * 1024u)
+#define BMP_HDR 54u
 
-    uint32_t iw = 0, ih = 0, hdr = 0;
-    if (!parse_ppm(buf, sz, &iw, &ih, &hdr)) {
+/* One picture on its way through the app. `file` is the whole output file, `rgb` the pixels in it */
+typedef struct { uint8_t *file, *rgb; uint32_t size, w, h, bmp; char out[40]; } pic_t;
+
+static uint8_t *load(const char *path, uint32_t max, uint32_t *sz) {
+    uint32_t h = 0;
+    uint8_t *buf = 0;
+    if (!api->file_open(path, KPHB_O_RDONLY, &h)) return 0;
+    if (api->file_size(h, sz) && *sz && *sz <= max && (buf = (uint8_t *)api->alloc(*sz)) && !api->file_read(h, buf, *sz)) {
         api->free(buf);
-        put_s(status, "IN.PPM is not valid P6 RGB");
+        buf = 0;
+    }
+    api->file_close(h);
+    return buf;
+}
+
+/* White balance gains, x 1024, green = 1: from AsShotNeutral in the first directory */
+static void white_balance(const uint8_t *b, uint32_t sz, uint32_t gain[3]) {
+    uint32_t o = dng_le(b + 4, 4), n = dng_le(b + o, 2);   /* dng_open checked that the directory is in the file */
+    gain[0] = gain[1] = gain[2] = 1024u;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t *e = b + o + 2u + 12u * i;
+        uint32_t v = dng_le(e + 8, 4);
+        if (dng_le(e, 2) != 50728u || dng_le(e + 4, 4) != 3u || v > sz || sz - v < 24u) continue;
+        for (uint32_t c = 0; c < 3u; c++) {
+            uint32_t num = dng_le(b + v + 8u * c, 4), den = dng_le(b + v + 8u * c + 4u, 4);
+            while (num > 0xFFFFu || den > 0x3FFFFFu) { num >>= 1; den >>= 1; }
+            uint32_t g = udiv(den << 10, num);
+            if (g >= 256u && g <= 8192u) gain[c] = g;
+        }
+    }
+}
+
+/* The raw data (RGGB) as half-size sRGB. 0 = damaged data */
+static int develop(const dng_t *d, const uint8_t *b, const uint32_t wb[3], uint32_t x0, uint32_t y0, uint32_t w, uint32_t h, uint8_t *out) {
+    /* camera colours after white balance -> linear sRGB, x 1024: the KP's own ColorMatrix2 (D65), rows add up to 1024 */
+    static const int16_t M[3][3] = {{1472, -596, 148}, {-176, 1468, -268}, {64, -512, 1472}};
+    /* linear 0..4095 -> sRGB: the first value that gives 0, 1, 2 .. 255 */
+    static const uint16_t FROM[256] = {
+    0, 1, 2, 3, 4, 6, 7, 8, 9, 11, 12, 13, 14, 16, 17, 19, 20, 22, 24, 26,
+    28, 30, 32, 34, 36, 39, 41, 44, 46, 49, 52, 55, 58, 61, 64, 67, 71, 74, 78, 81,
+    85, 89, 93, 97, 101, 105, 110, 114, 119, 123, 128, 133, 138, 143, 148, 154, 159, 165, 170, 176,
+    182, 188, 194, 200, 207, 213, 220, 226, 233, 240, 247, 254, 262, 269, 277, 284, 292, 300, 308, 316,
+    324, 333, 341, 350, 359, 368, 377, 386, 395, 404, 414, 424, 433, 443, 453, 463, 474, 484, 495, 506,
+    516, 527, 538, 550, 561, 573, 584, 596, 608, 620, 632, 645, 657, 670, 683, 696, 709, 722, 735, 749,
+    762, 776, 790, 804, 818, 833, 847, 862, 876, 891, 907, 922, 937, 953, 968, 984, 1000, 1016, 1033, 1049,
+    1066, 1082, 1099, 1116, 1133, 1151, 1168, 1186, 1204, 1222, 1240, 1258, 1277, 1295, 1314, 1333, 1352, 1371, 1390, 1410,
+    1430, 1449, 1469, 1490, 1510, 1530, 1551, 1572, 1593, 1614, 1635, 1657, 1678, 1700, 1722, 1744, 1767, 1789, 1812, 1835,
+    1857, 1881, 1904, 1927, 1951, 1975, 1999, 2023, 2047, 2072, 2096, 2121, 2146, 2171, 2196, 2222, 2248, 2273, 2299, 2326,
+    2352, 2378, 2405, 2432, 2459, 2486, 2514, 2541, 2569, 2597, 2625, 2653, 2682, 2710, 2739, 2768, 2797, 2827, 2856, 2886,
+    2916, 2946, 2976, 3006, 3037, 3068, 3099, 3130, 3161, 3193, 3224, 3256, 3288, 3321, 3353, 3386, 3418, 3451, 3485, 3518,
+    3551, 3585, 3619, 3653, 3687, 3722, 3756, 3791, 3826, 3862, 3897, 3933, 3968, 4004, 4040, 4077
+    };
+    static uint8_t gamma[4096];
+    static uint16_t row[2][16384];
+    for (uint32_t v = 0, i = 0; i < 4096u; i++) {
+        while (v < 255u && i >= FROM[v + 1u]) v++;
+        gamma[i] = (uint8_t)v;
+    }
+    /* 14-bit range 128..16254 to 0..4095: x 4095 / 16126 = 260 / 1024; a plain 16-bit file is taken as the same range */
+    int32_t gr = (int32_t)(wb[0] * 260u >> 10), gg = (int32_t)(wb[1] * 260u >> 10), gb = (int32_t)(wb[2] * 260u >> 10);
+    dng_rd_t r;
+    dng_read_start(&r, d, b);
+    for (uint32_t y = 0; y < y0; y++) dng_row(&r, d, row[0]);
+    for (uint32_t y = 0; y < h; y++) {
+        dng_row(&r, d, row[0]);
+        dng_row(&r, d, row[1]);
+        const uint16_t *a = row[0] + x0, *c = row[1] + x0;
+        for (uint32_t x = 0; x < w; x++, a += 2, c += 2, out += 3) {
+            int32_t p[3] = {((a[0] - 128) * gr) >> 10, ((a[1] + c[0] - 256) * gg) >> 11, ((c[1] - 128) * gb) >> 10};
+            for (uint32_t k = 0; k < 3u; k++) p[k] = p[k] < 0 ? 0 : p[k] > 4095 ? 4095 : p[k];   /* burnt out = white */
+            for (uint32_t k = 0; k < 3u; k++) {
+                int32_t v = (M[k][0] * p[0] + M[k][1] * p[1] + M[k][2] * p[2]) >> 10;
+                out[k] = gamma[v < 0 ? 0 : v > 4095 ? 4095 : v];
+            }
+        }
+        if (r.bad) return 0;
+    }
+    return 1;
+}
+
+static int load_ppm(pic_t *p) {
+    uint32_t hdr = 0;
+    p->file = load("C:\\KPHB\\ASTRO\\IN.PPM", 32u * 1024u * 1024u, &p->size);
+    if (!p->file) return 0;
+    if (!parse_ppm(p->file, p->size, &p->w, &p->h, &hdr)) {
+        api->free(p->file);
+        p->file = 0;
         return 0;
     }
+    p->rgb = p->file + hdr;
+    p->bmp = 0u;
+    put_s(p->out, "C:\\KPHB\\ASTRO\\OUT.PPM");
+    return 1;
+}
 
-    uint8_t *rgb = buf + hdr;
+static int load_dng(pic_t *p) {
+    static dcim_t dcim;
+    static dng_t d;
+    char path[40];
+    uint32_t sz = 0, wb[3];
+    if (!dcim_scan(&dcim)) { put_s(status, "No DNG in the last DCIM folder and no C:\\KPHB\\ASTRO\\IN.PPM"); return 0; }
+    dcim_path(&dcim, dcim.n - 1u, path);
+    uint8_t *b = load(path, MAX_DNG, &sz);
+    if (!b) { put_s(put_s(status, "Cannot read "), path); return 0; }
+    if (!dng_open(b, sz, &d)) { api->free(b); put_s(put_s(status, "Not a raw picture this app knows: "), path); return 0; }
+    /* the KP's frame: masked pixels and the converters' margin off (ActiveArea + DefaultCrop) */
+    int kp = d.w == 6112u && d.h == 4060u;
+    p->w = kp ? 3008u : d.w >> 1;
+    p->h = kp ? 2000u : d.h >> 1;
+    uint32_t line = p->w * 3u, pad = (4u - (line & 3u)) & 3u;
+    p->bmp = 1u;
+    p->size = BMP_HDR + (line + pad) * p->h;
+    p->file = (uint8_t *)api->alloc(p->size);
+    p->rgb = p->file + BMP_HDR;
+    white_balance(b, sz, wb);
+    int ok = p->file && develop(&d, b, wb, kp ? 60u : 0u, kp ? 44u : 0u, p->w, p->h, p->rgb);
+    api->free(b);
+    if (!ok) {
+        if (p->file) api->free(p->file);
+        put_s(put_s(status, p->file ? "Damaged file: " : "Not enough memory for "), path);
+        p->file = 0;
+        return 0;
+    }
+    char *q = put_s(p->out, "C:\\KPHB\\ASTRO\\AS");
+    for (uint32_t i = 0; i < 4u; i++) *q++ = path[21u + i];
+    put_s(q, ".BMP");
+    api->printf("[ASTROPROC] %s white balance %u %u %u\n", path, wb[0], wb[1], wb[2]);
+    return 1;
+}
+
+/* RGB rows in place to a BMP: blue first, rows padded to 4 bytes, top row first (negative height) */
+static void make_bmp(pic_t *p) {
+    uint32_t line = p->w * 3u, pad = (4u - (line & 3u)) & 3u;
+    for (uint32_t i = 0; i < p->w * p->h; i++) {
+        uint8_t *c = p->rgb + 3u * i, v = c[0];
+        c[0] = c[2];
+        c[2] = v;
+    }
+    if (pad)
+        for (uint32_t y = p->h; y--;) {
+            uint8_t *to = p->rgb + y * (line + pad), *from = p->rgb + y * line;
+            for (uint32_t i = line; i--;) to[i] = from[i];
+            for (uint32_t i = 0; i < pad; i++) to[line + i] = 0u;
+        }
+    uint8_t *f = p->file;
+    for (uint32_t i = 0; i < BMP_HDR; i++) f[i] = 0u;
+    f[0] = 'B'; f[1] = 'M';
+    dng_put32(f + 2, p->size);
+    dng_put32(f + 10, BMP_HDR);
+    dng_put32(f + 14, 40u);
+    dng_put32(f + 18, p->w);
+    dng_put32(f + 22, 0u - p->h);
+    f[26] = 1u;
+    f[28] = 24u;
+    dng_put32(f + 34, p->size - BMP_HDR);
+}
+
+static int run_process(const uint8_t lv[6]) {
+    static pic_t pic;
+    if (!load_ppm(&pic) && !load_dng(&pic)) {
+        api->printf("[ASTROPROC] %s\n", status);
+        return 0;
+    }
+    uint32_t iw = pic.w, ih = pic.h;
+    uint8_t *rgb = pic.rgb;
     uint32_t npix = iw * ih;
     uint32_t bg0, cor0, pur0, pk0;
     measure_metrics(rgb, iw, ih, &bg0, &cor0, &pur0, &pk0);
@@ -292,21 +437,25 @@ static int run_process(const uint8_t lv[6]) {
     uint32_t bg1, cor1, pur1, pk1;
     measure_metrics(rgb, iw, ih, &bg1, &cor1, &pur1, &pk1);
 
-    api->file_delete("C:\\KPHB\\ASTRO\\OUT.PPM");
+    if (pic.bmp) make_bmp(&pic);
+    if (KPHB_HAS(api, file_mkdir)) api->file_mkdir("C:\\KPHB\\ASTRO");
+    api->file_delete(pic.out);
     uint32_t oh = 0;
     int wok = 0;
-    if (api->file_open("C:\\KPHB\\ASTRO\\OUT.PPM", KPHB_O_CREATE, &oh)) {
-        wok = api->file_write(oh, buf, sz);
+    if (api->file_open(pic.out, KPHB_O_CREATE, &oh)) {
+        wok = api->file_write(oh, pic.file, pic.size);
         api->file_close(oh);
     }
-    api->free(buf);
+    api->free(pic.file);
+    if (!wok) api->file_delete(pic.out);   /* no half a picture on a full card */
     if (wok) {
-        char *p = put_s(status, "Saved OUT.PPM  bg:"); p = put_u(p, bg0); p = put_s(p, "->");
+        char *p = put_s(put_s(put_s(status, "Saved "), pic.out + 14), "  bg:"); p = put_u(p, bg0); p = put_s(p, "->");
         p = put_u(p, bg1); p = put_s(p, "  purple:"); p = put_u(p, pur0); p = put_s(p, "->"); put_u(p, pur1);
         api->printf("[ASTROPROC] done %ux%u bg=%u->%u corner=%u->%u purple=%u->%u peak=%u->%u\n",
                     iw, ih, bg0, bg1, cor0, cor1, pur0, pur1, pk0, pk1);
     } else {
-        put_s(status, "Failed writing C:\\KPHB\\ASTRO\\OUT.PPM");
+        put_s(put_s(status, "Failed writing "), pic.out);
+        api->printf("[ASTROPROC] %s\n", status);
     }
     return wok;
 }
@@ -332,7 +481,7 @@ static void draw(int sel, const uint8_t lv[6]) {
         text(644, y + 4, num, fg, 2);
     }
 
-    text(20, 366, "Input: C:\\KPHB\\ASTRO\\IN.PPM  ->  Output: C:\\KPHB\\ASTRO\\OUT.PPM", C_DIM, 1);
+    text(20, 366, "The last DNG shot  ->  C:\\KPHB\\ASTRO\\ASnnnn.BMP, half size (IN.PPM -> OUT.PPM)", C_DIM, 1);
     text(20, H - 56, status, C_OK, 1);
     text(20, H - 30, "UP/DOWN select   LEFT/RIGHT level (0..5)   OK process   ERASE/MENU back", C_DIM, 1);
     api->dcache_clean(fb, W * H * 4u);

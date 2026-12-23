@@ -10,9 +10,11 @@ verifies C:\\KPHB\\ASTRO\\OUT.PPM has:
   - Massively reduced purple star fringe
   - Preserved/bright star peak
 and exits cleanly back to the Launcher!
-"""
+Without IN.PPM the last DNG of the card (packed as the KP does) is developed at half size into ASTRO\\AS0012.BMP, the folder
+is made when missing, and with all sliders at 0 the pixels are the ones computed here."""
 import math
 import re
+import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -21,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from emu.targets.qemu import QEMU, Session  # noqa: E402
+from tests.dng_sample import make_kp_dng  # noqa: E402
 from tools import kp_app  # noqa: E402
 
 
@@ -48,6 +51,36 @@ def make_night_sky_ppm(w: int, h: int) -> bytes:
                 r, g, b = 180.0, 55.0, 175.0
             data.extend((min(255, int(r)), min(255, int(g)), min(255, int(b))))
     return f"P6\n{w} {h}\n255\n".encode("ascii") + bytes(data)
+
+
+CELLS = [(300, 300, 300), (2000, 1500, 900), (900, 2500, 1200), (600, 900, 3000), (8000, 8000, 8000), (16254, 16254, 16254)]
+M = ((1472, -596, 148), (-176, 1468, -268), (64, -512, 1472))   # astroproc.c: the KP's ColorMatrix2 to sRGB
+
+
+def srgb(cell):
+    """What a cell of raw (R, G, B) must look like; the sample has no AsShotNeutral, so white balance is 1."""
+    lin = [min(1.0, max(0.0, (v - 128) / 16126)) for v in cell]
+    out = [min(1.0, max(0.0, sum(m * v for m, v in zip(row, lin)) / 1024)) for row in M]
+    return [255 * (12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055) for v in out]
+
+
+def dng(w=60, h=32):
+    """Vertical bars of 10 raw pixels, RGGB."""
+    rows = []
+    for y in range(h):
+        rows.append([CELLS[x // 10][(y & 1) + (x & 1)] for x in range(w)])
+    return make_kp_dng(rows)
+
+
+def check_bmp(data, w=30, h=16):
+    line = (3 * w + 3) & ~3
+    assert data[:2] == b"BM" and struct.unpack_from("<I", data, 2)[0] == len(data) == 54 + line * h
+    assert struct.unpack_from("<IiiHH", data, 14) == (40, w, -h, 1, 24)
+    for y in range(h):
+        for x in range(w):
+            b, g, r = data[54 + y * line + 3 * x:][:3]
+            want = srgb(CELLS[x // 5])
+            assert max(abs(p - q) for p, q in zip((r, g, b), want)) < 3, ((x, y), (r, g, b), want)
 
 
 def main():
@@ -104,6 +137,32 @@ def main():
             assert q.wait(r"\[ASTROPROC\] close", 5000, at), q.text()[-1500:]
             assert q.wait(r"\[MENU\] back from Astro Process rc=0", 5000, at), q.text()[-1500:]
 
+            # No IN.PPM: the last DNG shot; all sliders to 0 = developed only
+            (adir / "IN.PPM").unlink()
+            ppm_out = (adir / "OUT.PPM").read_bytes()
+            (adir / "OUT.PPM").unlink()
+            adir.rmdir()
+            shots = sd / "DCIM/100_1223"
+            shots.mkdir(parents=True)
+            (shots / "IMGP0011.DNG").write_bytes(b"not this one")
+            (shots / "IMGP0012.DNG").write_bytes(dng())
+            q.run(400)
+            at = len(q.log)
+            q.press("ok", 150)
+            assert q.wait(r"\[ASTROPROC\] open", 5000, at), q.text()[-1500:]
+            q.run(400)
+            for i, presses in enumerate((3, 3, 2, 3, 4, 3)):
+                for key in ["down"] * bool(i) + ["left"] * presses:
+                    q.press(key, 100)
+                    q.run(100)
+            q.press("ok", 150)
+            assert q.wait(r"\[ASTROPROC\] done 30x16 ", 8000, at), q.text()[-1500:]
+            check_bmp((adir / "AS0012.BMP").read_bytes())
+            print("  ok  the last DNG developed at half size, colours and BMP as computed")
+            q.run(300)
+            q.press("erase", 150)
+            assert q.wait(r"\[MENU\] back from Astro Process rc=0", 5000, at), q.text()[-1500:]
+
             # Power switch off inside the app: it closes, so the paused camera can run and turn off
             q.run(400)
             at = len(q.log)
@@ -113,8 +172,7 @@ def main():
             q.hold("main", False)
             assert q.wait(r"\[ASTROPROC\] close", 5000, at), q.text()[-1500:]
 
-        out_path = adir / "OUT.PPM"
-        assert out_path.exists() and out_path.stat().st_size == len(make_night_sky_ppm(w, h))
+        assert len(ppm_out) == len(make_night_sky_ppm(w, h))
 
     print("qemu astroproc ok: sky darkened, color cast neutralized, purple fringe crushed, star peak boosted, clean exit")
 

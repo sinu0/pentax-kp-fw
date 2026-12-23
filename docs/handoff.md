@@ -472,7 +472,8 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [x] Star Trails app (INFO: lighten, or the mean of all shots as behind an ND filter); both apps take the newest DCIM folder's last DNGs, so nothing has to be copied or renamed
 - [ ] KP (owner): 3 DNG shots, then Star Trails with "Last 3 shots", then Grad ND: open `KPHB/TRAILS/TR0001.DNG` and `KPHB/GRADND/OUT.DNG` in a raw converter; note the seconds (QEMU instruction count: about 2 s per 24 MP shot plus the card)
 - [ ] The preview inside the new DNG is still the first shot's: encode a new one with the hardware codec
-- [ ] Astro Process reads only PPM: give it DNG input through `kphb_dng.h`
+- [x] Astro Process takes the last DNG shot (half size, KP white balance and colours) and writes `KPHB\ASTRO\ASnnnn.BMP`; the colours follow the camera's own preview (correlation 0.98), darker, because the DNG's BaselineExposure (+0.5 EV) and the camera's tone curve are not applied
+- [ ] KP (owner): Astro Process on a real night-sky DNG: how it looks, how many seconds
 
 ### Pre-record (`prerec_s` in MJPEG.INI, docs/mjpeg-video.md)
 - [x] RAW arms a loop in RAM, the next RAW (or a half press, or leaving live view) writes the last N seconds, every preset
