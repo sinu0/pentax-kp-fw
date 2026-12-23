@@ -137,16 +137,15 @@ static void jpg_block(jpg_t *j, int32_t *b, uint32_t c) {
     for (uint32_t k = 0; k < 64u; k++) {
         const uint32_t at = JPG_ZIGZAG[k];
         int32_t v = b[at], neg = v < 0;
-        uint32_t m = ((uint32_t)(neg ? -v : v) * rec[at] + (1u << 19)) >> 20, n = 0u, code;
+        uint32_t m = (uint32_t)(neg ? -v : v) * rec[at] + (1u << 19), n = 0u, code;
+        if (k && m < 1u << 20) { run++; continue; }   /* most of them */
+        m >>= 20;
         if (!k) {
             v = neg ? -(int32_t)m : (int32_t)m;
             int32_t diff = v - j->dc[c];
             j->dc[c] = v;
             neg = diff < 0;
             m = (uint32_t)(neg ? -diff : diff);
-        } else if (!m) {
-            run++;
-            continue;
         } else {
             if (m > 1023u) m = 1023u;
             for (; run > 15u; run -= 16u) jpg_put(j, ac[0xF0] & 0xFFFFu, ac[0xF0] >> 16);
@@ -167,14 +166,19 @@ static void jpg_rows(jpg_t *j, const uint8_t *rgb, uint32_t pitch) {
         int32_t yy[4][64], cb[64], cr[64];
         for (uint32_t i = 0; i < 64u; i++) cb[i] = cr[i] = 0;
         for (uint32_t y = 0; y < 16u; y++) {
-            const uint8_t *row = rgb + (y < rows ? y : rows - 1u) * pitch;
+            const uint8_t *p = rgb + (y < rows ? y : rows - 1u) * pitch + 3u * x0;
             int32_t *l = yy[(y >> 3) * 2u] + (y & 7u) * 8u, *cbr = cb + (y >> 1) * 8u, *crr = cr + (y >> 1) * 8u;
-            for (uint32_t x = 0; x < 16u; x++) {
-                const uint8_t *p = row + 3u * (x0 + x < j->w ? x0 + x : j->w - 1u);   /* the edge goes on */
+            for (uint32_t x = 0; x < 16u; x += 2u, l += 2) {
+                if (x == 8u) l += 56;
                 int32_t r = p[0], g = p[1], b = p[2];
-                l[x < 8u ? x : x + 56u] = ((19595 * r + 38470 * g + 7471 * b + 32768) >> 16) - 128;
-                cbr[x >> 1] += -11056 * r - 21712 * g + 32768 * b;
-                crr[x >> 1] += 32768 * r - 27440 * g - 5328 * b;
+                l[0] = ((19595 * r + 38470 * g + 7471 * b + 32768) >> 16) - 128;
+                if (x0 + x + 1u < j->w) p += 3;   /* the edge goes on */
+                const int32_t r1 = p[0], g1 = p[1], b1 = p[2];
+                l[1] = ((19595 * r1 + 38470 * g1 + 7471 * b1 + 32768) >> 16) - 128;
+                if (x0 + x + 2u < j->w) p += 3;
+                r += r1; g += g1; b += b1;
+                *cbr++ += -11056 * r - 21712 * g + 32768 * b;
+                *crr++ += 32768 * r - 27440 * g - 5328 * b;
             }
         }
         for (uint32_t i = 0; i < 64u; i++) {   /* the mean of four */
