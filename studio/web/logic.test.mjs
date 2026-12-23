@@ -58,6 +58,14 @@ test("validateJob accepts the contract examples and refuses bad input", () => {
   assert.match(validateJob({ type: "pull", from: 0, to: 10, duration_s: NaN }), /Duration/);
   assert.match(validateJob({ type: "interval", every_s: 30, frames: 10, bulb_s: 30 }), /bulb/);
   assert.equal(validateJob({ type: "interval", every_s: 35, frames: 10, bulb_s: 30 }), null);
+  const ramp = (o, r) => validateJob({ type: "interval", every_s: 10, frames: 10, bulb_s: null, ...o, ramp: { shutter_max_s: 6, iso_max: 3200, ...r } });
+  assert.equal(ramp(), null);
+  assert.equal(ramp({}, { shutter_max_s: null }), null);
+  assert.match(ramp({}, { shutter_max_s: 6.5 }), /Longest shutter/);
+  assert.match(ramp({ every_s: 60 }, { shutter_max_s: 40 }), /Longest shutter/);
+  assert.match(ramp({ every_s: 4 }, { shutter_max_s: null }), /interval/);
+  assert.match(ramp({ bulb_s: 2 }), /bulb/);
+  assert.match(ramp({}, { iso_max: null }), /ISO/);
   assert.match(validateJob({ type: "hdr" }), /Frames/);
   assert.match(validateJob({ type: "bracket" }), /Unknown/);
 });

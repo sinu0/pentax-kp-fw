@@ -263,7 +263,11 @@ export function createDemo({ onFrame, onEvent }) {
       job.done++;
       if (spec.type === "stack") { focus += spec.step; renderLv(); job.msg = `${newShot().name} at focus ${focus}`; }
       else if (spec.type === "pull") { focus = Math.round(spec.from + (spec.to - spec.from) * (EASE[spec.ease] || EASE.linear)(job.done / job.total)); renderLv(); job.msg = `focus ${focus}`; }
-      else job.msg = `${newShot().name}${spec.every_s > 1 ? " (demo runs 1 frame/s)" : ""}`;
+      else {
+        const ev = Math.min(job.done / 3, 6);
+        job.msg = `${newShot().name}${spec.every_s > 1 ? " (demo runs 1 frame/s)" : ""}`;
+        if (spec.ramp) job.msg += ` · 1/${Math.round(125 / 2 ** ev)} ISO 100 · light ${(-ev).toFixed(1)} EV, ${ev < 6 ? "falling" : "steady"}`;
+      }
       if (job.done >= job.total) {
         clearInterval(timers.get(job.id));
         job.state = "done";
