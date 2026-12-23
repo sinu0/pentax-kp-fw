@@ -1,5 +1,5 @@
 """What `usb_normal` and `eye_af_side` change in the camera, not only the words they patch (test_qemu_mods.py checks
-those). Both with AUTO_TEST_MODE / a face the QEMU KP does not have on its own:
+those):
 
 - usb_normal: AUTO_TEST_MODE on (its getter FUN_40416e00 returns 1, as on the owner's KP), the cable plugged into the
   running camera (kp-keys `usb`, switch 0x1a). Stock: the scheduler takes BuildSubOrderAutoTest ("PC DEBUG") and
@@ -9,11 +9,10 @@ those). Both with AUTO_TEST_MODE / a face the QEMU KP does not have on its own:
   patcher: a launcher card boots the TTL-script sub-order (5), and the scheduler's cable path (FUN_404e1db4) runs only
   in the Idle sub-order (3), so on a launcher boot a plug reaches neither path (docs/usb-live.md). icount, as the other mods tests (decision 35); ~80 s.
 - eye_af_side: launcher card, the patcher with eye_af_side=1 (MODS.INI), AF area setting 0x8f = 2 (face detection),
-  live view. QEMU has no face engine (0x24140000), so gdb puts one face with two eyes into the face data that
-  ContrastAfService copies each frame (+0x13460, right after FUN_409abee4 in FUN_405cd97c). A half press then programs
+  live view, a drawn face given to the detector (kp-stub-face.c, test_qemu_face.py). A half press then programs
   the AF detect unit's windows (0x20042400 + 0x80 i): stock (word 0x83A01003, poked back by the agent) 3 windows,
   face + eye 1 + eye 2; eye_af_side=1 two, face + eye 1; eye_af_side=2 (switched live) two, face + eye 2.
-Which physical eye is "eye 1" is the face library's order and needs the KP. Skips without QEMU or gdb."""
+Which physical eye is "eye 1" is the face library's order and needs the KP. Skips without QEMU, ffmpeg or magick."""
 import json
 import shutil
 import struct
@@ -25,20 +24,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from emu.targets.qemu import QEMU, Session, check_sock_path  # noqa: E402
+from emu.targets.qemu import QEMU, Session  # noqa: E402
+from tests.test_qemu_face import SRC, agent, draw  # noqa: E402
 from tools import kp_app  # noqa: E402
 
 PATCHES = json.loads((ROOT / "tools/mods_patches.json").read_text())
 AUTO_TEST = 0x40416E00      # AUTO_TEST_MODE getter (CameraModeData +0x14), docs/developers-mode.md
 AF_WIN = 0x20042400         # AF detect unit area i at + 0x80 i: +0x0c top, +0x10 left, +0x14 height, +0x18 width
-# gdb: one face with two eyes (main face block of ContrastAfService, docs/features.md 6), in the 720 x 480 AF space times
-# the service's scale (+0x15d60); offsets from the flag at +0x13460: face +4..+0x10, eye 1 +0x1c..+0x28, eye 2 +0x2c..+0x38
-FACE = {0x13464: 200, 0x13468: 200, 0x1346C: 260, 0x13470: 140,
-        0x1347C: 40, 0x13480: 30, 0x13484: 300, 0x13488: 190,
-        0x1348C: 40, 0x13490: 30, 0x13494: 380, 0x13498: 190}
-GDB_FACE = ("break *0x405cd9a4\ncommands\nsilent\nset $s = *(int*)($r7+0x15d60)\nif $s == 0\nset $s = 1\nend\n"
-            "set *(unsigned char*)($r7+0x13460) = 1\n"
-            + "".join(f"set *(int*)($r7+{off:#x}) = {v}*$s\n" for off, v in FACE.items()) + "continue\nend\n")
 
 
 def usb_plug(tmp, on):
@@ -80,51 +72,34 @@ def half_press(q):
     return win
 
 
-def agent(q, sd, line):
-    at = len(q.log)
-    (sd / "KPHB/AGENT.IN").write_bytes(f"{line}\r\n".encode())
-    assert q.wait(r"\[AGENT\] done", 8000, at), q.text()[-1500:]
-    out = (sd / "KPHB/AGENT.OUT").read_text()
-    assert "err" not in out, out
-    return out
-
-
 def eye_af(tmp):
-    """{stock, 1, 2: AF windows of a half press on the injected face}."""
+    """{stock, 1, 2: AF windows of a half press on the face}."""
     root, sd = kp_app.prepare("launcher", tmp)
     shutil.copy2(ROOT / "mods/assets/kphb/patcher.kphb", sd / "KPHB/PATCHER.KPHB")
     (sd / "KPHB/MODS.INI").write_text("eye_af_side=1\r\n")
-    sock = tmp / "gdb"
-    check_sock_path(sock)
-    with Session(sdcard=sd, root=root, lens="kaf", mode="icount", args=["-gdb", f"unix:{sock},server=on,wait=off"]) as q:
+    face = draw(tmp / "face.png", [(.25, .25, .25, .4)])[0]
+    with Session(sdcard=sd, root=root, lens="kaf", mode="icount") as q:
         assert (done := q.wait(r"\[PATCHER\] done: ok=\d+ err=\d+", 15_000)) and done.endswith("ok=1 err=0"), done
         assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
         q.run(2500)
         agent(q, sd, "setting set 0x8f 2")   # contrast-AF area: face detection
-        (tmp / "face.gdb").write_text(GDB_FACE)
-        gdb = subprocess.Popen(["gdb", "-batch", "-nx", "-ex", "set architecture arm", "-ex", "set pagination off",
-                                "-ex", f"target remote {sock}", "-x", str(tmp / "face.gdb"), "-ex", "continue"],
-                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        try:
-            q.run(500)
-            q.hold("live")
-            assert q.wait(r"New Mode Id 3$", 20_000), q.text()[-1500:]
-            q.run(2000)
-            res = {1: half_press(q)}
-            agent(q, sd, "mod eye_af_side 2")   # live, as the Mods tab does it
-            res[2] = half_press(q)
-            agent(q, sd, "mod eye_af_side off")
-            res["stock"] = half_press(q)
-            q.hold("live", False)
-        finally:
-            gdb.kill()
-            gdb.wait()
+        q.hold("live")
+        assert q.wait(r"New Mode Id 3$", 20_000), q.text()[-1500:]
+        q.qom_set(SRC, "source", str(tmp / "face.png"))
+        q.qom_set(SRC, "faces", ",".join(f"{v:.5f}" for r in face for v in r))
+        q.run(2000)
+        res = {1: half_press(q)}
+        agent(q, sd, "mod eye_af_side 2")   # live, as the Mods tab does it
+        res[2] = half_press(q)
+        agent(q, sd, "mod eye_af_side off")
+        res["stock"] = half_press(q)
+        q.hold("live", False)
     return res
 
 
 def main():
-    if not QEMU.exists() or not shutil.which("gdb"):
-        print("skip: needs QEMU and gdb")
+    if not QEMU.exists() or not shutil.which("ffmpeg") or not shutil.which("magick"):
+        print("skip: needs QEMU, ffmpeg and magick")
         return
     with tempfile.TemporaryDirectory(prefix="kp-modsb-") as td:
         td = Path(td)

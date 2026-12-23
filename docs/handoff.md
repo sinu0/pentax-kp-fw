@@ -203,7 +203,8 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [x] Movie recording in QEMU: 1080p24/25 and 720p50/60 (`tests/test_qemu_movie_modes.py`)
 - [ ] Movie recording in QEMU: 1080i (x264 has no field pictures), the 4 GB / 25 min limits (the free space is settable now: QOM `/machine/kp-files free-kb`, `tests/test_qemu_movie_card.py`), playback of a MOV in the camera
 - [x] QEMU: faces of the source picture for face AF (`kp-stub-face.c`, QOM `faces`, `tests/test_qemu_face.py`; `docs/features.md` 6)
-- [ ] QEMU: use `faces` instead of the gdb pokes in `tests/test_qemu_mods_behaviour.py`; run a face in movie standby
+- [x] `tests/test_qemu_mods_behaviour.py`: `eye_af_side` is tested on a face the emulated detector reports, no gdb pokes
+- [ ] QEMU: run a face in movie standby
 - [ ] KP (owner): does the live-view exposure follow a face when the AF area is not face detection, as in QEMU?
 - [ ] KP (owner): does holding the shutter through the end of a movie start a second clip? QEMU does
 - [x] QEMU: find which movie-standby blocks the emulator never frees, so LV after movie allocates over the KPHB slots 0x48000000..0x49C00000 and hangs (`docs/stage4-stage6.md`; the real KP is fine, 4 cycles checked). None: Pool 0 free total is constant over LV/movie cycles; the walk down is the firmware's first-fit pool (seen with agent lever holds, matches the KP overwrite), `tests/test_qemu_pool_cycles.py`
