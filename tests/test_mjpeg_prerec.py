@@ -37,7 +37,12 @@ static uint32_t g_aud_on, g_aud_dead, g_aud_got, g_aud_t0, g_aud_pos, g_aud_rp, 
 static uint32_t now, dead_at;                /* ms; the sound input dies then */
 static uint32_t ticks(void) { return now; }
 static void sleep_ms(uint32_t n) { now += n; }
-static const struct { uint32_t (*ticks_ms)(void); void (*sleep_ms)(uint32_t); } api_ = { ticks, sleep_ms }, *api = &api_;
+static uint32_t g_wr_run;
+static int go_write(void);
+static void nap(uint32_t n) { sleep_ms(n); if (g_wr_run) go_write(); }
+static int file_write(uint32_t h, const void *d, uint32_t n);
+static const struct { uint32_t (*ticks_ms)(void); void (*sleep_ms)(uint32_t); int (*file_write)(uint32_t, const void *, uint32_t); }
+    api_ = { ticks, nap, file_write }, *api = &api_;
 static void mem_zero(void *d, uint32_t n) { memset(d, 0, n); }
 static void cache_inv_dma(uint32_t a, uint32_t n) { (void)a; assert(n <= AUD_RING); }
 static void aud_poll(void) {                 /* the DMA: sample i has the value i + 1 */
@@ -48,6 +53,10 @@ static void aud_poll(void) {                 /* the DMA: sample i has the value 
     }
 }
 static void ring_submit(uint32_t len) { (void)len; abort(); }
+#define WR_CHUNK_BYTES 3000u
+static uint32_t g_wr_done, g_wr_fh, g_wr_max_ms, card_n;
+static uint8_t *card;                        /* what the writer task has written */
+static int file_write(uint32_t h, const void *d, uint32_t n) { (void)h; memcpy(card + card_n, d, n); card_n += n; return 1; }
 //CODE
 #define TOTAL 6000
 static uint32_t log_id[TOTAL * 4], log_len[TOTAL * 4];   /* id 0 = empty chunk */
@@ -58,6 +67,56 @@ static uint32_t log_id[TOTAL * 4], log_len[TOTAL * 4];   /* id 0 = empty chunk *
         if (!snd) first = v_; \
         if (!v_) alive = 0; else assert(alive && v_ == first + snd); } \
     bytes += 8 + n_; } while (0)
+/* RAW in the middle: the loop goes on as a clip while a writer of random speed empties the ring. Nothing kept is lost,
+ * every frame after it is there or counted as dropped, and the file is one unbroken row of chunks. */
+static void goes_on(void) {
+    static uint8_t jpg[4096];
+    uint32_t drops = 0, laps = 0, whole = 0;
+    for (uint32_t seed = 1; seed <= 400; seed++) {
+        srand(seed);
+        uint32_t sound = seed & 1, slow = seed % 4 == 3;
+        g_blk_size = 150000 + rand() % 60000;   /* the last sound chunk can have 64 KB */
+        g_ring = malloc(g_blk_size);
+        rec_t *r = &g_rec;
+        memset(r, 0, sizeof *r);
+        r->cur = g_ring; r->burst = 1; r->keep = 5 + rand() % 200;
+        card = malloc(8u << 20); card_n = g_wr_done = g_wr_run = 0;
+        g_aud_on = sound; g_aud_dead = g_aud_got = g_aud_t0 = g_aud_sil = now = g_idx_aud[0] = 0; dead_at = 0x7fffffff;
+        uint32_t per = 5 + rand() % 40, press = 2 + rand() % 200, count = press + 1 + rand() % 400, kept = 0, vd0 = 0;
+        for (uint32_t i = 1; i <= count; i++) {
+            uint32_t len = 8 + rand() % 3000, pos = r->pos;
+            if (i == press) {
+                g_go_sub = 0; loop_go(r, per * 1000); g_wr_run = 1;
+                kept = r->frames; vd0 = i - 1 - kept;
+                assert(kept);
+            }
+            memset(jpg, (int)i, len); memcpy(jpg, &i, 4);
+            now = (i + 1) * per;
+            assert(store_frame(jpg, len, i * per, i));
+            if (r->go) for (int k = rand() % (slow ? 2 : 6); k--;) go_write();
+            laps += r->go && r->pos < pos;
+        }
+        store_tail(r, per * 1000);
+        g_wr_run = 0;
+        while (g_go_sub != g_wr_done) assert(go_write());
+        assert(card_n == r->movi_bytes && card_n == g_wr_done);
+        uint32_t at = 0, f = r->frames, id, last = 0;
+        for (uint32_t i = 0; i <= f; i++) {
+            if (g_idx_aud[i]) { uint32_t n; assert(!memcmp(card + at, "01wb", 4)); memcpy(&n, card + at + 4, 4); assert(n == g_idx_aud[i]); at += 8 + n; }
+            if (i == f) break;
+            uint32_t len = g_idx_len[i], n;
+            memcpy(&n, card + at + 4, 4);
+            assert(g_idx_off[i] == at + 4 && !memcmp(card + at, "00dc", 4) && n == len);
+            if (len) { memcpy(&id, card + at + 8, 4); assert(id == vd0 + 1 + i && card[at + 7 + len] == (uint8_t)id); last = id; }  /* in its own place */
+            at += 8 + len + (len & 1);
+        }
+        assert(at == card_n && last && last <= count && f == last - vd0);
+        drops += r->dropped; whole += !r->dropped;
+        free(card); free(g_ring);
+    }
+    assert(laps > 300 && drops > 100 && whole > 150);
+    printf("ok: 400 clips that go on after RAW, %u laps, %u without a lost frame, %u frames lost to slow cards\n", laps, whole, drops);
+}
 int main(void) {
     static uint8_t jpg[4096];
     uint32_t laps = 0, moved = 0, sounds = 0;
@@ -119,6 +178,7 @@ int main(void) {
         free(file); free(g_ring);
     }
     assert(laps > 300 && moved > 20);
+    goes_on();
     printf("ok: 300 clips, %u laps, index moved %u times, %u with sound, which starts at most %d ms early\n", laps, moved, sounds, worst / 48);
 }
 """
@@ -132,6 +192,8 @@ def main():
     code = text[text.index("typedef struct {\n    uint8_t *cur;"):text.index("/* KP self-check") if "/* KP self-check" in text
                 else text.index("static int y_unwritten")]
     code = code[:code.index("\n}\n", code.index("static void store_tail(")) + 3]
+    code = text[text.index("#define GO_NONE"):text.index("static void writer_task(")] + code
+    code = code.replace('__asm__ volatile("dmb" : : : "memory");', "")
     with tempfile.TemporaryDirectory(prefix="kp-prerec-") as td:
         c, exe = Path(td) / "t.c", Path(td) / "t"
         c.write_text(HOST.replace("//CODE", code))

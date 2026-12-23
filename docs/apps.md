@@ -12,7 +12,7 @@ Most of this has only run in the emulator. What was checked on a real KP, and wh
 - GREEN: list of presets and quality. RAW: start and stop. After a new preset leave live view and enter it again.
 - Presets: 2000x1120 at 24, 2000x1328 (3:2) at 30, 2560x1088 at 30, 2992x1680 at 15 or 24, 2992x2000 at 22, 1920x1088 at 50, 1920x800 at 60, slow motion 1280x720 at 100, 960x544 at 150, 848x480 and 640x368 at 200 frames/s.
 - Sound: 48 kHz stereo from the camera's microphone, except in slow motion.
-- INFO in the list: pre-record of 3, 5 or 10 s (RAW then writes the seconds *before* the press), or a clip whenever something moves.
+- INFO in the list: pre-record of 3, 5 or 10 s (RAW then writes the seconds *before* the press), *5 s + ON* (the same, but the clip goes on until the next RAW), or a clip whenever something moves.
 - Clips: `KPHB\MJPEG\MJP_nnnn.AVI`. Settings: `KPHB\MJPEG.INI`, every key is in the head of `mods/assets/kphb/mjpeg.c`.
 
 ## From the shots on the card
