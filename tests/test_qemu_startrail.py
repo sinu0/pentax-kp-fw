@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Star Trails (`startrail.kphb`) on QEMU: made-up shots in the KP's DNG layout with a star that moves one step per shot and
-its own noise floor. The saved DNG has every star, the brightest floor, the header and preview of the first shot; a torn
+its own noise floor. The saved DNG has every star, the brightest floor (or the mean), the header and preview of the first shot; a torn
 shot is counted as unread; the shots themselves are not touched."""
 import random
 import sys
@@ -48,7 +48,12 @@ def main():
             q.press("ok", 150)
             assert q.wait(rf"\[TRAILS\] open, {SHOTS} DNG in C:\\DCIM\\100_1223", 5000, at), q.text()[-1500:]
             q.run(300)
-            for keys, first, unread, name in (((), 0, 1, "TR0001"), (("down", "right"), 3, 1, None), (("left",), 4, 0, "TR0002")):
+            for keys, first, unread, name in (((), 0, 1, "TR0001"), (("info",), 0, 1, "TR0002"), (("info", "down", "right"), 3, 1, None),
+                                               (("left",), 4, 0, "TR0003")):
+                if name == "TR0002":                    # torn in another way: whole length, but the data stops half-way
+                    whole = make_kp_dng(shots[3])
+                    files[3] = whole[:len(whole) // 2] + b"\xff\xd9" + whole[len(whole) // 2 + 2:]
+                    (dcim / "IMGP0023.DNG").write_bytes(files[3])
                 for key in keys:                        # "down" = -10 stops at 2 shots, "right" = 3, "left" = 2 again
                     q.press(key, 150)
                     q.run(200)
@@ -59,14 +64,15 @@ def main():
                     q.run(400)
                     continue
                 n = SHOTS - first
-                assert q.wait(rf"\[TRAILS\] saved C:\\KPHB\\TRAILS\\{name}\.DNG {W}x{H} shots={n - unread} unread={unread}", 15_000, at), \
+                assert q.wait(rf"\[TRAILS\] saved C:\\KPHB\\TRAILS\\{name}\.DNG \w+ {W}x{H} shots={n - unread} unread={unread}", 15_000, at), \
                     q.text()[-1500:]
                 q.run(400)
                 got = read_kp_dng((sd / f"KPHB/TRAILS/{name}.DNG").read_bytes())
                 used = [s for i, s in enumerate(shots) if i >= first and i != 3]
-                want = [[max(s[y][x] for s in used) for x in range(W)] for y in range(H)]
+                mean = name == "TR0002"
+                want = [[(sum(v) + len(v) // 2) // len(v) if mean else max(v) for v in zip(*(s[y] for s in used))] for y in range(H)]
                 assert got == want, [(y, x) for y in range(H) for x in range(W) if got[y][x] != want[y][x]][:5]
-                print(f"  ok  {name}.DNG: brightest of {len(used)} shots, {unread} unread")
+                print(f"  ok  {name}.DNG: {'mean' if mean else 'brightest'} of {len(used)} shots, {unread} unread")
             at = len(q.log)
             q.press("erase", 150)
             assert q.wait(r"\[TRAILS\] close", 5000, at), q.text()[-1500:]

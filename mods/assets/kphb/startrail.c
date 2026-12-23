@@ -1,6 +1,7 @@
 /*
- * Star Trails: the last N DNG shots of the newest DCIM folder become one picture that keeps the brightest value of every
- * pixel (lighten blend), so the stars draw their trails and the ground stays as in one shot.
+ * Star Trails: the last N DNG shots of the newest DCIM folder become one picture (INFO picks the way):
+ *   Lighten: the brightest value of every pixel, so the stars draw their trails and the ground stays as in one shot.
+ *   Average: the mean, as one long exposure behind an ND filter (smooth water, no passers-by), with less noise.
  *
  * Interactive app from the Launcher's Apps tab. Works on the raw values: C:\KPHB\TRAILS\TRnnnn.DNG keeps the header, EXIF,
  * colours and white balance of the first shot of the series, so any raw converter opens it as a KP picture. The small
@@ -27,7 +28,7 @@ static uint32_t *fb;
 static char status[96];
 static dcim_t dcim;
 static uint32_t count;           /* how many of the last shots */
-static int main_on;
+static int main_on, average;
 
 static void fill(int x, int y, int w, int h, uint32_t c) {
     for (int j = y; j < y + h; j++)
@@ -61,9 +62,9 @@ static void draw(void) {
     char line[96], *p;
     fill(0, 0, W, H, C_BG);
     fill(0, 0, W, 48, C_BAR);
-    text(16, 8, "Star Trails (lighten, DNG)", C_TEXT, 2);
+    text(16, 8, "Star Trails (DNG blend)", C_TEXT, 2);
     if (dcim.n >= 2u) {
-        p = put_s(line, "< Last "); p = put_u(p, count); p = put_s(p, " shots >");
+        p = put_s(line, "< Last "); p = put_u(p, count); p = put_s(p, " shots >  "); put_s(p, average ? "Average" : "Lighten");
         text(20, 90, line, C_TEXT, 2);
         dcim_path(&dcim, dcim.n - count, line);
         text(20, 140, line, C_DIM, 2);
@@ -76,7 +77,7 @@ static void draw(void) {
         text(20, 130, "in the newest DCIM folder.", C_TEXT, 2);
     }
     text(20, H - 80, status, C_WARN, 2);
-    text(20, H - 30, "LEFT/RIGHT 1   UP/DOWN 10   OK start (hold MENU: stop)   ERASE/MENU back", C_DIM, 1);
+    text(20, H - 30, "LEFT/RIGHT 1  UP/DOWN 10  INFO lighten/average  OK start (hold MENU: stop)  ERASE/MENU back", C_DIM, 1);
     api->dcache_clean(fb, W * H * 4u);
     api->osd_set_fb((uint32_t)fb, W, H, KPHB_LCD_PITCH);
 }
@@ -115,12 +116,37 @@ static int save(const uint8_t *head, const dng_t *d, const uint8_t *strip, uint3
     return ok;
 }
 
+/* 2^32 / n, rounded up: (sum * it) >> 32 is the mean for sums below 2^24 */
+static uint32_t reciprocal(uint32_t n) {
+    uint32_t q = 0, r = 0;
+    for (uint32_t i = 0; i < 33u; i++) {   /* long division: the processor has no divide instruction */
+        r = r << 1 | (i == 0u);
+        q <<= 1;
+        if (r >= n) { r -= n; q |= 1u; }
+    }
+    return r ? q + 1u : q;
+}
+
+/* Rows 0..rows-1 of a shot added to the sums, or taken out again; the rows that could be read */
+static uint32_t add_rows(const dng_t *d, const uint8_t *b, uint32_t rows, int out, uint32_t *sum, uint16_t *row) {
+    dng_rd_t r;
+    dng_read_start(&r, d, b);
+    for (uint32_t y = 0; y < rows; y++, sum += d->w) {
+        dng_row(&r, d, row);
+        if (r.bad || (!out && !(y & 255u) && leave())) return y;
+        if (out) for (uint32_t x = 0; x < d->w; x++) sum[x] -= row[x];
+        else for (uint32_t x = 0; x < d->w; x++) sum[x] += row[x];
+    }
+    return rows;
+}
+
 /* 0 = done, else what went wrong */
 static const char *blend(void) {
     const uint32_t first = dcim.n - count;
     const char *err = "Not enough memory";
     uint8_t *b0 = 0, *b = 0, *strip = 0;
     uint16_t *sum = 0, *row = 0;
+    uint32_t *tot = 0;     /* average: the sums; `sum` is the picture in lighten mode */
     uint32_t sz0 = 0, sz = 0, done = 0, skipped = 0, t0 = api->ticks_ms();
     dng_t *d0 = (dng_t *)api->alloc(2u * sizeof(dng_t)), *d = d0 + 1;
     char path[40], *p;
@@ -137,12 +163,23 @@ static const char *blend(void) {
         } else {
             dng_rd_t r;
             if (!i) {
-                sum = (uint16_t *)api->alloc(d0->w * d0->h * 2u);
+                uint32_t n = d0->w * d0->h;
+                if (average) tot = (uint32_t *)api->alloc(n * 4u);
+                else sum = (uint16_t *)api->alloc(n * 2u);
                 row = (uint16_t *)api->alloc(d0->w * 2u);
-                if (!sum || !row) goto out;
+                if (!(average ? (void *)tot : (void *)sum) || !row) goto out;
+                for (uint32_t k = 0; average && k < n; k++) tot[k] = 0u;
             }
+            if (average) {
+                uint32_t got = add_rows(cur, b, d0->h, 0, tot, row);
+                if (got < d0->h && leave()) { err = "Stopped"; goto out; }
+                if (got < d0->h && !i) { err = "Cannot read the first shot"; goto out; }
+                if (got < d0->h) add_rows(cur, b, got, 1, tot, row);   /* a torn shot must not darken the lower part */
+                done += got == d0->h;
+                r.bad = 0u;
+            } else {
             dng_read_start(&r, cur, b);
-            /* rows of a shot that turns out torn stay in: they are real pixels up to the tear */
+            /* the brightest rows of a shot that turns out torn stay in: they are real pixels up to the tear */
             for (uint32_t y = 0; y < d0->h; y++) {
                 uint16_t *s = sum + y * d0->w;
                 dng_row(&r, cur, i ? row : s);
@@ -152,6 +189,7 @@ static const char *blend(void) {
             }
             if (r.bad && !i) { err = "Cannot read the first shot"; goto out; }
             done += !r.bad;
+            }
         }
         skipped = i + 1u - done;
         if (!i) { b0 = b; sz0 = sz; }
@@ -160,16 +198,20 @@ static const char *blend(void) {
     }
     put_s(status, "Writing...");
     draw();
-    api->free(row);
-    row = 0;
     {
+        uint32_t scale = reciprocal(done);
         /* brighter pixels and more detail than one shot: up to 16 bits a sample, the noise of one shot is about 9 */
         uint32_t room = d0->w * d0->h * 2u + d0->w * 8u + 1024u, len, rest = d0->off + d0->len;
         dng_wr_t o;
         strip = (uint8_t *)api->alloc(room);
         if (!strip) goto out;
         dng_write_start(&o, d0, b0, strip, room);
-        for (uint32_t y = 0; y < d0->h; y++) dng_put_row(&o, d0, sum + y * d0->w);
+        for (uint32_t y = 0; y < d0->h; y++) {
+            const uint32_t *s = tot + y * d0->w;
+            for (uint32_t x = 0; average && x < d0->w; x++)
+                row[x] = done == 1u ? (uint16_t)s[x] : (uint16_t)((uint64_t)(s[x] + (done >> 1)) * scale >> 32);
+            dng_put_row(&o, d0, average ? row : sum + y * d0->w);
+        }
         len = dng_write_end(&o);
         if (!len) { err = "Cannot pack the picture"; goto out; }
         dng_patch(b0, d0, len);
@@ -177,12 +219,13 @@ static const char *blend(void) {
     }
     p = put_s(status, "Saved "); p = put_s(p, path + 15); p = put_s(p, " of "); p = put_u(p, done); p = put_s(p, " shots");
     if (skipped) { p = put_s(p, ", unread: "); put_u(p, skipped); }
-    api->printf("[TRAILS] saved %s %ux%u shots=%u unread=%u %u ms\n", path, d0->w, d0->h, done, skipped, api->ticks_ms() - t0);
+    api->printf("[TRAILS] saved %s %s %ux%u shots=%u unread=%u %u ms\n", path, average ? "average" : "lighten", d0->w, d0->h, done, skipped, api->ticks_ms() - t0);
     err = 0;
 out:
     if (strip) api->free(strip);
     if (row) api->free(row);
     if (sum) api->free(sum);
+    if (tot) api->free(tot);
     if (b) api->free(b);
     if (b0 && b0 != b) api->free(b0);
     api->free(d0);
@@ -213,12 +256,12 @@ void app_main(const kphb_api_t *a) {
     draw();
     wait_release();
 
-    static const uint8_t nav[5] = {KPHB_KEY_LEFT, KPHB_KEY_RIGHT, KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_OK};
+    static const uint8_t nav[6] = {KPHB_KEY_LEFT, KPHB_KEY_RIGHT, KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_OK, KPHB_KEY_INFO};
     static const int8_t step[4] = {-1, 1, 10, -10};
-    uint32_t prev = 31u;
+    uint32_t prev = 63u;
     while (!leave()) {
         uint32_t now = 0;
-        for (uint32_t k = 0; k < 5u; k++) now |= (api->key_is_down(nav[k]) ? 1u : 0u) << k;
+        for (uint32_t k = 0; k < 6u; k++) now |= (api->key_is_down(nav[k]) ? 1u : 0u) << k;
         uint32_t hit = now & ~prev;
         prev = now;
         for (uint32_t k = 0; k < 4u; k++)
@@ -227,6 +270,7 @@ void app_main(const kphb_api_t *a) {
                 count = (uint32_t)(v > (int32_t)dcim.n ? (int32_t)dcim.n : v);
                 if (v < 2) count = dcim.n < 2u ? dcim.n : 2u;
             }
+        if (hit & 32u) average ^= 1;
         if ((hit & 16u) && count >= 2u) {
             const char *err = blend();
             if (err) {
@@ -235,7 +279,7 @@ void app_main(const kphb_api_t *a) {
             }
             draw();
             wait_release();
-            prev = 31u;
+            prev = 63u;
         } else if (hit) {
             draw();
         }

@@ -13,7 +13,7 @@ them are in [features.md](features.md); native-menu ideas in [native-menu.md](na
 | 3 | **Time-lapse with ramping** (day to night) | no jumps in brightness at sunset | the live-view exposure the agent already sends to Studio; `setting_set`; Studio's interval job | M | needs live view between shots, or metering on the last picture; wear: one shutter action per frame | Studio job first, in-camera app after |
 | 4 | **Settings per lens**: a USER Mode BOX slot chosen by the lens on the camera | AF fine adjustment, crop, SR focal length and Fx keys follow the lens | `userbox`, lens ROM id from `CameraInformationService` | S | must not change settings behind the owner's back: ask on the screen first | show the lens id in Camera info |
 | 5 | **Several background apps at once** (open), **started at boot** (built: `auto=1`, 2026-12-23) | histogram box, Fx While Pressed and MJPEG together, without a visit to the menu | the menu's `bg=1` start; now one overlay at a time | M | the loader has 0 bytes left, so MENU has to do it; two apps on one OSD layer must share it | two apps on their own halves of one layer |
-| 6 | **ND filter without a filter**: average 16..256 live-view frames into one picture | smooth water in daylight, less noise, no shutter wear | full-size slots of the MJPEG 3K preset (3000x2000), 16-bit sums | M | about 6 million pixels per frame: see "Processor" below for whether it keeps up | average in QEMU, count instructions |
+| 6 | **ND filter without a filter** (from normal DNG shots: built, Star Trails in average mode; without shutter wear: open): average 16..256 live-view frames into one picture | smooth water in daylight, less noise, no shutter wear | full-size slots of the MJPEG 3K preset (3000x2000), 16-bit sums | M | about 6 million pixels per frame: see "Processor" below for whether it keeps up | average in QEMU, count instructions |
 
 ## More to try later
 - **Sound in MJPEG clips**: a second AVI stream from the movie audio driver. QEMU now makes a 1 kHz tone, so sync can be tested. M.
@@ -21,7 +21,7 @@ them are in [features.md](features.md); native-menu ideas in [native-menu.md](na
   on the display layer, so only for a frozen frame. S and M.
 - **Focus map after a stack**: which frame is sharp where, from the reduced previews, so a gap shows before the tripod moves. M.
 - **Star trails and lighten blend in the camera** from a series of DNGs: built 2026-12-23 (`startrail.kphb`). Open: closing the gaps
-  between shots, subtracting a dark frame, averaging instead of lighten (less noise, smooth water), a preview of the result. S each.
+  between shots, subtracting a dark frame, a preview of the result. S each.
 - **Hyperfocal and depth-of-field box** from the lens position, focal length and aperture. S, but the distance table of a lens is
   only as good as its ROM.
 - **Studio: record MJPEG over USB** straight to the computer, with no card limit: the feed already carries JPEGs. M.

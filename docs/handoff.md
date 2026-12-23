@@ -459,7 +459,7 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 ### DNG apps: Star Trails and Grad ND (`kphb_dng.h`)
 - [x] Read and write the KP's own DNG (one lossless JPEG strip, 14 bits). Grad ND refused every real KP DNG before: it knew only plain 16-bit files, and its test used one
 - [x] A real KP file packed again is the same file byte for byte; greens equal to ffmpeg's (`test_dng_codec.py`, needs `ext/samples`)
-- [x] Star Trails app; both apps take the newest DCIM folder's last DNGs, so nothing has to be copied or renamed
+- [x] Star Trails app (INFO: lighten, or the mean of all shots as behind an ND filter); both apps take the newest DCIM folder's last DNGs, so nothing has to be copied or renamed
 - [ ] KP (owner): 3 DNG shots, then Star Trails with "Last 3 shots", then Grad ND: open `KPHB/TRAILS/TR0001.DNG` and `KPHB/GRADND/OUT.DNG` in a raw converter; note the seconds (QEMU instruction count: about 2 s per 24 MP shot plus the card)
 - [ ] The preview inside the new DNG is still the first shot's: encode a new one with the hardware codec
 - [ ] Astro Process reads only PPM: give it DNG input through `kphb_dng.h`
