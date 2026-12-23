@@ -174,7 +174,7 @@ A cheaper partial lever exists: the 1.36 safety margin in 0x408e7664 (`add r0, r
 - **SD card.** At ×2 the worst case is 46.7 × 1.36 ≈ 64 Mbit/s ≈ 8 MB/s. A UHS-I U3 card manages that easily, an old Class 10 card may not. The firmware's write-speed or buffer-full handling is not mapped.
 - **Heat.** The 25-minute cap may also protect the sensor and body from heat. The KP manual mentions a stop on overheating (recalled from memory); that code path has not been located.
 - **Remaining-time display.** It uses the same calculation, so a patched body will correctly show shorter remaining times.
-- **Flashing.** A patch needs the LZ repacker and the header checksums, which `docs/handoff.md` lists as open tasks. Nothing has been flashed.
+- **Flashing.** `tools/kpmod.py build` makes and checks an update file (`docs/mods.md`). None has been flashed; on the KP the same change runs in RAM as the runtime mod `bitrate_factor_pct`.
 - **Open questions for the integrator to track in `docs/handoff.md`:**
   - confirm the star labels (menu code for setting 0x21b);
   - confirm the movie fps and size lists in the menu;

@@ -1,7 +1,7 @@
 # Pentax KP Homebrew Launcher Menu & App Ecosystem — Plan
 
 **Target:** 100% zero-flash on stock official **Pentax KP fw 1.31** (`C:\script\startup.ttl` → `loader_ram.bin` at `0x48F00000`).
-**Status:** Design plan (shared for review between user, Antigravity, and Claude on branch `emu-level1`).
+**Status (2026-12-23):** Phase 1 is built and in use, with five tabs (Apps, Mods, Info, Crash, Scripts) and 22 entries in `APPS.INI`; sections 2 to 5 are the original design, and "Phase 1 as built" and the dated notes after it are what exists. For the photographer: [apps](apps.md).
 
 ---
 
@@ -188,11 +188,11 @@ the sections is the order in the menu.
 ### Phase 2 — Live Mods Editor + Multi-Launch I-Cache Safety
 - [ ] Verify `ICIALLU` (`svc` stub in SRAM `0x01004240` or PIC Pool-0 dynamic loading) on QEMU Cortex-A9 so multiple apps can be launched/closed repeatedly in one power cycle without rebooting.
 - [x] Add **Mods tab** to `menu.c` (edit & save `MODS.INI` on camera; applied at the next start)
-- [ ] Apply Mods-tab changes live without a restart (the patcher checks stock values, so it needs the current ones)
+- [x] Apply Mods-tab changes live without a restart (`docs/mods.md` "Live switching")
 - [ ] Investigate `DebugMode` banner timing/source (check `0x40e31370` on fast boot without `DUMP.REQ`, and check `0x40e31754` / status-screen redraw if needed).
 
 ### Phase 3 — Audio & Future Apps
-- [ ] **Doom sound:** Reverse-engineer `AudioService` (`0x408d63d8` / `0x408d6588`, already seen in `Scheduler::Create`) / speaker PCM DMA so Doom & emulators get real sound through the camera speaker.
+- [x] **Doom sound** (built, `mods/assets/kphb/doom/kp_sound.c`; gaps on the KP are an open handoff task): Reverse-engineer `AudioService` (`0x408d63d8` / `0x408d6588`, already seen in `Scheduler::Create`) / speaker PCM DMA so Doom & emulators get real sound through the camera speaker.
 - [ ] **Retro emulators:** CHIP-8 / Game Boy (`Peanut-GB`, single-header pure C!) / NES — all integer-only, tiny memory, great fit for the KP's D-pad + rear buttons.
 - [ ] **Magic-Lantern-style photo tools:**
   - Advanced intervalometer / astro bulb timer / exposure bracketing

@@ -124,7 +124,7 @@ The drawing path itself was not run in the emulator: it needs live `GuiPicture`,
 4. Results:
    - `OUT_DIR/Icon.bin` replaces `A:\Icon\Icon.bin` in the resources.
    - `OUT_DIR/main.bin` is written when any stream length changed. It is `main.bin` with the index table replaced, and nothing else.
-5. Repack the firmware file from the new `main.bin` and resources and fix the checksums. This step does not exist yet: the LZ compressor and the header checksums are open tasks in `docs/handoff.md`. Nothing is flashed without the owner's approval.
+5. Repack the firmware file from the new `main.bin` and resources and fix the checksums. `tools/kpmod.py build` does steps 3 to 5 for a mod that calls `fw.icon(id, png)` (`docs/mods.md`, example `mods/icon_example.py`). Nothing is flashed without the owner's approval.
 
 ### What changes in main.bin
 

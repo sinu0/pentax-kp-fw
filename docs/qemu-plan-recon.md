@@ -1,5 +1,7 @@
 # QEMU plan: reconnaissance (2026-11-25)
 
+> Files under `emu/soc/`, `tests/test_soc_*.py` and `soc run` belong to the Python emulator retired on 2026-11-30 (decision #38); read them with `git show 43767fb:<path>`.
+
 Input for decision #27 (level-2 emulator moves to QEMU). The owner then changed the scope: **KP devices and the board are written in C**, like QEMU and qemu-expeed. Rust is not the target.
 
 Marks: **[code]** = read in source. **[doc]** = read in project docs or headers. **[guess]** = ours, not checked.

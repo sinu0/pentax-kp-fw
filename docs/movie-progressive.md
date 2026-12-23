@@ -1,6 +1,6 @@
 # movie_progressive: why 1080p50/60 hangs the KP
 
-Static analysis of fw 1.31, 2026-11-29 (no QEMU run: the emulator has no H.264 codec model, see `movie-qemu-plan.md`). Tags: [F] read in code or disassembly, [KP] seen on the camera, [G] guess. The mod (`movie_progressive`, patch `mov_prog`) turns `mov r0,#1` at 0x408E71D0 into `mov r0,#0`, so `MovieService::IsInterlace` 0x408E71A4 returns 0 for size 1 (1080) at fps enum 3/4 (50/59.94).
+Static analysis of fw 1.31, 2026-11-29 (no QEMU run: the emulator had no H.264 codec model then; it has one since 2026-12-23, but its encoder never runs late, so it does not show this hang, see `movie-qemu-plan.md`). Tags: [F] read in code or disassembly, [KP] seen on the camera, [G] guess. The mod (`movie_progressive`, patch `mov_prog`) turns `mov r0,#1` at 0x408E71D0 into `mov r0,#0`, so `MovieService::IsInterlace` 0x408E71A4 returns 0 for size 1 (1080) at fps enum 3/4 (50/59.94).
 
 ## Verdict
 

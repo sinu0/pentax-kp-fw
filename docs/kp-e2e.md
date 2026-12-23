@@ -52,6 +52,6 @@ MENU); `tests/test_qemu_mods.py` runs them all together.
 ### QEMU and the KP: known differences
 
 - [ ] After movie standby QEMU's Pool 0 reaches down over the KPHB slots and LV after movie overwrites the modules; the KP keeps them (`docs/stage4-stage6.md`)
-- [ ] No viewfinder metering in QEMU (AeSensorControl stub): Tv/Av stay empty on the status screen (`docs/qemu-plan.md` Q8)
+- [x] Viewfinder metering: QEMU meters from `/machine scene-ev`, and the status screen shows Tv/Av (`tests/test_qemu_ae.py`, `docs/qemu-plan.md` Q8)
 - [ ] QEMU runs on DC IN: no battery levels, no battery sag under load
-- [ ] Movie recording is not modelled: the recording mods' effects are checked on the KP only. Face detection reports the faces it is given (`tests/test_qemu_face.py`), it does not find them in the picture. `tests/test_qemu_mods_behaviour.py` covers `usb_normal` (cable plug, kp-keys `usb`, with AUTO_TEST_MODE forced) and `eye_af_side` (a face put into the AF data with gdb)
+- [ ] Movie recording is modelled since 2026-12-23 (`docs/movie-qemu-plan.md`), but progressive only and with an encoder that never runs late, so whether the KP keeps up with a higher bitrate is checked on the KP only. Face detection reports the faces it is given (`tests/test_qemu_face.py`), it does not find them in the picture. `tests/test_qemu_mods_behaviour.py` covers `usb_normal` (cable plug, kp-keys `usb`, with AUTO_TEST_MODE forced) and `eye_af_side` (a face put into the AF data with gdb)

@@ -1,5 +1,7 @@
 # SD Writer: files, NAND layout and safety (fw 1.31)
 
+> Files under `emu/soc/`, `tests/test_soc_*.py` and `soc run` belong to the Python emulator retired on 2026-11-30 (decision #38); read them with `git show 43767fb:<path>`. On QEMU: `qemu/hw/misc/kp-nandc.c`, `tests/test_qemu_sdwriter.py`.
+
 The SD Writer is the factory NAND writer at the start of `main.bin` (0x40000000..0x40017000). `main` jumps to it when the boot buttons are held (`--set boot_pins=0`). Its main flow is `FUN_40006adc`. All pseudo-C is in `unpacked/decomp/_unnamed/40000000/`.
 
 Facts come from the code and from emulator runs. Lines marked **(inferred)** or **hypothesis** are not proven.
@@ -21,13 +23,10 @@ Build the card files, run the SD Writer against them, then boot from the NAND it
 
 ```sh
 .venv/bin/python -I tools/pfw.py sdwriter /tmp/card            # SDRAM.PAR, NAND.PAR, DATA.BIN from download/fwdc232b.bin
-.venv/bin/python -I tools/kpemu.py soc run --set boot_pins=0 --uart - --sdcard /tmp/card \
-    --nand /tmp/kp.nand --set nand_blocks=256 --mips 10 --ms 20000
-.venv/bin/python -I tools/kpemu.py soc run --cores 2 --nand /tmp/kp.nand --set boot=nand --ms 3000 --until 'New Mode Id 1$'
-.venv/bin/python -I tests/test_soc_sdwriter.py                 # all of it, about 80 s
+./kp test sdwriter                                             # all of it on QEMU, about 2 minutes
 ```
 
-`--mips 10` makes the busy waits cheap on the host and changes nothing else. The SD Writer takes about 14 s guest time to read the card and write 129 blocks. `--sdcard` without `--nand` still writes: the model then uses a temporary file.
+By hand, the options that `tests/backend.py` (`sdwriter`, `boot_nand`) gives to QEMU, each word as its own `--qemu-arg=...` of `./kp run`: `-global kp-gpio.boot-pins=0 -global kp-nandc.file=FILE -global kp-nandc.blocks=256` with `--sdcard /tmp/card` runs the SD Writer; `-machine kp,boot-nand=on` with the same `kp-nandc` options boots from the NAND file it wrote. `-global kp-nandc.bad=1,5` marks blocks bad.
 
 ### The files from `pfw.py sdwriter` are placeholders
 
@@ -41,8 +40,8 @@ Never put these files on a card for a real camera.
 
 ### Models
 
-- **SD card** (`emu/soc/devices/sdhci.py`): `--sdcard PATH` inserts a read-only SDHC card (PRESENT_STATE bit 16). `PATH` is a host directory or an image file. A directory becomes a FAT32 image on the first card command (`emu/kp/fatimage.py`): MBR, partition at LBA 2048, one sector per cluster, **root files only**, 8.3 names, at most 16 files. The host answers CMD0 2 3 6 7 8 9 12 13 16 17 18 55 and ACMD6 13 41 42 51; anything else times out. Reads go by PIO, SDMA or ADMA2 and finish at once; writes are not modelled. Without `--sdcard` there is no card. The normal firmware does not touch this block: its card goes through `stubs/files.py`.
-- **NAND** (`emu/soc/devices/nandc.py`): `--nand FILE` (or `--set nand=FILE`) is one host file of `nand_blocks` (default 1024) x 64 pages x (2048 + 64) bytes, erased 0xff, created on the first write. `--set nand_bad=1,5` marks blocks bad (spare byte 0 of page 0 = 0) when the file is opened; a bad block fails every erase and program. The controller models the Denali indexed port (address word, erase 0x01, spare/data select 0x41/0x42, DMA of n pages with its two follow-up words), the status bits the SD Writer polls (0, 2, 5, 8, 13) and the geometry registers (see "NAND controller" below). No ECC is made or checked; a spare DMA read returns 64 bytes per page. The firmware's raw read (0x4062D5F8, `stubs/nand.py`) reads the same model, so the firmware now sees block 0 page 0 of a written NAND (it does not mind). The reset-done status is only raised in a run that uses the model (`--nand` or `boot_pins=0`), because `soc selftest` needs the un-stubbed firmware library to keep polling it.
+- **SD card** (Python emulator: `emu/soc/devices/sdhci.py`): `--sdcard PATH` inserts a read-only SDHC card (PRESENT_STATE bit 16). `PATH` is a host directory or an image file. A directory becomes a FAT32 image on the first card command (`emu/kp/fatimage.py`): MBR, partition at LBA 2048, one sector per cluster, **root files only**, 8.3 names, at most 16 files. The host answers CMD0 2 3 6 7 8 9 12 13 16 17 18 55 and ACMD6 13 41 42 51; anything else times out. Reads go by PIO, SDMA or ADMA2 and finish at once; writes are not modelled. Without `--sdcard` there is no card. The normal firmware does not touch this block: its card goes through `stubs/files.py`.
+- **NAND** (Python emulator: `emu/soc/devices/nandc.py`): `--nand FILE` (or `--set nand=FILE`) is one host file of `nand_blocks` (default 1024) x 64 pages x (2048 + 64) bytes, erased 0xff, created on the first write. `--set nand_bad=1,5` marks blocks bad (spare byte 0 of page 0 = 0) when the file is opened; a bad block fails every erase and program. The controller models the Denali indexed port (address word, erase 0x01, spare/data select 0x41/0x42, DMA of n pages with its two follow-up words), the status bits the SD Writer polls (0, 2, 5, 8, 13) and the geometry registers (see "NAND controller" below). No ECC is made or checked; a spare DMA read returns 64 bytes per page. The firmware's raw read (0x4062D5F8, `stubs/nand.py`) reads the same model, so the firmware now sees block 0 page 0 of a written NAND (it does not mind). The reset-done status is only raised in a run that uses the model (`--nand` or `boot_pins=0`), because `soc selftest` needs the un-stubbed firmware library to keep polling it.
 - **Boot from NAND** (`emu/kp/nand.py`, `--set boot=nand`): **our model of a boot ROM nobody has seen.** It reads block 0 page 0 (`FUJITSU!`), the sdram table from page 2 (pages = ceil(2 x NAND.PAR word 2 / 2048)), reads those blocks back to back, decodes the RELC stream with `tools/pfw.py` into 0x40000000 and starts the normal boot. It ignores the sram code and its page 1 table, because after a user update that table points at zeros and the RX113 image and the camera still boots. It checks only the header text and that the stream decodes. What the real ROM checks, and whether it really finds the stream this way, is unknown.
 
 ### Test result (`tests/test_soc_sdwriter.py`)

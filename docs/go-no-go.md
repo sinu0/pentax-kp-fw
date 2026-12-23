@@ -1,5 +1,7 @@
 # Pre-Flash Go/No-Go Checklist & Verified Mod Bundles (fw 1.31)
 
+> Files under `emu/soc/`, `tests/test_soc_*.py` and `soc run` belong to the Python emulator retired on 2026-11-30 (decision #38); read them with `git show 43767fb:<path>`. The same checks on QEMU: `tests/test_qemu_dump.py`, `test_qemu_homebrew.py`, `test_qemu_sdwriter.py`, `test_qemu_sdwriter_entry.py`.
+
 **Rule (decisions #5, #24):** Nothing is ever flashed to a camera automatically. Flashing is always a manual owner action using Ricoh's official update procedure (`fwdc232b.bin` on the root of a fresh FAT32 card, hold `MENU` while switching on).
 
 ---

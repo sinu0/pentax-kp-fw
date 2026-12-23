@@ -1,5 +1,7 @@
 # Stage 4 (Read-Only Dump Mod) & Stage 6 (Homebrew Loader + Doom) — fw 1.31
 
+> Files under `emu/soc/`, `tests/test_soc_*.py` and `soc run` belong to the Python emulator retired on 2026-11-30 (decision #38); read them with `git show 43767fb:<path>`. The same checks on QEMU: `tests/test_qemu_dump.py`, `test_qemu_homebrew.py`.
+
 All addresses are in `main.bin` (base `0x40000000`). Both stages share **one** firmware patch (`mods/dump.py`) that adds a unified loader + API stub to a late DC block while keeping the first ~199 RELC blocks (SD Writer, CC image, DC reset, `main`, RTOS kernel) **100% byte-identical** to Pentax's stock firmware.
 
 ## 1. Firmware memory, cache, and API facts (verified in L2 emulator)

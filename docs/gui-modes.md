@@ -1,5 +1,7 @@
 # GUI modes: the CreateMode table (fw 1.31, DC)
 
+> Files under `emu/soc/`, `tests/test_soc_*.py` and `soc run` belong to the Python emulator retired on 2026-11-30 (decision #38); read them with `git show 43767fb:<path>`. On QEMU: `tests/test_qemu_liveview.py`.
+
 ## Where and how
 
 - `GuiModeManager::CreateMode` (`0x406eb600`, `unpacked/decomp/GuiModeManager/CreateMode_406eb600.c`) takes a mode id 1..259. If slot `this + id*4` is empty it runs a switch over the id; every case is `operator_new(size)`, then a constructor `FUN_x()`, and stores the object at `this + id*4`. After the switch it fills the common fields, points `+8` at the mode property block `this + 0x414 + id*0x34`, and calls vtable slot `+0x3c` (start).

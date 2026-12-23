@@ -1,5 +1,7 @@
 # Pentax KP hardware notes (fw 1.31, DC image)
 
+> Files under `emu/soc/`, `tests/test_soc_*.py` and `soc run` belong to the Python emulator retired on 2026-11-30 (decision #38); read them with `git show 43767fb:<path>`. The models in use are in `qemu/hw/`.
+
 What the firmware expects from memory and peripherals, and how far its boot gets in the level-1 emulator. This is the starting point for a level-2 full-system port.
 
 Each fact is marked by how it was found:

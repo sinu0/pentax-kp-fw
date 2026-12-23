@@ -1,5 +1,7 @@
 # When the camera enters the Developers application (fw 1.31)
 
+> Files under `emu/soc/`, `tests/test_soc_*.py` and `soc run` belong to the Python emulator retired on 2026-11-30 (decision #38); read them with `git show 43767fb:<path>`. The same check on QEMU: `tests/test_qemu_save_nandfs.py`.
+
 All addresses are in main.bin (base 0x40000000). Pseudo-C is in `unpacked/decomp/`. Read `docs/modeset-file.md` first.
 
 **Short answer:** On a **100% stock camera** (all debug flags off), placing `C:\00078380.581` and `C:\DEVELOP.MOD` (10-byte Key A/B) on the SD card is **not** enough on a normal closed-door boot — **AND** flipping the power switch from standby with the card door open is rejected by the RX113 (`boot_factor_eval` -> `0xfc` `Boot trigger Error`, `get_door_p17() == 0`). **Verified on real Pentax KP fw 1.31 hardware:** perform a **cold battery-insert boot with the power switch already ON and the SD card door OPEN** — RX113's `init_power_check` skips `get_door_p17()`, sets `boot_factor = 0`, powers the M-7M DSP with the door open, and enters `DevelopersApplication` cleanly! Once `[DEBUG_MODE EN]` or `[SW_DEBUG_MENU EN]` is persisted to NAND (`CAMERA_MODE`), the camera can also enter with the card door closed (either via the card files or via **OK + Playback** at power-on).

@@ -1,5 +1,7 @@
 # AF loop model: design for the QEMU model (fw 1.31)
 
+> Files under `emu/soc/`, `tests/test_soc_*.py` and `soc run` belong to the Python emulator retired on 2026-11-30 (decision #38); read them with `git show 43767fb:<path>`. The QEMU side is `qemu/hw/misc/kp-stub-afsensor.c` and `kp-stub-afmotor.c`; tests `tests/test_qemu_af.py`, `test_qemu_afc.py`.
+
 Design (sections 1 to 6) and results (section 7: the model is built, AF.S runs in QEMU; 8: parameter sweep; 9: AF-C). Goal: run the phase-AF loop (AF.S on the CC) in QEMU so that its timing can be measured (`docs/qemu-plan.md`, Q7). Companion docs: `docs/af.md` (AF map, speed tables, AF-C), `docs/soc.md` ("CC AF sensor"), `emu/soc/stubs/afsensor.py`, `qemu/hw/misc/kp-stub-afsensor.c` (M100 start-up, and since Q7 the line data), `kp-stub-afmotor.c`, `kp-stub-aflog.c`.
 
 Legend: **[F]** fact, read in the Ghidra pseudo-C (`unpacked/decomp/`) or measured in a run, with the address; **[G]** guess or inference, to be checked. Addresses are CC image addresses (CPU1). `FUN_x` means an unnamed function: `unpacked/decomp/_unnamed/*/FUN_x.c`. Names without a `FUN_` are in `unpacked/symbols.txt`.

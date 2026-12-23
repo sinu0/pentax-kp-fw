@@ -1,5 +1,7 @@
 # RX113 boot supervision and the "SD BOOT mode" (fw 1.31)
 
+> Files under `emu/soc/`, `tests/test_soc_*.py` and `soc run` belong to the Python emulator retired on 2026-11-30 (decision #38); read them with `git show 43767fb:<path>`. On QEMU: `qemu/hw/misc/kp-stub-rx113.c`, `tests/test_qemu_rx113_boot.py`.
+
 Source: `unpacked/subcpu.bin` (Renesas RX113, RXv1, little endian) in headless Ghidra, 2026-11-25. Stage 3 of `docs/recovery-plan.md`.
 
 ## Result in short

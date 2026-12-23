@@ -18,7 +18,7 @@
 - Plugging USB into the **running** KP (Setup menu still on MSC!) auto-enumerates **USB PTP `25fb:017f`** (`ExtComApp` order `0x19`, `+0x93=2`, `mwusb` class `3`, 8 MB PTP send buffer) while `GuiApp` keeps working normally.
 - On Linux, `gvfsd-gphoto2` auto-mounts the camera; release it with:
   ```sh
-  gio mount -u gphoto2://RICOH_IMAGING_COMPANY__LTD._PENTAX_KP_7354038/
+  gio mount -u gphoto2://RICOH_IMAGING_COMPANY__LTD._PENTAX_KP_<serial>/
   ```
 - Verified over live PTP: `./kp usb info`, `ls`, `logs`, `fwlog`, `sync` (8 files with read-back), `put`/`get`/`rm`, `shell USB_status` (`---- [USBDet] 1`), `key menu` (`mode 1 <-> 74`), `screen` (pixel-accurate 720×480 PNGs in `ext/kp_live_*.png`), Live View AF (`hold sws`), manual focus drive (`shell camctl_drivefocus 200` / `-400`), and live aperture dial (`dial fd 2` / `dial rd 2`: `F2.8 -> F3.5`).
 
@@ -123,7 +123,7 @@ Currently `./kp usb screen` issues 4 separate PTP transactions totaling ~3.3 MB/
 ## 5. Incremental Roadmap (Stages 0 -> 6)
 
 ### Stage 0 — Close Foundation & Base Commit (FIRST, right after battery charges)
-1. Plug charged KP into PC while running; unmount gvfs if needed (`gio mount -u gphoto2://RICOH_IMAGING_COMPANY__LTD._PENTAX_KP_7354038/`).
+1. Plug charged KP into PC while running; unmount gvfs if needed (`gio mount -u gphoto2://RICOH_IMAGING_COMPANY__LTD._PENTAX_KP_<serial>/`).
 2. Run `./kp usb sync` (deploys updated `agent.kphb` with two-pass `fsls_scan` subdir fix over PTP).
 3. Power-cycle KP once so the new `AGENT.KPHB` loads, then verify:
    - `./kp usb ls 'C:\'` and `./kp usb ls 'C:\DCIM'` list subdirectories (`DCIM/`, `KPHB/`, `100PENTX/`).
