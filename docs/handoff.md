@@ -513,7 +513,8 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] KP (owner) 4: running water in daylight for 10 s and for 60 s; `tiff=1` once; does the brightness of live view change while it runs?
 - [ ] KP (owner) 5: half press, live view off, the launcher and the power switch during an exposure: each saves a picture; afterwards live view and a normal shot are as always
 - [ ] QEMU: test the write row by row (its live-view stub writes a frame at once), so a torn frame could show there and not only in the simulated camera
-- [ ] Mean in linear light (now of the finished picture: highlights that come and go count less than behind a real ND filter)
+- [ ] Mean in linear light, once KP check 1 shows `pass=` well under 40 ms. Now the finished picture is averaged, and against real light (calculated) glints on water come out 0.25 EV too dark, foam 0.4 EV, a lamp that passes in 1 of 50 frames 1.5 EV; ripples of 110 to 140 are right.
+  How, with the sums still 16 bits: a table of 256 halfwords per frame, `table[v] = (light(v) in 14 bits + dither) >> 4`, with a dither of 0..15 that changes from frame to frame (bit-reversed count), so the shadows lose nothing in the mean. Full after 64 frames, then the halving that exists. About 3.5 instructions per luma pixel instead of 2; the chroma stays a plain mean
 - [ ] Show the picture so far on the screen (now only the count)
 
 ### Motion Shot (`motion.kphb`)
