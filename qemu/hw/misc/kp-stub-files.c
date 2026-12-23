@@ -9,8 +9,12 @@
  * Names are matched without regard to case; file times are fixed: the day kp-rtc starts at (2026-01-01).
  * Log lines on stderr: `files: open B:\LogData.bin (read) -> 0, 256 bytes`, failed opens, changes.
  * C: is the machine property `sdcard=DIR`, served in place (as `--set sdcard=DIR` in the Python emulator).
+ * Free space on C: 512 MB that never run out, until QOM /machine/kp-files free-kb is set: then writes use it up, deleting a file gives it back; a write that does not fit
+ * fails and writes nothing (error FAILED: [G], the KP's code for a full card is not known).
  */
 #include "qemu/osdep.h"
+#include "qapi/error.h"
+#include "qapi/visitor.h"
 #include "kp-hook.h"
 
 /* FatFileSystemWrapper methods: (this, ...) -> 1 ok / 0 failed, error code in this+8 */
@@ -39,7 +43,7 @@ enum { OK = 0, BAD_HANDLE = 2, FAILED = 4, NOT_FOUND = 5 };
 /* The clock's day (kp-rtc does not run): a date-named folder is reused only when its FAT date is the clock's day
  * (DcfDirectoryNameService::GetDirectoryType 0x4048022c); 2017 made every shot open a new folder. */
 #define FAT_DATE ((2026 - 1980) << 9 | 1 << 5 | 1)
-/* shortcut: a fixed 1 GB volume, half free, for every drive. Use the real numbers when the card's free space matters. */
+/* shortcut: the drives other than C: are a fixed 1 GB volume, half free. */
 #define CLUSTER_BYTES 0x8000
 #define CLUSTERS 0x8000
 #define FREE_CLUSTERS 0x4000
@@ -67,6 +71,9 @@ static struct {
     int fd[HANDLES];    /* -1: free */
     char fd_letter[HANDLES];
     GHashTable *finds;  /* search address -> Find */
+    bool limited;       /* free_kb was set */
+    uint32_t free_kb;   /* of C: */
+    int64_t spent;      /* bytes C: grew by since free_kb was set */
 } fs;
 
 static bool is_resource(char l)
@@ -207,6 +214,26 @@ static void guest_path(ARMCPU *cpu, int arg, char *buf)
     kp_cstr(cpu, kp_arg(cpu, arg), buf, PATH);
 }
 
+static int64_t card_left(void)
+{
+    return fs.limited ? fs.free_kb * 1024LL - fs.spent : (int64_t)FREE_CLUSTERS * CLUSTER_BYTES;
+}
+
+static void free_kb_get(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    uint32_t kb = MAX(card_left(), 0) / 1024;
+
+    visit_type_uint32(v, name, &kb, errp);
+}
+
+static void free_kb_set(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    if (visit_type_uint32(v, name, &fs.free_kb, errp)) {
+        fs.spent = 0;
+        fs.limited = true;
+    }
+}
+
 static bool op_open(ARMCPU *cpu, void *opaque)
 {
     uint32_t mode = kp_arg(cpu, 2), out = kp_arg(cpu, 3);
@@ -219,7 +246,10 @@ static bool op_open(ARMCPU *cpu, void *opaque)
     kp_w32(cpu, out, 0xFFFFFFFF);
     path = host(name, mode != 1, &letter);
     if (path && mode < ARRAY_SIZE(modes) && !(stat(path, &st) == 0 && S_ISDIR(st.st_mode))) {
+        int64_t size = !stat(path, &st) && (modes[mode] & O_TRUNC) ? st.st_size : 0;
+
         fd = open(path, modes[mode], 0644);
+        fs.spent -= fd >= 0 && letter == 'C' ? size : 0;
     }
     for (h = 0; h < HANDLES && fs.fd[h] >= 0; h++) {
     }
@@ -272,8 +302,19 @@ static bool op_rw(ARMCPU *cpu, void *write)
         return fail(cpu, letter, BAD_HANDLE);
     }
     if (write) {
+        struct stat st;
+        int64_t end = lseek(fd, 0, SEEK_CUR), grow;
+
+        fstat(fd, &st);
+        end = fcntl(fd, F_GETFL) & O_APPEND ? st.st_size : end;
+        grow = MAX(end + size - st.st_size, 0);
+        if (fs.limited && letter == 'C' && grow > card_left()) {
+            kp_log("files: the card is full: %u bytes not written\n", size);
+            return fail(cpu, letter, FAILED);
+        }
         kp_read(cpu, kp_arg(cpu, 2), buf, size);
         n = qemu_write_full(fd, buf, size) == size ? (ssize_t)size : -1;   /* unsigned: -1 would read as success */
+        fs.spent += letter == 'C' ? grow : 0;
     } else {
         n = read(fd, buf, size);
         if (n > 0) {
@@ -316,13 +357,16 @@ static bool op_delete(ARMCPU *cpu, void *opaque)
 {
     char name[PATH], letter;
     g_autofree char *path = NULL;
+    struct stat st;
 
     guest_path(cpu, 1, name);
     path = host(name, true, &letter);
-    if (!path || !g_file_test(path, G_FILE_TEST_IS_REGULAR)) {
+    if (!path || stat(path, &st) || !S_ISREG(st.st_mode)) {
         return fail(cpu, letter, NOT_FOUND);
     }
-    unlink(path);
+    if (!unlink(path) && letter == 'C') {
+        fs.spent -= st.st_size;
+    }
     kp_log("files: delete %s\n", name);
     return fail(cpu, letter, OK);
 }
@@ -360,7 +404,7 @@ static bool op_get_attr(ARMCPU *cpu, void *opaque)
 
 static bool op_capacity(ARMCPU *cpu, void *second_base)
 {
-    uint32_t this = kp_arg(cpu, 0) - (second_base ? 4 : 0);
+    uint32_t this = kp_arg(cpu, 0) - (second_base ? 4 : 0), left = MAX(card_left(), 0) / CLUSTER_BYTES;
     char name[PATH], letter;
 
     guest_path(cpu, 1, name);
@@ -368,9 +412,10 @@ static bool op_capacity(ARMCPU *cpu, void *second_base)
     if (!root(letter, false)) {
         return done(cpu, letter, NOT_FOUND, this);
     }
+    kp_log("files: capacity of %c: asked, %u KB free\n", letter, (letter == 'C' ? left : FREE_CLUSTERS) * (CLUSTER_BYTES / 1024));
     kp_w32(cpu, kp_arg(cpu, 2), CLUSTER_BYTES);
-    kp_w32(cpu, kp_arg(cpu, 3), CLUSTERS);
-    kp_w32(cpu, kp_arg(cpu, 4), FREE_CLUSTERS);
+    kp_w32(cpu, kp_arg(cpu, 3), letter == 'C' ? MAX(CLUSTERS, 2 * left) : CLUSTERS);
+    kp_w32(cpu, kp_arg(cpu, 4), letter == 'C' ? left : FREE_CLUSTERS);
     return done(cpu, letter, OK, this);
 }
 
@@ -520,6 +565,8 @@ void kp_stub_files_init(const char *firmware_dir, const char *sdcard)
         { 0x4041F14C, unsupported, (void *)"set attributes" }, { 0x4041FD68, unsupported, (void *)"set file time" },
     };
 
+    Object *files;
+
     fs.sdcard = g_strdup(sdcard);
     fs.res = g_build_filename(firmware_dir, "res", NULL);
     fs.tmp = g_dir_make_tmp("kpemu-files-XXXXXX", NULL);
@@ -530,6 +577,9 @@ void kp_stub_files_init(const char *firmware_dir, const char *sdcard)
     atexit(remove_tmp);
     memset(fs.fd, -1, sizeof(fs.fd));
     fs.finds = g_hash_table_new_full(NULL, NULL, NULL, find_free);
+    files = object_new("container");
+    object_property_add_child(qdev_get_machine(), "kp-files", files);
+    object_property_add(files, "free-kb", "uint32", free_kb_get, free_kb_set, NULL, NULL);
     for (int i = 0; i < ARRAY_SIZE(hooks); i++) {
         kp_hook(hooks[i].addr, KP_DC, hooks[i].fn, hooks[i].opaque);
     }

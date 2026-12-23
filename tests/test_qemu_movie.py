@@ -25,16 +25,22 @@ def closed(q, at):
     return any("h264: encoder closed" in line for _, line in q.log[at:])
 
 
-def record(q, ms, tick=lambda: None):
-    """Full press, `ms` of guest time, full press; back when the file is finished. The log from the start on. The presses
-    are short: a stop press still held when the file is done starts the next recording. `tick` is called every 100 ms of the
-    clip and while it is being finished."""
+def start(q):
+    """A short full press; back when the codec runs. Where the log of the clip begins."""
     at = len(q.log)
     q.press("swr", 150)
     t0 = q.guest_ms()
     while not any("h264: start:" in line for _, line in q.log[at:]):
         assert q.guest_ms() - t0 < 5000, f"the recording did not start\n{q.text()[-1500:]}"
         q.run(50)
+    return at
+
+
+def record(q, ms, tick=lambda: None):
+    """Full press, `ms` of guest time, full press; back when the file is finished. The log from the start on. The presses
+    are short: a stop press still held when the file is done starts the next recording. `tick` is called every 100 ms of the
+    clip and while it is being finished."""
+    at = start(q)
     for left in range(ms, 0, -100):
         q.run(min(100, left))
         tick()
