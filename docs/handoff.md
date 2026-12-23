@@ -213,7 +213,7 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [ ] Movie recording in QEMU: 1080i (x264 has no field pictures), the 4 GB / 25 min limits (the free space is settable now: QOM `/machine/kp-files free-kb`, `tests/test_qemu_movie_card.py`)
 - [x] Movie playback in QEMU: a MOV plays with picture and sound, pause, frame step, stop, end (`docs/movie-qemu-plan.md` "Movie playback", `tests/test_qemu_movie_play.py`)
 - [ ] Movie playback in QEMU: try a MOV from a real KP, the other sizes and rates, fast forward and rewind, saving a frame, trimming
-- [ ] Movie recording in QEMU: find why a busy host can cost the recording a frame ("DROP FRAME", seen once, under icount too)
+- [ ] Movie recording in QEMU: find why a busy host can cost the recording a frame ("DROP FRAME", seen once, under icount too; 3 of 3 icount runs pinned to one core with a busy loop were clean. The firmware prints it when no new live-view frame came since the last VSYNC, `FUN_408ea01c`)
 - [x] QEMU: faces of the source picture for face AF (`kp-stub-face.c`, QOM `faces`, `tests/test_qemu_face.py`; `docs/features.md` 6)
 - [x] `tests/test_qemu_mods_behaviour.py`: `eye_af_side` is tested on a face the emulated detector reports, no gdb pokes
 - [ ] QEMU: run a face in movie standby
