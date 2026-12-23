@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Star Trails (`startrail.kphb`) on QEMU: made-up shots in the KP's DNG layout with a star that moves one step per shot and
-its own noise floor. The saved DNG has every star, the brightest floor (or the mean), no hot pixels (five shots or more), the header of the first shot and a preview made from the result; a torn
+its own noise floor. The saved DNG has every star, the brightest floor (or the mean, or trails that fade), no hot pixels (five shots or more), the header of the first shot and a preview made from the result; a torn
 shot is counted as unread; the shots themselves are not touched."""
+import functools
 import random
 import shutil
 import struct
@@ -69,8 +70,8 @@ def main():
             q.press("ok", 150)
             assert q.wait(rf"\[TRAILS\] open, {SHOTS} DNG in C:\\DCIM\\100_1223", 5000, at), q.text()[-1500:]
             q.run(300)
-            for keys, first, unread, name in (((), 0, 1, "TR0001"), (("info",), 0, 1, "TR0002"), (("info", "down", "right"), 3, 1, None),
-                                               (("left",), 4, 0, "TR0003")):
+            for keys, first, unread, name in (((), 0, 1, "TR0001"), (("info",), 0, 1, "TR0002"), (("info",), 0, 1, "TR0003"),
+                                               (("info", "down", "right"), 3, 1, None), (("left",), 4, 0, "TR0004")):
                 if name == "TR0002":                    # torn in another way: whole length, but the data stops half-way
                     whole = make_kp_dng(shots[3])
                     files[3] = whole[:len(whole) // 2] + b"\xff\xd9" + whole[len(whole) // 2 + 2:]
@@ -89,15 +90,34 @@ def main():
                     q.text()[-1500:]
                 q.run(400)
                 got = read_kp_dng((sd / f"KPHB/TRAILS/{name}.DNG").read_bytes(), b"\xff\xd8\xff")
-                used = [s for i, s in enumerate(shots) if i >= first and i != 3]
-                mean = name == "TR0002"
-                want = [[(sum(v) + len(v) // 2) // len(v) if mean else max(v) for v in zip(*(s[y] for s in used))] for y in range(H)]
-                for x, y in HOT if len(used) >= 5 else ():
-                    want[y][x] = (want[y][x - 2] + want[y][x + 2] + 1) // 2
+                mean, comet = name == "TR0003", name == "TR0002"
+                fade = -(-2**32 // (n + 4)) >> 14 if comet else 0
+
+                def picture(torn):
+                    """What the series gives, with `torn` as the fourth shot (None: left out)."""
+                    used = [torn if i == 3 else s for i, s in enumerate(shots) if i >= first and (i != 3 or torn)]
+
+                    def one(v):
+                        if mean:
+                            return (sum(v) + len(v) // 2) // len(v)
+                        return functools.reduce(lambda s, new: max(s - (max(s - 128, 0) * fade >> 16), new), v)
+                    rows = [[one(v) for v in zip(*(s[y] for s in used))] for y in range(H)]
+                    for x, y in HOT if n - unread >= 5 else ():
+                        rows[y][x] = (rows[y][x - 2] + rows[y][x + 2] + 1) // 2
+                    return rows
+
+                want = picture([[0] * W] * H if comet else None)
+                if comet:                               # the rows above the tear are real; below it the older light fades too
+                    real = picture(shots[3])
+                    tear = next(y for y in range(H) if got[y] != real[y])
+                    assert 23 < tear < H - 8, tear
+                    want[:tear] = real[:tear]
+                    heads = [got[20 + i][30 + 2 * i] for i in range(SHOTS)]
+                    assert heads == sorted(heads) and heads[0] < 1000 and heads[-1] == 9005, heads
                 assert got == want, [(y, x) for y in range(H) for x in range(W) if got[y][x] != want[y][x]][:5]
                 small = preview((sd / f"KPHB/TRAILS/{name}.DNG").read_bytes())
-                assert mean or all(small[(20 + i) // 2][15 + i] > small[2][2] + 40 for i in range(first, SHOTS) if i != 3), "stars in the preview"
-                print(f"  ok  {name}.DNG: {'mean' if mean else 'brightest'} of {len(used)} shots, {unread} unread")
+                assert mean or comet or all(small[(20 + i) // 2][15 + i] > small[2][2] + 40 for i in range(first, SHOTS) if i != 3), "stars in the preview"
+                print(f"  ok  {name}.DNG: {'mean' if mean else 'comet' if comet else 'brightest'} of {n - unread} shots, {unread} unread")
             at = len(q.log)
             q.press("erase", 150)
             assert q.wait(r"\[TRAILS\] close", 5000, at), q.text()[-1500:]

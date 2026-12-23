@@ -1,6 +1,7 @@
 /*
  * Star Trails: the last N DNG shots of the newest DCIM folder become one picture (INFO picks the way):
  *   Lighten: the brightest value of every pixel, so the stars draw their trails and the ground stays as in one shot.
+ *   Comet: Lighten, but what older shots left fades, so every star ends its trail in a bright head. For even spacing.
  *   Average: the mean, as one long exposure behind an ND filter (smooth water, no passers-by), with less noise.
  *
  * Interactive app from the Launcher's Apps tab. Works on the raw values: C:\KPHB\TRAILS\TRnnnn.DNG keeps the header, EXIF,
@@ -34,7 +35,11 @@ static uint32_t *fb;
 static char status[96];
 static dcim_t dcim;
 static uint32_t count;           /* how many of the last shots */
-static int main_on, average;
+static int main_on;
+enum { LIGHTEN, COMET, AVERAGE };
+static uint32_t way;
+static const char *const way_name[] = {"Lighten", "Comet", "Average"};
+#define BLACK 128u              /* the raw value of no light */
 
 static void fill(int x, int y, int w, int h, uint32_t c) {
     for (int j = y; j < y + h; j++)
@@ -70,7 +75,7 @@ static void draw(void) {
     fill(0, 0, W, 48, C_BAR);
     text(16, 8, "Star Trails (DNG blend)", C_TEXT, 2);
     if (dcim.n >= 2u) {
-        p = put_s(line, "< Last "); p = put_u(p, count); p = put_s(p, " shots >  "); put_s(p, average ? "Average" : "Lighten");
+        p = put_s(line, "< Last "); p = put_u(p, count); p = put_s(p, " shots >  "); put_s(p, way_name[way]);
         text(20, 90, line, C_TEXT, 2);
         dcim_path(&dcim, dcim.n - count, line);
         text(20, 140, line, C_DIM, 2);
@@ -83,7 +88,7 @@ static void draw(void) {
         text(20, 130, "in the newest DCIM folder.", C_TEXT, 2);
     }
     text(20, H - 80, status, C_WARN, 2);
-    text(20, H - 30, "LEFT/RIGHT 1  UP/DOWN 10  INFO lighten/average  OK start (hold MENU: stop)  ERASE/MENU back", C_DIM, 1);
+    text(20, H - 30, "LEFT/RIGHT 1  UP/DOWN 10  INFO way  OK start (hold MENU: stop)  ERASE/MENU back", C_DIM, 1);
     api->dcache_clean(fb, W * H * 4u);
     api->osd_set_fb((uint32_t)fb, W, H, KPHB_LCD_PITCH);
 }
@@ -172,6 +177,9 @@ static uint32_t add_rows(const dng_t *d, const uint8_t *b, uint32_t rows, int ou
 
 /* 0 = done, else what went wrong */
 static const char *blend(void) {
+    const int average = way == AVERAGE;
+    /* comet, of 65536: over the whole series about 1/50 of the light is left, whatever the number of shots */
+    const uint32_t fade = way == COMET ? reciprocal(count + 4u) >> 14 : 0u;
     const uint32_t first = dcim.n - count;
     const char *err = "Not enough memory";
     uint8_t *b0 = 0, *b = 0, *strip = 0;
@@ -216,10 +224,12 @@ static const char *blend(void) {
             /* the brightest rows of a shot that turns out torn stay in: they are real pixels up to the tear */
             for (uint32_t y = 0; y < d0->h; y++) {
                 uint16_t *s = sum + y * d0->w;
-                dng_row(&r, cur, i ? row : s);
-                if (r.bad) break;
+                if (!r.bad) dng_row(&r, cur, i ? row : s);
+                if (r.bad && (!i || !fade)) break;
+                for (uint32_t x = 0; r.bad && x < d0->w; x++) row[x] = 0u;   /* below the tear the older light fades all the same */
+                for (uint32_t x = 0; i && fade && x < d0->w; x++) if (s[x] > BLACK) s[x] = (uint16_t)(s[x] - ((s[x] - BLACK) * fade >> 16));
                 for (uint32_t x = 0; i && x < d0->w; x++) if (row[x] > s[x]) s[x] = row[x];
-                if (low) darkest(low + y * d0->w, i ? row : s, d0->w);
+                if (low && !r.bad) darkest(low + y * d0->w, i ? row : s, d0->w);
                 if (!(y & 255u) && leave()) { err = "Stopped"; goto out; }
             }
             if (r.bad && !i) { err = "Cannot read the first shot"; goto out; }
@@ -262,7 +272,7 @@ static const char *blend(void) {
     p = put_s(status, "Saved "); p = put_s(p, path + 15); p = put_s(p, " of "); p = put_u(p, done); p = put_s(p, " shots");
     if (skipped) { p = put_s(p, ", unread: "); p = put_u(p, skipped); }
     if (hot) { p = put_s(p, ", hot pixels: "); put_u(p, hot); }
-    api->printf("[TRAILS] saved %s %s %ux%u shots=%u unread=%u hot=%u %u ms\n", path, average ? "average" : "lighten", d0->w, d0->h, done, skipped, hot,
+    api->printf("[TRAILS] saved %s %s %ux%u shots=%u unread=%u hot=%u %u ms\n", path, way_name[way], d0->w, d0->h, done, skipped, hot,
                 api->ticks_ms() - t0);
     err = 0;
 out:
@@ -316,7 +326,7 @@ void app_main(const kphb_api_t *a) {
                 count = (uint32_t)(v > (int32_t)dcim.n ? (int32_t)dcim.n : v);
                 if (v < 2) count = dcim.n < 2u ? dcim.n : 2u;
             }
-        if (hit & 32u) average ^= 1;
+        if (hit & 32u) way = way == AVERAGE ? LIGHTEN : way + 1u;
         if ((hit & 16u) && count >= 2u) {
             const char *err = blend();
             if (err) {
