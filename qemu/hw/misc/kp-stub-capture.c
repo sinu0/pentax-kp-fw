@@ -4,10 +4,13 @@
  * newest frame of a camera or video live-view source when `photo` is not set. Release permission, no AE sensor, the
  * sensor link, the read-out (VD wait, "Cis Not Found" path), development of the full frame and the 720x480 one, the
  * resizer (thumbnail, playback) done by magick, the SR IC build date for the makernote.
- * The JPEG encode itself is kp-stub-jpeg.c.
+ * With a RAW format set, the bayer frame of the same picture (raw_frame).
+ * The JPEG encode itself is kp-stub-jpeg.c, the RAW encode kp-stub-rawcodec.c.
  */
 #include "qemu/osdep.h"
 #include <math.h>
+#include "qemu/bswap.h"
+#include "system/reset.h"
 #include "kp-hook.h"
 #include "kp-liveview.h"
 #include "qapi/visitor.h"
@@ -33,6 +36,10 @@
 #define PIPE_CONVERT_1 0x403A8150         /* the same on scaler 1 */
 #define ZOOM_CONVERT 0x403B5428           /* the `bl ConvertResolution` in the rectangle op of ResizePipeService (0x708003) */
 #define MOVIE_CONVERT 0x403B5548          /* the same in ConvertH264FormatResolution: a decoded movie picture to the display's size */
+#define ENCODE_RAW 0x403B49B8             /* RawCodecPipeService: FUN_403b49b8(this, config), DNG and PEF alike */
+#define RAW_CONFIG 0x3210                 /* that config inside its BackEndProcessRecipe */
+#define RAW_BLACK 0x3A8                   /* recipe: halfword, the black level, as in the DNG's BlackLevel */
+#define YCC_TO_RGB 0x403C1A80             /* ColorSpaceConvertService::ConvertYCbCrToRgb(this, {source descriptor, destination}) */
 #define SRIC_DATE_WANTED 0x405EE970       /* DebugService: format the SR IC's build date (this, &version, char *text) */
 #define SRIC_INFO 0x44                    /* this+0x44: SricInformationService, block buffers at [+0x40]+4, [+0x44]+4 */
 #define SEARCH 0x4000                     /* the descriptor of an output lies within this many bytes of the develop config */
@@ -55,12 +62,21 @@ static const uint32_t waits_skipped[] = {
     0x403BD450,   /* ResolutionConvertService::ConvertYCbCrResolution: resizer, first pass */
     0x403BD7B0,   /* the same, second pass */
     0x403BE020,   /* ResolutionConvertService::ConvertResolution: the rectangle scaler of the playback zoom */
+    0x403C1DD4,   /* ColorSpaceConvertService::ConvertYCbCrToRgb, done at its entry (ycc_to_rgb) */
 };
+#define RAW_W 6016       /* the picture inside the bayer frame (the DNG's DefaultCropSize) */
+#define RAW_H 4000
 static const uint32_t outputs[] = { 0x30, 0xA4, 0x118 };   /* develop config: +0 enabled, +4 luma, +8 chroma, +0x3c pitch */
 
 static char *photo;
 #define GRAB_TIMEOUT_MS 5000
 static GHashTable *resize_cache;   /* checksum -> GBytes of luma then chroma */
+static struct {   /* the picture of the shot being developed; a RAW shot's bayer frame is made first and leaves it here for the JPEG */
+    GBytes *grab;   /* the live source's frame, NULL: `photo` */
+    int w, h;
+    KpYuv fmt;
+    uint8_t *yuv;   /* planar 4:2:2 of the full size, made by raw_frame */
+} shot;
 
 static bool ae_sensor_off(ARMCPU *cpu, void *opaque)
 {
@@ -262,32 +278,52 @@ static uint8_t *scale_yuv(const uint8_t *yuv, unsigned sw, unsigned sh, unsigned
     return out;
 }
 
-/*
- * Luma and chroma planes of a picture stretched to w x h (yuv from magick): `src` are magick's input arguments, `in` its
- * data when it reads stdin-like input (@IN). rows = luma rows per chroma row. false on failure.
- */
-static bool planes_from(const char *const *src, const void *in, size_t n, unsigned w, unsigned h, unsigned pitch,
-                        unsigned rows, uint8_t *luma, uint8_t *chroma)
+static void shot_drop(void *opaque)
+{
+    g_clear_pointer(&shot.grab, g_bytes_unref);
+    g_clear_pointer(&shot.yuv, g_free);
+}
+
+/* A new picture for the shot: the newest frame of a camera or video, unless `photo` is set. */
+static void shot_take(void)
+{
+    DeviceState *fs = kp_framesrc_get();
+
+    shot_drop(NULL);
+    if (photo) {
+        return;
+    }
+    /* live view's newest frame, else a fresh grab (a camera opens now, with the clock frozen) */
+    shot.grab = kp_liveview_latest(&shot.w, &shot.h, &shot.fmt);
+    if (!shot.grab && fs) {
+        shot.w = 1920;
+        shot.h = 1080;
+        shot.fmt = KP_YUV420;
+        shot.grab = kp_framesrc_grab(fs, shot.w, shot.h, shot.fmt, GRAB_TIMEOUT_MS);
+        if (!shot.grab && *kp_framesrc_error(fs)) {
+            kp_log("capture: no frame from the source (%s); using the test picture\n", kp_framesrc_error(fs));
+        } else if (!shot.grab && strcmp(kp_framesrc_spec(fs), "test:")) {
+            kp_log("capture: source %s gave no frame in %d ms; using the test picture\n", kp_framesrc_spec(fs), GRAB_TIMEOUT_MS);
+        }
+    }
+}
+
+/* The shot's picture stretched to w x h, planar 4:2:2 (g_free); NULL when magick is missing or fails. */
+static uint8_t *shot_yuv(unsigned w, unsigned h)
 {
     g_autofree char *size = g_strdup_printf("%ux%u!", w, h);
-    g_autofree uint8_t *yuv = NULL;
-    g_autoptr(GPtrArray) a = g_ptr_array_new();
+    const char *args[] = { photo ? photo : "logo:", "-auto-orient", "-resize", size, "-colorspace", "sRGB", "-sampling-factor",
+                           "4:2:2", "-interlace", "plane", "-depth", "8", "yuv:@OUT", NULL };
+    uint8_t *yuv = NULL;
     size_t len = 0;
 
-    for (; *src; src++) {
-        g_ptr_array_add(a, (char *)*src);
+    if (shot.grab) {
+        return scale_yuv(g_bytes_get_data(shot.grab, NULL), shot.w, shot.h, shot.fmt == KP_YUV420 ? 2 : 1, w, h, 1);
     }
-    for (const char *t[] = { "-auto-orient", "-resize", size, "-colorspace", "sRGB", "-sampling-factor",
-                             rows == 2 ? "4:2:0" : "4:2:2", "-interlace", "plane", "-depth", "8", "yuv:@OUT" }, **p = t;
-         p < t + ARRAY_SIZE(t); p++) {
-        g_ptr_array_add(a, (char *)*p);
+    if (!kp_magick(args, NULL, 0, &yuv, &len) || len != (size_t)w * h + 2 * (w / 2) * h) {
+        g_clear_pointer(&yuv, g_free);
     }
-    g_ptr_array_add(a, NULL);
-    if (!kp_magick((const char *const *)a->pdata, in, n, &yuv, &len) || len != (size_t)w * h + 2 * (w / 2) * (h / rows)) {
-        return false;
-    }
-    kp_planes(yuv, w, h, pitch, rows, luma, chroma);
-    return true;
+    return yuv;
 }
 
 /* Size of the output whose planes are luma/chroma with `pitch`: the recipe near the config holds a descriptor
@@ -321,6 +357,9 @@ static bool develop(ARMCPU *cpu, void *opaque)
     uint32_t config = cpu->env.regs[4];
 
     kp_time_stop();
+    if (!shot.yuv) {
+        shot_take();
+    }
     for (int i = 0; i < ARRAY_SIZE(outputs); i++) {
         uint8_t enabled;
         uint16_t p16;
@@ -336,40 +375,16 @@ static bool develop(ARMCPU *cpu, void *opaque)
         kp_read(cpu, config + outputs[i] + 0x3C, &p16, 2);
         pitch = le16_to_cpu(p16);
         if (size_of(cpu, config, luma, chroma, pitch, &w, &h)) {
-            int fw, fh;
-            KpYuv fmt;
-            GBytes *grab = NULL;
-
-            if (!photo) {   /* live view's newest frame, else a fresh grab (a camera opens now, with the clock frozen) */
-                DeviceState *fs = kp_framesrc_get();
-
-                grab = kp_liveview_latest(&fw, &fh, &fmt);
-                if (!grab && fs) {
-                    fw = 1920;
-                    fh = 1080;
-                    fmt = KP_YUV420;
-                    grab = kp_framesrc_grab(fs, fw, fh, fmt, GRAB_TIMEOUT_MS);
-                    if (!grab && *kp_framesrc_error(fs)) {
-                        kp_log("capture: no frame from the source (%s); using the test picture\n", kp_framesrc_error(fs));
-                    } else if (!grab && strcmp(kp_framesrc_spec(fs), "test:")) {
-                        kp_log("capture: source %s gave no frame in %d ms; using the test picture\n", kp_framesrc_spec(fs),
-                               GRAB_TIMEOUT_MS);
-                    }
-                }
-            }
+            /* the full size: the picture that the shot's RAW was made from */
+            bool same = shot.yuv && w == RAW_W && h == RAW_H;
+            g_autofree uint8_t *own = same ? NULL : shot_yuv(w, h);
+            const uint8_t *yuv = same ? shot.yuv : own;
 
             lp = g_malloc((size_t)pitch * h);
             cp = g_malloc((size_t)pitch * h);
-            if (grab) {   /* the newest frame of a camera or video, stretched */
-                g_autofree uint8_t *yuv = scale_yuv(g_bytes_get_data(grab, NULL), fw, fh, fmt == KP_YUV420 ? 2 : 1, w, h, 1);
-
+            if (yuv) {
                 kp_planes(yuv, w, h, pitch, 1, lp, cp);
                 done = true;
-                g_bytes_unref(grab);
-            } else {
-                const char *src[] = { photo ? photo : "logo:", NULL };
-
-                done = planes_from(src, NULL, 0, w, h, pitch, 1, lp, cp);
             }
         }
         if (!done) {
@@ -380,8 +395,79 @@ static bool develop(ARMCPU *cpu, void *opaque)
         kp_write(cpu, chroma, cp, (size_t)pitch * h);
         kp_log("capture: developed %ux%u at 0x%08x, chroma 0x%08x, pitch %u\n", w, h, luma, chroma, pitch);
     }
+    shot_drop(NULL);
     kp_time_start();
     return wait_skipped(cpu, NULL);
+}
+
+/*
+ * The bayer frame of a RAW shot, written where the RAW codec is about to read it: 16-bit samples, RGGB, the KP's 6112 x 4060
+ * with its black borders (DNG ActiveArea 28 54 4060 6082, DefaultCropOrigin 6 16: the picture starts at 60, 44; the edge of
+ * the active area around it repeats the picture's edge). The picture is the JPEG's, taken back to what the sensor would have
+ * seen: sRGB to linear, to the camera's colours (the DNG's own ColorMatrix2, its rows scaled so that white is the AsShotNeutral
+ * of an AWB shot), onto black..white: white in the picture just fills the green pixels.
+ * shortcut: the picture's 256 levels, no noise, no lens shading, and the same exposure whatever Tv, Av and ISO are; add noise
+ * when an app's noise handling is to be tested on the camera's own files.
+ */
+static bool raw_frame(ARMCPU *cpu, void *opaque)
+{
+    enum { ACTIVE_X = 54, ACTIVE_Y = 28, ACTIVE_X1 = 6082, X = 60, Y = 44 };
+    static const float to_cam[3][3] = { { 0.3385f, 0.1341f, -0.0096f }, { 0.0875f, 0.7794f, 0.1331f },
+                                         { -0.0008f, 0.1583f, 0.4549f } };
+    static float linear[256];
+    uint32_t config = kp_arg(cpu, 1), src = kp_r32(cpu, config + 0xC);
+    uint16_t v[2];
+    unsigned w, h, black, white;
+    g_autofree uint8_t *row = NULL;
+    const uint8_t *cb, *cr;
+
+    kp_read(cpu, config + 8, v, 4);
+    w = le16_to_cpu(v[0]);
+    h = le16_to_cpu(v[1]);
+    kp_read(cpu, config - RAW_CONFIG + RAW_BLACK, v, 2);
+    black = le16_to_cpu(v[0]);
+    white = 16382 - black;   /* the DNG's WhiteLevel, to 1; shortcut: at ISO 25600 that is 12285, so the lightest parts clip */
+    kp_time_stop();
+    shot_take();
+    shot.yuv = shot_yuv(RAW_W, RAW_H);
+    if (w < X + RAW_W || h < Y + RAW_H || !shot.yuv) {
+        kp_log("capture: RAW frame %ux%u at 0x%08x not filled (size, or magick missing or failed)\n", w, h, src);
+        kp_time_start();
+        return false;
+    }
+    if (!linear[255]) {
+        for (int i = 0; i < 256; i++) {
+            linear[i] = i <= 10 ? i / 255.0 / 12.92 : pow((i / 255.0 + 0.055) / 1.055, 2.4);
+        }
+    }
+    row = g_malloc(2 * w);
+    cb = shot.yuv + RAW_W * RAW_H;
+    cr = cb + RAW_W / 2 * RAW_H;
+    for (unsigned y = 0; y < h; y++) {
+        unsigned py = CLAMP((int)y - Y, 0, RAW_H - 1);
+
+        for (unsigned x = 0; x < w; x++) {
+            unsigned value = black;
+
+            if (y >= ACTIVE_Y && x >= ACTIVE_X && x < ACTIVE_X1) {
+                unsigned px = CLAMP((int)x - X, 0, RAW_W - 1), c = (y & 1) + (x & 1);   /* 0 red, 1 green, 2 blue */
+                size_t at = (size_t)py * (RAW_W / 2) + px / 2;
+                float l = shot.yuv[(size_t)py * RAW_W + px] + 0.5f, b = cb[at] - 128, r = cr[at] - 128;
+                int rgb[3] = { l + 1.402f * r, l - 0.344136f * b - 0.714136f * r, l + 1.772f * b };
+                float sum = 0;
+
+                for (int i = 0; i < 3; i++) {
+                    sum += to_cam[c][i] * linear[CLAMP(rgb[i], 0, 255)];
+                }
+                value += MAX(sum, 0) * (white - black) + 0.5f;
+            }
+            stw_le_p(row + 2 * x, value);
+        }
+        kp_write(cpu, src + (size_t)y * 2 * w, row, 2 * w);
+    }
+    kp_log("capture: RAW frame %ux%u at 0x%08x, black %u\n", w, h, src, black);
+    kp_time_start();
+    return false;
 }
 
 typedef struct {
@@ -403,6 +489,30 @@ static Desc read_desc(ARMCPU *cpu, uint32_t at)
     d.x = le16_to_cpu(v[4]);
     d.y = le16_to_cpu(v[5]);
     return d;
+}
+
+/* ConvertYCbCrToRgb: the uncompressed RGB thumbnail of a DNG */
+static bool ycc_to_rgb(ARMCPU *cpu, void *opaque)
+{
+    uint32_t list = kp_arg(cpu, 1), out = kp_r32(cpu, list + 4);
+    Desc s = read_desc(cpu, kp_r32(cpu, list));
+    unsigned rows = s.sampling == 2 ? 2 : 1;
+    g_autofree uint8_t *l = g_malloc(s.w), *c = g_malloc(s.w + 2), *rgb = g_malloc(3 * s.w);
+
+    for (unsigned y = 0; y < s.h; y++) {
+        kp_read(cpu, s.luma + s.pitch * (s.y + y) + s.x, l, s.w);
+        kp_read(cpu, s.chroma + s.pitch * ((s.y + y) / rows) + s.x, c, s.w);
+        for (unsigned x = 0; x < s.w; x++) {
+            float b = c[x & ~1] - 128, r = c[x | 1] - 128, v[3] = { l[x] + 1.402f * r, l[x] - 0.344136f * b - 0.714136f * r,
+                                                                   l[x] + 1.772f * b };
+
+            for (int i = 0; i < 3; i++) {
+                rgb[3 * x + i] = CLAMP(v[i] + 0.5f, 0, 255);
+            }
+        }
+        kp_write(cpu, out + y * 3 * s.w, rgb, 3 * s.w);
+    }
+    return false;
 }
 
 /* ConvertYCbCrResolution: the first descriptor's rectangle stretched into the second's (the thumbnail, playback) */
@@ -561,6 +671,9 @@ void kp_stub_capture_init(const char *photo_spec)
         }
     }
     kp_hook(DEVELOPED, KP_DC, develop, NULL);
+    qemu_register_reset(shot_drop, NULL);   /* a power cycle between a RAW frame and its JPEG */
+    kp_hook(ENCODE_RAW, KP_DC, raw_frame, NULL);
+    kp_hook(YCC_TO_RGB, KP_DC, ycc_to_rgb, NULL);
     kp_hook(RESIZE, KP_DC, resize, NULL);
     kp_hook(PIPE_CONVERT_0, KP_DC, pipe_convert, NULL);
     kp_hook(PIPE_CONVERT_1, KP_DC, pipe_convert, NULL);
