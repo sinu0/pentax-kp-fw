@@ -57,6 +57,7 @@ SYNC = {
     "doom.kphb":      "C:\\KPHB\\APPS\\DOOM.KPH",
     "usbconn.kphb":   "C:\\KPHB\\APPS\\USBCONN.KPH",
     "mjpeg.kphb":     "C:\\KPHB\\APPS\\MJPEG.KPH",
+    "livend.kphb":    "C:\\KPHB\\APPS\\LIVEND.KPH",
     "focstack.kphb":  "C:\\KPHB\\APPS\\FOCSTACK.KPH",
     "staraf.kphb":    "C:\\KPHB\\APPS\\STARAF.KPH",
     "fwlog.kphb":     "C:\\KPHB\\APPS\\FWLOG.KPH",

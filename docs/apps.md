@@ -15,6 +15,13 @@ Most of this has only run in the emulator. What was checked on a real KP, and wh
 - INFO in the list: pre-record of 3, 5 or 10 s (RAW then writes the seconds *before* the press), *5 s + ON* (the same, but the clip goes on until the next RAW), or a clip whenever something moves.
 - Clips: `KPHB\MJPEG\MJP_nnnn.AVI`. Settings: `KPHB\MJPEG.INI`, every key is in the head of `mods/assets/kphb/mjpeg.c`.
 
+**Live ND** (background): one long exposure from live-view frames, 2992x2000, without a filter and without moving the shutter. Tripod, focus first, start the app, then enter live view.
+- RAW: start; RAW again: stop and save. A half press, leaving live view, the power switch and stopping the app also end it and save.
+- GREEN: *Average* (smooth water, people who walk through fade away, less noise) or *Lighten* (light trails, light painting).
+- The box on the screen counts the frames taken and skipped. Average may run as long as you like: after 256 frames (17 s) it takes every second frame, then every fourth, so all of the time counts the same.
+- The exposure of each frame is the one of live view; what is burnt out there stays burnt out.
+- Pictures: `KPHB\LIVEND\LND_nnnn.JPG`. `KPHB\LIVEND.INI`: `lighten=1` to start with Lighten, `frames=2..256` to end by itself, `tiff=1` for a 16-bit TIFF beside the JPEG of an average (36 MB).
+
 ## From the shots on the card
 
 These take DNG shots from the newest DCIM folder and only read them. The new DNGs open in any raw converter.

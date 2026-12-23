@@ -591,7 +591,7 @@ pub async fn gallery(hub: &Hub, sess: &Sessions, folder: Option<String>) -> Resu
 }
 
 /// What `./kp usb sync` copies (tools/kp_usb.py SYNC).
-pub const SYNC: [(&str, &str); 16] = [
+pub const SYNC: [(&str, &str); 17] = [
     ("loader_ram.bin", "C:\\KPHB\\LOADER.BIN"),
     ("menu.kphb", "C:\\KPHB\\MENU.KPH"),
     ("agent.kphb", "C:\\KPHB\\AGENT.KPH"),
@@ -601,6 +601,7 @@ pub const SYNC: [(&str, &str); 16] = [
     ("doom.kphb", "C:\\KPHB\\APPS\\DOOM.KPH"),
     ("usbconn.kphb", "C:\\KPHB\\APPS\\USBCONN.KPH"),
     ("mjpeg.kphb", "C:\\KPHB\\APPS\\MJPEG.KPH"),
+    ("livend.kphb", "C:\\KPHB\\APPS\\LIVEND.KPH"),
     ("focstack.kphb", "C:\\KPHB\\APPS\\FOCSTACK.KPH"),
     ("staraf.kphb", "C:\\KPHB\\APPS\\STARAF.KPH"),
     ("fwlog.kphb", "C:\\KPHB\\APPS\\FWLOG.KPH"),
