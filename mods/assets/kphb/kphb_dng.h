@@ -193,18 +193,42 @@ static void dng_write_start(dng_wr_t *w, const dng_t *d, const uint8_t *b, uint8
     w->up[0] = w->up[1] = (uint16_t)(1u << (d->bits - 1u));
 }
 
+/* The same for 16-bit samples, whose differences need two classes more than the KP's table has */
+static void dng_write_start16(dng_wr_t *w, dng_t *d, uint8_t *out, uint32_t room) {
+    static const uint8_t cnt[16] = {0, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0};   /* the KP's, with a longer end */
+    static const uint8_t sym[17] = {8, 9, 7, 5, 6, 4, 3, 2, 1, 0, 10, 11, 12, 13, 14, 15, 16};
+    const uint32_t n = d->w >> 1;
+    const uint8_t sof[] = {0xFF, 0xD8, 0xFF, 0xC3, 0, 14, 16, (uint8_t)(d->h >> 8), (uint8_t)d->h, (uint8_t)(n >> 8), (uint8_t)n,
+                           2, 0, 0x11, 0, 1, 0x11, 0, 0xFF, 0xC4, 0, 36, 0};
+    static const uint8_t sos[] = {0xFF, 0xDA, 0, 10, 2, 0, 0, 1, 0, 1, 0, 0};
+    uint8_t *p = out;
+    w->start = out; w->end = out + room;
+    w->acc = w->cnt = 0u; w->bad = room < 128u;
+    if (!w->bad) {
+        for (uint32_t i = 0; i < sizeof(sof); i++) *p++ = sof[i];
+        for (uint32_t i = 0; i < 16u; i++) *p++ = cnt[i];
+        for (uint32_t i = 0; i < 17u; i++) *p++ = sym[i];
+        for (uint32_t i = 0; i < sizeof(sos); i++) *p++ = sos[i];
+    }
+    for (uint32_t len = 1u, code = 0u, k = 0u; len <= 16u; len++, code <<= 1)
+        for (uint32_t i = cnt[len - 1u]; i; i--) d->code[sym[k++]] = len << 16 | code++;
+    w->p = p;
+    w->up[0] = w->up[1] = 32768u;
+}
+
 static void dng_put_row(dng_wr_t *w, const dng_t *d, const uint16_t *in) {
     uint8_t *p = w->p;
     uint32_t acc = w->acc, cnt = w->cnt, pred[2] = { w->up[0], w->up[1] };  /* acc: cnt < 8 bits waiting at the bottom */
-    if (w->bad || (uint32_t)(w->end - p) < d->w * 8u) { w->bad = 1u; return; }  /* <= 28 bits a sample, stuffed */
+    if (w->bad || (uint32_t)(w->end - p) < d->w * 8u) { w->bad = 1u; return; }  /* <= 30 bits a sample, stuffed */
     for (uint32_t x = 0; x < d->w; x++) {
         int32_t diff = (int16_t)(in[x] - pred[x & 1u]);
         uint32_t mag = (uint32_t)(diff < 0 ? -diff : diff), s = mag ? 32u - (uint32_t)__builtin_clz(mag) : 0u;
         uint32_t c = s < 17u ? d->code[s] : 0u;
         pred[x & 1u] = in[x];
         if (!c) { w->bad = 1u; return; }
-        acc = acc << (c >> 16) | (c & 0xFFFFu); cnt += c >> 16;                     /* <= 7 + 12 bits */
+        acc = acc << (c >> 16) | (c & 0xFFFFu); cnt += c >> 16;                     /* <= 7 + 15 bits */
         while (cnt >= 8u) { cnt -= 8u; uint8_t v = (uint8_t)(acc >> cnt); *p++ = v; if (v == 0xFFu) *p++ = 0u; }
+        s &= 15u;                                                                       /* class 16 has no bits of its own */
         acc = acc << s | ((uint32_t)(diff - (diff < 0)) & ((1u << s) - 1u)); cnt += s;  /* <= 7 + 15 bits */
         while (cnt >= 8u) { cnt -= 8u; uint8_t v = (uint8_t)(acc >> cnt); *p++ = v; if (v == 0xFFu) *p++ = 0u; }
     }
@@ -227,21 +251,23 @@ static uint32_t dng_write_end(dng_wr_t *w) {
 
 static void dng_put32(uint8_t *p, uint32_t v) { for (uint32_t i = 0; i < 4u; i++) p[i] = (uint8_t)(v >> (8u * i)); }
 
-/* The one number of a tag of the directory at `ifd` (one that dng_open read), 0 = not there */
-static uint32_t dng_get(const uint8_t *b, uint32_t ifd, uint32_t tag) {
-    for (uint32_t n = dng_le(b + ifd, 2), i = 0; i < n; i++) {
-        const uint8_t *e = b + ifd + 2u + 12u * i;
-        if (dng_le(e, 2) == tag && dng_le(e + 4, 4) == 1u) return dng_le(e + 8, dng_le(e + 2, 2) == 3u ? 2u : 4u);
-    }
-    return 0u;
+/* A tag's 12 bytes in the directory at `ifd` (one that dng_open read), 0 = not there */
+static uint8_t *dng_find(uint8_t *b, uint32_t ifd, uint32_t tag) {
+    for (uint32_t n = dng_le(b + ifd, 2), i = 0; i < n; i++)
+        if (dng_le(b + ifd + 2u + 12u * i, 2) == tag) return b + ifd + 2u + 12u * i;
+    return 0;
 }
 
-/* A new value for a tag of the directory at `ifd` (one that dng_open read) that holds one number */
+/* The one number of such a tag, 0 = not there */
+static uint32_t dng_get(uint8_t *b, uint32_t ifd, uint32_t tag) {
+    const uint8_t *e = dng_find(b, ifd, tag);
+    return e && dng_le(e + 4, 4) == 1u ? dng_le(e + 8, dng_le(e + 2, 2) == 3u ? 2u : 4u) : 0u;
+}
+
+/* A new value for a tag that holds one number */
 static void dng_tag(uint8_t *b, uint32_t ifd, uint32_t tag, uint32_t v) {
-    for (uint32_t n = dng_le(b + ifd, 2), i = 0; i < n; i++) {
-        uint8_t *e = b + ifd + 2u + 12u * i;
-        if (dng_le(e, 2) == tag && dng_le(e + 4, 4) == 1u) { e[2] = 4u; e[3] = 0u; dng_put32(e + 8, v); }
-    }
+    uint8_t *e = dng_find(b, ifd, tag);
+    if (e && dng_le(e + 4, 4) == 1u) { e[2] = 4u; e[3] = 0u; dng_put32(e + 8, v); }
 }
 
 /* Header fields for a raw strip of the new length (the file is written as header, new strip, everything after the old one) */

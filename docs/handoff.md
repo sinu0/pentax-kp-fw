@@ -476,6 +476,9 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] KP (owner): 3 DNG shots, then Star Trails with "Last 3 shots", then Grad ND: open `KPHB/TRAILS/TR0001.DNG` and `KPHB/GRADND/OUT.DNG` in a raw converter; note the seconds (QEMU instruction count: about 2 s per 24 MP shot plus the card)
 - [x] Star Trails takes hot pixels out from five shots on: they stand alone in the darkest value over the series (0.2 s more per 24 MP shot under icount; 420 pixels of 24.8 million on daylight shots)
 - [x] Star Trails: "Comet" (INFO): lighten, with older light fading; the fade follows the number of shots
+- [x] HDR in the Star Trails app: a bracket of 2..5 DNGs into one 16-bit DNG (`kphb_hdr.h`; exposures measured from the pictures, moving things from the first shot; LibRaw, ffmpeg and exiftool read it)
+- [ ] KP (owner): exposure bracket 0/-2/+2 from a tripod (three DNGs), then INFO to HDR: open the file in a raw converter (it should look as bright as the first shot; the highlights slider brings back the sky), note the seconds
+- [ ] HDR from hand-held shots: align the shots first (now only parts that agree are used)
 - [ ] KP (owner): Star Trails on a real night series: no coloured dots left, stars near the pole not dimmed
 - [x] The preview (half size) and the thumbnail inside a Star Trails DNG are made from the result, by a small JPEG writer in the app (`kphb_jpeg.h`, same size and quality as libjpeg)
 - [x] Fixed: the black level is read from the file (128 at ISO 400, 512 at ISO 3200): before, high-ISO shots were developed with a colour cast, and Grad ND of two ISOs was off

@@ -3,6 +3,7 @@
  *   Lighten: the brightest value of every pixel, so the stars draw their trails and the ground stays as in one shot.
  *   Comet: Lighten, but what older shots left fades, so every star ends its trail in a bright head. For even spacing.
  *   Average: the mean, as one long exposure behind an ND filter (smooth water, no passers-by), with less noise.
+ *   HDR: a bracket of 2..5 shots into one 16-bit picture (kphb_hdr.h): highlights from the short ones, shadows from the long.
  *
  * Interactive app from the Launcher's Apps tab. Works on the raw values: C:\KPHB\TRAILS\TRnnnn.DNG keeps the header, EXIF,
  * colours and white balance of the first shot of the series, so any raw converter opens it as a KP picture. The big
@@ -19,6 +20,7 @@
 static const kphb_api_t *api;
 #include "kphb_dcim.h"
 #include "kphb_view.h"
+#include "kphb_hdr.h"
 
 #define W KPHB_LCD_W
 #define H KPHB_LCD_H
@@ -36,9 +38,9 @@ static char status[96];
 static dcim_t dcim;
 static uint32_t count;           /* how many of the last shots */
 static int main_on;
-enum { LIGHTEN, COMET, AVERAGE };
+enum { LIGHTEN, COMET, AVERAGE, HDR };
 static uint32_t way;
-static const char *const way_name[] = {"Lighten", "Comet", "Average"};
+static const char *const way_name[] = {"Lighten", "Comet", "Average", "HDR"};
 
 static void fill(int x, int y, int w, int h, uint32_t c) {
     for (int j = y; j < y + h; j++)
@@ -72,7 +74,7 @@ static void draw(void) {
     char line[96], *p;
     fill(0, 0, W, H, C_BG);
     fill(0, 0, W, 48, C_BAR);
-    text(16, 8, "Star Trails (DNG blend)", C_TEXT, 2);
+    text(16, 8, "Star Trails, ND, HDR", C_TEXT, 2);
     if (dcim.n >= 2u) {
         p = put_s(line, "< Last "); p = put_u(p, count); p = put_s(p, " shots >  "); put_s(p, way_name[way]);
         text(20, 90, line, C_TEXT, 2);
@@ -80,7 +82,8 @@ static void draw(void) {
         text(20, 140, line, C_DIM, 2);
         dcim_path(&dcim, dcim.n - 1u, line);
         text(20, 180, line, C_DIM, 2);
-        text(20, 250, "Same camera settings in all of them. OK makes a new file,", C_DIM, 1);
+        text(20, 250, way == HDR ? "A bracket from a tripod, the normal shot first. OK makes a new file,"
+                                 : "Same camera settings in all of them. OK makes a new file,", C_DIM, 1);
         text(20, 270, "the shots stay as they are. Keep the battery charged.", C_DIM, 1);
     } else {
         text(20, 90, "Needs two or more DNG pictures", C_TEXT, 2);
@@ -174,6 +177,108 @@ static uint32_t add_rows(const dng_t *d, const uint8_t *b, uint32_t rows, int ou
     return rows;
 }
 
+/* The packed picture and the first shot's header and preview (a new one, when there is one) to the card. 0 = done */
+static const char *finish(dng_wr_t *o, const dng_t *d0, uint8_t *b0, uint32_t sz0, view_t *view, char *path) {
+    uint32_t len = dng_write_end(o), rest = d0->off + d0->len, tail_len = sz0 - rest;
+    const uint8_t *tail = b0 + rest;
+    if (!len) return "Cannot pack the picture";
+    dng_patch(b0, d0, len);
+    view_end(view, d0, b0, len, &tail, &tail_len);
+    return save(b0, d0, o->start, len, tail, tail_len, path) ? 0 : "Cannot write (card full?)";
+}
+
+static const char *merge(void) {
+    static hdr_t h;
+    static hdr_look_t look;
+    const uint32_t first = dcim.n - count, t0 = api->ticks_ms();
+    const char *err = "Not enough memory";
+    uint8_t *b0 = 0, *b = 0, *strip = 0, *set = 0;
+    uint16_t *img = 0;
+    int32_t *sum = 0;
+    view_t *view = 0;
+    uint32_t sz0 = 0, sz = 0, done = 0, w = 0, rows = 0;
+    dng_t *d0 = (dng_t *)api->alloc(2u * sizeof(dng_t)), *d = d0 + 1;
+    char path[40], *p;
+    if (!d0) return err;
+    hdr_start(&h);
+    for (uint32_t i = 0; i < count; i++) {
+        p = put_s(status, "Shot "); p = put_u(p, i + 1u); p = put_s(p, " of "); p = put_u(p, count);
+        draw();
+        b = load(first + i, &sz);
+        dng_t *cur = i ? d : d0;
+        if (!b || !dng_open(b, sz, cur) || !cur->packed) { err = "Cannot read a shot"; goto out; }
+        if (i && (d->w != w || d->h != rows)) { err = "The shots differ in size"; goto out; }
+        if (!i) {
+            w = d0->w;
+            rows = d0->h & ~1u;
+            if (rows != d0->h) { err = "Cannot read a shot"; goto out; }
+            img = (uint16_t *)api->alloc(w * rows * 2u);
+            sum = (int32_t *)api->alloc(w * rows * 4u);
+            set = (uint8_t *)api->alloc(w * rows);
+            if (!img || !sum || !set) goto out;
+        }
+        dng_rd_t r;
+        dng_read_start(&r, cur, b);
+        for (uint32_t y = 0; y < rows; y++) {
+            const uint32_t at = y * w;
+            dng_row(&r, cur, img + at);
+            if (r.bad) { err = "Cannot read a shot"; goto out; }
+            if (!i) hdr_first(d0, img + at, sum + at, set + at);
+            else if (!(y & 7u)) hdr_measure(&h, d, img + at, sum + at, set + at);
+            if (!(y & 255u) && leave()) { err = "Stopped"; goto out; }
+        }
+        if (i) {
+            uint32_t t = hdr_exposure(&h, i);
+            if (!t) { err = "Too different: smaller EV steps"; goto out; }
+            for (uint32_t y = 0; y < rows; y++) hdr_add(&h, i, d, img + y * w, sum + y * w, set + y * w);
+            api->free(b);
+        } else {
+            b0 = b;
+            sz0 = sz;
+        }
+        b = 0;
+        done++;
+    }
+    put_s(status, "Writing...");
+    draw();
+    {
+        const uint32_t room = w * rows * 2u + w * 8u + 1024u;
+        dng_wr_t o;
+        strip = (uint8_t *)api->alloc(room);
+        if (!strip) goto out;
+        view = view_start(d0, b0, sz0);
+        hdr_look_start(&look, &h, d0);
+        if (!hdr_tags(d0, b0, sz0, &h)) { err = "Not a KP picture"; goto out; }
+        dng_write_start16(&o, d0, strip, room);
+        for (uint32_t y = 0; y < rows; y += 2u) {
+            uint16_t *a = img, *c = img + w;
+            hdr_row(&h, w, sum + y * w, set + y * w, a);
+            hdr_row(&h, w, sum + (y + 1u) * w, set + (y + 1u) * w, c);
+            dng_put_row(&o, d0, a);
+            dng_put_row(&o, d0, c);
+            if (!view) continue;
+            hdr_look(&look, w, a, c);
+            view_row(view, d0, y, a);
+            view_row(view, d0, y + 1u, c);
+        }
+        err = finish(&o, d0, b0, sz0, view, path);
+        if (err) goto out;
+    }
+    p = put_s(status, "Saved "); p = put_s(p, path + 15); p = put_s(p, " of "); p = put_u(p, done); put_s(p, " shots");
+    api->printf("[TRAILS] saved %s HDR %ux%u shots=%u exposures %u %u %u %u %u of 1024, %u ms\n", path, w, rows, done,
+                h.t[0], h.t[1], h.t[2], h.t[3], h.t[4], api->ticks_ms() - t0);
+out:
+    view_free(view);
+    if (strip) api->free(strip);
+    if (img) api->free(img);
+    if (sum) api->free(sum);
+    if (set) api->free(set);
+    if (b) api->free(b);
+    if (b0 && b0 != b) api->free(b0);
+    api->free(d0);
+    return err;
+}
+
 /* 0 = done, else what went wrong */
 static const char *blend(void) {
     const int average = way == AVERAGE;
@@ -249,7 +354,7 @@ static const char *blend(void) {
     {
         uint32_t scale = reciprocal(done);
         /* brighter pixels and more detail than one shot: up to 16 bits a sample, the noise of one shot is about 9 */
-        uint32_t room = d0->w * d0->h * 2u + d0->w * 8u + 1024u, len, rest = d0->off + d0->len;
+        uint32_t room = d0->w * d0->h * 2u + d0->w * 8u + 1024u;
         dng_wr_t o;
         strip = (uint8_t *)api->alloc(room);
         if (!strip) goto out;
@@ -264,13 +369,8 @@ static const char *blend(void) {
             dng_put_row(&o, d0, line);
             if (view) view_row(view, d0, y, line);
         }
-        len = dng_write_end(&o);
-        if (!len) { err = "Cannot pack the picture"; goto out; }
-        dng_patch(b0, d0, len);
-        const uint8_t *tail = b0 + rest;
-        uint32_t tail_len = sz0 - rest;
-        view_end(view, d0, b0, len, &tail, &tail_len);
-        if (!save(b0, d0, strip, len, tail, tail_len, path)) { err = "Cannot write (card full?)"; goto out; }
+        err = finish(&o, d0, b0, sz0, view, path);
+        if (err) goto out;
     }
     p = put_s(status, "Saved "); p = put_s(p, path + 15); p = put_s(p, " of "); p = put_u(p, done); p = put_s(p, " shots");
     if (skipped) { p = put_s(p, ", unread: "); p = put_u(p, skipped); }
@@ -326,12 +426,16 @@ void app_main(const kphb_api_t *a) {
         for (uint32_t k = 0; k < 4u; k++)
             if (hit >> k & 1u) {
                 int32_t v = (int32_t)count + step[k];
-                count = (uint32_t)(v > (int32_t)dcim.n ? (int32_t)dcim.n : v);
+                const int32_t most = way == HDR && dcim.n > HDR_MAX ? (int32_t)HDR_MAX : (int32_t)dcim.n;
+                count = (uint32_t)(v > most ? most : v);
                 if (v < 2) count = dcim.n < 2u ? dcim.n : 2u;
             }
-        if (hit & 32u) way = way == AVERAGE ? LIGHTEN : way + 1u;
+        if (hit & 32u) {
+            way = way == HDR ? LIGHTEN : way + 1u;
+            if (way == HDR || way == LIGHTEN) count = way == HDR && dcim.n > 3u ? 3u : dcim.n;
+        }
         if ((hit & 16u) && count >= 2u) {
-            const char *err = blend();
+            const char *err = way == HDR ? merge() : blend();
             if (err) {
                 put_s(status, err);
                 api->printf("[TRAILS] %s\n", err);

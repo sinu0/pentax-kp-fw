@@ -6,11 +6,11 @@ COUNTS = bytes((0, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 2, 0, 0, 0, 0))
 CLASSES = bytes((8, 9, 7, 5, 6, 4, 3, 2, 1, 0, 10, 11, 12, 13, 14))
 
 
-def _codes():
+def _codes(counts=COUNTS, classes=CLASSES):
     code, n, out = 0, 0, {}
-    for length, count in enumerate(COUNTS, 1):
+    for length, count in enumerate(counts, 1):
         for _ in range(count):
-            out[CLASSES[n]] = (code, length)
+            out[classes[n]] = (code, length)
             code, n = code + 1, n + 1
         code <<= 1
     return out
@@ -74,8 +74,10 @@ def read_kp_dng(data: bytes, preview=b"\xff\xd8PREVIEW!"):
     strip = data[off:off + tags[279]]
     scan = strip[strip.index(b"\xff\xda") + 12:strip.rindex(b"\xff\xd9")].replace(b"\xff\0", b"\xff")
     bits, left = int.from_bytes(scan, "big"), 8 * len(scan)
-    symbols = {(length, code): s for s, (code, length) in _codes().items()}
-    text, at, up, rows = bin(1 << left | bits)[3:], 0, [8192, 8192], []
+    dht = strip.index(b"\xff\xc4") + 5
+    symbols = {(length, code): s for s, (code, length) in _codes(strip[dht:dht + 16], strip[dht + 16:]).items()}
+    half = 1 << (strip[strip.index(b"\xff\xc3") + 4] - 1)
+    text, at, up, rows = bin(1 << left | bits)[3:], 0, [half, half], []
     for _ in range(h):
         pred, row = list(up), []
         for x in range(w):
@@ -84,9 +86,9 @@ def read_kp_dng(data: bytes, preview=b"\xff\xd8PREVIEW!"):
                 n += 1
             s = symbols[n, int(text[at:at + n], 2)]
             at += n
-            v = int(text[at:at + s] or "0", 2)
-            at += s
-            pred[x & 1] += v if not s or v >> (s - 1) else v - (1 << s) + 1
+            v = 32768 if s == 16 else int(text[at:at + s] or "0", 2)   # class 16 stands for one value
+            at += s & 15
+            pred[x & 1] = (pred[x & 1] + (v if not s or v >> (s - 1) else v - (1 << s) + 1)) & 0xFFFF
             row.append(pred[x & 1])
         up = row[:2]
         rows.append(row)

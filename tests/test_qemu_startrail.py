@@ -4,6 +4,7 @@ its own noise floor. The saved DNG has every star, the brightest floor (or the m
 shot is counted as unread; the shots themselves are not touched."""
 import functools
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -71,7 +72,7 @@ def main():
             assert q.wait(rf"\[TRAILS\] open, {SHOTS} DNG in C:\\DCIM\\100_1223", 5000, at), q.text()[-1500:]
             q.run(300)
             for keys, first, unread, name in (((), 0, 1, "TR0001"), (("info",), 0, 1, "TR0002"), (("info",), 0, 1, "TR0003"),
-                                               (("info", "down", "right"), 3, 1, None), (("left",), 4, 0, "TR0004")):
+                                               (("info", "info", "down", "right"), 3, 1, None), (("left",), 4, 0, "TR0004")):
                 if name == "TR0002":                    # torn in another way: whole length, but the data stops half-way
                     whole = make_kp_dng(shots[3])
                     files[3] = whole[:len(whole) // 2] + b"\xff\xd9" + whole[len(whole) // 2 + 2:]
@@ -118,6 +119,36 @@ def main():
                 small = preview((sd / f"KPHB/TRAILS/{name}.DNG").read_bytes())
                 assert mean or comet or all(small[(20 + i) // 2][15 + i] > small[2][2] + 40 for i in range(first, SHOTS) if i != 3), "stars in the preview"
                 print(f"  ok  {name}.DNG: {'mean' if mean else 'comet' if comet else 'brightest'} of {n - unread} shots, {unread} unread")
+            # HDR (INFO, INFO, INFO from Lighten takes the last three): the newest folder gets a bracket of a ramp
+            ramp = [[64 * x for x in range(W)] for _ in range(H)]     # the first shot's light, up to 6080 of 16126
+            ramp[5][5] = 40000                                         # white in the first shot, held by the short one
+            at = len(q.log)
+            q.press("erase", 150)
+            assert q.wait(r"\[MENU\] back from Star Trails rc=0", 5000, at), q.text()[-1500:]
+            new = sd / "DCIM/101_1223"
+            new.mkdir()
+            for i, ev in enumerate((0, -2, 2)):
+                (new / f"IMGP{40 + i:04d}.DNG").write_bytes(
+                    make_kp_dng([[min(16254, 128 + int(v * 2.0 ** ev)) for v in row] for row in ramp]))
+            q.run(400)
+            at = len(q.log)
+            q.press("ok", 150)
+            assert q.wait(r"\[TRAILS\] open, 3 DNG in C:\\DCIM\\101_1223", 5000, at), q.text()[-1500:]
+            q.run(300)
+            for _ in range(3):
+                q.press("info", 150)
+                q.run(200)
+            at = len(q.log)
+            q.press("ok", 150)
+            line = q.wait(r"\[TRAILS\] saved C:\\KPHB\\TRAILS\\TR0005\.DNG HDR 96x64 shots=3 exposures 1024 \d+ \d+ 0 0 ", 15_000, at)
+            assert line, q.text()[-1500:]
+            short, long = (int(v) for v in re.search(r"exposures 1024 (\d+) (\d+)", line).groups())
+            assert abs(short - 256) <= 1 and abs(long - 4096) <= 8, line
+            q.run(400)
+            got = read_kp_dng((sd / "KPHB/TRAILS/TR0005.DNG").read_bytes(), b"\xff\xd8\xff")
+            assert all(abs(got[y][x] - 512 - ramp[y][x]) <= 4 + ramp[y][x] // 200 for y in range(H) for x in range(W)), got[5][:12]
+            preview((sd / "KPHB/TRAILS/TR0005.DNG").read_bytes())
+            print("  ok  TR0005.DNG: HDR of 3 shots 2 EV apart, 16 bits")
             at = len(q.log)
             q.press("erase", 150)
             assert q.wait(r"\[TRAILS\] close", 5000, at), q.text()[-1500:]
