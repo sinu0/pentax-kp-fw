@@ -70,6 +70,8 @@ APPS = (
      "Live view, AF lever on AF: RAW opens the focus steps, RAW again shoots the series. Then merge it with Trails ND HDR Focus"),
     ("Motion Shot", "MOTION", "Shooting", 1, None,
      "Live view: a picture whenever something moves. Focus first, then RAW arms it. Sensitivity in KPHB/MOTION.INI"),
+    ("Time-lapse", "TIMELAPS", "Shooting", 1, "screen,raw",
+     "A series that follows the light from day to night. M, MF, status screen: RAW starts and stops. KPHB/TIMELAPS.INI"),
     ("LV Tracker", "LVTRACK", "Shooting", 1, None,
      "Live view: RAW locks on what is in the middle, a box then follows it"),
     ("Fx While Pressed", "FXHOLD", "Shooting", 1, "raw",
@@ -169,6 +171,7 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
         shutil.copy2(KPHB_DIR / "fwlog.kphb", sd / "KPHB/APPS/FWLOG.KPHB")
         shutil.copy2(KPHB_DIR / "snap.kphb", sd / "KPHB/APPS/SNAP.KPHB")
         shutil.copy2(KPHB_DIR / "motion.kphb", sd / "KPHB/APPS/MOTION.KPHB")
+        shutil.copy2(KPHB_DIR / "timelaps.kphb", sd / "KPHB/APPS/TIMELAPS.KPHB")
         shutil.copy2(KPHB_DIR / "startrail.kphb", sd / "KPHB/APPS/STARTRL.KPHB")
         ini = APPS_INI
         if DOOM_WAD.exists() and (KPHB_DIR / "doom.kphb").exists():   # doom.kphb: built locally (GPL doomgeneric)

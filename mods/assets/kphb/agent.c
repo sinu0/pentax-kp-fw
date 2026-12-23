@@ -26,6 +26,7 @@
 #include "kphb_mods.h"
 #include "kphb_shell.h"
 #include "kphb_setting.h"
+#include "kphb_info.h"
 
 /* --- Verified fw 1.31 addresses --- */
 #define FW_ACRE_TSK         0x40326ECCu
@@ -87,15 +88,6 @@
 #define FW_JCS_ENCODE       0x40508AC4u   /* JpegCodecService::EncodeProcess(jcs, listener, cfg) — 1-pass mutex-locked */
 #define FW_JCS_FINISH       0x405092D8u   /* JpegCodecService stop + mutex unlock */
 #define JPEG_OP_ENCODE      0x00C00001u   /* fallback 3-pass rate-controlled HW JPEG encode */
-
-/* CameraInformationServiceFactory (for zero-overhead 28-byte telemetry piggyback in KPHB_FRAME) */
-#define FW_CAM_INFO_REG     0x41049D84u
-#define FW_CAM_INFO_VT      0x40E2AF58u
-#define FW_VT_MODE          0x40E1CBD0u
-#define FW_VT_AE            0x40E167B4u
-#define FW_VT_BATT          0x40E2A464u
-#define FW_VT_HORIZ         0x40E2BA0Cu
-#define FW_VT_SR            0x40E2C224u
 
 /* LCD registers (for KPHB_INFO screenshot metadata) */
 #define LCD_MAIN            0x200C4000u
@@ -1993,21 +1985,6 @@ static uint32_t hw_jpeg_encode_lv(uint32_t ysa, uint32_t csa, uint32_t w, uint32
         }
     }
     return n;
-}
-
-static inline int ram_ptr_ok(uint32_t a) {
-    return a >= 0x40000000u && a < 0x80000000u && !(a & 3u);
-}
-
-static const uint8_t *info_svc_buf(uint32_t reg, uint32_t slot, uint32_t vt, uint32_t bufs_off) {
-    uint32_t svc = *(const volatile uint32_t *)(reg + slot);
-    if (!ram_ptr_ok(svc)) return 0;
-    if (*(const volatile uint32_t *)svc != vt) return 0;
-    uint32_t idx = *(const volatile uint32_t *)(svc + bufs_off + 8u);
-    uint32_t sel = (idx & 0x8000u) ? (~idx & 1u) : (idx & 1u);
-    uint32_t buf = *(const volatile uint32_t *)(svc + bufs_off + (sel << 2));
-    if (!ram_ptr_ok(buf)) return 0;
-    return (const uint8_t *)(buf + 4u);
 }
 
 /* Pack 28-byte live exposure/level/HUD snapshot directly from RAM (~2 us, zero extra USB RTT). */

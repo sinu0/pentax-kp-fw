@@ -475,7 +475,13 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] KP (owner): an 8 s and a 30 s shot from Studio: is the GUI mode 259 for the whole exposure, and does the camera answer over USB meanwhile?
 - [ ] KP (owner): how dark the meter still reads in M (it clips 7.75 EV under the exposure set; the sensor's own floor is not known), and how much the covered eyepiece changes at night
 - [ ] Owner: confirm decision #48 (the exposure stays where the light took it)
-- [ ] In-camera time-lapse app with the same rule (ideas.md #3), if wanted
+- [x] In-camera time-lapse app with the same rule (ideas.md #3): `timelaps.kphb`, RAW on the status screen starts and stops (`docs/apps.md`, `tests/test_qemu_timelaps.py`, `tests/test_kphb_ramp.py`)
+- [ ] KP (owner), Time-lapse app: M, MF, Single, Sensitivity Steps on As EV Steps, `every_s=10`, `frames=5` in `KPHB/TIMELAPS.INI`; start it in the launcher, RAW on the status screen: the shutter goes one step away and back, 5 pictures come, the box can be read and is gone 15 s after the end; note whether RAW also switched the file format (Fx1)
+- [ ] KP (owner), Time-lapse app: `every_s=90`, `frames=3` with Auto Power Off at 1 min: the camera stays on for the series and goes off after it
+- [ ] KP (owner), Time-lapse app: RAW held during an 8 s exposure (in QEMU the switch block stands still until the exposure ends, a short press is lost), and the power switch during a series: the series ends, a picture by hand works after it, the camera goes off normally
+- [ ] KP (owner), Time-lapse app: Instant Review on its longest time: does the app's half press end it in time for the next picture?
+- [ ] KP (owner), Time-lapse app: a night series of some hours: the pictures' brightness, the battery, and whether the LCD goes dark a few seconds after each picture as in QEMU
+- [x] Motion Shot, Star AF, Fine Focus and Stack: a picture by hand could be lost: `gui_paused()` asks by pausing the camera's tasks, and with the shutter button down the resume waits for its release; it no longer asks then (`kphb_lens.h`)
 - [ ] QEMU: why the M shutter stops at 1/180 (flash-up switch or lens?)
 
 ### Motion Shot (`motion.kphb`)
