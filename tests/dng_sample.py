@@ -1,4 +1,4 @@
-"""Small DNG files in the KP's layout for tests: IFD0 with a thumbnail, SubIFDs raw (lossless JPEG, 14 bits) and preview."""
+"""Small DNG files in the KP's layout for tests (with its gap between the raw strip and the preview): IFD0 with a thumbnail, SubIFDs raw (lossless JPEG, 14 bits) and preview."""
 import struct
 
 # The KP's own Huffman table: number of codes per length 1..16, then the difference classes
@@ -60,12 +60,12 @@ def make_kp_dng(rows, preview=b"\xff\xd8PREVIEW!\xff\xd9") -> bytes:
             + struct.pack("<II", sub1, sub2)
             + ifd([(254, 4, 1, 0), (256, 4, 1, w), (257, 4, 1, h), (258, 3, 1, 14), (259, 3, 1, 7), (262, 3, 1, 32803),
                    (273, 4, 1, at), (277, 3, 1, 1), (279, 4, 1, len(raw))])
-            + ifd([(254, 4, 1, 1), (256, 4, 1, w), (257, 4, 1, h), (259, 3, 1, 7), (262, 3, 1, 6), (273, 4, 1, at + len(raw)),
+            + ifd([(254, 4, 1, 1), (256, 4, 1, w), (257, 4, 1, h), (259, 3, 1, 7), (262, 3, 1, 6), (273, 4, 1, at + len(raw) + 12),
                    (277, 3, 1, 3), (279, 4, 1, len(preview))])
-            + bytes(12) + raw + preview)
+            + bytes(12) + raw + bytes(12) + preview)
 
 
-def read_kp_dng(data: bytes):
+def read_kp_dng(data: bytes, preview=b"\xff\xd8PREVIEW!"):
     """Rows of the raw picture of a file in this layout (the first SubIFD)."""
     sub1 = struct.unpack_from("<I", data, 8 + 2 + 12 * 8 + 4)[0]
     tags = {t: v for t, _ty, _n, v in (struct.unpack_from("<HHII", data, sub1 + 2 + 12 * i)
@@ -90,5 +90,6 @@ def read_kp_dng(data: bytes):
             row.append(pred[x & 1])
         up = row[:2]
         rows.append(row)
-    assert left - at < 8 and data[off + tags[279]:].startswith(b"\xff\xd8PREVIEW!"), (left, at)
+    sub2 = struct.unpack_from("<I", data, struct.unpack_from("<I", data, 8 + 2 + 12 * 7 + 8)[0] + 4)[0]
+    assert left - at < 8 and data[struct.unpack_from("<I", data, sub2 + 2 + 12 * 5 + 8)[0]:].startswith(preview), (left, at)
     return rows

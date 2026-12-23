@@ -13,6 +13,7 @@ typedef struct {
     uint32_t off, len;                 /* the raw strip */
     uint32_t len_at;                   /* file offset of the strip's byte count */
     uint32_t next_off, next_at;        /* the preview strip after it and the file offset of its offset; 0 = none */
+    uint32_t next_len, next_ifd;       /* its length, and the file offset of its directory */
     uint32_t packed;                   /* 1 = lossless JPEG */
     uint32_t scan;                     /* packed: file offset of the entropy-coded data */
     uint32_t code[17];                 /* packed, per difference class: code length << 16 | code; 0 = not in the table */
@@ -108,8 +109,8 @@ static int dng_open(const uint8_t *b, uint32_t sz, dng_t *d) {
             d->w = w; d->h = h; d->bits = 16u; d->off = off; d->len = comp == 7u ? len : w * h * 2u;
             d->len_at = len_at; d->packed = comp == 7u;
             found = 1u;
-        } else if (found && d->packed && off == d->off + d->len) {
-            d->next_off = off; d->next_at = off_at;
+        } else if (found && d->packed && off - (d->off + d->len) < 4096u) {   /* the KP leaves 0..15 bytes between them */
+            d->next_off = off; d->next_at = off_at; d->next_len = len; d->next_ifd = o;
         }
     }
     return found && (!d->packed || dng_jpeg(d, b));
@@ -216,9 +217,26 @@ static uint32_t dng_write_end(dng_wr_t *w) {
 
 static void dng_put32(uint8_t *p, uint32_t v) { for (uint32_t i = 0; i < 4u; i++) p[i] = (uint8_t)(v >> (8u * i)); }
 
+/* The one number of a tag of the directory at `ifd` (one that dng_open read), 0 = not there */
+static uint32_t dng_get(const uint8_t *b, uint32_t ifd, uint32_t tag) {
+    for (uint32_t n = dng_le(b + ifd, 2), i = 0; i < n; i++) {
+        const uint8_t *e = b + ifd + 2u + 12u * i;
+        if (dng_le(e, 2) == tag && dng_le(e + 4, 4) == 1u) return dng_le(e + 8, dng_le(e + 2, 2) == 3u ? 2u : 4u);
+    }
+    return 0u;
+}
+
+/* A new value for a tag of the directory at `ifd` (one that dng_open read) that holds one number */
+static void dng_tag(uint8_t *b, uint32_t ifd, uint32_t tag, uint32_t v) {
+    for (uint32_t n = dng_le(b + ifd, 2), i = 0; i < n; i++) {
+        uint8_t *e = b + ifd + 2u + 12u * i;
+        if (dng_le(e, 2) == tag && dng_le(e + 4, 4) == 1u) { e[2] = 4u; e[3] = 0u; dng_put32(e + 8, v); }
+    }
+}
+
 /* Header fields for a raw strip of the new length (the file is written as header, new strip, everything after the old one) */
 static void dng_patch(uint8_t *b, const dng_t *d, uint32_t len) {
     if (d->len_at) dng_put32(b + d->len_at, len);
-    if (d->next_at) dng_put32(b + d->next_at, d->off + len);
+    if (d->next_at) dng_put32(b + d->next_at, d->next_off - d->len + len);
 }
 #endif

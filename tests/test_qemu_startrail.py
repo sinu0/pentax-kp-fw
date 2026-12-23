@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Star Trails (`startrail.kphb`) on QEMU: made-up shots in the KP's DNG layout with a star that moves one step per shot and
-its own noise floor. The saved DNG has every star, the brightest floor (or the mean), no hot pixels (five shots or more), the header and preview of the first shot; a torn
+its own noise floor. The saved DNG has every star, the brightest floor (or the mean), no hot pixels (five shots or more), the header of the first shot and a preview made from the result; a torn
 shot is counted as unread; the shots themselves are not touched."""
 import random
+import shutil
+import struct
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -18,8 +21,21 @@ W, H, SHOTS = 96, 64, 6
 HOT = ((10, 10), (45, 33), (90, 5))
 
 
+def preview(data):
+    """The second SubIFD's JPEG as rows of RGB pixels; its tags must give the size it really has."""
+    sub2 = struct.unpack_from("<I", data, struct.unpack_from("<I", data, 8 + 2 + 12 * 7 + 8)[0] + 4)[0]
+    tags = {t: v for t, _ty, _n, v in (struct.unpack_from("<HHII", data, sub2 + 2 + 12 * i)
+                                       for i in range(struct.unpack_from("<H", data, sub2)[0]))}
+    w, h, off, n = tags[256], tags[257], tags[273], tags[279]
+    assert (w, h, off + n) == (W // 2, H // 2, len(data)) and data[off:off + 2] == b"\xff\xd8" and data[-2:] == b"\xff\xd9", tags
+    out = subprocess.run(["ffmpeg", "-v", "error", "-i", "-", "-pix_fmt", "gray", "-f", "rawvideo", "-"], input=data[off:],
+                         capture_output=True, check=True).stdout
+    assert len(out) == w * h
+    return [out[y * w:(y + 1) * w] for y in range(h)]
+
+
 def main():
-    if not QEMU.exists():
+    if not QEMU.exists() or not shutil.which("ffmpeg"):
         print("skip")
         return
     rnd = random.Random(3)
@@ -72,13 +88,15 @@ def main():
                 assert q.wait(rf"\[TRAILS\] saved C:\\KPHB\\TRAILS\\{name}\.DNG \w+ {W}x{H} shots={n - unread} unread={unread} hot={3 if n - unread >= 5 else 0}", 15_000, at), \
                     q.text()[-1500:]
                 q.run(400)
-                got = read_kp_dng((sd / f"KPHB/TRAILS/{name}.DNG").read_bytes())
+                got = read_kp_dng((sd / f"KPHB/TRAILS/{name}.DNG").read_bytes(), b"\xff\xd8\xff")
                 used = [s for i, s in enumerate(shots) if i >= first and i != 3]
                 mean = name == "TR0002"
                 want = [[(sum(v) + len(v) // 2) // len(v) if mean else max(v) for v in zip(*(s[y] for s in used))] for y in range(H)]
                 for x, y in HOT if len(used) >= 5 else ():
                     want[y][x] = (want[y][x - 2] + want[y][x + 2] + 1) // 2
                 assert got == want, [(y, x) for y in range(H) for x in range(W) if got[y][x] != want[y][x]][:5]
+                small = preview((sd / f"KPHB/TRAILS/{name}.DNG").read_bytes())
+                assert mean or all(small[(20 + i) // 2][15 + i] > small[2][2] + 40 for i in range(first, SHOTS) if i != 3), "stars in the preview"
                 print(f"  ok  {name}.DNG: {'mean' if mean else 'brightest'} of {len(used)} shots, {unread} unread")
             at = len(q.log)
             q.press("erase", 150)

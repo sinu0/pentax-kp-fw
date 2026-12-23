@@ -70,7 +70,7 @@ APPS_INI = (
     "[AF Point H/V]\r\nbin=C:\\KPHB\\APPS\\AFHV.KPHB\r\nbg=1\r\nuses=none\r\ndesc=K-3 III AF Point Memory: separate OVF AF point for H/V orientation; OK stops\r\n\r\n"
     "[AstroTracer T3]\r\nbin=C:\\KPHB\\APPS\\ASTRO3.KPHB\r\nbg=1\r\ndesc=K-3 III Astrotracer Type 3: GPS-less optical star drift cal (RAW in LV)\r\n\r\n"
     "[Grad ND]\r\nbin=C:\\KPHB\\APPS\\GRADND.KPHB\r\ndesc=K-3 III Grad ND Shooting: the last two DNG shots (or KPHB/GRADND/SHOT1+2) across a tilted horizon\r\n\r\n"
-    "[Astro Process]\r\nbin=C:\\KPHB\\APPS\\ASTROPRC.KPHB\r\ndesc=Astro look for the last DNG shot (half-size BMP): sky/clarity/stars/cast/fringe/vignette\r\n\r\n"
+    "[Astro Process]\r\nbin=C:\\KPHB\\APPS\\ASTROPRC.KPHB\r\ndesc=Astro look for the last DNG shot (half-size JPEG): sky/clarity/stars/cast/fringe/vignette\r\n\r\n"
     "[LV Tracker]\r\nbin=C:\\KPHB\\APPS\\LVTRACK.KPHB\r\nbg=1\r\ndesc=Live View SAD Subject Tracker: press RAW in LV to lock & track target\r\n\r\n"
     "[Fine Focus and Stack]\r\nbin=C:\\KPHB\\APPS\\FOCSTACK.KPHB\r\nbg=1\r\ndesc=Live view, AF lever on AF: RAW opens focus steps and the stack; OK stops\r\n\r\n"
     "[MJPEG Video]\r\nbin=C:\\KPHB\\APPS\\MJPEG.KPHB\r\nbg=1\r\ndesc=HW MJPEG AVI: 2K/2.5K/3K, 1080p50/60, 720p100..360p200 slow-mo + bench (RAW rec, GREEN preset list)\r\n\r\n"

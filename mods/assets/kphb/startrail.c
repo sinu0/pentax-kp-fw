@@ -4,15 +4,16 @@
  *   Average: the mean, as one long exposure behind an ND filter (smooth water, no passers-by), with less noise.
  *
  * Interactive app from the Launcher's Apps tab. Works on the raw values: C:\KPHB\TRAILS\TRnnnn.DNG keeps the header, EXIF,
- * colours and white balance of the first shot of the series, so any raw converter opens it as a KP picture. The small
- * preview inside is still the first shot. The shots themselves are only read.
+ * colours and white balance of the first shot of the series, so any raw converter opens it as a KP picture. The big
+ * preview (half size) and the thumbnail are made from the result; the 720 x 480 one in the maker notes is still the first shot's.
+ * The shots themselves are only read.
  * From five shots on, hot pixels are taken out without a dark frame: the sky moves and they do not, so they stand alone in the
  * darkest value of every pixel over the series.
  */
 #include <stdint.h>
 #include "kphb_api.h"
 #include "font8x16.h"
-#include "kphb_dng.h"
+#include "kphb_develop.h"
 
 static const kphb_api_t *api;
 #include "kphb_dcim.h"
@@ -168,6 +169,60 @@ static uint32_t add_rows(const dng_t *d, const uint8_t *b, uint32_t rows, int ou
     return rows;
 }
 
+/* The preview and the thumbnail inside the DNG, from the rows of the result as they go by */
+#define THUMB_W 160u
+#define THUMB_H 120u
+typedef struct { dev_t dev; jpg_t jpg; uint16_t *upper; uint8_t *rows, *out, *thumb; uint32_t step, ty; } view_t;
+
+/* 0 = the file has no preview behind the raw data, or no memory: it stays as it is */
+static view_t *view_start(const dng_t *d, uint8_t *b, uint32_t sz) {
+    if (!d->next_off || d->next_off + d->next_len != sz) return 0;
+    view_t *v = (view_t *)api->alloc(sizeof(view_t));
+    if (!v) return 0;
+    dev_start(&v->dev, d, b, sz);
+    const uint32_t w = v->dev.w, room = w * v->dev.h + 8192u;
+    v->upper = (uint16_t *)api->alloc(d->w * 2u);
+    v->rows = (uint8_t *)api->alloc(w * 48u);
+    v->out = (uint8_t *)api->alloc(room);
+    if (!v->upper || !v->rows || !v->out) {
+        if (v->upper) api->free(v->upper);
+        if (v->rows) api->free(v->rows);
+        if (v->out) api->free(v->out);
+        api->free(v);
+        return 0;
+    }
+    jpg_start(&v->jpg, v->out, room, w, v->dev.h, 88u);
+    /* the KP's thumbnail: 160 x 120 plain RGB in the first directory, the picture between black bars */
+    uint32_t dir = dng_le(b + 4, 4), at = dng_get(b, dir, 273u);
+    int plain = dng_get(b, dir, 256u) == THUMB_W && dng_get(b, dir, 257u) == THUMB_H && dng_get(b, dir, 279u) == THUMB_W * THUMB_H * 3u &&
+                at < d->off && d->off - at >= THUMB_W * THUMB_H * 3u;
+    v->thumb = plain && w >= THUMB_W ? b + at : 0;
+    for (v->step = 0u; v->thumb && (v->step + 1u) * THUMB_W <= w; v->step++) {}
+    for (uint32_t i = 0; v->thumb && i < THUMB_W * THUMB_H * 3u; i++) v->thumb[i] = 0u;
+    v->ty = 0u;
+    return v;
+}
+
+static void view_row(view_t *v, const dng_t *d, uint32_t y, const uint16_t *row) {
+    const uint32_t w = v->dev.w;
+    if (y < v->dev.y0 || (y - v->dev.y0) >> 1 >= v->dev.h) return;
+    if (!((y - v->dev.y0) & 1u)) {
+        for (uint32_t x = 0; x < d->w; x++) v->upper[x] = row[x];
+        return;
+    }
+    const uint32_t n = (y - v->dev.y0) >> 1;
+    uint8_t *rgb = v->rows + (n & 15u) * w * 3u;
+    dev_row(&v->dev, v->upper, row, rgb);
+    if ((n & 15u) == 15u || n + 1u == v->dev.h) jpg_rows(&v->jpg, v->rows, w * 3u);
+    if (v->thumb && n == v->ty * v->step + (v->step >> 1)) {   /* every step-th pixel: good enough for a thumbnail */
+        uint32_t tall = 0u;
+        while (tall < THUMB_H && tall * v->step + (v->step >> 1) < v->dev.h) tall++;
+        uint8_t *to = v->thumb + ((THUMB_H - tall) / 2u + v->ty) * THUMB_W * 3u;
+        for (uint32_t x = 0; x < THUMB_W; x++) for (uint32_t c = 0; c < 3u; c++) to[3u * x + c] = rgb[3u * (x * v->step + (v->step >> 1)) + c];
+        if (++v->ty == tall) v->thumb = 0;
+    }
+}
+
 /* 0 = done, else what went wrong */
 static const char *blend(void) {
     const uint32_t first = dcim.n - count;
@@ -175,6 +230,7 @@ static const char *blend(void) {
     uint8_t *b0 = 0, *b = 0, *strip = 0;
     uint16_t *sum = 0, *row = 0, *low = 0;
     uint32_t hot = 0;
+    view_t *view = 0;
     uint32_t *tot = 0;     /* average: the sums; `sum` is the picture in lighten mode */
     uint32_t sz0 = 0, sz = 0, done = 0, skipped = 0, t0 = api->ticks_ms();
     dng_t *d0 = (dng_t *)api->alloc(2u * sizeof(dng_t)), *d = d0 + 1;
@@ -238,6 +294,7 @@ static const char *blend(void) {
         strip = (uint8_t *)api->alloc(room);
         if (!strip) goto out;
         dng_write_start(&o, d0, b0, strip, room);
+        view = view_start(d0, b0, sz0);
         for (uint32_t y = 0; y < d0->h; y++) {
             const uint32_t *s = tot + y * d0->w;
             for (uint32_t x = 0; average && x < d0->w; x++)
@@ -245,11 +302,23 @@ static const char *blend(void) {
             uint16_t *line = average ? row : sum + y * d0->w;
             if (low && done >= HOT_SHOTS) hot += cool_row(low, d0->w, d0->h, y, line);
             dng_put_row(&o, d0, line);
+            if (view) view_row(view, d0, y, line);
         }
         len = dng_write_end(&o);
         if (!len) { err = "Cannot pack the picture"; goto out; }
         dng_patch(b0, d0, len);
-        if (!save(b0, d0, strip, len, b0 + rest, sz0 - rest, path)) { err = "Cannot write (card full?)"; goto out; }
+        const uint8_t *tail = b0 + rest;
+        uint32_t tail_len = sz0 - rest, made = view ? jpg_end(&view->jpg) : 0u;
+        if (made) {
+            dng_put32(b0 + d0->next_at, d0->off + len);
+            dng_tag(b0, d0->next_ifd, 256u, view->dev.w);
+            dng_tag(b0, d0->next_ifd, 257u, view->dev.h);
+            dng_tag(b0, d0->next_ifd, 278u, view->dev.h);
+            dng_tag(b0, d0->next_ifd, 279u, made);
+            tail = view->out;
+            tail_len = made;
+        }
+        if (!save(b0, d0, strip, len, tail, tail_len, path)) { err = "Cannot write (card full?)"; goto out; }
     }
     p = put_s(status, "Saved "); p = put_s(p, path + 15); p = put_s(p, " of "); p = put_u(p, done); p = put_s(p, " shots");
     if (skipped) { p = put_s(p, ", unread: "); p = put_u(p, skipped); }
@@ -258,6 +327,12 @@ static const char *blend(void) {
                 api->ticks_ms() - t0);
     err = 0;
 out:
+    if (view) {
+        api->free(view->upper);
+        api->free(view->rows);
+        api->free(view->out);
+        api->free(view);
+    }
     if (strip) api->free(strip);
     if (row) api->free(row);
     if (sum) api->free(sum);

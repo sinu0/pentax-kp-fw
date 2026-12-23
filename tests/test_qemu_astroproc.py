@@ -10,11 +10,12 @@ verifies C:\\KPHB\\ASTRO\\OUT.PPM has:
   - Massively reduced purple star fringe
   - Preserved/bright star peak
 and exits cleanly back to the Launcher!
-Without IN.PPM the last DNG of the card (packed as the KP does) is developed at half size into ASTRO\\AS0012.BMP, the folder
+Without IN.PPM the last DNG of the card (packed as the KP does) is developed at half size into ASTRO\\AS0012.JPG, the folder
 is made when missing, and with all sliders at 0 the pixels are the ones computed here."""
 import math
 import re
-import struct
+import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -72,19 +73,17 @@ def dng(w=60, h=32):
     return make_kp_dng(rows)
 
 
-def check_bmp(data, w=30, h=16):
-    line = (3 * w + 3) & ~3
-    assert data[:2] == b"BM" and struct.unpack_from("<I", data, 2)[0] == len(data) == 54 + line * h
-    assert struct.unpack_from("<IiiHH", data, 14) == (40, w, -h, 1, 24)
-    for y in range(h):
-        for x in range(w):
-            b, g, r = data[54 + y * line + 3 * x:][:3]
-            want = srgb(CELLS[x // 5])
-            assert max(abs(p - q) for p, q in zip((r, g, b), want)) < 3, ((x, y), (r, g, b), want)
+def check_jpeg(path, w=30, h=16):
+    out = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-pix_fmt", "rgb24", "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+    assert len(out) == w * h * 3, len(out)
+    for x in range(2, w, 5):   # the middle of each bar: JPEG blurs colours at the edges
+        got = out[3 * (8 * w + x):][:3]
+        want = srgb(CELLS[x // 5])
+        assert max(abs(p - q) for p, q in zip(got, want)) < 14, (x, tuple(got), want)
 
 
 def main():
-    if not QEMU.exists():
+    if not QEMU.exists() or not shutil.which("ffmpeg"):
         print("skip")
         return
 
@@ -157,8 +156,8 @@ def main():
                     q.run(100)
             q.press("ok", 150)
             assert q.wait(r"\[ASTROPROC\] done 30x16 ", 8000, at), q.text()[-1500:]
-            check_bmp((adir / "AS0012.BMP").read_bytes())
-            print("  ok  the last DNG developed at half size, colours and BMP as computed")
+            check_jpeg(adir / "AS0012.JPG")
+            print("  ok  the last DNG developed at half size, colours as computed")
             q.run(300)
             q.press("erase", 150)
             assert q.wait(r"\[MENU\] back from Astro Process rc=0", 5000, at), q.text()[-1500:]

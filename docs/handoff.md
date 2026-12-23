@@ -475,8 +475,10 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] KP (owner): 3 DNG shots, then Star Trails with "Last 3 shots", then Grad ND: open `KPHB/TRAILS/TR0001.DNG` and `KPHB/GRADND/OUT.DNG` in a raw converter; note the seconds (QEMU instruction count: about 2 s per 24 MP shot plus the card)
 - [x] Star Trails takes hot pixels out from five shots on: they stand alone in the darkest value over the series (0.2 s more per 24 MP shot under icount; 420 pixels of 24.8 million on daylight shots)
 - [ ] KP (owner): Star Trails on a real night series: no coloured dots left, stars near the pole not dimmed
-- [ ] The preview inside the new DNG is still the first shot's: encode a new one with the hardware codec
-- [x] Astro Process takes the last DNG shot (half size, KP white balance and colours) and writes `KPHB\ASTRO\ASnnnn.BMP`; the colours follow the camera's own preview (correlation 0.98), darker, because the DNG's BaselineExposure (+0.5 EV) and the camera's tone curve are not applied
+- [x] The preview (half size) and the thumbnail inside a Star Trails DNG are made from the result, by a small JPEG writer in the app (`kphb_jpeg.h`, same size and quality as libjpeg)
+- [x] Fixed: DNGs written by Star Trails and Grad ND on real KP files had a stale preview offset (the KP leaves up to 15 bytes between the raw strip and the preview); the raw data were always right
+- [ ] Grad ND: make its preview from the result too (`view_*` in startrail.c)
+- [x] Astro Process takes the last DNG shot (half size, KP white balance and colours) and writes `KPHB\ASTRO\ASnnnn.JPG`; the colours follow the camera's own preview (correlation 0.98), darker, because the DNG's BaselineExposure (+0.5 EV) and the camera's tone curve are not applied
 - [ ] KP (owner): Astro Process on a real night-sky DNG: how it looks, how many seconds
 
 ### Pre-record (`prerec_s` in MJPEG.INI, docs/mjpeg-video.md)
