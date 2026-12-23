@@ -169,14 +169,17 @@ bool kp_magick(const char *const *args, const void *in, size_t n, uint8_t **out,
 }
 
 /* Decode to luma and interleaved Cb Cr planes of `pitch` bytes per row (framesource.to_planes); false on failure. */
-static bool decode_planes(const uint8_t *stream, size_t n, unsigned w, unsigned h, unsigned pitch, unsigned sampling,
-                          bool resize, uint8_t *luma, uint8_t *chroma)
+static bool decode_planes(const uint8_t *stream, size_t n, unsigned src_w, unsigned src_h, unsigned w, unsigned h,
+                          unsigned pitch, unsigned sampling, uint8_t *luma, uint8_t *chroma)
 {
+    bool resize = w != src_w || h != src_h;
     g_autofree char *size = g_strdup_printf("%ux%u!", w, h);
     g_autofree uint8_t *yuv = NULL;
     size_t len = 0;
     unsigned rows = sampling == 2 ? 2 : 1, cw = w / 2, ch = (h + rows - 1) / rows;
-    const char *args[] = { "jpeg:@IN", resize ? "-resize" : "-strip", resize ? size : "-strip", "-sampling-factor",
+    /* rows and columns only up to the end of the last block are padding, as the codec writes whole blocks */
+    bool pad = resize && w >= src_w && w - src_w < 16 && h >= src_h && h - src_h < 16;
+    const char *args[] = { "jpeg:@IN", pad ? "-extent" : resize ? "-resize" : "-strip", resize ? size : "-strip", "-sampling-factor",
                            sampling == 2 ? "4:2:0" : "4:2:2", "-interlace", "plane", "-depth", "8", "yuv:@OUT", NULL };
 
     if (!kp_magick(args, stream, n, &yuv, &len) || len != (size_t)w * h + 2 * cw * ch) {
@@ -233,7 +236,7 @@ static bool decode(ARMCPU *cpu, void *opaque)
     rows = sampling == 2 ? 2 : 1;
     lp = g_malloc0(pitch * height);
     cp = g_malloc(pitch * ((height + rows - 1) / rows));
-    if (!decode_planes(data, size, width, height, pitch, sampling, width != src_w || height != src_h, lp, cp)) {
+    if (!decode_planes(data, size, src_w, src_h, width, height, pitch, sampling, lp, cp)) {
         kp_log("jpeg: %ux%u picture not decoded (magick missing or failed); black instead\n", width, height);
         memset(lp, 0, pitch * height);
         memset(cp, 0x80, pitch * ((height + rows - 1) / rows));
@@ -256,12 +259,41 @@ static void jpeg_fail(j_common_ptr ci)
 }
 
 /*
+ * libjpeg's stream (malloc) with the codec's header: both quantization tables in one segment, then the restart interval,
+ * then the frame header (as in the pictures inside the camera's own DNG and PEF files). The firmware patches the height of a
+ * movie's thumbnail at byte 0x93, where this layout has it.
+ */
+static uint8_t *camera_header(uint8_t *jpg, size_t *len, unsigned restart)
+{
+    enum { TABLE = 69, FRAME = 2 + 2 * TABLE };   /* SOI, two segments of marker, length, table id and 64 values */
+    unsigned head = restart ? 0x8E : 0x88;
+    uint8_t *out;
+
+    if (*len < FRAME + 2 || jpg[2] != 0xFF || jpg[3] != 0xDB || jpg[FRAME] != 0xFF || jpg[FRAME + 1] != 0xC0) {
+        return jpg;
+    }
+    out = malloc(*len - FRAME + head);
+    memcpy(out, "\xFF\xD8\xFF\xDB\x00\x84", 6);
+    memcpy(out + 6, jpg + 6, TABLE - 4);
+    memcpy(out + 6 + TABLE - 4, jpg + 6 + TABLE, TABLE - 4);
+    if (restart) {
+        memcpy(out + 0x88, "\xFF\xDD\x00\x04", 4);
+        stw_be_p(out + 0x8C, restart);
+    }
+    memcpy(out + head, jpg + FRAME, *len - FRAME);
+    *len = *len - FRAME + head;
+    free(jpg);
+    return out;
+}
+
+/*
  * Luma and interleaved Cb Cr planes (`pitch` bytes per row, chroma rows = luma rows / `rows`) -> a baseline JPEG
  * (malloc) of ow x oh, `d` times smaller than the planes: luma averaged over d x d, chroma sampled. No JFIF segment:
- * the firmware puts its own Exif header after the SOI. NULL on a libjpeg error.
+ * the firmware puts its own Exif header after the SOI. `restart`: MCUs per restart interval, 0 = none. The header is laid
+ * out as the camera's (camera_header). NULL on a libjpeg error.
  */
 static uint8_t *jpeg_encode(const uint8_t *l, const uint8_t *c, unsigned pitch, unsigned rows, unsigned ow, unsigned oh,
-                            unsigned d, int quality, size_t *len)
+                            unsigned d, int quality, unsigned restart, size_t *len)
 {
     struct jpeg_compress_struct ci;
     struct jpeg_err err;
@@ -288,6 +320,7 @@ static uint8_t *jpeg_encode(const uint8_t *l, const uint8_t *c, unsigned pitch, 
     jpeg_set_defaults(&ci);
     jpeg_set_quality(&ci, quality, TRUE);
     ci.write_JFIF_header = FALSE;
+    ci.restart_interval = restart;
     ci.comp_info[0].v_samp_factor = rows;   /* h 2 from the defaults: 4:2:0 or 4:2:2 */
     jpeg_start_compress(&ci, TRUE);
     for (unsigned y = 0; y < oh; y++) {
@@ -313,11 +346,11 @@ static uint8_t *jpeg_encode(const uint8_t *l, const uint8_t *c, unsigned pitch, 
         free(first);   /* the output outgrew it: libjpeg's grown buffer is the result */
     }
     *len = size;
-    return out;
+    return camera_header(out, len, restart);
 }
 
 /* param: +0 luma, +4 chroma (Cb Cr interleaved), +0xc stream buffer, halfwords +0x10 pitch, +0x12 width, +0x14 height,
- * +0x18 stream space, bytes +0x24 scaled down, +0x25 divisor (2, 4, 8), +0x26 sampling (1 = 4:2:2, 2 = 4:2:0).
+ * +0x16 restart interval, +0x18 stream space, bytes +0x24 scaled down, +0x25 divisor (2, 4, 8), +0x26 sampling (1 = 4:2:2, 2 = 4:2:0).
  * libjpeg encodes the planes in-process (jpeg_encode). */
 static bool encode(ARMCPU *cpu, void *opaque)
 {
@@ -325,14 +358,14 @@ static bool encode(ARMCPU *cpu, void *opaque)
     static const int qualities[] = { 92, 80, 60, 40 };
     uint32_t param = kp_arg(cpu, 2), luma = kp_r32(cpu, param), chroma = kp_r32(cpu, param + 4),
              stream = kp_r32(cpu, param + 0xC), space = kp_r32(cpu, param + 0x18);
-    uint16_t v[3];
+    uint16_t v[4];
     uint8_t opt[3];
     unsigned pitch, w, h, ow, oh, rows;
     g_autofree uint8_t *data = NULL;
     size_t len = 0;
 
     kp_time_stop();
-    kp_read(cpu, param + 0x10, v, 6);
+    kp_read(cpu, param + 0x10, v, 8);
     kp_read(cpu, param + 0x24, opt, 3);
     pitch = le16_to_cpu(v[0]);
     w = ow = le16_to_cpu(v[1]);
@@ -358,7 +391,7 @@ static bool encode(ARMCPU *cpu, void *opaque)
         kp_read(cpu, chroma, c, cbytes);
         for (int i = 0; i < ARRAY_SIZE(qualities); i++) {
             g_free(data);
-            data = jpeg_encode(l, c, pitch, rows, ow, oh, w / ow, qualities[i], &len);
+            data = jpeg_encode(l, c, pitch, rows, ow, oh, w / ow, qualities[i], le16_to_cpu(v[3]), &len);
             if (!data || len <= space) {
                 break;
             }

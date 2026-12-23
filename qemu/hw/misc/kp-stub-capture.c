@@ -31,6 +31,7 @@
 #define PIPE_CONVERT_0 0x403B0900         /* f(service, config): ConvertResolution on scaler 0; the movie frames (0x708004, 0x708007) */
 #define PIPE_CONVERT_1 0x403A8150         /* the same on scaler 1 */
 #define ZOOM_CONVERT 0x403B5428           /* the `bl ConvertResolution` in the rectangle op of ResizePipeService (0x708003) */
+#define MOVIE_CONVERT 0x403B5548          /* the same in ConvertH264FormatResolution: a decoded movie picture to the display's size */
 #define SRIC_DATE_WANTED 0x405EE970       /* DebugService: format the SR IC's build date (this, &version, char *text) */
 #define SRIC_INFO 0x44                    /* this+0x44: SricInformationService, block buffers at [+0x40]+4, [+0x44]+4 */
 #define SEARCH 0x4000                     /* the descriptor of an output lies within this many bytes of the develop config */
@@ -441,10 +442,11 @@ static bool resize(ARMCPU *cpu, void *opaque)
 
 /*
  * ResolutionConvertService::ConvertResolution: a source window stretched to a destination layer (the playback zoom, a
- * movie frame on its way to the codec). The callers' calls are skipped;
- * config (r1) offsets: +1 source sampling (2 = 4:2:0), +4/+8 source luma/chroma, +0x10 pitch, +0x14/+0x16 size;
+ * movie frame on its way to the codec or back). The callers' calls are skipped;
+ * config (r1) offsets: +1 source sampling (2 = 4:2:0, 5 = the codec's 4:2:0), +4/+8 source luma/chroma, +0x10 pitch, +0x14/+0x16 size;
  * +0x18 destination sampling, +0x1c/+0x20 luma/chroma, +0x28 pitch, +0x2c/+0x2e size, +0x34/+0x36 position;
- * +0x30/+0x32 window origin in pixels, +0x44/+0x48 source pixels per destination pixel (16.16).
+ * +0x30/+0x32 window origin in pixels, +0x44/+0x48 source pixels per destination pixel (16.16), used if byte +0x3a is set;
+ * if not, the window is the source size and fills the destination.
  * shortcut: the window origin is rounded down to even pixels and its sub-pixel part dropped; 4:4:4 sources are not drawn.
  */
 static void convert_resolution(ARMCPU *cpu, uint32_t cfg)
@@ -455,11 +457,12 @@ static void convert_resolution(ARMCPU *cpu, uint32_t cfg)
     uint32_t dluma = kp_r32(cpu, cfg + 0x1C), dchroma = kp_r32(cpu, cfg + 0x20);
     uint32_t sx = kp_r32(cpu, cfg + 0x44), sy = kp_r32(cpu, cfg + 0x48);
     uint16_t v[8], dpos[2];
-    uint8_t samp[2];
+    uint8_t samp[2], ratio;
     unsigned spitch, sw, sh, dpitch, dw, dh, ox, oy, ww, wh, rows, drows;
 
     kp_read(cpu, cfg + 1, &samp[0], 1);
     kp_read(cpu, cfg + 0x18, &samp[1], 1);
+    kp_read(cpu, cfg + 0x3A, &ratio, 1);
     kp_read(cpu, cfg + 0x10, v, 8);
     spitch = le16_to_cpu(v[0]);
     sw = le16_to_cpu(v[2]);
@@ -473,10 +476,10 @@ static void convert_resolution(ARMCPU *cpu, uint32_t cfg)
     oy = le16_to_cpu(v[1]) & ~1u;
     dpos[0] = le16_to_cpu(v[2]);
     dpos[1] = le16_to_cpu(v[3]);
-    rows = samp[0] == 2 ? 2 : 1;
-    drows = samp[1] == 2 ? 2 : 1;
-    ww = MIN(((uint64_t)dw * sx >> 16) + 3, sw - ox) & ~1u;
-    wh = MIN(((uint64_t)dh * sy >> 16) + 3, sh - oy) & ~1u;
+    rows = samp[0] == 2 || samp[0] == 5 ? 2 : 1;
+    drows = samp[1] == 2 || samp[1] == 5 ? 2 : 1;
+    ww = (ratio ? MIN(((uint64_t)dw * sx >> 16) + 3, sw - ox) : sw) & ~1u;
+    wh = (ratio ? MIN(((uint64_t)dh * sy >> 16) + 3, sh - oy) : sh) & ~1u;
     if (samp[0] == 1 || !ww || !wh || !dw || !dh) {
         kp_log("capture: zoom of a %ux%u source (sampling %u) not drawn\n", sw, sh, samp[0]);
     } else {
@@ -538,6 +541,7 @@ void kp_stub_capture_init(const char *photo_spec)
     kp_hook(PIPE_CONVERT_0, KP_DC, pipe_convert, NULL);
     kp_hook(PIPE_CONVERT_1, KP_DC, pipe_convert, NULL);
     kp_hook(ZOOM_CONVERT, KP_DC, zoom_convert, NULL);
+    kp_hook(MOVIE_CONVERT, KP_DC, zoom_convert, NULL);
     kp_hook(RESIZER_STARTED, KP_DC, ret, (void *)1);
     kp_hook(RESIZER_BUSY, KP_DC, ret, (void *)0);
 }
