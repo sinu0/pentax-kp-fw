@@ -158,6 +158,7 @@ The same send-then-set order follows 12 other CoreComInstructionService sends (`
 
 - [x] SD card: QEMU `sd-card` on the SDHCI with a FAT image from `fatimage.py` (launcher `--sdcard DIR|IMG`); the firmware's file stub serves C: from DIR in place, as the Python emulator does (the SDHCI card is only for the SD Writer there too)
 - [x] Port capture, mech, jpeg (host `magick`, decode and encode), dma, rawcodec
+- [x] RAW shots (DNG, PEF, RAW+): the bayer frame, the RAW codec's encode and the DNG's RGB thumbnail: `docs/qemu-raw.md`, `tests/test_qemu_raw.py`, `tests/test_raw_codec.py`
 - [x] Live view: VSYNC and ColorProcess timers; frames from the same ffmpeg pipe as `emu/soc/framesource.py`, the source switched at run time through a QOM property: `kp-framesrc.c`, `kp-stub-liveview.c`, `tests/test_qemu_framesrc.py`
 - [x] Run the capture, playback and live-view scenarios: `tests/test_qemu_capture.py`, `test_qemu_playback.py`, `test_qemu_liveview.py`
 - [x] Live view speed: an in-process scaler for the 2000x800 -> 720x480 resize instead of `magick` per frame (see the numbers below)

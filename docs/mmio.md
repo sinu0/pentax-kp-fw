@@ -304,7 +304,7 @@ Unicorn behaviour the emulator depends on (2.1.4):
 | 0xd0000000 | chip top; +0 bits 28..31 are read as a version | 0x408f6814 |
 | 0xd0001000 | clock generator; +0x34 bit 5 gates the MXIC clock, +0x28 bit 1 the NAND glue block | the bit is cleared before the block is touched (and for the MXIC set again after). Read-modify-written; plain storage is enough |
 | 0xd0003000 | RTC: +0 control (bit 7 ready, bit 6 time valid, bits 4 and 3 busy; write 0xd0 = latch for reading, 0xc8 = set after 0x5555 / 0xaaaa at +0x24 / +0x28), +0x10 time (hour 16..20, minute 8..13, second 0..5), +0x14 date (year - 2000 24..30, month - 1 16..19, day - 1 8..12, weekday 0..2) | 0x4031c52c waits for bit 7, then logs an error when bit 6 is clear; 0x40315a1c waits for bits 4 and 3 |
-| 0x200e0000 | RAW codec that does the Icon.bin Huffman decoding | planner recon |
+| 0x200e0000 | RAW codec: DNG and PEF encode, Icon.bin Huffman decoding; registers in `docs/qemu-raw.md`, completion GIC 84 | `RawCodecService::Codec` 0x40507b0c |
 | 0xfff50000 +0x100, +0x114, +0x140.. | inter-CPU mailbox: interrupt set bits and 9 data words per CPU | 0x40466a14, 0x409cfb84 |
 
 - The tick is 1 ms (inferred): the watchdog reloads 100499 counts, and the cyclic handlers use periods of 10, 5000 and 60000 ticks.
