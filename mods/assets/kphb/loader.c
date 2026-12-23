@@ -221,6 +221,7 @@ static uint32_t api_key_is_down(uint32_t sw_id) {
 }
 
 static int api_camera_pause(int pause);
+static int api_camera_paused(void);
 static int api_exec_kphb(const char *path);
 static int api_spawn_kphb(const char *path);
 static int api_stop_requested(void);
@@ -265,6 +266,7 @@ static const kphb_api_t g_kphb_api = {
     .stop_requested = api_stop_requested,
     .shared         = SHARED,
     .bg_running     = api_bg_running,
+    .camera_paused  = api_camera_paused,
 };
 
 /* --- Helpers --- */
@@ -894,6 +896,10 @@ static int api_camera_pause(int pause) {
     return g_pause_depth;
 }
 
+static int api_camera_paused(void) {
+    return g_pause_depth > 0 || g_susp_n;   /* the last resume waits for the shutter key with the tasks still suspended */
+}
+
 static int slot_ok(const kphb_image_t *img) {
     if (img->dyn_alloc) return 1;
     uint32_t sum = image_sum(img->base, img->total);
@@ -993,6 +999,7 @@ static int api_stop_requested(void) {
 }
 #else
 static int api_camera_pause(int pause) { (void)pause; return -1; }
+static int api_camera_paused(void) { return 0; }
 static int api_exec_kphb(const char *path) { (void)path; return -1; }
 static int api_spawn_kphb(const char *path) { (void)path; return -1; }
 static int api_stop_requested(void) { return 1; }

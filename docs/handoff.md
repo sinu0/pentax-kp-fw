@@ -15,7 +15,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 
 ## Night 2026-12-23 (owner away, camera untouched): what is new and only tested in QEMU
 
-- **Apps:** Trails ND HDR Focus (star trails, comet, average, hand-held HDR / low noise, focus stack with a map of the shots), Time-lapse from day to night, Motion Shot, LV waveform instead of the histogram, USER Mode BOX that knows the lens, up to three background apps at once, `auto=1`.
+- **Apps:** Trails ND HDR Focus (star trails, comet, average, hand-held HDR / low noise, focus stack with a map of the shots, star stack), Time-lapse from day to night, Motion Shot, LV waveform instead of the histogram, USER Mode BOX that knows the lens, up to three background apps at once, `auto=1`.
 - **MJPEG video:** sound, pre-record (also one that goes on after RAW), a clip on movement, 3K 24p timing.
 - **Launcher:** groups, opens where it was left, what each mod does, safe mode after a boot that did not finish.
 - **Emulator:** movie recording to a MOV, faces, lens ROMs that match the lens, faster boot with a full lens ROM. **Studio:** time-lapse that follows the light, player for MJPEG clips with sound.
@@ -213,7 +213,7 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [ ] Movie recording in QEMU: 1080i (x264 has no field pictures), the 4 GB / 25 min limits (the free space is settable now: QOM `/machine/kp-files free-kb`, `tests/test_qemu_movie_card.py`)
 - [x] Movie playback in QEMU: a MOV plays with picture and sound, pause, frame step, stop, end (`docs/movie-qemu-plan.md` "Movie playback", `tests/test_qemu_movie_play.py`)
 - [ ] Movie playback in QEMU: try a MOV from a real KP, the other sizes and rates, fast forward and rewind, saving a frame, trimming
-- [ ] Movie recording in QEMU: find why a busy host can cost the recording a frame ("DROP FRAME", seen once, under icount too)
+- [ ] Movie recording in QEMU: find why a busy host can cost the recording a frame ("DROP FRAME", seen once, under icount too; 3 of 3 icount runs pinned to one core with a busy loop were clean. The firmware prints it when no new live-view frame came since the last VSYNC, `FUN_408ea01c`)
 - [x] QEMU: faces of the source picture for face AF (`kp-stub-face.c`, QOM `faces`, `tests/test_qemu_face.py`; `docs/features.md` 6)
 - [x] `tests/test_qemu_mods_behaviour.py`: `eye_af_side` is tested on a face the emulated detector reports, no gdb pokes
 - [ ] QEMU: run a face in movie standby
@@ -532,6 +532,11 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [x] After a series from Fine Focus and Stack the app Trails ND HDR Focus opens once on Focus stack with its number of shots (`KPHB\FOCSTACK.LST`): GREEN+INFO, OK, OK
 - [ ] KP (owner): the same hand-held, and a burst of 8 equal shots at ISO 6400: is the result cleaner than one shot, and still sharp at the edges?
 - [ ] KP (owner): Star Trails on a real night series: no coloured dots left, stars near the pole not dimmed
+- [x] Star stack in the same app (INFO after Focus stack): the mean with the sky held still, `kphb_stars.h`; `tests/test_stars.py` (made-up sky: move right to 0.1 pixels, noise as a perfect average, stars 5 to 14 % wider, cloudy shot left out; hot pixels of the second shot are found worst: 56 faint dots of 2731 left with 5 shots, none with 9). Ten 24 MP shots in QEMU: 25.4 billion instructions with writing (2.5 a shot), at most about 275 MB; limits in `docs/apps.md`
+- [ ] KP (owner): Star stack of 10 DNGs of 10..15 s at 16..20 mm, sky with stars and some ground: stars round in the corners too? coloured dots? how many left out? seconds
+- [ ] KP (owner): the same shots with Average: ground sharp, and do the two DNGs join well in an editor
+- [ ] KP (owner): Star stack with a 50..100 mm lens (10 x 5 s), and one series with thin clouds
+- [ ] Try Star stack on real night DNGs on the computer first, when there are any: so far only made-up skies
 - [x] Focus stack ends with a map: which shot each part of the picture came from, and where no shot has fine detail (a missing focus step)
 - [x] The merging apps count fewer instructions, same bytes out (compared with the old code on random input): focus stack of 3 real 24 MP shots 11.0 -> 7.6 billion, HDR of 3 15.4 -> 11.8 (icount; the card and the KP's memory come on top)
 - [x] The preview (half size) and the thumbnail inside a Star Trails DNG are made from the result, by a small JPEG writer in the app (`kphb_jpeg.h`, same size and quality as libjpeg)

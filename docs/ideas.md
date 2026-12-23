@@ -24,6 +24,10 @@ them are in [features.md](features.md); native-menu ideas in [native-menu.md](na
 - **Focus map after a stack**: built 2026-12-23: Focus stack shows which shot each part came from, and grey where none has detail.
 - **Star trails and lighten blend in the camera** from a series of DNGs: built 2026-12-23 (`startrail.kphb`). Hot pixels go out
   without a dark frame (five shots or more). The preview and thumbnail in the DNG show the result. Open: closing the gaps between shots. S.
+- **Star stack** (round stars and less noise without a tracker): built 2026-12-23 in `startrail.kphb` (`kphb_stars.h`). Open, by use:
+  a sharp ground in the same file (sky and ground told apart by which way the shots agree better; a plain sky with a gradient agrees
+  either way, and a wrong guess there smears faint stars, so for now *Average* gives the ground), M; cubic interpolation per colour
+  (stars as small as in one shot instead of about a tenth wider, for an estimated 0.5 billion instructions a shot on top of 2.5), S.
 - **Hyperfocal and depth-of-field box** from the lens position, focal length and aperture. S, but the distance table of a lens is
   only as good as its ROM.
 - **Studio: record MJPEG over USB** straight to the computer, with no card limit: the feed already carries JPEGs. M.

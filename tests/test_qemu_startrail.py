@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Star Trails (`startrail.kphb`) on QEMU: made-up shots in the KP's DNG layout with a star that moves one step per shot and
-its own noise floor. The saved DNG has every star, the brightest floor (or the mean, or trails that fade), no hot pixels (five shots or more), the header of the first shot and a preview made from the result; a torn
+its own noise floor, a focus stack and a star stack. The saved DNG has every star, the brightest floor (or the mean, or trails that fade), no hot pixels (five shots or more), the header of the first shot and a preview made from the result; a torn
 shot is counted as unread; the shots themselves are not touched."""
 import functools
+import math
 import random
 import re
 import shutil
@@ -72,7 +73,7 @@ def main():
             assert q.wait(rf"\[TRAILS\] open, {SHOTS} DNG in C:\\DCIM\\100_1223", 5000, at), q.text()[-1500:]
             q.run(300)
             for keys, first, unread, name in (((), 0, 1, "TR0001"), (("info",), 0, 1, "TR0002"), (("info",), 0, 1, "TR0003"),
-                                               (("info", "info", "info", "down", "right"), 3, 1, None), (("left",), 4, 0, "TR0004")):
+                                               (("info", "info", "info", "info", "down", "right"), 3, 1, None), (("left",), 4, 0, "TR0004")):
                 if name == "TR0002":                    # torn in another way: whole length, but the data stops half-way
                     whole = make_kp_dng(shots[3])
                     files[3] = whole[:len(whole) // 2] + b"\xff\xd9" + whole[len(whole) // 2 + 2:]
@@ -195,6 +196,53 @@ def main():
                 assert q.wait(r"\[MENU\] back from Star Trails rc=0", 5000, at), q.text()[-1500:]
                 q.run(500)
             print("  ok  after a focus series the app opens on Focus stack, the next time on Lighten")
+
+            # Star stack (INFO five times from Lighten): the sky moves by 3, -2 pixels a shot, the third shot is cloudy
+            w, h = 384, 256
+            stars = [(28 + 45 * i + rnd.random() * 12, 34 + 45 * j + rnd.random() * 12) for i in range(8) for j in range(5)]
+            new = sd / "DCIM/102_1223"
+            new.mkdir()
+            for i in range(4):
+                rows = [[(900 if i == 2 else 300) + rnd.gauss(0, 12) for _ in range(w)] for _ in range(h)]
+                for x, y in stars if i != 2 else ():
+                    x, y = x + 3 * i, y - 2 * i
+                    for v in range(int(y) - 4, int(y) + 6):
+                        for u in range(int(x) - 4, int(x) + 6):
+                            rows[v][u] += 3000 * math.exp(-((u - x) ** 2 + (v - y) ** 2) / 2)
+                rows[100][200] = 5000                                   # hot, and near no star
+                (new / f"IMGP{60 + i:04d}.DNG").write_bytes(make_kp_dng([[round(v) for v in row] for row in rows]))
+            q.run(400)
+            at = len(q.log)
+            q.press("ok", 150)
+            assert q.wait(r"\[TRAILS\] open, 4 DNG in C:\\DCIM\\102_1223", 5000, at), q.text()[-1500:]
+            q.run(300)
+            for _ in range(5):
+                q.press("info", 150)
+                q.run(200)
+            at = len(q.log)
+            q.press("ok", 150)
+            assert q.wait(rf"\[TRAILS\] saved C:\\KPHB\\TRAILS\\TR0009\.DNG Star stack {w}x{h} shots=3 unread=1 hot=1 ", 20_000, at), q.text()[-1500:]
+            q.run(400)
+            got = read_kp_dng((sd / "KPHB/TRAILS/TR0009.DNG").read_bytes(), b"\xff\xd8\xff")
+            for x, y in stars:                                          # round: all of the light within 4 pixels, as wide as high
+                part = [(u - x, v - y, got[v][u] - 300) for v in range(int(y) - 4, int(y) + 6) for u in range(int(x) - 4, int(x) + 6)]
+                light = sum(p for _, _, p in part)
+                mx, my = sum(a * p for a, _, p in part) / light, sum(b * p for _, b, p in part) / light
+                wide, tall = sum((a - mx) ** 2 * p for a, _, p in part) / light, sum((b - my) ** 2 * p for _, b, p in part) / light
+                assert abs(light / 18850 - 1) < .12 and abs(mx) < .7 and abs(my) < .7 and max(wide, tall) < 2.1, (x, y, light, mx, my, wide, tall)
+            sky = [got[v][u] - 300 for v in range(98, 103) for u in range(20, 364)
+                   if all(abs(u - x) > 8 or abs(v - y) > 8 for x, y in stars)]
+            noise = (sum(v * v for v in sky) / len(sky)) ** .5
+            assert len(sky) > 100 and noise < 12 / 3 ** .5 * 1.15 and all(got[100 + b][200 + a] < 400 for a in range(-8, 9) for b in range(-8, 9)
+                                                                  if all(abs(200 + a - x) > 8 or abs(100 + b - y) > 8 for x, y in stars)), noise
+            for _ in range(2):                                          # two shots, the first of them is the cloudy one
+                q.press("left", 150)
+                q.run(200)
+            at = len(q.log)
+            q.press("ok", 150)
+            assert q.wait(r"\[TRAILS\] Too few stars in the first shot", 20_000, at), q.text()[-1500:]
+            assert not (sd / "KPHB/TRAILS/TR0010.DNG").exists()
+            print(f"  ok  TR0009.DNG: Star stack of 3 shots, the cloudy one left out, noise {noise:.1f} of 12; not with a cloudy first shot")
         assert all((dcim / f"IMGP{20 + i:04d}.DNG").read_bytes() == d for i, d in enumerate(files)), "a shot changed"
     print("qemu startrail ok")
 
