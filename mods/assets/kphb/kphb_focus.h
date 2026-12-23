@@ -78,6 +78,10 @@ static void fs_row(const fs_t *f, uint32_t w, uint32_t y, const uint16_t *in, ui
         const uint32_t p = a[l] * (16u - fy) + b[l] * fy, q = a[r] * (16u - fy) + b[r] * fy;
         if (!(p | q)) continue;
         uint32_t x = bx ? 16u * bx - 8u : 0u, e = bx < f->w ? 16u * bx + 8u : w;
+        if (p == 4080u && q == 4080u) {   /* all of it from this shot */
+            for (; x < e; x++) if (in[x] != 0xFFFFu) out[x] = in[x];
+            continue;
+        }
         for (uint32_t t = bx ? 0u : 8u; x < e; x++, t++) {
             const uint32_t s = t > 15u ? 14u : t & 14u, k = (p * (16u - s) + q * s + 128u) >> 8;   /* 0..255 */
             if (in[x] == 0xFFFFu) continue;

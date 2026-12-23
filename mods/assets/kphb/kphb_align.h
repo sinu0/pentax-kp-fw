@@ -58,13 +58,15 @@ static void al_map(al_map_t *m, const al_pic_t *p, uint32_t k, uint32_t limit, u
     for (uint32_t y = 0; y < m->h; y++) {
         const uint16_t *l = p->l[k] + y * m->w;
         for (uint32_t i = 0; i < m->words; i++) {
+            const uint32_t n = m->w - (i << 5) < 32u ? m->w - (i << 5) : 32u;
             uint32_t bit = 0u, use = 0u;
-            for (uint32_t x = i << 5, b = 1u; b && x < m->w; x++, b <<= 1) {
-                if (l[x] > limit) bit |= b;
-                if (l[x] > limit + near || l[x] + near < limit) use |= b;
+            for (uint32_t x = 0; x < n; x++) {   /* no branches: which way they go is a coin toss here */
+                const uint32_t d = limit - *l++, off = (d ^ (uint32_t)((int32_t)d >> 31)) - (uint32_t)((int32_t)d >> 31);
+                bit = bit >> 1 | (d & 0x80000000u);
+                use = use >> 1 | ((near - off) & 0x80000000u);
             }
-            m->bit[y * m->words + i] = bit;
-            m->use[y * m->words + i] = use;
+            m->bit[y * m->words + i] = bit >> (32u - n);
+            m->use[y * m->words + i] = use >> (32u - n);
         }
     }
 }
@@ -75,29 +77,27 @@ static uint32_t al_ones(uint32_t v) {   /* the Cortex-A9 has no popcount outside
     return ((v + (v >> 4)) & 0x0F0F0F0Fu) * 0x01010101u >> 24;
 }
 
-static uint32_t al_word(const uint32_t *row, uint32_t words, int32_t at) {   /* the 32 bits from bit `at` on, 0 outside */
-    int32_t i = at >> 5;
-    uint32_t r = (uint32_t)at & 31u, lo = i >= 0 && i < (int32_t)words ? row[i] : 0u;
-    if (!r) return lo;
-    return lo >> r | (i + 1 >= 0 && i + 1 < (int32_t)words ? row[i + 1] : 0u) << (32u - r);
-}
-
 typedef struct { uint32_t i0, i1, y0, y1; } al_part_t;   /* words and rows of the first map */
 
 /* Different bits when b is taken dx, dy further on, of *n that count */
 static uint32_t al_differ(const al_map_t *a, const al_map_t *b, const al_part_t *q, int32_t dx, int32_t dy, uint32_t *n) {
+    const uint32_t r = (uint32_t)dx & 31u, l = 31u - r, words = b->words;
     uint32_t bad = 0u, all = 0u;
     for (uint32_t y = q->y0; y < q->y1; y++) {
         int32_t yb = (int32_t)y + dy;
         if (yb < 0 || yb >= (int32_t)b->h) continue;
         const uint32_t *ab = a->bit + y * a->words, *au = a->use + y * a->words;
         const uint32_t *bb = b->bit + (uint32_t)yb * b->words, *bu = b->use + (uint32_t)yb * b->words;
+        uint32_t at = q->i0 + (uint32_t)(dx >> 5);   /* b's word with the first bit, and the next; 0 outside the map */
+        uint32_t b0 = at < words ? bb[at] : 0u, u0 = at < words ? bu[at] : 0u;
         for (uint32_t i = q->i0; i < q->i1; i++) {
-            int32_t at = (int32_t)(i << 5) + dx;
-            uint32_t use = au[i] & al_word(bu, b->words, at);
+            at++;
+            const uint32_t b1 = at < words ? bb[at] : 0u, u1 = at < words ? bu[at] : 0u;
+            const uint32_t use = au[i] & (u0 >> r | u1 << 1 << l), other = b0 >> r | b1 << 1 << l;
+            b0 = b1; u0 = u1;
             if (!use) continue;
             all += al_ones(use);
-            bad += al_ones((ab[i] ^ al_word(bb, b->words, at)) & use);
+            bad += al_ones((ab[i] ^ other) & use);
         }
     }
     *n = all;
@@ -251,12 +251,21 @@ static void al_then(al_move_t *m, const al_move_t *s) {
 static void al_row(const al_move_t *m, const uint16_t *raw, uint32_t w, uint32_t h, uint32_t y, uint16_t *out) {
     const int32_t v = (int32_t)(y >> 1) - (int32_t)(h >> 2), half = (int32_t)(w >> 2);
     int32_t dx = al_x(m, -half, v), dy = al_y(m, -half, v);
-    for (uint32_t x = 0; x + 1u < w; x += 2u, dx += m->scale, dy += m->turn) {
-        const int32_t xb = (int32_t)x + 2 * al_round(dx), yb = (int32_t)y + 2 * al_round(dy);
-        const int in = yb >= 0 && yb < (int32_t)h && xb >= 0 && xb + 1 < (int32_t)w;
-        const uint16_t *p = raw + (in ? (uint32_t)yb * w + (uint32_t)xb : 0u);
-        out[x] = in ? p[0] : 0xFFFFu;
-        out[x + 1u] = in ? p[1] : 0xFFFFu;
+    for (uint32_t x = 0, n; x + 1u < w; x += 2u * n) {
+        const int32_t sx = al_round(dx), sy = al_round(dy);
+        /* cells in a row mostly go the same way: 64 at once when the last of them does too */
+        n = x + 128u <= w && al_round(dx + 63 * m->scale) == sx && al_round(dy + 63 * m->turn) == sy ? 64u : 1u;
+        dx += (int32_t)n * m->scale; dy += (int32_t)n * m->turn;
+        const int32_t xb = (int32_t)x + 2 * sx, yb = (int32_t)y + 2 * sy, last = xb + 2 * (int32_t)n;
+        if (yb >= 0 && yb < (int32_t)h && xb >= 0 && last <= (int32_t)w) {
+            const uint16_t *p = raw + (uint32_t)yb * w + (uint32_t)xb;
+            for (uint32_t i = 0; i < 2u * n; i++) out[x + i] = p[i];
+        } else {
+            for (uint32_t i = 0; i < 2u * n; i++) {
+                const int32_t at = xb + (int32_t)i;
+                out[x + i] = yb >= 0 && yb < (int32_t)h && at >= 0 && at < (int32_t)w ? raw[(uint32_t)yb * w + (uint32_t)at] : 0xFFFFu;
+            }
+        }
     }
 }
 #endif

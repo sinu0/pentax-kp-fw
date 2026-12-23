@@ -46,10 +46,12 @@ static void hdr_start(hdr_t *h) {
 static uint32_t hdr_top(const dng_t *d) { return d->white - ((d->white - d->black) >> 6); }
 
 static void hdr_first(const dng_t *d, const uint16_t *in, int32_t *sum, uint8_t *set) {
-    const uint32_t top = hdr_top(d);
-    for (uint32_t x = 0; x < d->w; x++) {
-        set[x] = in[x] < top;
-        sum[x] = set[x] ? in[x] - (int32_t)d->black : 0;
+    const uint32_t top = hdr_top(d), w = d->w;
+    const int32_t black = (int32_t)d->black;
+    for (uint32_t x = 0; x < w; x++) {
+        const uint32_t raw = in[x];
+        set[x] = raw < top;
+        sum[x] = raw < top ? (int32_t)raw - black : 0;
     }
 }
 
@@ -81,17 +83,19 @@ static uint32_t hdr_exposure(hdr_t *h, uint32_t i) {
 
 /* A row of shot i, whose exposure is known, into the picture */
 static void hdr_add(const hdr_t *h, uint32_t i, const dng_t *d, const uint16_t *in, int32_t *sum, uint8_t *set) {
-    const uint32_t top = hdr_top(d), scale = jpg_div(HDR_ONE << 10, h->t[i]);
-    const int32_t noise = (int32_t)(48u * (scale > 1024u ? scale : 1024u) >> 10);
-    for (uint32_t x = 0; x < d->w; x++) {
-        if (in[x] >= top) continue;
-        int32_t v = in[x] - (int32_t)d->black;
-        if (set[x]) {
-            int32_t old = (int32_t)((int64_t)sum[x] * h->inv[set[x]] >> 20), diff = (v * (int32_t)scale >> 10) - old;
+    const uint32_t top = hdr_top(d), scale = jpg_div(HDR_ONE << 10, h->t[i]), w = d->w, bit = 1u << i;
+    const int32_t noise = (int32_t)(48u * (scale > 1024u ? scale : 1024u) >> 10), black = (int32_t)d->black;
+    /* what is read again and again is kept here: a write through `set` could change anything, as far as the compiler knows */
+    for (uint32_t x = 0; x < w; x++) {
+        const uint32_t raw = in[x], had = set[x];
+        if (raw >= top) continue;
+        const int32_t v = (int32_t)raw - black, was = sum[x];
+        if (had) {
+            int32_t old = (int32_t)((int64_t)was * h->inv[had] >> 20), diff = (v * (int32_t)scale >> 10) - old;
             if ((diff < 0 ? -diff : diff) > (old > 0 ? old >> 2 : 0) + noise) continue;
         }
-        sum[x] += v;
-        set[x] = (uint8_t)(set[x] | 1u << i);
+        sum[x] = was + v;
+        set[x] = (uint8_t)(had | bit);
     }
 }
 

@@ -59,13 +59,17 @@ static void dev_row(const dev_t *v, const uint16_t *a, const uint16_t *c, uint8_
     const int32_t k0 = v->black, gr = v->gain[0], gg = v->gain[1], gb = v->gain[2];
     a += v->x0;
     c += v->x0;
-    for (uint32_t x = 0; x < v->w; x++, a += 2, c += 2, out += 3) {
-        int32_t p[3] = {((a[0] - k0) * gr) >> 10, ((a[1] + c[0] - 2 * k0) * gg) >> 11, ((c[1] - k0) * gb) >> 10};
-        for (uint32_t k = 0; k < 3u; k++) p[k] = p[k] < 0 ? 0 : p[k] > 4095 ? 4095 : p[k];   /* burnt out = white */
-        for (uint32_t k = 0; k < 3u; k++) {
-            int32_t s = (M[k][0] * p[0] + M[k][1] * p[1] + M[k][2] * p[2]) >> 10;
-            out[k] = v->gamma[s < 0 ? 0 : s > 4095 ? 4095 : s];
-        }
+    const uint8_t *const gamma = v->gamma, *const stop = out + 3u * v->w;
+#define DEV_CUT(p) ((p) < 0 ? 0 : (p) > 4095 ? 4095 : (p))   /* burnt out = white */
+#define DEV_OUT(k) gamma[DEV_CUT((M[k][0] * r + M[k][1] * g + M[k][2] * b) >> 10)]
+    for (; out < stop; a += 2, c += 2, out += 3) {
+        int32_t r = ((a[0] - k0) * gr) >> 10, g = ((a[1] + c[0] - 2 * k0) * gg) >> 11, b = ((c[1] - k0) * gb) >> 10;
+        r = DEV_CUT(r); g = DEV_CUT(g); b = DEV_CUT(b);
+        out[0] = DEV_OUT(0);
+        out[1] = DEV_OUT(1);
+        out[2] = DEV_OUT(2);
     }
+#undef DEV_OUT
+#undef DEV_CUT
 }
 #endif
