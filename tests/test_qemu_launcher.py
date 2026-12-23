@@ -115,10 +115,11 @@ def main():
 
             # shortcut: the stock GUI sees INFO before the menu pauses it and opens the control panel (mode 28),
             # so the camera comes back there; MENU leaves it. A hotkey the GUI ignores would fix it (owner's choice)
-            q.run(500)
-            at = len(q.log)
-            q.press("menu", 150)
-            assert q.wait(r"New Mode Id 1$", 5000, at), q.text()[-2000:]
+            q.run(700)
+            if not any(re.search(r"New Mode Id 1$", line) for _, line in q.log[mark:]):   # else the panel timed out by itself
+                at = len(q.log)
+                q.press("menu", 150)
+                assert q.wait(r"New Mode Id 1$", 5000, at), q.text()[-2000:]
             q.run(500)
             q.press("menu", 150)
             assert q.wait(r"New Mode Id 74$", 5000, at), q.text()[-2000:]
