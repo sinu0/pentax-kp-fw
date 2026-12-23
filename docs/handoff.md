@@ -438,6 +438,10 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
   - [ ] Check `--v4l2` live: no v4l2loopback device here (video0-3 are a real webcam); owner runs `sudo modprobe v4l2loopback devices=1 video_nr=10 exclusive_caps=1`, then `./kp studio --demo --v4l2 /dev/video10` and opens it in OBS
   - [ ] Try Scan SKU with a real USB barcode scanner and a printed QR in the live view (BarcodeDetector is untested outside the keystroke path)
 
+### App speed
+- [x] Grad ND and Astro Process: no division per pixel (the Cortex-A9 has no divide instruction); same bytes out, 1504x1000 in QEMU icount: 2236 -> 101 ms and 2488 -> 572 ms, card reads and writes included. `-O2` instead of `-Os` changed nothing
+- [ ] KP (owner): time Grad ND on a pair of 24 MP DNGs (icount counts instructions, not memory waits)
+
 ### Mod daemon (plan 2026-11-27, owner's idea; RAM and card files only, no NAND)
 One small resident task that alone writes firmware RAM for the mods, so mods turn on and off without a restart and a
 failure is traced to a mod. A low-priority µITRON task blocked on a mailbox / event flag (no polling; one wake a second
