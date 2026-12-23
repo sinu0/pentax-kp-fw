@@ -206,7 +206,12 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [ ] Owner earlier: "mods stopped working" after a Mods-tab save (the card's files boot fine on QEMU: patcher 22 ok) and no histogram in live view (it must be started from the menu after every power-on); recheck
 - [ ] Test eye AF on the KP: AF area = face detection in live view, `eye_af_side` 1 and 2, which physical eye is which
 - [ ] Eye frame on the LCD and "always the eye" with a guard (code cave or app); eye AF in movie AF-C
-- [ ] Focus bracketing / scripts tab in the launcher (`camctl_drivefocus`, `rlsdrv_rls` and other shell commands from `C:\script\*.TTL`)
+- [x] Focus bracketing with fine focus in one app (`focstack.kphb`, live view only)
+- [ ] Scripts tab in the launcher (`camctl_drivefocus`, `rlsdrv_rls` and other shell commands from `C:\script\*.TTL`; reuse the agent's safe command filter)
+- [ ] KP test, Fine Focus and Stack (tripod, live view, AF lens, lever on AF, drive Single): start it in the launcher, RAW, RIGHT/LEFT: does the picture change focus, and which way is nearer? INFO, RAW: a stack of 3-5 frames, sharp in different places, no refocus between them, lens back at the start
+- [ ] KP test, same app: a short RAW press during a stack stops it; afterwards the half press focuses again and the menu's AF button setting is as before; power switch off during a stack, then on: the same
+- [ ] KP test, power switch off inside USER Mode BOX, Grad ND, Astro Process, and while Fx While Pressed is held: the app closes, the held setting is back
+- [ ] Remove `FINEFOC.KPHB` and its `[Fine Focus]` entry from the owner's card at the next sync (the old build drives the lens outside live view)
 - [ ] Owner: pick a launcher hotkey the stock GUI ignores (GREEN+INFO opens the control panel; candidates AF/AE-L, AF, AF-mode button)
 - [ ] Check on the KP: menu Info tab no longer flickers, `[MENU] close (OSD1 taken back N times)`, Mods tab save + restart
 - [ ] Owner: take one JPEG/PEF per lens on the KP (lens ROM is in MakerNote tag 0x207 from byte 16, 0x00..0x2d; soc.md "KAF lens ROM")

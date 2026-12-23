@@ -35,7 +35,7 @@ ALONE = {"test_qemu_liveview", "test_qemu_wake_liveview", "test_qemu_viewer_kp"}
 # once over the 80 s limit under load). The others only turbo the settle after a boot (sdwriter: the hang check after the error) (the CC scans keys from ~1.5 s).
 # Live-view tests (frame drops) and tests that check the screen right after the settle (mods) stay real time.
 TURBO = {"test_qemu_wake": 8, "test_qemu_af_wake": 8, "test_qemu_wake_liveview": 8,
-         **{f"test_qemu_{n}": 10 for n in ("af", "afhv", "agent", "cc_tick", "astroproc", "capture", "finefocus", "fxhold", "gradnd",
+         **{f"test_qemu_{n}": 10 for n in ("af", "afhv", "agent", "cc_tick", "astroproc", "capture", "fxhold", "gradnd",
                                            "homebrew", "launcher", "playback", "playback_zoom", "sdwriter", "shutter", "userbox")}}
 TIMEOUT_S = 900   # a hung test fails instead of stopping the run (the slowest, test_qemu_wake at --no-turbo, takes ~130 s)
 
