@@ -1,6 +1,6 @@
 # Movie recording in QEMU: plan
 
-**Status 2026-12-23: recording works.** The lever on movie and a full press leave a playable 1080p30 `.MOV` made by the firmware's own pipeline (`qemu/hw/misc/kp-stub-h264.c`, libx264; test `tests/test_qemu_movie.py`). The protocol as built is in "Codec protocol" at the end; sections 1 to 6 are the older plan. Open: the tasks in `docs/handoff.md` ("Movie recording in QEMU").
+**Status 2026-12-23: recording works.** The lever on movie and a full press leave a playable 1080p30 `.MOV` made by the firmware's own pipeline (`qemu/hw/misc/kp-stub-h264.c`, libx264; test `tests/test_qemu_movie.py`). The camera's own player also plays such a file, with picture and sound (test `tests/test_qemu_movie_play.py`). The protocol as built is in "Codec protocol" and "Movie playback" at the end; sections 1 to 6 are the older plan. Open: the tasks in `docs/handoff.md` ("Movie recording in QEMU").
 
 Goal: in QEMU, put the lever on movie, start REC, let the firmware run its own movie pipeline, get a playable `.MOV` on the emulated card, stop. Then test on it: bitrate mods (`docs/bitrate.md`), the 25 min / 4 GB limits, movie AF (`docs/af.md`), the overheat path (`docs/temperature.md`) and RAM use while recording.
 
@@ -131,7 +131,7 @@ Each stage ends with a test `tests/test_qemu_movie_*.py` in the style of `test_q
 
 - Done 2026-12-23: 1080p24/25, 720p50/60 (`tests/test_qemu_movie_modes.py`, the settings written into the store).
 - 1080i field-coded (second `ReflectEncode` pass when +0x25d5 is set; two streams per entry), 720p, 480p, plus the movie menu lists (setting 0x21b).
-- In-camera movie playback (`PlaybackMovService::BootH264Codec` 0x40605458 and a decoder model; the thumbnail/first frame via ffmpeg). Not needed for the owner's goals.
+- In-camera movie playback: done 2026-12-23, see "Movie playback" at the end.
 
 Total about 10 to 14 agent-days, with stages 1 and 2 the risky ones. The first two stages already give a real `.MOV` and the bitrate plumbing.
 
@@ -163,7 +163,7 @@ Open questions:
 7. The file name and folder the movie writer uses, and whether the muxer writes moov at the end or reserves it up front (decides what an interrupted file looks like).
 8. Can `-icount shift=0,sleep=off` warp an idle recording fast enough for the 25 min cap test, or must that limit be tested by value only (patching `0x408e7524` and `0x408e910c`)?
 9. Does the audio record DMA done id 0x93 map to a GIC line, and is it the same line family as the play id 0x91 ("GIC 145?" in `docs/handoff.md`)?
-10. In-camera movie playback: wanted at all? It needs a decoder model and is a different codec boot (`PlaybackMovService::BootH264Codec`).
+10. In-camera movie playback: answered, built on 2026-12-23 ("Movie playback").
 
 ## S0 results (2026-11-27)
 
@@ -279,7 +279,7 @@ Time stamps count 360000 per second. Frame rate codes: 0x200 = 29.97, 0x201 = 59
 
 **Stream.** Every frame starts with an access unit delimiter (NAL type 9): `EditEncodeStream` counts on it, and without it the first MOV sample is broken. The parameters copy the camera's own files: High, level 4.0, no B frames, a key frame every 15 frames, full range.
 
-**Frames in.** The movie task sends 0x708004 / 0x708007 to two small services that hand the config to `ResolutionConvertService::ConvertResolution` (0x403B0900 scaler 0, 0x403A8150 scaler 1), not to `ConvertH264FormatResolution` as section 2.3 says. `kp-stub-capture.c` scales there: the live-view window to 1920x1088, and 1920x1080 to 640x360 for the thumbnail.
+**Frames in.** The movie task sends 0x708004 / 0x708007 to two small services that hand the config to `ResolutionConvertService::ConvertResolution` (0x403B0900 scaler 0, 0x403A8150 scaler 1), not to `ConvertH264FormatResolution` as section 2.3 says. `kp-stub-capture.c` scales there: the live-view window to 1920x1088, and 1920x1080 to 640x360 for the thumbnail. Its sampling code 5 is 4:2:0; until the playback work the model took it for 4:2:2, so the colour of recorded clips and thumbnails was stretched to twice its height.
 
 **Stop.** Three things have to answer before the camera leaves the recording; without them the first clip was fine but no second one started:
 
@@ -294,3 +294,37 @@ Time stamps count 360000 per second. Frame rate codes: 0x200 = 29.97, 0x201 = 59
 **Sound.** `kp-stub-audio.c` writes a 1 kHz tone into the record buffer.
 
 shortcut: progressive only (x264 has no field pictures, so 1080i is not modelled), and the encoder never runs late, so QEMU shows no dropped frames.
+
+## Movie playback (2026-12-23, as built)
+
+[F] here = read in the code and seen to work in QEMU; [G] = guess. Nothing was compared with the camera.
+
+**Path** [F]. Playback key, a MOV on the LCD, `up`: GUI mode 190 (PlaybackSingleMode) -> 204 (PlaybackMovieMode). `PlaybackMovService::OpenFile` 0x40605b88 -> `GetH264CodecParam` 0x406056dc -> `BootH264Codec` 0x40605458 -> `AllocImageBuffer` 0x40604f74 -> the loop `_Play` 0x4060324c. `up` pauses and resumes, `left` / `right` step a frame in the pause, `down` stops; the end of the file goes back to mode 190.
+
+**Reading** [F]. `H264ContentsReadService::EventStreamDataRead` 0x40320dc4 reads one GOP (15 frames) and its sound; the player turns NAL sizes into start codes (Annex B).
+
+**Codec** [F]. The engine of the recording (0xD0010000, GIC 194) with its own firmware. The parameter pointer 0xD0014130 is base + 0x2000 (recording: base + 0x108000); the model tells the two apart by it.
+
+| Doorbell | Meaning |
+|---|---|
+| 0x100 | start |
+| 1 | take one stream entry: register 0x25F9 |
+| 2 | publish a freed stream entry: 0x25FA number waiting, 0x25FB entry |
+| 4 | publish a decoded picture: 0x25FC number waiting, 0x25FD bank |
+| 8 | take back a picture bank: 0x25FF |
+
+Unasked: 0x1000 a picture is ready, 0x2000 a stream entry is free. The player counts these events (`FUN_405ff24c`), so there must be exactly one per picture and per entry.
+
+- Stream table at base + 0, 0x40 bytes an entry, big endian: +0 serial, +4 valid, +0xC PTS, +0x10 DTS, +0x14 offset from base, +0x18 size.
+- Picture table at base + 0xC00, 0x60 bytes an entry: +0 serial, +4 valid, +0xC PTS, +0x10 DTS, +0x40 serial of the stream entry, +0x44 error code (high half). 20 banks; address, luma size, picture size and pitch are at 0xD0014100..0x410C.
+- [G] the "number waiting" registers, the error code's values, a DTS equal to the PTS, and the decoding time (10 ms a picture).
+
+**To the LCD** [F]. `ResizePipeService::ConvertH264FormatResolution` 0x403b5444 scales 1920x1080 to 720x404 (hook at its call, 0x403b5548). Sampling code 5 is the codec's 4:2:0. The firmware shows a picture when its PTS is due.
+
+**Sound** [F]. One GOP is one play DMA of 96096 bytes (0.5 s). So a pause takes effect at the end of the GOP, or of the next one if its sound is queued already (up to 1 s after the key); on resume the player reads that GOP again, silences the frames already shown (`FUN_40603d64`) and goes on.
+
+**Reading takes time**: `kp-stub-files.c` lets the file task sleep 100 ms [G] before each GOP. With an instant card the third GOP is read before AudioService has queued the second, and `FUN_406e494c` puts the third in its place: a half second of sound is lost and another plays twice. This is a race in the firmware that a real card's speed hides [G].
+
+**The still view of a MOV** [F]. The firmware patches the thumbnail's height at byte 0x93 of the JPEG header, so the JPEG model writes the camera's header layout.
+
+**Limits**: without libavcodec at build time the pictures are grey. Not tried: a MOV from a real KP, fast forward and rewind, saving a frame, trimming, playing the other sizes and rates, 1080i.

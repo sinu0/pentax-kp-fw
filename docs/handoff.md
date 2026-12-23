@@ -201,7 +201,10 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [x] Owner: decide whether to build movie recording in QEMU (`docs/movie-qemu-plan.md`: a `kp-h264` device at 0xD0010000 plus an x264 stream source; stages S0..S7, about 10–14 agent-days; the MOV muxer and file writes already run as firmware code); S0 and S1a done on 2026-11-27 (REC reaches BootH264Codec), the next step is the codec model — built 2026-12-23 on the owner's request to port missing functions (decision #47)
 - [x] Movie recording in QEMU: H.264 codec model, playable 1080p30 MOV with sound, stop and a second clip (`docs/movie-qemu-plan.md` "Codec protocol", `tests/test_qemu_movie.py`)
 - [x] Movie recording in QEMU: 1080p24/25 and 720p50/60 (`tests/test_qemu_movie_modes.py`)
-- [ ] Movie recording in QEMU: 1080i (x264 has no field pictures), the 4 GB / 25 min limits (the free space is settable now: QOM `/machine/kp-files free-kb`, `tests/test_qemu_movie_card.py`), playback of a MOV in the camera
+- [ ] Movie recording in QEMU: 1080i (x264 has no field pictures), the 4 GB / 25 min limits (the free space is settable now: QOM `/machine/kp-files free-kb`, `tests/test_qemu_movie_card.py`)
+- [x] Movie playback in QEMU: a MOV plays with picture and sound, pause, frame step, stop, end (`docs/movie-qemu-plan.md` "Movie playback", `tests/test_qemu_movie_play.py`)
+- [ ] Movie playback in QEMU: try a MOV from a real KP, the other sizes and rates, fast forward and rewind, saving a frame, trimming
+- [ ] Movie recording in QEMU: find why a busy host can cost the recording a frame ("DROP FRAME", seen once, under icount too)
 - [x] QEMU: faces of the source picture for face AF (`kp-stub-face.c`, QOM `faces`, `tests/test_qemu_face.py`; `docs/features.md` 6)
 - [x] `tests/test_qemu_mods_behaviour.py`: `eye_af_side` is tested on a face the emulated detector reports, no gdb pokes
 - [ ] QEMU: run a face in movie standby
