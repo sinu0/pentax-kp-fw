@@ -442,7 +442,7 @@ pub(crate) fn byte_range(h: &str, total: u64) -> Option<(u64, u64)> {
     let (a, b) = h.strip_prefix("bytes=")?.split_once('-')?;
     let last = total.checked_sub(1)?;
     let (s, e) = if a.is_empty() { (total.saturating_sub(b.parse().ok()?), last) } else { (a.parse().ok()?, b.parse().map_or(last, |e: u64| e.min(last))) };
-    (s <= e).then_some((s, e.min(s + RANGE_MAX - 1)))
+    (s <= e).then_some((s, e.min(s.saturating_add(RANGE_MAX - 1))))
 }
 const RANGE_MAX: u64 = 8 << 20;
 
@@ -780,7 +780,7 @@ mod tests {
         assert!(jobs.contains(r#""done":1,"id":2,"msg":"","state":"done","total":1,"type":"hdr""#), "{jobs}");
         assert!(req(addr, "GET", "/api/setting?id=0x2d", "").await.1.contains(r#""val":64"#));
         let (c, b) = req(addr, "POST", "/api/sync", "{}").await;
-        assert_eq!((c, b.contains("AGENT.KPHB") || !root.join("mods/assets/kphb/agent.kphb").exists()), (200, true), "{b}");
+        assert_eq!((c, b.contains("AGENT.KPH\"") || !root.join("mods/assets/kphb/agent.kphb").exists()), (200, true), "{b}");
         assert!(req(addr, "POST", "/api/sync", "{}").await.1.contains(r#""updated":[]"#)); // the second time all is the same
         assert_eq!(req(addr, "POST", "/api/key", r#"{"key":"lv"}"#).await.0, 400); // not in the agent's table
         let st: Value = serde_json::from_str(&req(addr, "GET", "/api/state", "").await.1).unwrap();

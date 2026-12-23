@@ -107,6 +107,17 @@ In the emulator the DC calls HandShake at about 250 ms of guest time, well insid
 - Bits 28..31 of the same word are the chip version (`0x408f6814`).
 - Reading: bits 0..2 are latched mode pins. Bits 0..1 describe the NAND (the KP's board gives 0). Bit 2 is something the NAND driver ignores, and the SD Writer accepts both values. That fits "bit 2 = boot source" (for example NAND vs. card), but nothing proves it. No code writes this word.
 
+### Boot ROM (reported, GitHub issue #1, 2026-12-09)
+
+Read by the issue's author from a boot ROM dump of a KP body (64 KiB at 0xFFE00000, linked at 0x12000000; the later full image is 128 KiB). Static reading of a dump we do not have, so nothing here was checked by us:
+
+- `[0xd0000000] & 7` = 0..3 (bit 2 clear): NAND start. The ROM reads block 0, checks `FUJITSU!`, takes the ECC and timing words from the header (as in `recovery-plan.md`, "the real block 0"), reads 128 blocks to 0x40000000 and jumps to header +0x18 = 0x40300000.
+- `& 7` = 4 (bit 2 set): a FAT12/16/32 loader opens `DATAXXXX.BIN`, else `SDRAM.PAR` / `SD.DAT` on the other medium. So bit 2 is the boot source. No signature check on either path.
+- Bit 12 (0x1000), or a failed `FUJITSU!` check, ends in a service loop at 0x12002A18 that looks like a UART command loop.
+- The ROM has no software decompressor although NAND holds the compressed stream; the author infers that the NAND controller unpacks it during the "mode 3" read. If so, a changed image must keep Ricoh's block boundaries and sizes.
+
+Which strap or pad drives these bits on the KP board stays unknown.
+
 ## What the ROM's SD start might read
 
 All of this is unverified; the ROM is not available.
@@ -123,7 +134,7 @@ All of this is unverified; the ROM is not available.
 
 - What P1.0 is: a wake input that ends the hold (maybe a button or the battery/grip contact). It decides how a user would leave the SD BOOT hold.
 - Which of PB.6 / PB.7 is the M-7M reset, and what the other one is.
-- Whether bit 2 of `[0xd0000000]` is the boot source, and which pins or test pads set the mode bits on the KP board.
+- Which pins or test pads set the mode bits `[0xd0000000]` on the KP board (what bit 2 selects: "Boot ROM" below).
 - Whether the M-7M ROM falls back to the card when the NAND start fails, or only starts from it when the mode pins say so.
 - Whether the ROM reads the same three files as the SD Writer, and what header 0x38 checks.
 - PE.0 = 1 / PE.1 = 0 after power on: their purpose (not straps, since they come after the reset release).

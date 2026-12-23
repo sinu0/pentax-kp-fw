@@ -634,10 +634,25 @@ typedef struct {
     int dyn_alloc;
 } kphb_image_t;
 
+/* Open an app: on a FAT32 card the KP opens only 8.3 names (GitHub issue #2), so X.KPHB is looked up as X.KPH first.
+ * The name is cut in place for the try (every caller's string is in RAM): the image has no room for a copy. */
+static int app_open(const char *path, uint32_t *h) {
+    char *last = (char *)path;
+    int ok = 0;
+    while (last[1]) last++;
+    if (last[-4] == '.') {
+        char c = *last;
+        *last = 0;
+        ok = api_file_open(path, KPHB_O_RDONLY, h);
+        *last = c;
+    }
+    return ok || api_file_open(path, KPHB_O_RDONLY, h);
+}
+
 /* Read an app into memory and flush it for instruction fetch. 0 ok, -1 no file, -2 bad header/size/address. */
 static int load_kphb(const char *path, kphb_image_t *img) {
     uint32_t h = 0;
-    if (!api_file_open(path, KPHB_O_RDONLY, &h)) {
+    if (!app_open(path, &h)) {
         return -1;
     }
 
@@ -653,7 +668,7 @@ static int load_kphb(const char *path, kphb_image_t *img) {
     if (hdr.magic != KPHB_MAGIC || hdr.api_ver == 0u || hdr.api_ver > KPHB_API_VER ||
         hdr.image_size == 0u || hdr.image_size > fsize - sizeof(hdr) ||
         hdr.image_size > 0x04000000u || hdr.bss_size > 0x04000000u) {
-        g_kphb_api.printf("[KPHB] %s: bad header magic=0x%08x ver=%u sz=%u\n",
+        g_kphb_api.printf("[KPHB] %s: bad header 0x%08x ver=%u sz=%u\n",
                           path, hdr.magic, hdr.api_ver, hdr.image_size);
         api_file_close(h);
         return -2;
@@ -673,7 +688,7 @@ static int load_kphb(const char *path, kphb_image_t *img) {
         }
         if (existing && is_active_base(existing[2])) {
             /* Never overwrite a currently running resident or background module in place */
-            g_kphb_api.printf("[KPHB] %s: module at 0x%08x is currently running\n", path, existing[2]);
+            g_kphb_api.printf("[KPHB] %s: 0x%08x is running\n", path, existing[2]);
             api_file_close(h);
             return -3;
         }
@@ -706,7 +721,7 @@ static int load_kphb(const char *path, kphb_image_t *img) {
         }
         dyn_alloc = 1;
     } else if (base_va < 0x44000000u || base_va + total > 0x7FF00000u) {
-        g_kphb_api.printf("[KPHB] unsafe load_addr=0x%08x\n", base_va);
+        g_kphb_api.printf("[KPHB] unsafe load 0x%08x\n", base_va);
         api_file_close(h);
         return -2;
     }
@@ -734,7 +749,7 @@ static int load_kphb(const char *path, kphb_image_t *img) {
         if (stage) api_free(stage);
         if (raw) api_free((void *)raw);
         if (dyn_alloc) api_free((void *)base_va);
-        g_kphb_api.printf("[KPHB] %s: read or relocation table failed\n", path);
+        g_kphb_api.printf("[KPHB] %s: read or relocation failed\n", path);
         return -2;
     }
 
@@ -792,7 +807,7 @@ static int start_task(uint32_t task_fn, uint32_t exinf, uint32_t stksz, void **s
     ctsk.stksz   = stksz;
     ctsk.stk     = (uint32_t)stk;
     int tid = ((int (*)(const t_ctsk_t *))FW_ACRE_TSK)(&ctsk);
-    g_kphb_api.printf("[KPHB] started task tid=%d stk=0x%08x\n", tid, (uint32_t)stk);
+    g_kphb_api.printf("[KPHB] task tid=%d stk=0x%08x\n", tid, (uint32_t)stk);
     if (tid <= 0) {
         api_free(stk);
         stk = (void *)0;
@@ -889,7 +904,7 @@ static int api_exec_kphb(const char *path) {
     int rc = load_kphb(path, &img);
     if (rc) return rc == -1 ? -2 : rc;
     if (!slot_ok(&img)) {
-        g_kphb_api.printf("[KPHB] %s: 0x%08x held other code this boot, power cycle first\n", path, img.base);
+        g_kphb_api.printf("[KPHB] %s: 0x%08x held other code: power cycle\n", path, img.base);
         return -3;
     }
     if (img.flags & KPHB_FLAG_SYNC) {
@@ -982,7 +997,7 @@ static int kphb_ram_main(int argc, char **argv) {
         mod_note("LOADER", base, (uint32_t)__kphb_end - (uint32_t)__kphb_start);
         resident_note(base);
     }
-    g_kphb_api.printf("[KPHB] zero-flash RAM loader active (stock fw 1.31!) at 0x%08x\n", base);
+    g_kphb_api.printf("[KPHB] zero-flash RAM loader active at 0x%08x\n", base);
     run_stage4_dump();
     if (file_exists("C:\\KPHB\\MODS.INI")) {
         run_kphb("C:\\KPHB\\PATCHER.KPHB");
@@ -1005,7 +1020,7 @@ int kphb_ram_entry(int argc, char **argv) {
     const uint32_t *rel = (const uint32_t *)__kphb_end;
     uint32_t base = rel[0] < size / 2u ? pool_block(size, &raw) : 0u;
     if (!base) {
-        g_kphb_api.printf("[KPHB] no pool block: the loader stays at 0x%08x\n", start);
+        g_kphb_api.printf("[KPHB] no pool block, stays at 0x%08x\n", start);
         return kphb_ram_main(0, argv);
     }
     for (uint32_t i = 0; i < size; i += 4u) *(volatile uint32_t *)(base + i) = *(const uint32_t *)(start + i);

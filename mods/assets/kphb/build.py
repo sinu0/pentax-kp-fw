@@ -77,7 +77,7 @@ SECTIONS {
     # `SYS_rcftb ... 0x4000` reads at most 0x4000 - 0x30 B (FUN_4073e0cc); a longer file takes a Data Abort in the
     # Script task (the "file too big" Log in FUN_4073dd20 prints its size as %s), so the padded file must fit 0x3FD0.
     padded = raw + b"\x00" * ((-len(raw)) % 4096)
-    assert len(padded) <= 0x3FD0, f"loader_ram.bin is {len(padded)} B: SYS_rcftb loads at most 0x3FD0 B (startup.ttl)"
+    assert len(padded) <= 0x3FD0, f"loader_ram.bin is {len(padded)} B ({len(raw)} before padding): SYS_rcftb loads at most 0x3FD0 B (startup.ttl)"
     out.write_bytes(padded)
     print(f"built {out.name}: {out.stat().st_size} bytes (load=0x{load_addr:08x}, raw={len(raw)}, relocs={len(relocs)})")
     return out
