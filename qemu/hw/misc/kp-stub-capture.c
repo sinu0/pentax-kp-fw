@@ -4,7 +4,8 @@
  * newest frame of a camera or video live-view source when `photo` is not set. Release permission, no AE sensor, the
  * sensor link, the read-out (VD wait, "Cis Not Found" path), development of the full frame and the 720x480 one, the
  * resizer (thumbnail, playback) done by magick, the SR IC build date for the makernote.
- * With a RAW format set, the bayer frame of the same picture (raw_frame).
+ * With a RAW format set, the bayer frame of the same picture (raw_frame). With /machine sensor-seed the picture's brightness
+ * follows the shot's exposure (shot_light) and the RAW has a sensor's noise.
  * The JPEG encode itself is kp-stub-jpeg.c, the RAW encode kp-stub-rawcodec.c.
  */
 #include "qemu/osdep.h"
@@ -22,6 +23,7 @@
 #define AE_EXPOSURE_SENT 0x4092E578       /* CaptureBayerService (r4) sent AeSensorControl the exposure between two frames: r0 = accepted */
 #define AE_WRITE_OUT 0x409108F0           /* FUN_409108f0: the AE program write-out, runs all the time */
 #define AE_BV_READ 0x40912184             /* FUN_40911f48 (AE program inputs): r0 = AE id 0x2b, the photometry's Bv */
+#define AE_LV_BV 0x4090F330               /* FUN_4090f2c8 (AE program, r4): r5 = the Bv it goes by; [[r4+0x8c]+0x10] = 1 in live view */
 #define REGISTRY 0x41049D84               /* CameraInformationServiceFactory: +0x08 StateInformationService, +0x14 AeInformationService */
 #define PHOTOMETRY_DONE 0x4104E6E7        /* CaptureAssociatedDataHelper +0x3c3: photometry done in this power hold */
 #define TRAINING_COMPLETE 0x403D6260      /* SLVS-EC input driver: PPU status bits 1 and 0 */
@@ -38,6 +40,9 @@
 #define MOVIE_CONVERT 0x403B5548          /* the same in ConvertH264FormatResolution: a decoded movie picture to the display's size */
 #define ENCODE_RAW 0x403B49B8             /* RawCodecPipeService: FUN_403b49b8(this, config), DNG and PEF alike */
 #define RAW_CONFIG 0x3210                 /* that config inside its BackEndProcessRecipe */
+#define DEVELOP_CONFIG 0x2E3C             /* develop's config inside the recipe */
+#define SHOT_AV 0x429                     /* recipe: Av code (68 = F1, 8 per EV), then Sv code (32 = ISO 100) */
+#define SHOT_US 0x27AC                    /* recipe: the exposure time in us, as in the Exif */
 #define RAW_BLACK 0x3A8                   /* recipe: halfword, the black level, as in the DNG's BlackLevel */
 #define YCC_TO_RGB 0x403C1A80             /* ColorSpaceConvertService::ConvertYCbCrToRgb(this, {source descriptor, destination}) */
 #define SRIC_DATE_WANTED 0x405EE970       /* DebugService: format the SR IC's build date (this, &version, char *text) */
@@ -138,6 +143,36 @@ static bool ae_bv(ARMCPU *cpu, void *opaque)
 {
     cpu->env.regs[0] = MAX(1, 0x140 + 32 * (scene_ev - 5));   /* Bv = EV - Sv, Sv 5 at ISO 100 */
     return false;
+}
+
+/* QOM /machine sensor-seed: 0 = every shot is the picture as it is; else the exposure counts and a RAW gets the noise of this
+ * seed: the hot pixels are the seed's, the rest differs from RAW to RAW, counted from when the seed was set */
+static uint32_t sensor_seed, sensor_shots;
+
+static void visit_sensor_seed(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    if (visit_type_uint32(v, name, &sensor_seed, errp) && visit_is_input(v)) {
+        sensor_shots = 0;
+    }
+}
+
+/* Live view meters its own frames, which QEMU does not model: with the exposure on, the same scene as in the viewfinder */
+static bool ae_lv_bv(ARMCPU *cpu, void *opaque)
+{
+    if (sensor_seed && kp_r8x(cpu, kp_r32(cpu, cpu->env.regs[4] + 0x8C) + 0x10) == 1) {
+        cpu->env.regs[5] = MAX(1, 0x140 + 32 * (scene_ev - 5));
+    }
+    return false;
+}
+
+/* The light of a shot (its BackEndProcessRecipe) against a metered one of the scene: 2 = one EV over */
+static float shot_light(ARMCPU *cpu, uint32_t recipe)
+{
+    int av = kp_r8x(cpu, recipe + SHOT_AV) ?: 92;   /* a lens that does not tell: F2.8, what P goes by then */
+    float light = kp_r32(cpu, recipe + SHOT_US) / 1e6f *
+                  exp2f(scene_ev - (av - 68) / 8.0f + (kp_r8x(cpu, recipe + SHOT_AV + 1) - 32) / 8.0f);
+
+    return !sensor_seed || fabsf(light - 1) < 0.01f ? 1 : light;
 }
 
 static bool allow_ring(ARMCPU *cpu, void *opaque)
@@ -326,6 +361,51 @@ static uint8_t *shot_yuv(unsigned w, unsigned h)
     return yuv;
 }
 
+/* full-range BT.601, as in a JPEG */
+static void ycc_rgb(int l, int b, int r, int rgb[3])
+{
+    rgb[0] = CLAMP(l + 1.402f * (r - 128) + 0.5f, 0, 255);
+    rgb[1] = CLAMP(l - 0.344136f * (b - 128) - 0.714136f * (r - 128) + 0.5f, 0, 255);
+    rgb[2] = CLAMP(l + 1.772f * (b - 128) + 0.5f, 0, 255);
+}
+
+static float srgb_linear(float v)
+{
+    return v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f);
+}
+
+/* A planar 4:2:2 picture with `light` times the light, clipped at white */
+static void expose(uint8_t *yuv, unsigned w, unsigned h, float light)
+{
+    uint8_t to[256], *cb = yuv + (size_t)w * h, *cr = cb + (size_t)w / 2 * h;
+
+    if (light == 1) {
+        return;
+    }
+    for (int i = 0; i < 256; i++) {
+        float v = MIN(srgb_linear(i / 255.0f) * light, 1);
+
+        to[i] = 255 * (v <= 0.0031308f ? 12.92f * v : 1.055f * powf(v, 1 / 2.4f) - 0.055f) + 0.5f;
+    }
+    for (size_t i = 0; i < (size_t)w * h; i += 2) {
+        int b = cb[i / 2], r = cr[i / 2];
+        float sb = 0, sr = 0;
+
+        for (int k = 0; k < 2; k++) {
+            int c[3];
+            float l;
+
+            ycc_rgb(yuv[i + k], b, r, c);
+            l = 0.299f * to[c[0]] + 0.587f * to[c[1]] + 0.114f * to[c[2]];
+            yuv[i + k] = l + 0.5f;
+            sb += to[c[2]] - l;
+            sr += to[c[0]] - l;
+        }
+        cb[i / 2] = MIN(128.5f + sb / 2 / 1.772f, 255);
+        cr[i / 2] = MIN(128.5f + sr / 2 / 1.402f, 255);
+    }
+}
+
 /* Size of the output whose planes are luma/chroma with `pitch`: the recipe near the config holds a descriptor
  * (luma, chroma, then halfwords width, height, pitch at +0xc). */
 static bool size_of(ARMCPU *cpu, uint32_t config, uint32_t luma, uint32_t chroma, unsigned pitch, unsigned *w, unsigned *h)
@@ -355,6 +435,7 @@ static bool size_of(ARMCPU *cpu, uint32_t config, uint32_t luma, uint32_t chroma
 static bool develop(ARMCPU *cpu, void *opaque)
 {
     uint32_t config = cpu->env.regs[4];
+    float light = shot_light(cpu, config - DEVELOP_CONFIG);
 
     kp_time_stop();
     if (!shot.yuv) {
@@ -382,6 +463,9 @@ static bool develop(ARMCPU *cpu, void *opaque)
 
             lp = g_malloc((size_t)pitch * h);
             cp = g_malloc((size_t)pitch * h);
+            if (own) {
+                expose(own, w, h, light);
+            }
             if (yuv) {
                 kp_planes(yuv, w, h, pitch, 1, lp, cp);
                 done = true;
@@ -406,25 +490,70 @@ static bool develop(ARMCPU *cpu, void *opaque)
  * the active area around it repeats the picture's edge). The picture is the JPEG's, taken back to what the sensor would have
  * seen: sRGB to linear, to the camera's colours (the DNG's own ColorMatrix2, its rows scaled so that white is the AsShotNeutral
  * of an AWB shot), onto black..white: white in the picture just fills the green pixels.
- * shortcut: the picture's 256 levels, no noise, no lens shading, and the same exposure whatever Tv, Av and ISO are; add noise
- * when an app's noise handling is to be tested on the camera's own files.
+ * With a sensor seed, the exposure counts in linear light, clipped at white, and noise comes in (sensor_t).
+ * shortcut: the picture's 256 levels and no lens shading; read a deeper picture when an app's shadows are to be judged.
  */
+#define GAUSS 65536
+
+/* The sensor's figures, fitted to the black borders and the smooth areas of the KP's own DNGs of ISO 400 and 3200 with D-Range
+ * on (the gain of ISO 200 and 1600), in raw units of 14 bits; `iso` is over 100 */
+static float read_noise(float iso)
+{
+    return 2.0f * powf(iso, 0.7f);
+}
+
+static float shot_noise2(float iso)   /* variance per unit of signal; also what a dark electron is worth */
+{
+    return 0.40f * powf(iso, 0.78f);
+}
+
+/* Hot pixels: a share of HOT_SHARE gives HOT_RATE units a second at ISO 100 or more, over twice that half as many, and so on;
+ * short shots got about 0.03 s worth of it more than their exposure time */
+#define HOT_SHARE (1 / 1024.0f)
+#define HOT_RATE 27.0f
+#define HOT_EXTRA_S 0.03f
+
+typedef struct {
+    uint32_t at;
+    float rate;
+} Hot;
+
+static uint64_t next_random(uint64_t *s)   /* splitmix64 */
+{
+    uint64_t z = (*s += 0x9E3779B97F4A7C15);
+
+    z = (z ^ z >> 30) * 0xBF58476D1CE4E5B9;
+    z = (z ^ z >> 27) * 0x94D049BB133111EB;
+    return z ^ z >> 31;
+}
+
+static int hot_order(gconstpointer a, gconstpointer b)
+{
+    return ((const Hot *)a)->at < ((const Hot *)b)->at ? -1 : ((const Hot *)a)->at > ((const Hot *)b)->at;
+}
+
 static bool raw_frame(ARMCPU *cpu, void *opaque)
 {
     enum { ACTIVE_X = 54, ACTIVE_Y = 28, ACTIVE_X1 = 6082, X = 60, Y = 44 };
     static const float to_cam[3][3] = { { 0.3385f, 0.1341f, -0.0096f }, { 0.0875f, 0.7794f, 0.1331f },
                                          { -0.0008f, 0.1583f, 0.4549f } };
-    static float linear[256];
-    uint32_t config = kp_arg(cpu, 1), src = kp_r32(cpu, config + 0xC);
+    static float gauss[GAUSS];
+    uint32_t config = kp_arg(cpu, 1), src = kp_r32(cpu, config + 0xC), recipe = config - RAW_CONFIG;
     uint16_t v[2];
-    unsigned w, h, black, white;
+    unsigned w, h, black, white, hots = 0;
+    float linear[256], light = shot_light(cpu, recipe), iso = exp2f((kp_r8x(cpu, recipe + SHOT_AV + 1) - 32) / 8.0f);
+    float dark_s = (kp_r32(cpu, recipe + SHOT_US) / 1e6f + HOT_EXTRA_S) * shot_noise2(iso) / shot_noise2(1);
+    uint64_t rnd = (uint64_t)sensor_seed << 32;
     g_autofree uint8_t *row = NULL;
+    g_autofree float *noise = NULL, *dark = NULL;
+    g_autofree Hot *hot = NULL;
     const uint8_t *cb, *cr;
+    const Hot *next = NULL;
 
     kp_read(cpu, config + 8, v, 4);
     w = le16_to_cpu(v[0]);
     h = le16_to_cpu(v[1]);
-    kp_read(cpu, config - RAW_CONFIG + RAW_BLACK, v, 2);
+    kp_read(cpu, recipe + RAW_BLACK, v, 2);
     black = le16_to_cpu(v[0]);
     white = 16382 - black;   /* the DNG's WhiteLevel, to 1; shortcut: at ISO 25600 that is 12285, so the lightest parts clip */
     kp_time_stop();
@@ -435,37 +564,70 @@ static bool raw_frame(ARMCPU *cpu, void *opaque)
         kp_time_start();
         return false;
     }
-    if (!linear[255]) {
-        for (int i = 0; i < 256; i++) {
-            linear[i] = i <= 10 ? i / 255.0 / 12.92 : pow((i / 255.0 + 0.055) / 1.055, 2.4);
-        }
+    for (int i = 0; i < 256; i++) {
+        linear[i] = srgb_linear(i / 255.0f) * light * (white - black);
     }
     row = g_malloc(2 * w);
+    dark = g_new0(float, w);
+    if (sensor_seed) {
+        hots = w * h * HOT_SHARE;
+        hot = g_new(Hot, hots + 1);
+        for (unsigned i = 0; i < hots; i++) {
+            hot[i].at = next_random(&rnd) % (w * h);
+            hot[i].rate = HOT_RATE / ((next_random(&rnd) >> 40) + 1) * (1 << 24);
+        }
+        qsort(hot, hots, sizeof(*hot), hot_order);
+        hot[hots].at = UINT32_MAX;
+        next = hot;
+        noise = g_new(float, white + 1);   /* its deviation per signal */
+        for (unsigned i = 0; i <= white; i++) {
+            noise[i] = sqrtf(read_noise(iso) * read_noise(iso) + shot_noise2(iso) * i);
+        }
+        for (int i = 0; !gauss[0] && i < GAUSS; i++) {   /* Box-Muller; the index is random, so one table does for all */
+            double a = ((next_random(&rnd) >> 11) + 1) * 0x1p-53, b = (next_random(&rnd) >> 11) * 0x1p-53;
+
+            gauss[GAUSS - 1 - i] = sqrt(-2 * log(a)) * cos(2 * M_PI * b);
+        }
+        rnd = (uint64_t)sensor_seed << 32 | ++sensor_shots;
+        rnd = next_random(&rnd);
+    }
     cb = shot.yuv + RAW_W * RAW_H;
     cr = cb + RAW_W / 2 * RAW_H;
     for (unsigned y = 0; y < h; y++) {
         unsigned py = CLAMP((int)y - Y, 0, RAW_H - 1);
+        uint64_t bits = 0;
 
+        for (const Hot *p = next; hots && p->at < (y + 1) * w; p++) {
+            dark[p->at - y * w] = p->rate * dark_s;
+        }
         for (unsigned x = 0; x < w; x++) {
-            unsigned value = black;
+            float value = 0;
 
             if (y >= ACTIVE_Y && x >= ACTIVE_X && x < ACTIVE_X1) {
                 unsigned px = CLAMP((int)x - X, 0, RAW_W - 1), c = (y & 1) + (x & 1);   /* 0 red, 1 green, 2 blue */
                 size_t at = (size_t)py * (RAW_W / 2) + px / 2;
-                float l = shot.yuv[(size_t)py * RAW_W + px] + 0.5f, b = cb[at] - 128, r = cr[at] - 128;
-                int rgb[3] = { l + 1.402f * r, l - 0.344136f * b - 0.714136f * r, l + 1.772f * b };
-                float sum = 0;
+                int rgb[3];
 
+                ycc_rgb(shot.yuv[(size_t)py * RAW_W + px], cb[at], cr[at], rgb);
                 for (int i = 0; i < 3; i++) {
-                    sum += to_cam[c][i] * linear[CLAMP(rgb[i], 0, 255)];
+                    value += to_cam[c][i] * linear[rgb[i]];
                 }
-                value += MAX(sum, 0) * (white - black) + 0.5f;
+                value = MAX(value, 0);
             }
-            stw_le_p(row + 2 * x, value);
+            if (sensor_seed) {
+                value += dark[x];
+                bits = x & 3 ? bits >> 16 : next_random(&rnd);
+                value += gauss[bits & (GAUSS - 1)] * noise[(unsigned)MIN(value, white)];
+            }
+            stw_le_p(row + 2 * x, CLAMP(black + value + 0.5f, 0, white));
+        }
+        for (; hots && next->at < (y + 1) * w; next++) {
+            dark[next->at - y * w] = 0;
         }
         kp_write(cpu, src + (size_t)y * 2 * w, row, 2 * w);
     }
-    kp_log("capture: RAW frame %ux%u at 0x%08x, black %u\n", w, h, src, black);
+    expose(shot.yuv, RAW_W, RAW_H, light);   /* for the JPEG */
+    kp_log("capture: RAW frame %ux%u at 0x%08x, black %u, light %.3f\n", w, h, src, black, light);
     kp_time_start();
     return false;
 }
@@ -503,11 +665,11 @@ static bool ycc_to_rgb(ARMCPU *cpu, void *opaque)
         kp_read(cpu, s.luma + s.pitch * (s.y + y) + s.x, l, s.w);
         kp_read(cpu, s.chroma + s.pitch * ((s.y + y) / rows) + s.x, c, s.w);
         for (unsigned x = 0; x < s.w; x++) {
-            float b = c[x & ~1] - 128, r = c[x | 1] - 128, v[3] = { l[x] + 1.402f * r, l[x] - 0.344136f * b - 0.714136f * r,
-                                                                   l[x] + 1.772f * b };
+            int v[3];
 
+            ycc_rgb(l[x], c[x & ~1], c[x | 1], v);
             for (int i = 0; i < 3; i++) {
-                rgb[3 * x + i] = CLAMP(v[i] + 0.5f, 0, 255);
+                rgb[3 * x + i] = v[i];
             }
         }
         kp_write(cpu, out + y * 3 * s.w, rgb, 3 * s.w);
@@ -660,7 +822,9 @@ void kp_stub_capture_init(const char *photo_spec)
     kp_hook(AE_EXPOSURE_SENT, KP_DC, ae_exposure_over, NULL);
     kp_hook(AE_WRITE_OUT, KP_DC, photometry_done, NULL);
     kp_hook(AE_BV_READ, KP_DC, ae_bv, NULL);
+    kp_hook(AE_LV_BV, KP_DC, ae_lv_bv, NULL);
     object_property_add(qdev_get_machine(), "scene-ev", "int32", visit_scene_ev, visit_scene_ev, NULL, NULL);
+    object_property_add(qdev_get_machine(), "sensor-seed", "uint32", visit_sensor_seed, visit_sensor_seed, NULL, NULL);
     kp_hook(TRAINING_COMPLETE, KP_DC, ret, (void *)1);
     kp_hook(STANDBY_IN_COMPLETE, KP_DC, ret, (void *)1);
     kp_hook(WAIT_VD, KP_DC, just_return, NULL);
