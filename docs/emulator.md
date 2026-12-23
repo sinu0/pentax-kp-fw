@@ -60,6 +60,19 @@ QOM properties, set through QMP (`qom-set`; in a test `q.qom_set(path, name, val
 
 Machine options, set at the start: `-machine kp,boot-nand=on` boots from a NAND file, `photo=PICTURE` is what a shot gives, `turbo=K` runs guest time faster (tests only).
 
+## Environment variables
+
+| Variable | |
+|---|---|
+| `KP_QEMU` | another `qemu-system-arm` than `ext/qemu/build/` |
+| `KP_QEMU_SRC` | another checkout for `tools/qemu/build.sh` to build |
+| `KP_AUDIODEV` | `pipewire`, `pa` or `alsa` to hear the camera; normally silent |
+| `KP_ADJUST` | the folder with the factory calibration, as `--adjust` |
+| `KP_EMU_LINK_DIR` | folder of `./kp emu-link`'s card and sockets; must be short, a socket path has about 107 letters at most |
+| `KP_AF_LOG` | the autofocus log from the start |
+| `KP_FRAME_TIMING=1` | for Studio's server: times of slow frames |
+| `KP_TURBO`, `QEMU_BOOT_RUNS` | tests: how much faster guest time runs; how often the boot test starts |
+
 ## What works
 
 Boot, menus, status screen, keys and dials; JPEG, DNG, PEF and RAW+ shots; playback and its zoom; live view; phase AF (AF.S, AF.C) and contrast AF; metering; movie recording to a MOV and its playback, with sound; faces given by hand; the USB link; auto power-off and wake; the loader, all apps and the runtime mods.

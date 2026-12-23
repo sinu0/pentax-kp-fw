@@ -6,7 +6,7 @@ One line per file in `docs/`. Each file's own header says what it covers and how
 
 - [index](index.md): This file: one line per doc in `docs/`.
 - [handoff](handoff.md): Current state and all open tasks (`- [ ]`).
-- User guides: [apps](apps.md) (apps and mods on the card), [studio](studio.md) (Prism Studio), [emulator](emulator.md).
+- User guides: [apps](apps.md) (apps and mods on the card), [studio](studio.md) (Prism Studio), [usb-tool](usb-tool.md) (every `./kp usb` command), [card](card.md) (files on the card, `APPS.INI`), [emulator](emulator.md).
 - [findings](findings.md): Stable facts: file format, platform, limits, related projects, recovery background.
 - [decisions](decisions.md): Decisions log from unattended runs, open for review.
 - [ideas](ideas.md): New features to choose from, and where the processor still has room.

@@ -202,6 +202,7 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
   - [ ] Try Scan SKU with a real USB barcode scanner and a printed QR in the live view (BarcodeDetector is untested outside the keystroke path)
 
 ### Found while checking the docs against the code (2026-12-23)
+- [ ] `tools/zeroflash_sd.py`: without `ext/dl/doom1.wad` the launcher card's `APPS.INI` keeps only [Hello] and [Doom] (`ini[ini.index("[Hello]"):]` is from when Doom stood first). It should drop [Doom] only; add a test, then take the notes out of `README.md` and `docs/apps.md`
 - [ ] `./kp usb sync` and Studio's sync copy 13 of the 22 apps: add TONECURV, LVTRACK, FXHOLD, AFHV, USERBOX, GRADND, ASTROPRC, STARFWHM and ASTRO3 to `SYNC` in `tools/kp_usb.py` and `studio/server/src/files.rs` (and decide about `APPS.INI`), or say why they are left out
 - [ ] Take screenshots of Studio's Capture tab with a live picture and of the launcher for the user guides (`docs/img/`); Library and Automations are done
 

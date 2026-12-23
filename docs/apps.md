@@ -2,7 +2,7 @@
 
 For the person with the camera. The apps run in RAM; switching the camera off removes them. How the launcher and the card work inside: [launcher-menu-plan](launcher-menu-plan.md).
 
-**Open the launcher:** hold GREEN + INFO; MENU or ERASE closes it. **Tabs and lists:** INFO goes to the next tab (Apps, Mods, Info, Crash, Scripts), UP/DOWN choose, LEFT/RIGHT jump to the next group (Video, Shooting, Darkroom, Stars, Other), OK starts. The list opens where it was left. To change order or groups edit `KPHB\APPS.INI` (`group=`). A *background* app keeps running after the launcher closes and has an ON mark; OK on it again stops it. Up to three run together when they do not need the same thing (the live view box or the RAW key). `auto=1` under an app in `KPHB\APPS.INI` starts it with the camera; hold GREEN at power-on to leave that out.
+**Open the launcher:** hold GREEN + INFO; MENU or ERASE closes it. **Tabs and lists:** INFO goes to the next tab (Apps, Mods, Info, Crash, Scripts), UP/DOWN choose, LEFT/RIGHT jump to the next group (Video, Shooting, Darkroom, Stars, Other), OK starts. The list opens where it was left. To change order or groups edit `KPHB\APPS.INI` ([card](card.md), which also lists every other file). A *background* app keeps running after the launcher closes and has an ON mark; OK on it again stops it. Up to three run together when they do not need the same thing (the live view box or the RAW key). `auto=1` under an app in `KPHB\APPS.INI` starts it with the camera; hold GREEN at power-on to leave that out.
 
 | Tab | What is on it |
 |---|---|
@@ -87,13 +87,28 @@ These take DNG shots from the newest DCIM folder and only read them. The new DNG
 | AstroTracer T3 | Measures how fast a star drifts and works out the longest exposure; it does not move the sensor | Starts the 3 s measurement |
 | LV Tracker | A box that follows what was in the middle | Locks on the middle |
 
-Settings, all optional: `KPHB\FOCSTACK.INI` (`shots`, `step`, `reverse`, `delay_ms`, `return_zero`), `KPHB\MOTION.INI` (`sens` 1..9, `cells`, `shots`, `gap_ms`, `dry=1` to try without pictures).
+Keys of Fine Focus and Stack once RAW has opened them: LEFT/RIGHT one step, UP/DOWN size of the step, OK back to where the lens was, INFO cover the way from there to here with the stack, RAW start, ERASE or MENU close. RAW, the power switch or leaving live view stops a stack.
+
+Settings, all optional, read when RAW is pressed:
+
+| File | Key | Values (normal) | |
+|---|---|---|---|
+| `KPHB\FOCSTACK.INI` | `shots` | 2..99 (5) | a range set with INFO replaces it |
+| | `step` | 0, 10..3000 (0) | 0 = worked out from the aperture; else about 1 µm of focus shift at the sensor each |
+| | `reverse` | 0, 1 (0) | 1 = the other direction |
+| | `delay_ms` | 100..10000 (500) | wait after each move of the lens |
+| | `return_zero` | 0, 1 (1) | 0 = leave the lens at the last frame |
+| `KPHB\MOTION.INI` | `sens` | 1..9 (5) | 9 sees the least change |
+| | `cells` | 1..200 (4) | how many of the 24 x 16 cells must move; more ignores small things |
+| | `shots` | 1..999 (20) | pictures, then it disarms itself |
+| | `gap_ms` | 0..60000 (1000) | between a picture and the next look |
+| | `dry` | 0, 1 (0) | 1 = count only, no pictures |
 
 ## Other
 
 | App | What it does |
 |---|---|
-| Fx While Pressed (background) | One setting changes while a button is held. `KPHB\FXHOLD.INI`: `key=raw`, `green`, `afmode`, `erase` or `light`; `preset=spot_meter`, `raw_plus`, `hdr`, `zebra` or `mono` |
+| Fx While Pressed (background) | One setting changes while a button is held. `KPHB\FXHOLD.INI`: `key=raw`, `green`, `afmode`, `erase` or `light`; `preset=spot_meter`, `raw_plus`, `hdr`, `zebra` or `mono`. Without the file: RAW and spot metering. Any other setting: `setting_id=` (below 0x1AE) and `hold_val=` (0..255) instead of `preset` |
 | AF Point H/V (background) | Remembers the AF point for each way the camera is held |
 | USER Mode BOX | Eight sets of camera settings on the card. UP/DOWN choose, RIGHT save, OK load (an empty one: save). A box remembers the lens it was saved with: with that lens on, the list opens on its box, so OK is enough |
 | USB connect | Starts the USB connection by hand |
@@ -135,3 +150,5 @@ What takes effect at once and what was seen on a real KP: [mods](mods.md), "Live
 ## If something goes wrong
 
 If an app does not start or the camera hangs: take the battery out. After a hang during start the next start is in safe mode, without the mods and without apps that start by themselves (only when the card has a `KPHB\MODS.INI`; without one, hold GREEN at power-on).
+
+If the launcher lists only Hello and Doom: the card was made without Doom's `ext/dl/doom1.wad`, and `APPS.INI` lost the other entries (the apps themselves are on the card). Until that is fixed, write the whole list with `.venv/bin/python -c "from tools import zeroflash_sd as z; open('SD/KPHB/APPS.INI', 'w', newline='').write(z.APPS_INI)"`, `SD` being the card's folder.
