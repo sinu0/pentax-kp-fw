@@ -146,6 +146,10 @@ def main():
                 q.run(1500)
                 u1 = cam.kphb_peek(store + 2 * 0x70E + at, 1)[0]
                 assert u1 != old and f"({u1})" in cam.kphb_cmd(["setting get 0xe6"]), (old, u1)
+                frame = cam.call("KphbFrame", (0x80, 0, 0))[1]   # the exposure trailer: 8 settings of the mode in use at +19
+                block = cam.kphb_peek(store + 2 * 0x70E + 0x97A, 0x1AE)
+                want = bytes(block[i] for i in (0x32, 0x69, 0x8F, 0xD2, 0xD3, 0xD6, 0xD7, 0xE6))
+                assert frame[5] & 2 and frame[-28] & 32 and frame[-9:-1] == want, (frame[-28:].hex(), want.hex())
                 q.qom_set("/machine/kp-keys", "dial", 1)
                 q.run(1500)
                 assert f"({old})" in cam.kphb_cmd(["setting get 0xe6"])
