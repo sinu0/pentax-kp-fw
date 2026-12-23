@@ -401,6 +401,7 @@ static void kp_init(MachineState *machine)
     kp_stub_rawcodec_init();
     kp_stub_mech_init();
     kp_stub_liveview_init();
+    kp_stub_face_init();     /* after live view, which creates kp-framesrc */
 
     if (kp_boot_nand) {
         kp_romboot_load(nandc, KP_RAM_BASE, &error_fatal);

@@ -122,13 +122,33 @@ face-detection value (2, inferred).
 - Not done: "always the eye" (`patch32=0x405C8518,0xE151000E,0xE3510801`) can send the lens to pulse 0 when no eye
   peaked; an eye frame (`patch32=0x4051C7EC,0xE1A02007,0xE2872018` puts the main face frame on eye1) has no
   no-eye check. Both need a guard in a code cave or an app.
-- QEMU cannot run face detection: it needs the engine at 0x24140000 (`AhipService::FdStart` 0x409581ec), not
-  modelled. `tests/test_qemu_mods_behaviour.py` puts one face with two eyes into `ContrastAfService`+0x13460 with gdb
+- QEMU has no pixel face detection, but faces can be given to it (next section). Before that existed,
+  `tests/test_qemu_mods_behaviour.py` puts one face with two eyes into `ContrastAfService`+0x13460 with gdb
   (right after `FUN_409abee4` in `FUN_405cd97c`, which runs every live-view frame) and reads the AF detect unit's
   windows (0x20042400 + 0x80 i) at a half press with setting 0x8f = 2: stock 3 windows (face, eye 1, eye 2;
   `EyeDetectStatus` 3), `eye_af_side=1` face + eye 1, `=2` face + eye 2 (status 1 / 2, `+0xac` = 2). That confirms
   value 2 of 0x8f is face detection; without a face it falls back to area mode 6 (15 areas). Movie AF-C (wobbling)
   with eyes is not traced.
+
+### Face detection: data path, and faces in QEMU (2026-12-23)
+
+- **Path** (read; from `EnumerateDetectedFaces` on also seen in QEMU). AHIP (0x24140000) scales the frame and proposes windows; per result
+  `FaceDetectionService` calls `DetectFace` -> the DigitalOptics detector's method +4 (0x40690e08, vtable 0x40da215c),
+  which tests the windows with pixel classifiers on the ARM (0x406897d4, 0x40688018) and tracks the faces. Then
+  `EnumerateDetectedFaces` -> `UpdateFaceDetectionResult` 0x4098bb68 -> `FUN_40698d28` (main face and up to 15 others, in
+  units of the frame size LVA+0x850 x +0x854) -> contrast AF, AE and `SetContrastAfInfoFace`.
+- The detector sees only the middle of the frame: 778 x 750 per mille in still live view (`FUN_4069998c`; 507 x 489,
+  778 x 886 and 556 x 750 in other modes). A face outside it is never found.
+- **In QEMU** `kp-stub-face.c` answers for that one detector method and fills its face list; all the rest is firmware.
+  This level because the engine's picture planes would have to satisfy the library's classifiers, and neither the plane
+  formats nor the engine's own cascade are known. The faces are given, not found in the pixels: `qom-set
+  /machine/kp-framesrc faces "x,y,w,h[,eye 1 x,y,w,h,eye 2 x,y,w,h];..."`, fractions of the picture, after setting
+  `source` (a new source has none).
+  An eye must be above 20 x 20 of 720 x 480 to get its own AF area.
+- `tests/test_qemu_face.py`: yellow frame on the main face (others get a white one: seen, not asserted); AF areas on the face (0.6 of its width),
+  eye 1 and eye 2 at a half press with 0x8f = 2; no face, no frame.
+- The service also runs with other AF areas: no frame and no AF change, but the live-view AE follows the face (gain 2.82x
+  -> 2.39x with a bright face, 0x8f = 6, on and off three times). QEMU only, not checked on the KP.
 
 ## 7. Histogram in video
 

@@ -284,7 +284,7 @@ Time stamps count 360000 per second. Frame rate codes: 0x200 = 29.97, 0x201 = 59
 **Stop.** Three things have to answer before the camera leaves the recording; without them the first clip was fine but no second one started:
 
 - Image macros 0x2002A100 and 0x20024104 (run bits, +0x100 enable, +0x200 status; GIC 72, factors 0x80000042 and 0x8000003A): bit 0 started, bit 16 stopped (`FUN_408E3884`, `FUN_408E477C`).
-- AHIP at 0x24140000 (GIC 80, factor 0x80000049, version register +0x40C = 0x221; `kp-stub-ahip.c`): frame motion for `MovieShakeReductionService`. If the engine does not initialise, that task ends at once and `LiveViewService` waits for its stop answer for ever (`FUN_4095B02C`). The same engine finds faces; the model reports no motion and no face.
+- AHIP at 0x24140000 (GIC 80, factor 0x80000049, version register +0x40C = 0x221; `kp-stub-ahip.c`): frame motion for `MovieShakeReductionService`. If the engine does not initialise, that task ends at once and `LiveViewService` waits for its stop answer for ever (`FUN_4095B02C`). The same engine finds faces (`kp-stub-face.c`, `docs/features.md` 6); the model reports no motion.
 - The clip ends at a whole GOP: every length is a multiple of 15 frames, as in eight clips from the KP. A stop press still held when the file is done starts the next recording in QEMU (not checked on the KP).
 
 **Power cycle.** The codec, the image macros and AHIP go idle on a machine reset (`tests/test_qemu_movie_reset.py`); until 2026-12-23 an engine that ran at power-off kept its enables and its pending interrupt through the next boot.

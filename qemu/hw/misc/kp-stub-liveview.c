@@ -31,6 +31,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(KpLiveView, KP_LIVEVIEW)
 #define WAIT_BIT8  0x406773C8   /* WaitForProcess(bit 8) in the frame loop */
 #define POLL_HW    0x40671D60   /* busy-poll of ColorProcess status 0x20060004 */
 #define CAF_RESULT 0x405C7C60   /* ContrastAfService (this): search result, +0xbf90 set -> +0x154 = 1 in focus, else 2 */
+#define AF_GATE 0x405CCA74      /* ContrastAfService (this): program the AF unit's gate; +0x3d6c the field's full height */
 #define AE_CONVERT 0x4057E72C   /* raw AE/AWB statistics -> Y/R/G/B planes (messages 0x608001 and 0x608002) */
 #define SG_SET_HD 0x409FC370    /* SG (PPU PWM register driver) setter: HD period - 1 at +0x64 */
 #define SG_SET_VD 0x409FC3A0    /* SG setter: VD lines - 1 at +0x6A */
@@ -75,6 +76,7 @@ struct KpLiveView {
     KpRegs yw_regs;
     int fw[MAX_RECIPES][2], fh[MAX_RECIPES][2];
     KpRegs af_regs, sum_regs;
+    uint32_t af_rows;                /* the AF field's height, in the windows' unit */
     double af_d;                     /* defocus at the previous VSYNC: the frame whose values come out now */
     uint32_t lva;                    /* LiveViewServiceAeAfAwb, from the first frame displayed */
     uint32_t ae_gain, ae_k;          /* LV gain LVA+0x6870 (Q13) at the last conversion, calibration K */
@@ -168,11 +170,13 @@ static const KpReg af_table[] = {
 /*
  * The AF detect unit's results for one frame. Area i is the block at 0x20042400 + 0x80 i: the firmware sets its window
  * (+0x0c top, +0x10 left, +0x14 height, +0x18 width, inside the unit's gate AFGHW x AFGVW at +0x28 / +0x24: 2008 x 586
- * in still live view, 15 areas of 236 x 126), and reads Y (luma sum) at +0x1c, H and V (sums of the horizontal and
- * vertical luma steps) at +0x28 and +0x34 (FUN_405c787c; CAF_AfValueTest prints them). The sums are taken on the
- * smallest live-view frame over the same part of the picture and scaled to the window's pixel count ([G]: 10-bit
- * values, 4 x the 8-bit frame, and a high-pass gain AF_HP_GAIN). The firmware takes a noise floor off H (FUN_40917174, from Y, the gain and the
- * pixel count; about 4 % of Y at the 256x gain cap, ~0.35 % at the ~2x ae_stats gives): below it an area has no contrast.
+ * in still live view, 15 areas of 236 x 126; the gate is cut 6 below the lowest area, so AFGVW is not the picture's
+ * height: that is ContrastAfService+0x3d6c, taken at AF_GATE), and reads Y (luma sum) at +0x1c, H and V (sums of the
+ * horizontal and vertical luma steps) at +0x28 and +0x34 (FUN_405c787c; CAF_AfValueTest prints them). The sums are
+ * taken on the smallest live-view frame over the same part of the picture and scaled to the window's pixel count ([G]:
+ * 10-bit values, 4 x the 8-bit frame, and a high-pass gain AF_HP_GAIN). The firmware takes a noise floor off H
+ * (FUN_40917174, from Y, the gain and the pixel count; about 4 % of Y at the 256x gain cap, ~0.35 % at the ~2x ae_stats
+ * gives): below it an area has no contrast.
  * Defocus d = |kp_af.target - kp_af.pos| pulses scales H and V by 1 / (1 + (d / kp_af.depth)^2), so they peak where the
  * lens sees the subject; Y does not change. A flat frame has no H or V at any lens position. The values a VSYNC brings
  * are those of the frame before (d at the previous VSYNC): [G] exposure, then read-out and statistics. The firmware
@@ -202,14 +206,14 @@ static void af_stats(KpLiveView *s)
     double g, d = s->af_d;
 
     s->af_d = kp_af.target > kp_af.pos ? kp_af.target - kp_af.pos : kp_af.pos - kp_af.target;
-    if (!frame || !r[0x28] || !r[0x24]) {
+    if (!frame || !r[0x28] || !s->af_rows) {
         return;
     }
     g = AF_HP_GAIN / (1 + (d / MAX(kp_af.depth, 1)) * (d / MAX(kp_af.depth, 1)));
     for (int a = 0; a < AF_AREAS; a++) {
         uint32_t *res = &s->af_regs.v[0x400 + 0x80 * a];
         int x0 = (uint64_t)res[0x10] * w / r[0x28], x1 = (uint64_t)(res[0x10] + res[0x18]) * w / r[0x28];
-        int y0 = (uint64_t)res[0x0C] * h / r[0x24], y1 = (uint64_t)(res[0x0C] + res[0x14]) * h / r[0x24];
+        int y0 = (uint64_t)res[0x0C] * h / s->af_rows, y1 = (uint64_t)(res[0x0C] + res[0x14]) * h / s->af_rows;
         const uint8_t *y = g_bytes_get_data(frame, NULL);
         double sh = 0, sv = 0, sy = 0, n;
 
@@ -498,6 +502,12 @@ static bool caf_result(ARMCPU *cpu, void *opaque)
     return false;
 }
 
+static bool on_af_gate(ARMCPU *cpu, void *opaque)
+{
+    KP_LIVEVIEW(opaque)->af_rows = kp_r32(cpu, kp_arg(cpu, 0) + 0x3D6C);
+    return false;
+}
+
 static bool skip(ARMCPU *cpu, void *opaque)
 {
     return kp_return(cpu, 0);
@@ -594,6 +604,7 @@ void kp_stub_liveview_init(void)
     kp_hook(WAIT_BIT8, KP_DC, skip, NULL);
     kp_hook(POLL_HW, KP_DC, skip, NULL);
     kp_hook(CAF_RESULT, KP_DC, caf_result, NULL);
+    kp_hook(AF_GATE, KP_DC, on_af_gate, KP_LIVEVIEW(dev));
     kp_hook(AE_CONVERT, KP_DC, ae_stats, KP_LIVEVIEW(dev));
     kp_hook(SG_SET_HD, KP_DC, on_sg_hd, KP_LIVEVIEW(dev));
     kp_hook(SG_SET_VD, KP_DC, on_sg_vd, KP_LIVEVIEW(dev));
