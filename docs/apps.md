@@ -151,4 +151,4 @@ What takes effect at once and what was seen on a real KP: [mods](mods.md), "Live
 
 If an app does not start or the camera hangs: take the battery out. After a hang during start the next start is in safe mode, without the mods and without apps that start by themselves (only when the card has a `KPHB\MODS.INI`; without one, hold GREEN at power-on).
 
-If the launcher lists only Hello and Doom: the card was made without Doom's `ext/dl/doom1.wad`, and `APPS.INI` lost the other entries (the apps themselves are on the card). Until that is fixed, write the whole list with `.venv/bin/python -c "from tools import zeroflash_sd as z; open('SD/KPHB/APPS.INI', 'w', newline='').write(z.APPS_INI)"`, `SD` being the card's folder.
+If the launcher lists only Hello and Doom, the card was made without `ext/dl/doom1.wad` by a version from before 2026-12-23, which lost the other entries: make it again with `./kp card SD --mode launcher`.

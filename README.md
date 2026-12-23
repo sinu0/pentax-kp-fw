@@ -86,7 +86,7 @@ The *Mods* tab changes the camera itself while it runs: movie bitrate, the 25-mi
 
 What each app and mod does, with keys and settings: [apps guide](docs/apps.md).
 
-> **Known problem:** the launcher lists only Hello and Doom if the card was made without `ext/dl/doom1.wad` (the free Doom shareware file, `DOOM1.WAD`). Put that file there before step 2, or see [If something goes wrong](docs/apps.md#if-something-goes-wrong).
+Doom is on the card only if you put the free Doom shareware file at `ext/dl/doom1.wad` before step 2.
 
 **4. Connect Prism Studio** (optional)
 
@@ -109,7 +109,7 @@ How to use it: [Studio guide](docs/studio.md). The same connection from the comm
 
 ```sh
 ./kp test quick           # about 1 minute: start, launcher, USB agent, every mod
-./kp test                 # everything, 117 tests, 20 minutes or more
+./kp test                 # everything, 118 tests, 20 minutes or more
 ```
 
 - The apps are in `mods/assets/kphb/`, ready built; to change them you need `clang` and `ld.lld`.

@@ -181,7 +181,7 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
             shutil.copy2(KPHB_DIR / "doom.kphb", sd / "KPHB/APPS/DOOM.KPHB")
             shutil.copy2(DOOM_WAD, sd / "KPHB/DOOM1.WAD")
         else:
-            ini = ini[ini.index("[Hello]"):]
+            ini = ini[:ini.index("[Doom]")]   # Doom is the last of APPS (tests/test_zeroflash_card.py)
             print(f"no {DOOM_WAD} or doom.kphb (mods/assets/kphb/doom/build_doom.py): Doom left out")
         (sd / "KPHB/APPS.INI").write_text(ini, newline="")
         # the loader runs it at every boot while MODS.INI exists; else the menu's Mods tab or the agent loads it
