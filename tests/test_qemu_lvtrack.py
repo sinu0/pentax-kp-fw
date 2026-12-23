@@ -22,14 +22,15 @@ from tools import kp_app  # noqa: E402
 
 
 def make_moving_target_mp4(path: Path) -> None:
-    """Create a 640x480 15fps clip (14s): target holds at center for 4s, then moves (+18, -10) px/s."""
+    """A 640x480 clip, 10 fps: the target holds at the center for 12 s (it plays in host time, and a busy host needs that long
+    to get to the lock), then moves (+18, -10) px/s for 8 s."""
     w, h = 640, 480
     raw = Path(path).with_suffix(".yuv")
     uv = bytes([128] * (w * h // 2))
-    fps = 15
+    fps = 10
     with raw.open("wb") as f:
-        for fr in range(fps * 14):
-            t = max(0.0, fr / fps - 4.0)
+        for fr in range(fps * 20):
+            t = max(0.0, fr / fps - 12.0)
             cx = int(round(320 + min(120.0, 18.0 * t)))
             cy = int(round(240 - min(70.0, 10.0 * t)))
             y = bytearray([48] * (w * h))
@@ -100,15 +101,24 @@ def main():
             at = len(q.log)
             q.press("raw", 150)
             assert q.wait(r"\[LVTRACK\] lock center=\(360,240\)", 3000, at), q.text()[-1500:]
-            q.run(6000)
-
-            pts = [(int(m[0]), int(m[1]), int(m[2]))
-                   for m in re.findall(r"\[LVTRACK\] pos=\((\d+),(\d+)\) mad=(\d+)", q.text())]
+            pts = []
+            for _ in range(60):
+                q.run(500)
+                pts = [(int(m[0]), int(m[1]), int(m[2]))
+                       for m in re.findall(r"\[LVTRACK\] pos=\((\d+),(\d+)\) mad=(\d+)", q.text())]
+                if pts and pts[-1][0] >= 410 and pts[-1][1] <= 210:
+                    break
             assert len(pts) >= 4, f"too few tracker updates: {pts}"
             max_x = max(p[0] for p in pts)
             min_y = min(p[1] for p in pts)
             assert max_x >= 410 and min_y <= 210, f"tracker did not follow moving target: {pts}"
             print(f"  ok  Tracked target across {len(pts)} updates: (360,240) -> ({pts[-1][0]},{pts[-1][1]}) (max_x={max_x}, min_y={min_y})")
+
+            at = len(q.log)
+            q.press("raw", 150)         # the target has left the middle: only plain background there
+            assert q.wait(r"\[LVTRACK\] no detail at \(360,240\)", 3000, at), q.text()[-1500:]
+            q.run(800)
+            assert not any("] pos=" in line for _, line in q.log[at:]), "follows a plain place"
 
             q.hold("live", False)
             assert q.wait(r"New Mode Id 1$", 8000, len(q.log)), q.text()[-1500:]

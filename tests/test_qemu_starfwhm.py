@@ -82,7 +82,6 @@ def main():
             toggle_starfwhm()
             assert q.wait(r"\[STARFWHM\] running", 3000, at), q.text()[-1500:]
             q.run(700)
-            q.press("menu", 150)  # close control panel opened by GREEN+INFO
             q.run(700)
 
             at = len(q.log)

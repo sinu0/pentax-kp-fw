@@ -109,11 +109,16 @@ static char *put_u(char *p, uint32_t v) {
     *p = 0; return p;
 }
 
-static void grab_template(const uint8_t *yplane, int cx, int cy) {
+/* 0 = too flat to follow: every plain place looks the same, and the box would wander off with a perfect match */
+static int grab_template(const uint8_t *yplane, int cx, int cy) {
+    uint32_t sum = 0u, dev = 0u;
     for (int dy = 0; dy < TPL_SZ; dy++) {
         const uint8_t *row = yplane + (uint32_t)(cy - TPL_HALF + dy) * Y_PITCH + (uint32_t)(cx - TPL_HALF);
-        for (int dx = 0; dx < TPL_SZ; dx++) tpl[dy * TPL_SZ + dx] = row[dx];
+        for (int dx = 0; dx < TPL_SZ; dx++) sum += tpl[dy * TPL_SZ + dx] = row[dx];
     }
+    const uint32_t mean = udiv(sum, TPL_SZ * TPL_SZ);
+    for (uint32_t i = 0; i < TPL_SZ * TPL_SZ; i++) dev += tpl[i] > mean ? tpl[i] - mean : mean - tpl[i];
+    return dev >= 4u * TPL_SZ * TPL_SZ;
 }
 
 /* SAD over 24x24 patch with stride `s` (s=2 for coarse, s=1 for fine) */
@@ -132,7 +137,7 @@ static uint32_t patch_sad(const uint8_t *yplane, int cx, int cy, int s) {
 
 static uint32_t track_step(const uint8_t *yplane, int *tx, int *ty) {
     int bx = *tx, by = *ty;
-    uint32_t best = 0xFFFFFFFFu;
+    uint32_t best = patch_sad(yplane, bx, by, 2);   /* of equal places, the one where it was */
 
     /* 1. Coarse search (+/-SRCH_RAD, step 4, subsampled 2x2) */
     int x0 = *tx - SRCH_RAD, x1 = *tx + SRCH_RAD;
@@ -151,7 +156,7 @@ static uint32_t track_step(const uint8_t *yplane, int *tx, int *ty) {
 
     /* 2. Fine search (+/-3 px around coarse best, step 1, full 24x24) */
     int fx = bx, fy = by;
-    best = 0xFFFFFFFFu;
+    best = patch_sad(yplane, bx, by, 1);
     for (int dy = -3; dy <= 3; dy++) {
         int y = by + dy;
         if (y < MARGIN || y > (int)H - MARGIN) continue;
@@ -191,7 +196,7 @@ void app_main(const kphb_api_t *a) {
     for (uint32_t i = 0; i < W * H; i++) fb[i] = 0u;
     api->dcache_clean(fb, W * H * 4u);
 
-    int mine = 0, locked = 0;
+    int mine = 0, locked = 0, flat = 0;
     int tx = (int)(W / 2u), ty = (int)(H / 2u);
     int prev_x = tx, prev_y = ty;
     uint8_t prev_raw = 0;
@@ -229,10 +234,10 @@ void app_main(const kphb_api_t *a) {
         if (raw_now && !prev_raw) {
             tx = (int)(W / 2u);
             ty = (int)(H / 2u);
-            grab_template(yplane, tx, ty);
-            locked = 1;
+            locked = grab_template(yplane, tx, ty);
+            flat = !locked;
             frames = 0u;
-            api->printf("[LVTRACK] lock center=(%d,%d)\n", tx, ty);
+            api->printf(locked ? "[LVTRACK] lock center=(%d,%d)\n" : "[LVTRACK] no detail at (%d,%d)\n", tx, ty);
         } else if (locked) {
             mad = track_step(yplane, &tx, &ty);
             frames++;
@@ -259,7 +264,7 @@ void app_main(const kphb_api_t *a) {
             p = put_s(line, "ERR(MAD):"); p = put_u(p, mad); put_s(p, "  RAW=relock");
             text1(fb, HUD_X + 8u, HUD_Y + 50u, line, 0xFF90D0FFu);
         } else {
-            text1(fb, HUD_X + 8u, HUD_Y + 28u, "Aim center, press RAW", 0xFFF0D060u);
+            text1(fb, HUD_X + 8u, HUD_Y + 28u, flat ? "No detail there, press RAW" : "Aim center, press RAW", 0xFFF0D060u);
             text1(fb, HUD_X + 8u, HUD_Y + 50u, "24x24 integer SAD tracker", 0xFF90A0B0u);
         }
         api->dcache_clean(fb, W * H * 4u);

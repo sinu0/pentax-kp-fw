@@ -62,10 +62,9 @@ def main():
                     q.run(300)
 
             at = len(q.log)
-            menu_ok_on_app("down")   # second in APPS.INI
+            menu_ok_on_app("down", "down")   # third in APPS.INI
             assert q.wait(r"\[LVHIST\] running", 3000, at), q.text()[-1500:]
             q.run(800)
-            q.press("menu", 150)   # leave the control panel the GREEN+INFO hotkey opened
             q.run(800)
             at = len(q.log)
             q.hold("live")
