@@ -686,6 +686,12 @@
           <form id="cmd-form" class="row-form"><textarea id="cmd-in" rows="2" placeholder="Raw agent lines, e.g. press menu" aria-label="Raw agent command lines" spellcheck="false"></textarea><button class="chip">Send</button></form>
           <pre id="sh-out" class="log mono out" aria-live="polite"></pre>
         </section>
+        <section class="card" aria-labelledby="h-mods">
+          <h2 id="h-mods" class="card-title">Mods <span class="dim">in RAM, at once</span></h2>
+          <div class="row-form"><button id="mods-save" class="chip" title="Write MODS.INI on the card: these mods are on at the next start too">Save for the next start</button><button id="mods-off" class="chip">All off</button><button id="mods-reload" class="chip">Reload</button></div>
+          <p id="mods-msg" class="small" role="status"></p>
+          <ul id="mods" class="fs-list mods"></ul>
+        </section>
         <section class="card" aria-labelledby="h-files">
           <h2 id="h-files" class="card-title">Card &amp; flash files</h2>
           <div class="row-form">

@@ -508,3 +508,18 @@ test("frameIntervals: median of recent intervals; steady rates, a rate drop, one
   assert.equal(stall.intervalMs, 33, "a single 60 s stall does not stretch the timeout");
   assert.equal(frameStaleMs(stall.intervalMs), 1500);
 });
+
+import { parseMods, modStateText } from "./logic.js";
+test("parseMods: the agent's `mod` answer", () => {
+  const { ok, msg, mods } = parseMods("mod ok\r\nzebra_high|Zebra high|on|live|1|200|255|5|n||240\r\neye_af_side|Eye AF|off|live|0|1|2|1|n|right,left|1\r\n" +
+    "crop_43_mode|Crop|on|unknown|1|0|1|1|t|1.3x,1.7x|1.7x\r\ndebug_banner|Label|restart|restart|1|0|1|1|t|.,none|a|b\r\n");
+  assert.ok(ok);
+  assert.equal(msg, "");
+  assert.deepEqual(mods[0], { key: "zebra_high", label: "Zebra high", state: "on", takes: "live", want: true, min: 200, max: 255, step: 5, value: "240", options: [] });
+  assert.deepEqual(mods[1].options, [{ text: "right", value: "1" }, { text: "left", value: "2" }]);
+  assert.deepEqual(mods[2].options[1], { text: "1.7x", value: "1.7x" });
+  assert.equal(mods[3].value, "a|b");
+  assert.deepEqual(mods.map(modStateText), ["on", "off", "on, effect not known", "needs restart"]);
+  const bad = parseMods("mod err nothing changed: 0x4052255c holds 0x00000000, not what the mod expects\r\n");
+  assert.deepEqual([bad.ok, bad.msg.slice(0, 15), bad.mods], [false, "nothing changed", []]);
+});

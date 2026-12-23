@@ -15,6 +15,7 @@ import { qcPrefs, setQcPrefs } from "./gallery-qc.js";
 import { sweepFrame } from "./auto.js";
 import "./body.js";
 import "./dev.js";
+import "./mods.js";
 import "./trigger.js";
 import "./astro.js";
 import "./addons.js";
