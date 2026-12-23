@@ -23,7 +23,7 @@
  *   5. QEMU only: serves the same PTP containers over the emulator link (hostlink_enabled(); inert on the real KP).
  */
 #include <stdint.h>
-#include "kphb_api.h"
+#include "kphb_mods.h"
 #include "kphb_shell.h"
 #include "kphb_setting.h"
 
@@ -956,6 +956,40 @@ static void run_line(char *line) {
             if (v >= RAM_BASE && v < 0x80000000u) cache_sync_range(v, 4u);
             out("ok 0x");
             out_hex(*(const volatile uint32_t *)v, 8);
+        }
+    } else if (streq(cmd, "mod")) {
+        /* mod | mod KEY VALUE | mod KEY off | mod off (all) | mod save: then a line per mod (tools/mods_ini.py) */
+        const kphb_modrec_t *r = kphb_modrec(api, 1);
+        int rc = 0, save = streq(a1, "save");
+        if (!r) {
+            out("err no PATCHER.KPH of this version on the card\r\n");
+            return;
+        }
+        if (save) rc = r->save(api) ? 0 : -2;
+        else if (*a1) {
+            uint32_t i = 0, all = streq(a1, "off");
+            while (i < r->n_mods && (all || !streq(a1, r->mods[i].key))) i++;
+            rc = (!all && (i == r->n_mods || !*a2)) ? -1 : r->set(api, i, (all || streq(a2, "off")) ? 0 : a2);
+        }
+        if (rc == -2) out("err cannot write MODS.INI");
+        else if (rc < 0) out("err no such mod or value");
+        else if (rc == KPHB_MOD_FAILED && r->bad_va) {
+            out("err nothing changed: 0x");
+            out_hex(r->bad_va, 8);
+            out(" holds 0x");
+            out_hex(r->bad_val, 8);
+            out(", not what the mod expects");
+        } else out(rc == KPHB_MOD_FAILED ? "err nothing changed: no memory" : save ? "ok saved" : r->safe ? "ok safe mode" : "ok");
+        for (uint32_t i = 0; i < r->n_mods; i++) {
+            static const char *const STATE[] = {"off", "on", "restart", "failed"}, *const TAKES[] = {"live", "restart", "unknown"};
+            const kphb_mod_t *m = &r->mods[i];
+            if (i == r->n_mods - 1u && !m->want && !m->on) continue;   /* no patch32= lines */
+            out("\r\n");
+            out(m->key); out("|"); out(m->label); out("|"); out(STATE[kphb_mod_state(m)]); out("|"); out(TAKES[m->live]);
+            out(m->want ? "|1|" : "|0|");
+            out_sdec(m->min); out("|"); out_sdec(m->max); out("|"); out_sdec(m->step); out(m->is_text ? "|t|" : "|n|");
+            for (int k = 0; m->choices && k <= m->max - m->min; k++) { if (k) out(","); out(m->choices[k]); }
+            out("|"); out(m->val);
         }
     } else if (streq(cmd, "framebench")) {
         /* 8 reads of OSD1 and of the LV Y plane, word by word vs 32-byte bursts (the KP's real per-byte cost) */
@@ -2701,40 +2735,31 @@ static void cr_dec(uint32_t v) {
     cr_str(b + i);
 }
 
-/* The "mods on" lines of the crash record, put together at start: the fault handler only copies them. */
-static const volatile kphb_modrec_t *g_modrec;
-static char g_mods[256] = "mods: none";
+/* The "mods on" lines of the crash record, from the patcher's record as it is now (it only changes with the CPU locked).
+ * Reads RAM only, so the fault handler can call it. */
+static char g_mods[256];
 
-static void mods_gather(void) {
-    const volatile uint32_t *sh = KPHB_HAS(api, shared) ? api->shared : 0;
-    if (!sh) return;
-    for (uint32_t i = 0; i < sh[KPHB_SH_MODS] && i < KPHB_SH_MAX_MODS; i++) {
-        const volatile uint32_t *m = &sh[KPHB_SH_MOD0 + 4u * i];
-        if (m[0] != 0x43544150u || m[1] != 0x00524548u) continue;   /* "PATCHER" */
-        for (uint32_t a = m[2]; a + sizeof(kphb_modrec_t) <= m[2] + m[3]; a += 4u) {
-            const volatile kphb_modrec_t *r = (const volatile kphb_modrec_t *)a;
-            if (r->magic0 == KPHB_MODREC_M0 && r->magic1 == KPHB_MODREC_M1) { g_modrec = r; break; }
-        }
-        const char *head = !g_modrec ? "mods: unknown (old PATCHER on the card)" :
-                           g_modrec->safe ? "mods: none (safe mode)" : g_modrec->names[0] ? "mods on: " : "mods: none";
-        uint32_t n = 0, col = 0;
-        while (*head) g_mods[n++] = *head++;
-        if (g_modrec && !g_modrec->safe) {
+static const kphb_modrec_t *mods_gather(void) {
+    const kphb_modrec_t *r = kphb_modrec(api, 0);
+    uint32_t n = 0, col = 0, listed = 0;
+    for (const char *s = "mods"; *s; s++) g_mods[n++] = *s;
+    for (uint32_t i = 0; r && i < r->n_mods; i++) {
+        if (!r->mods[i].on) continue;
+        if (n >= sizeof(g_mods) - 48u) { for (const char *s = "..."; *s; s++) g_mods[n++] = *s; break; }
+        for (const char *s = listed++ ? "," : " on:"; *s; s++) g_mods[n++] = *s;
+        if (n - col > 64u) {   /* the blue screen is 90 columns wide */
+            for (const char *s = "\n[CRASH]  "; *s; s++) g_mods[n++] = *s;
             col = n;
-            const volatile char *s = g_modrec->names;
-            for (uint32_t k = 0; s[k]; k++) {
-                if (n >= sizeof(g_mods) - 16u) { g_mods[n++] = '.'; g_mods[n++] = '.'; g_mods[n++] = '.'; break; }
-                if (s[k] == ' ' && col > 64u) {   /* the blue screen is 90 columns wide */
-                    for (const char *nl = "\n[CRASH]   "; *nl; nl++) g_mods[n++] = *nl;
-                    col = 2;
-                    continue;
-                }
-                g_mods[n++] = s[k];
-                col++;
-            }
         }
-        g_mods[n] = 0;
+        g_mods[n++] = ' ';
+        for (const char *s = r->mods[i].key; *s; s++) g_mods[n++] = *s;
     }
+    if (!listed) {
+        const char *s = !r && kphb_patcher(api) ? ": unknown (old PATCHER on the card)" : r && r->safe ? ": none (safe mode)" : ": none";
+        while (*s) g_mods[n++] = *s++;
+    }
+    g_mods[n] = 0;
+    return r;
 }
 
 static void exc_park(void) {
@@ -2824,13 +2849,11 @@ static void exc_hook(uint32_t *f) {
             cr_str(i == 8u ? "\n[CRASH]      " : " ");   /* two rows of 8: the blue screen is 90 columns wide */
             cr_hex(((const volatile uint32_t *)sp)[i]);
         }
-        for (uint32_t i = 0; g_modrec && i < g_modrec->n && i < KPHB_MODREC_WORDS; i++) {
-            if (pc - g_modrec->w[i].va >= g_modrec->w[i].len) continue;
+        const kphb_modrec_t *rec = mods_gather();
+        for (uint32_t i = 0; rec && i < rec->n && i < KPHB_MODREC_WORDS; i++) {
+            if (pc - rec->w[i].va >= rec->w[i].len || rec->w[i].mod >= rec->n_mods) continue;
             cr_str("\n[CRASH] pc is in words patched by mod ");
-            for (const volatile char *s = g_modrec->names + g_modrec->w[i].name; *s && *s != ','; s++) {
-                char c[2] = { *s, 0 };
-                cr_str(c);
-            }
+            cr_str(rec->mods[rec->w[i].mod].key);
             break;
         }
         cr_str("\n[CRASH] task ");

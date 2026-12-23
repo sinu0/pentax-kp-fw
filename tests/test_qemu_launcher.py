@@ -12,17 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from emu.targets.qemu import QEMU, Session  # noqa: E402
-from tools import kp_app, zeroflash_sd  # noqa: E402
+from tools import kp_app, mods_ini, zeroflash_sd  # noqa: E402
 
 
 BAR, BG, SEL = (0x1C, 0x3F, 0x6B), (0x16, 0x1E, 0x2A), (0xE8, 0x9B, 0x2C)   # menu.c C_BAR, C_BG, C_SEL as RGB
-
-
-def n_mods():
-    """Rows in menu.c's MODS[] table (the Save row comes after them)."""
-    src = (ROOT / "mods/assets/kphb/menu.c").read_text()
-    table = src[src.index("MODS[] = {"):]
-    return table[:table.index("\n};")].count('\n    {"')
 
 
 def pixel(pixels, x, y):
@@ -57,7 +50,7 @@ def main():
                 [pixel(menu, *xy) for xy in ((714, 24), (700, 300), (700, 80))]
 
             # Mods tab: OK turns the first mod on, Save (below the mods) writes MODS.INI with the others commented out
-            n = n_mods()
+            n = len(mods_ini.defaults())
             q.press("info", 150)
             q.run(300)
             mods_tab = q.screendump(Path(td) / "mods.png")[2]

@@ -35,19 +35,6 @@
 #define KPHB_SH_MAX_MODS     24u
 #define KPHB_SH_WORDS        (KPHB_SH_MOD0 + 4u * KPHB_SH_MAX_MODS)
 
-/* The mods PATCHER.KPHB applied in this boot, in its own memory (kept like its code): AGENT.KPHB finds it by the two
- * magic words inside the module "PATCHER" of api->shared, so no loader change and nothing from an earlier boot. */
-#define KPHB_MODREC_M0     0x444F4D4Bu  /* "KMOD" */
-#define KPHB_MODREC_M1     0x31434552u  /* "REC1" */
-#define KPHB_MODREC_WORDS  96u
-typedef struct {
-    uint32_t magic0, magic1;
-    uint32_t safe;          /* safe mode: nothing applied */
-    uint32_t n;             /* patched places */
-    struct { uint32_t va; uint16_t len, name; } w[KPHB_MODREC_WORDS];   /* name: offset in names */
-    char names[384];        /* MODS.INI keys with at least one patch applied, ", " between */
-} kphb_modrec_t;
-
 /* FileSystemService open modes (qemu/hw/misc/kp-stub-files.c) */
 #define KPHB_O_CREATE   0
 #define KPHB_O_RDONLY   1
