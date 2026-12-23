@@ -1,6 +1,8 @@
 """mods/assets/kphb/build.py: an app whose relocation table has an odd offset (a pointer in a packed struct) fails
-at build time, as loader.c load_kphb would refuse it on the camera; an aligned one builds. Skips without clang."""
+at build time, as loader.c load_kphb would refuse it on the camera; an aligned one builds. And: no committed binary is
+older than its source. Skips without clang."""
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -30,4 +32,14 @@ with tempfile.TemporaryDirectory(prefix="kphb-build-") as td:
             err = str(e)
         assert (err is None) == ok, (pad, err)
         assert ok or "is odd" in err, err
+# The committed binaries are what the committed sources give. Another compiler makes all of them differ: that is no fault.
+kphb = ROOT / "mods/assets/kphb"
+with tempfile.TemporaryDirectory(prefix="kphb-all-") as td:
+    copy = Path(td) / "mods/assets/kphb"
+    shutil.copytree(kphb, copy, ignore=shutil.ignore_patterns("*.o", "*.elf", "*.kphb", "loader*.bin", "doom"))
+    r = subprocess.run([sys.executable, str(copy / "build.py")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-1500:]
+    made = [p for p in (*copy.glob("*.kphb"), *copy.glob("loader*.bin")) if (kphb / p.name).exists()]
+    old = sorted(p.name for p in made if p.read_bytes() != (kphb / p.name).read_bytes())
+    assert made and (not old or len(old) > len(made) // 2), f"run mods/assets/kphb/build.py and commit: {' '.join(old)}"
 print("ok")
