@@ -9,11 +9,17 @@ Verifies:
    - Preset 6: 720p100 Slow-Mo (stock mode 6, sync entry 0xA -> 0xF (100 Hz) -> 2000x800 -> 1280x720 @ 24 fps slow-mo)
    - Preset 8: 480p200 Slow-Mo (sensor mode 0x13 -> 2000x572 -> 848x480 @ 24 fps slow-mo)
 3. Built-in HW Bench (Preset 10): logs HW JPEG ms/frame and sequential SD write MB/s to MJPEG.LOG.
-4. Clean shutdown: restores SelectSensorDriveMode (0x406795CC) to stock 0xE3A04006.
+4. The preset list (GREEN alone; GREEN+INFO is the launcher's), its choice kept in MJPEG.INI.
+5. A restart of the LV task's VSYNC counter mid-clip (a "Frame Drop by Process") adds no spurious frames.
+6. A card write that fails mid-clip: the clip keeps what reached the card, with a matching index, and says so.
+7. Clean shutdown: restores SelectSensorDriveMode (0x406795CC) to stock 0xE3A04006.
 """
 import json
+import os
 import re
+import resource
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -22,6 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from emu.targets import qemu  # noqa: E402
 from emu.targets.qemu import QEMU, Session  # noqa: E402
 from tools import kp_app  # noqa: E402
 
@@ -76,13 +83,13 @@ def verify_avi(path: Path, exp_w: int, exp_h: int, exp_frames: int | None, exp_f
     assert info["format"]["format_name"] == "avi", info
     st = info["streams"][0]
     if exp_frames is None:  # a burst: as many as the log says
-        exp_frames = int(re.search(r" f=(\d+) ", saved_line(log, path.name)).group(1))
+        f, dup = re.search(r" f=(\d+) .* dup=(\d+)", saved_line(log, path.name)).groups()
+        exp_frames = int(f) - int(dup)
         assert exp_frames >= 2, f"{path.name}: {exp_frames} frames"
     assert st["codec_name"] == "mjpeg", st
     assert int(st["width"]) == exp_w, f"width {st['width']} != {exp_w}: {st}"
     assert int(st["height"]) == exp_h, f"height {st['height']} != {exp_h}: {st}"
-    m_dup = re.search(r" dup=(\d+)", saved_line(log, path.name))  # 3K: empty 00dc chunks for VDs no encode caught
-    dup = int(m_dup.group(1)) if m_dup else 0
+    dup = int(re.search(r" dup=(\d+)", saved_line(log, path.name))[1])  # empty 00dc chunks for VDs no encode caught
     assert int(st["nb_frames"]) == exp_frames + dup, f"nb_frames {st['nb_frames']} != {exp_frames} + dup {dup}: {st}"
     cap, play = saved_fps(log, path.name)
     line = saved_line(log, path.name)
@@ -126,14 +133,19 @@ def main():
             newline="",
         )
         (sd / "KPHB/MJPEG.INI").write_text(
-            "preset=0\r\nquality_pct=100\r\nslowmo_out_fps=24\r\nmax_frames=3\r\noverride_sensor=1\r\nlv_cap=1\r\n",
+            "preset=0\r\nquality_pct=100\r\nslowmo_out_fps=24\r\nmax_frames=3\r\noverride_sensor=1\r\n",
             newline="",
         )
         clip = Path(td) / "testsrc.mp4"
         make_test_clip(clip)
 
-        for steps in (run_steps, run_ring_burst_steps):
-            with Session(sdcard=sd, root=root, lens="kaf") as q:
+        def ignore_xfsz(die=qemu._die_with_parent):  # run_error_steps' file size limit: write() fails, no signal
+            die()
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        qemu._die_with_parent = ignore_xfsz
+
+        for steps in [f for f in (run_steps, run_ring_burst_steps, run_error_steps) if f.__name__ in (sys.argv[1:] or [f.__name__])]:
+            with Session(sdcard=sd, root=root, lens="kaf", mode=os.environ.get("KP_QEMU_MODE", "mttcg")) as q:
                 dump = Path(tempfile.gettempdir()) / f"test_qemu_mjpeg.{steps.__name__}.log"
                 try:
                     steps(q, sd, clip)
@@ -146,7 +158,7 @@ def main():
                 finally:
                     dump.write_text(q.text())
 
-    print("qemu mjpeg ok: 2K 24p, 720p100 slow-mo, 480p200 slow-mo, HW bench, clean restore, writer ring, RAM burst")
+    print("qemu mjpeg ok: presets and list, slow-mo, HW bench, clean restore, writer ring, RAM burst, counter restart, card error")
 
 
 def toggle_app(q: Session) -> None:
@@ -163,6 +175,22 @@ def toggle_app(q: Session) -> None:
         q.run(300)
 
 
+def pick_preset(q: Session, downs: int, rights: int = 0) -> None:
+    """The preset list: GREEN opens it, DOWN / RIGHT move the preset / quality, OK takes them."""
+    at = len(q.log)
+    q.press("green", 150)
+    assert q.wait(r"\[MJPEG\] list open", 8000, at), q.text()[-1500:]
+    q.run(200)
+    for key, n in (("down", downs), ("right", rights)):
+        for _ in range(n):
+            q.press(key, 150)
+            q.run(150)
+    q.press("ok", 150)
+    # 8 s: under -j 3 load (VMS_CHANGE_TIME_OVER_ERROR) the app saw the press after 3 s once
+    assert q.wait(r"\[MJPEG\] preset -> ", 8000, at), q.text()[-1500:]
+    q.run(150)
+
+
 def no_firmware_errors(q: Session) -> None:
     full_log = q.text()
     for bad in ("ASSERT", "Data Abort", "Prefetch Abort", "Undefined"):
@@ -176,15 +204,6 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
 
     def toggle():
         toggle_app(q)
-
-    def cycle_presets(count: int):
-        for _ in range(count):
-            at_p = len(q.log)
-            q.press("green", 150)
-            # 8 s: under -j 3 load (VMS_CHANGE_TIME_OVER_ERROR) the app saw the press after 3 s once; no second press,
-            # a late one would then skip a preset
-            assert q.wait(r"\[MJPEG\] preset -> ", 8000, at_p), q.text()[-1500:]
-            q.run(150)
 
     # 1. Start [MJPEG Video] on status screen (Preset 0: 2K 24p Cinema, mode 0x01)
     at = len(q.log)
@@ -209,6 +228,8 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
     assert q.wait(r"\[MJPEG\] SAVED C:\\KPHB\\MJPEG\\MJP_0001\.AVI", 30_000, at), q.text()[-2500:]
     avi1 = sd / "KPHB/MJPEG/MJP_0001.AVI"
     st = verify_avi(avi1, 2000, 1120, 3, None, q.text())
+    cap = saved_fps(q.text(), avi1.name)[0]
+    assert abs(cap - 24) < 1, f"2K 24p: first frame not at a VSYNC, cap {cap}"
     print(f"  ok  MJP_0001.AVI (2K 24p Cinema): 2000x1120 @ measured {st['r_frame_rate']}, 3 frames, "
           f"{avi1.stat().st_size} B")
 
@@ -217,7 +238,8 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
         q.hold("live", False)
         assert q.wait(r"New Mode Id 1$", 10_000, len(q.log)), q.text()[-1500:]
         q.run(500)
-        cycle_presets(steps)
+        if steps:
+            pick_preset(q, steps)
         w32 = read_u32(q, 0x406795CC)
         assert w32 == exp_word, f"{label}: expected 0x{exp_word:08x}, got 0x{w32:08x}"
         at_lv = len(q.log)
@@ -242,7 +264,7 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
     # 4. Preset 3: 3K 16:9 15p (eDebugLV=6 -> mode 0x24 -> 3000x2000 -> 2992x1680, stock SG timing with div=1).
     #    Picked inside LV first: SetupLiveView has already run, so the sensor keeps its mode and RAW records nothing
     #    (KP: such a "3K" clip was the stock 2000x800 frame); after LV is left and entered again it is real 3K.
-    cycle_presets(1)
+    pick_preset(q, 1)
     q.run(500)
     at = len(q.log)
     q.press("raw", 150)
@@ -271,7 +293,7 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
     q.hold("live", False)
     assert q.wait(r"New Mode Id 1$", 10_000, len(q.log)), q.text()[-1500:]
     q.run(500)
-    cycle_presets(2)
+    pick_preset(q, 2)
     word = read_u32(q, 0x406795CC)
     assert word == 0xE3A04006, f"expected 0xE3A04006 for HW Bench, got 0x{word:08x}"
 
@@ -297,23 +319,28 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
     test_preset(1, 0xE3A04006, 8, "3K 16:9 24p", 2992, 1680, None, r"sensor mode=36 sync=25 hd=708 vd=42(48|50) .* dbg=1:6")
 
     log_text = (sd / "KPHB/MJPEG.LOG").read_text()
-    lvae = re.search(r"\[MJPEG\] lvae svr=\d+ shr=\d+ lva=(\d+,){9}\d+", log_text)  # the LV AE line after each sensor line
+    lvae = re.search(r"\[MJPEG\] lvae svr=\d+ shr=\d+ lva=(\d+,){10}\d+", log_text)  # the LV AE line after each sensor line
     assert lvae, log_text[-1500:]
     print(f"  ok  {lvae.group(0)}")
     # Check 3K AE VD times: 22p ~44560 us and 24p ~41710 us (the firmware's div=2 double count gave 133452 us)
-    assert re.search(r"\[MJPEG\] lvae .* lva=\d+,\d+,\d+,\d+,41\d{3},\d+,\d+,\d+,41\d{3},\d+ lvcap=1 max=vd", log_text), log_text[-2500:]
-    assert re.search(r"\[MJPEG\] lvae .* lva=\d+,\d+,\d+,\d+,44\d{3},\d+,\d+,\d+,44\d{3},\d+ lvcap=1 max=vd", log_text), log_text[-2500:]
-    print("  ok  3K LV AE VD time exact (22p ~44.6ms, 24p ~41.7ms) with lv_cap=1 max=vd")
-    # lv_cap=1 on the 3K (x3), 100 Hz (redirect) and 200 Hz (mode 0x13) presets
-    capped = re.findall(r"\[MJPEG\] lvae .* lvcap=1 max=vd", log_text)
-    assert len(capped) >= 5, re.findall(r"\[MJPEG\] lvae.*", log_text)
-    print(f"  ok  lv_cap=1: LV AE max exposure capped to one frame in {len(capped)} high-rate/3K LV entries")
+    for ms in (41, 44):
+        assert re.search(rf"\[MJPEG\] lvae .* lva=(\d+,){{8}}{ms}\d{{3}},\d+,1 lvcap=1 max=1vd", log_text), log_text[-2500:]
+    print("  ok  3K LV AE VD time exact (22p ~44.6ms, 24p ~41.7ms)")
+    # Exposure cap (on by default, no lv_cap in the INI): at most one sensor frame (LVA+0x6974) in every recording preset;
+    # the bench preset leaves still LV's 6
+    limits = re.findall(r"\[MJPEG\] lvae .* lva=(?:\d+,){10}(\d+) lvcap=1", log_text)
+    assert limits.count("1") >= 6 and set(limits) <= {"1", "6"}, limits
+    print(f"  ok  LV AE exposure at most one frame in {limits.count('1')} LV entries ({limits})")
     # Only the 3K entries have the debug mode's 6096x4144 YCC slots (48 MB apart); leaving the preset gives the slot
     # size back (the firmware never does), so the later LV entries have 6080x1334 slots (15 MB) again
     slots = [[int(x, 16) for x in m.split(",")] for m in re.findall(r"\[MJPEG\] yw .* slots=([0-9a-f,]{35})", log_text)]
     gaps = [min(abs(a - b) for a, b in zip(s, s[1:])) >> 20 for s in slots]
     assert gaps.count(48) == 3 and gaps[gaps.index(48) + 1] == 15, gaps  # the run ends in 3K LV
     print(f"  ok  LV slot size back to stock after the 3K preset (slot gaps MB per LV entry: {gaps})")
+
+    ini = (sd / "KPHB/MJPEG.INI").read_text()
+    assert ini.startswith("preset=12\n") and ini.count("preset=") == 1 and "max_frames=3\n" in ini, ini
+    print("  ok  the list's choice is in MJPEG.INI, the other settings are kept")
 
     # 6. Exit LV and stop [MJPEG Video] cleanly; verify stock instruction restored
     q.hold("live", False)
@@ -322,6 +349,8 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
     at = len(q.log)
     toggle()
     assert q.wait(r"\[MJPEG\] stopped", 5000, at), q.text()[-1500:]
+    assert len(re.findall(r"\[MJPEG\] list open", q.text())) == len(re.findall(r"\[MJPEG\] preset -> ", q.text())) == 8, \
+        "GREEN+INFO (the launcher) must not open the preset list"
     word = read_u32(q, 0x406795CC)
     assert word == 0xE3A04006, f"sensor mode not restored on stop: 0x{word:08x}"
     print(f"  ok  Clean stop restored SelectSensorDriveMode to stock 0x{word:08x}")
@@ -335,6 +364,9 @@ def run_ring_burst_steps(q: Session, sd: Path, clip: Path) -> None:
     assert q.wait(r"New Mode Id 1$", 15_000), q.text()[-1500:]
     q.run(1800)
     q.qom_set("/machine/kp-framesrc", "source", str(clip))
+    (sd / "KPHB/MJPEG").mkdir(exist_ok=True)
+    for n in range(1, 9):  # run alone: the clips here still start at MJP_0009
+        (sd / f"KPHB/MJPEG/MJP_{n:04d}.AVI").touch()
 
     # 7. Preset 5 (1080p60, stock LV mode), a clip longer than the ring (ring_mb=8: 4 x 2 MB):
     #    the writer task drains 2 MB blocks while the capture goes on
@@ -358,14 +390,11 @@ def run_ring_burst_steps(q: Session, sd: Path, clip: Path) -> None:
     print(f"  ok  MJP_0009.AVI (1080p60, writer task): 400 frames @ {st['r_frame_rate']}, "
           f"{avi.stat().st_size} B, {saved_line(q.text(), avi.name).split(' drop=')[1]}")
 
-    # 8. RAM burst (Preset 9, 360p200 slow-mo, burst_s=2) in the same live view (GREEN x4: 5 -> 9; the source
+    # 8. RAM burst (Preset 9, 360p200 slow-mo, burst_s=2) in the same live view (list: 5 -> 9; the source
     #    stays 2000x800): frames into an IMAGE pool block, then to the card; the block is freed (pool free total
     #    back to its value before the clip)
-    for _ in range(4):
-        at_p = len(q.log)
-        q.press("green", 150)
-        assert q.wait(r"\[MJPEG\] preset -> ", 3000, at_p), q.text()[-1500:]
-        q.run(200)
+    at_p = len(q.log)
+    pick_preset(q, 4)
     assert q.wait(r"\[MJPEG\] preset -> 9 ", 1000, at_p), q.text()[-1500:]
     q.run(500)
 
@@ -450,6 +479,103 @@ def run_ring_burst_steps(q: Session, sd: Path, clip: Path) -> None:
     assert w_rest == 0x13A05002, f"0x4067495C not restored on stop: 0x{w_rest:08x}"
     print(f"  ok  Clean stop restored CreateRecipeSequence 0x4067495C -> 0x{w_rest:08x}")
 
+    no_firmware_errors(q)
+
+
+def card_full(q: Session, sd: Path, record, seq: int) -> None:
+    limit = 9 << 20
+    hard = resource.prlimit(q.proc.pid, resource.RLIMIT_FSIZE)[1]
+    line = record(seq, lambda: resource.prlimit(q.proc.pid, resource.RLIMIT_FSIZE, (limit, hard)), "card")
+    resource.prlimit(q.proc.pid, resource.RLIMIT_FSIZE, (hard, hard))
+    assert "WRITE ERROR" in line, line
+    assert abs(float(re.search(r" cap=([\d.]+)", line)[1]) - 23.97) < 0.5, line  # the rate, not kept frames / time
+    avi = sd / f"KPHB/MJPEG/MJP_{seq:04d}.AVI"
+    frames = int(re.search(r" f=(\d+)", line)[1])
+    data = avi.read_bytes()
+    movi = int.from_bytes(data[0xFF8:0xFFC], "little")
+    idx = 0xFFC + movi
+    assert frames > 3 and len(data) <= limit and data[idx:idx + 4] == b"idx1", (line, len(data), data[idx:idx + 4])
+    off, n = (int.from_bytes(data[idx + 8 + 16 * (frames - 1) + o:][:4], "little") for o in (8, 12))
+    assert data[0xFFC + off:0xFFC + off + 4] == b"00dc" and off + 8 + n + (n & 1) == movi, "last index entry"
+    dec = subprocess.run(["ffmpeg", "-v", "error", "-i", str(avi), "-f", "null", "-"], capture_output=True, text=True)
+    assert dec.returncode == 0 and not dec.stderr.strip(), dec.stderr
+    print(f"  ok  card write failed mid-clip: {frames} frames kept, index matches, decodes; {line.split(' stop=')[1]}")
+
+
+def run_error_steps(q: Session, sd: Path, clip: Path) -> None:
+    """3K 24p (timed start): the VSYNC counter restarts mid-clip, then a card write fails mid-clip."""
+    assert q.wait(r"New Mode Id 1$", 15_000), q.text()[-1500:]
+    q.run(1800)
+    q.qom_set("/machine/kp-framesrc", "source", str(clip))
+    shutil.rmtree(sd / "KPHB/MJPEG", ignore_errors=True)
+    (sd / "KPHB/MJPEG.INI").write_text("preset=12\r\n", newline="")
+    toggle_app(q)
+    assert q.wait(r"\[MJPEG\] started preset=12", 5000), q.text()[-1500:]
+    q.press("menu", 150)
+    q.run(500)
+    q.hold("live")
+    assert q.wait(r"New Mode Id 3$", 20_000), q.text()[-2000:]
+    q.run(1500)
+
+    def record(seq: int, during, why: str) -> str:
+        at = len(q.log)
+        q.press("raw", 150)
+        assert q.wait(r"REC START", 10_000, at), q.text()[-1500:]
+        during()
+        assert q.wait(rf"\[MJPEG\] SAVED .*MJP_{seq:04d}\.AVI", 60_000, at), q.text()[-2500:]
+        line = saved_line(q.text(), f"MJP_{seq:04d}.AVI")
+        assert f" stop={why}" in line, line
+        return line
+
+    # 1. FUN_4067B11C sets the counter (LV service +0x7E8) to 0 and the expected value (+0x7EA) to 1 when the LV task
+    #    missed a VSYNC. Three of these used to add 3 x 24 repeated frames (KP MJP_0069: 474).
+    lv = read_u32(q, 0x410543EC)
+
+    def restart_counter():
+        q.run(1000)
+        for _ in range(3):
+            at = len(q.log)
+            (sd / "KPHB/AGENT.IN").write_bytes(f"poke32 {lv + 0x7E8:#x} 0x10000\r\n".encode())
+            assert q.wait(r"\[AGENT\] done", 8000, at), q.text()[-1500:]
+            assert "ok" in (sd / "KPHB/AGENT.OUT").read_text()
+            q.run(700)
+        q.press("raw", 150)
+
+    line = record(1, restart_counter, "raw")
+    f, cap, dup, rst, miss = re.search(r" f=(\d+) cap=([\d.]+)fps .* dup=(\d+) rst=(\d+) .* miss=(\d+)", line).groups()
+    assert int(rst) >= 3, line
+    assert int(dup) <= int(miss) + 3, line   # one empty chunk per sensor frame lost, none for the restart itself
+    assert abs(float(cap) - 23.97) < 0.5, line
+    verify_avi(sd / "KPHB/MJPEG/MJP_0001.AVI", 2992, 1680, None, None, q.text())
+    print(f"  ok  VSYNC counter restarted mid-clip: rst={rst} f={f} dup={dup} miss={miss}, cap {cap} fps")
+
+    # 2. The card refuses data past 9 MB (EFBIG here, a full card on the KP): the third 4 MB block fails
+    seq = 2
+    if "== size ? size : -1" in (ROOT / "qemu/hw/misc/kp-stub-files.c").read_text() and "KP_QEMU" not in os.environ:
+        # op_rw: `size ? size : -1` is unsigned, so the stub tells the firmware that a failed write worked
+        print("  skip: card write error (kp-stub-files.c op_rw reports failed writes as ok)")
+    else:
+        card_full(q, sd, record, seq)
+        seq += 1
+
+    q.run(500)
+    line = record(seq, lambda: (q.run(1000), q.press("raw", 150)), "raw")
+    assert "ERROR" not in line, line
+    verify_avi(sd / f"KPHB/MJPEG/MJP_{seq:04d}.AVI", 2992, 1680, None, None, q.text())
+    print("  ok  the next clip is fine")
+
+    # 3. The app stops while a clip runs: the clip is closed, the exposure limit and the sensor settings are back
+    at = len(q.log)
+    q.press("raw", 150)
+    assert q.wait(r"REC START", 10_000, at), q.text()[-1500:]
+    q.run(500)
+    toggle_app(q)
+    assert q.wait(r"\[MJPEG\] stopped", 10_000, at), q.text()[-1500:]
+    line = saved_line(q.text(), f"MJP_{seq + 1:04d}.AVI")
+    assert re.search(r" stop=(app|lv|src)\b", line) and "ERROR" not in line, line  # INFO of the combo leaves the LV mode
+    assert read_u32(q, read_u32(q, lv + 0xAA4) + 0x6974) == 6, "LV AE frame limit not restored"
+    assert read_u32(q, read_u32(q, 0x410543FC) + 0x0C) >> 24 == 0, "eDebugLV still on"
+    print("  ok  launcher opened and app stopped mid-clip: clip closed, exposure limit and eDebugLV restored")
     no_firmware_errors(q)
 
 
