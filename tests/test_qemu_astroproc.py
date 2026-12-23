@@ -54,15 +54,25 @@ def make_night_sky_ppm(w: int, h: int) -> bytes:
     return f"P6\n{w} {h}\n255\n".encode("ascii") + bytes(data)
 
 
-CELLS = [(300, 300, 300), (2000, 1500, 900), (900, 2500, 1200), (600, 900, 3000), (8000, 8000, 8000), (16254, 16254, 16254)]
+BLACK, WHITE = 512, 15871   # as the KP writes at ISO 3200 (128 and 16254 at low ISO)
+CELLS = [(700, 700, 700), (2000, 1500, 900), (900, 2500, 1200), (600, 900, 3000), (8000, 8000, 8000), (16254, 16254, 16254)]
 M = ((1472, -596, 148), (-176, 1468, -268), (64, -512, 1472))   # astroproc.c: the KP's ColorMatrix2 to sRGB
+
+# The KP's tone curve, sRGB level in and out: what kphb_develop.h's table was made from
+TONE = [(0, 0), (8, 8), (20, 20), (30, 34), (45, 63), (60, 95), (80, 140), (100, 169), (120, 192), (140, 214), (160, 228),
+        (180, 238), (200, 245), (225, 251), (255, 255)]
+
+
+def tone(v):
+    (x0, y0), (x1, y1) = next(p for p in zip(TONE, TONE[1:]) if v <= p[1][0])
+    return y0 + (v - x0) * (y1 - y0) / (x1 - x0)
 
 
 def srgb(cell):
     """What a cell of raw (R, G, B) must look like; the sample has no AsShotNeutral, so white balance is 1."""
-    lin = [min(1.0, max(0.0, (v - 128) / 16126)) for v in cell]
+    lin = [min(1.0, max(0.0, (v - BLACK) / (WHITE - BLACK))) for v in cell]
     out = [min(1.0, max(0.0, sum(m * v for m, v in zip(row, lin)) / 1024)) for row in M]
-    return [255 * (12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055) for v in out]
+    return [tone(min(255, 255 * (12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055))) for v in out]
 
 
 def dng(w=60, h=32):
@@ -70,7 +80,7 @@ def dng(w=60, h=32):
     rows = []
     for y in range(h):
         rows.append([CELLS[x // 10][(y & 1) + (x & 1)] for x in range(w)])
-    return make_kp_dng(rows)
+    return make_kp_dng(rows, black=BLACK, white=WHITE)
 
 
 def check_jpeg(path, w=30, h=16):

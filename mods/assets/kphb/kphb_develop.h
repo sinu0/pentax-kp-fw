@@ -1,30 +1,30 @@
 #ifndef KPHB_DEVELOP_H
 #define KPHB_DEVELOP_H
 /* A KP raw picture as half-size sRGB: one pixel per 2 x 2 cell (RGGB), the shot's white balance, the KP's own colour matrix.
- * shortcut: the DNG's BaselineExposure (about +0.5 EV) and the camera's tone curve are not applied: darker than its JPEG. */
+ * shortcut: one tone curve for every shot: the camera's image tone, contrast and highlight settings are not read. */
 #include <stdint.h>
 #include "kphb_dng.h"
 #include "kphb_jpeg.h"   /* jpg_div */
 
-typedef struct { uint32_t x0, y0, w, h; int32_t gain[3]; uint8_t gamma[4096]; } dev_t;
+typedef struct { uint32_t x0, y0, w, h; int32_t black, gain[3]; uint8_t gamma[4096]; } dev_t;
 
 /* The frame a converter shows (ActiveArea + DefaultCrop of the KP), else everything; gains from AsShotNeutral; the tables */
 static void dev_start(dev_t *v, const dng_t *d, const uint8_t *b, uint32_t sz) {
-    /* linear 0..4095 -> sRGB: the first value that gives 0, 1, 2 .. 255 */
+    /* linear 0..4095 -> sRGB through the KP's own tone curve: the first value that gives 0, 1, 2 .. 255. Measured on the grey
+     * parts of four shots against their previews (image tone Bright, ISO 400 and 3200 the same); above 160 of 255 it is drawn on */
     static const uint16_t FROM[256] = {
-    0, 1, 2, 3, 4, 6, 7, 8, 9, 11, 12, 13, 14, 16, 17, 19, 20, 22, 24, 26,
-    28, 30, 32, 34, 36, 39, 41, 44, 46, 49, 52, 55, 58, 61, 64, 67, 71, 74, 78, 81,
-    85, 89, 93, 97, 101, 105, 110, 114, 119, 123, 128, 133, 138, 143, 148, 154, 159, 165, 170, 176,
-    182, 188, 194, 200, 207, 213, 220, 226, 233, 240, 247, 254, 262, 269, 277, 284, 292, 300, 308, 316,
-    324, 333, 341, 350, 359, 368, 377, 386, 395, 404, 414, 424, 433, 443, 453, 463, 474, 484, 495, 506,
-    516, 527, 538, 550, 561, 573, 584, 596, 608, 620, 632, 645, 657, 670, 683, 696, 709, 722, 735, 749,
-    762, 776, 790, 804, 818, 833, 847, 862, 876, 891, 907, 922, 937, 953, 968, 984, 1000, 1016, 1033, 1049,
-    1066, 1082, 1099, 1116, 1133, 1151, 1168, 1186, 1204, 1222, 1240, 1258, 1277, 1295, 1314, 1333, 1352, 1371, 1390, 1410,
-    1430, 1449, 1469, 1490, 1510, 1530, 1551, 1572, 1593, 1614, 1635, 1657, 1678, 1700, 1722, 1744, 1767, 1789, 1812, 1835,
-    1857, 1881, 1904, 1927, 1951, 1975, 1999, 2023, 2047, 2072, 2096, 2121, 2146, 2171, 2196, 2222, 2248, 2273, 2299, 2326,
-    2352, 2378, 2405, 2432, 2459, 2486, 2514, 2541, 2569, 2597, 2625, 2653, 2682, 2710, 2739, 2768, 2797, 2827, 2856, 2886,
-    2916, 2946, 2976, 3006, 3037, 3068, 3099, 3130, 3161, 3193, 3224, 3256, 3288, 3321, 3353, 3386, 3418, 3451, 3485, 3518,
-    3551, 3585, 3619, 3653, 3687, 3722, 3756, 3791, 3826, 3862, 3897, 3933, 3968, 4004, 4040, 4077
+        0, 1, 2, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 17, 18, 20, 21, 23, 25, 27, 28, 30, 32, 33, 35, 37, 39, 40, 42,
+        44, 46, 47, 49, 51, 53, 55, 56, 58, 60, 62, 63, 65, 67, 69, 70, 72, 74, 76, 78, 79, 81, 83, 85, 87, 89, 91,
+        93, 95, 97, 99, 101, 103, 105, 107, 109, 111, 113, 116, 118, 120, 122, 125, 127, 129, 131, 134, 136, 138, 141,
+        143, 146, 148, 151, 153, 155, 158, 161, 163, 166, 168, 171, 173, 176, 179, 181, 184, 187, 190, 192, 195, 198,
+        201, 203, 206, 209, 211, 214, 217, 220, 222, 225, 228, 231, 234, 236, 239, 242, 245, 248, 251, 254, 257, 260,
+        263, 267, 270, 273, 276, 280, 283, 287, 290, 294, 298, 301, 305, 309, 313, 318, 322, 327, 331, 336, 341, 346,
+        352, 357, 362, 368, 374, 380, 386, 392, 398, 404, 411, 418, 425, 432, 439, 446, 454, 461, 469, 477, 485, 493,
+        501, 510, 518, 527, 535, 544, 554, 563, 573, 582, 593, 603, 613, 624, 635, 646, 657, 668, 680, 691, 703, 715,
+        727, 739, 751, 764, 776, 788, 800, 812, 824, 837, 849, 861, 874, 886, 899, 912, 926, 939, 953, 967, 982, 997,
+        1013, 1029, 1047, 1065, 1084, 1105, 1126, 1148, 1170, 1194, 1219, 1245, 1271, 1299, 1329, 1359, 1390, 1423,
+        1457, 1493, 1529, 1568, 1608, 1650, 1694, 1740, 1789, 1842, 1898, 1957, 2020, 2087, 2159, 2236, 2320, 2413,
+        2511, 2615, 2728, 2854, 2999, 3179, 3402, 3668, 3955
     };
     const int kp = d->w == 6112u && d->h == 4060u;
     uint32_t o = dng_le(b + 4, 4), n = dng_le(b + o, 2);   /* dng_open checked that the first directory is in the file */
@@ -42,8 +42,10 @@ static void dev_start(dev_t *v, const dng_t *d, const uint8_t *b, uint32_t sz) {
             if (g >= 256u && g <= 8192u) v->gain[c] = (int32_t)g;
         }
     }
-    /* 14-bit range 128..16254 to 0..4095: x 4095 / 16126 = 260 / 1024; a plain 16-bit file is taken as the same range */
-    for (uint32_t c = 0; c < 3u; c++) v->gain[c] = v->gain[c] * 260 >> 10;
+    /* black..white to 0..4095 */
+    v->black = (int32_t)d->black;
+    const int32_t unit = (int32_t)jpg_div(4095u << 10, d->white - d->black);   /* the KP: 260, at high ISO 273 */
+    for (uint32_t c = 0; c < 3u; c++) v->gain[c] = v->gain[c] * unit >> 10;
     for (uint32_t s = 0, i = 0; i < 4096u; i++) {
         while (s < 255u && i >= FROM[s + 1u]) s++;
         v->gamma[i] = (uint8_t)s;
@@ -54,11 +56,11 @@ static void dev_start(dev_t *v, const dng_t *d, const uint8_t *b, uint32_t sz) {
 static void dev_row(const dev_t *v, const uint16_t *a, const uint16_t *c, uint8_t *out) {
     /* camera colours after white balance -> linear sRGB, x 1024: the KP's own ColorMatrix2 (D65), rows add up to 1024 */
     static const int16_t M[3][3] = {{1472, -596, 148}, {-176, 1468, -268}, {64, -512, 1472}};
-    const int32_t gr = v->gain[0], gg = v->gain[1], gb = v->gain[2];
+    const int32_t k0 = v->black, gr = v->gain[0], gg = v->gain[1], gb = v->gain[2];
     a += v->x0;
     c += v->x0;
     for (uint32_t x = 0; x < v->w; x++, a += 2, c += 2, out += 3) {
-        int32_t p[3] = {((a[0] - 128) * gr) >> 10, ((a[1] + c[0] - 256) * gg) >> 11, ((c[1] - 128) * gb) >> 10};
+        int32_t p[3] = {((a[0] - k0) * gr) >> 10, ((a[1] + c[0] - 2 * k0) * gg) >> 11, ((c[1] - k0) * gb) >> 10};
         for (uint32_t k = 0; k < 3u; k++) p[k] = p[k] < 0 ? 0 : p[k] > 4095 ? 4095 : p[k];   /* burnt out = white */
         for (uint32_t k = 0; k < 3u; k++) {
             int32_t s = (M[k][0] * p[0] + M[k][1] * p[1] + M[k][2] * p[2]) >> 10;

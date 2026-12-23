@@ -243,7 +243,7 @@ static int load_dng(pic_t *p) {
     char *q = put_s(p->out, "C:\\KPHB\\ASTRO\\AS");
     for (uint32_t i = 0; i < 4u; i++) *q++ = path[21u + i];
     put_s(q, ".JPG");
-    api->printf("[ASTROPROC] %s gains %u %u %u of 260\n", path, (uint32_t)v.gain[0], (uint32_t)v.gain[1], (uint32_t)v.gain[2]);
+    api->printf("[ASTROPROC] %s gains %u %u %u black %u\n", path, (uint32_t)v.gain[0], (uint32_t)v.gain[1], (uint32_t)v.gain[2], d.black);
     return 1;
 }
 

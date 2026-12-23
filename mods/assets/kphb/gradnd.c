@@ -181,6 +181,7 @@ static int blend_dng(uint8_t *b1, uint32_t sz1, const uint8_t *b2, uint32_t sz2,
     dng_rd_t a1, a2;
     dng_wr_t o;
     grad_t g;
+    const int32_t lift = (int32_t)i1->black - (int32_t)i2->black;   /* another ISO can have another black level */
     dng_read_start(&a1, i1, b1);
     dng_read_start(&a2, i2, b2);
     if (*out) dng_write_start(&o, i1, b1, *out, room);
@@ -191,6 +192,10 @@ static int blend_dng(uint8_t *b1, uint32_t sz1, const uint8_t *b2, uint32_t sz2,
         int32_t d = grad_row(&g, y, w);
         dng_row(&a1, i1, r1);
         dng_row(&a2, i2, r2);
+        for (uint32_t x = 0; lift && x < w; x++) {
+            int32_t v = r2[x] + lift;
+            r2[x] = (uint16_t)(v < 0 ? 0 : v > (int32_t)i1->white ? (int32_t)i1->white : v);
+        }
         for (uint32_t x = 0; x < w; x++, d += g.sin_a) {
             uint32_t a = grad_alpha(&g, d);
             if (a) r1[x] = (uint16_t)(((uint32_t)r1[x] * (256u - a) + (uint32_t)r2[x] * a + 128u) >> 8);

@@ -39,7 +39,6 @@ static int main_on;
 enum { LIGHTEN, COMET, AVERAGE };
 static uint32_t way;
 static const char *const way_name[] = {"Lighten", "Comet", "Average"};
-#define BLACK 128u              /* the raw value of no light */
 
 static void fill(int x, int y, int w, int h, uint32_t c) {
     for (int j = y; j < y + h; j++)
@@ -188,6 +187,7 @@ static const char *blend(void) {
     view_t *view = 0;
     uint32_t *tot = 0;     /* average: the sums; `sum` is the picture in lighten mode */
     uint32_t sz0 = 0, sz = 0, done = 0, skipped = 0, t0 = api->ticks_ms();
+    uint32_t dark = 0;     /* the raw value of no light */
     dng_t *d0 = (dng_t *)api->alloc(2u * sizeof(dng_t)), *d = d0 + 1;
     char path[40], *p;
     if (!d0) return err;
@@ -200,10 +200,13 @@ static const char *blend(void) {
             if (!i) { err = "Cannot read the first shot"; goto out; }
         } else if (i && (d->w != d0->w || d->h != d0->h || d->bits != d0->bits)) {
             err = "The shots differ in size"; goto out;
+        } else if (i && d->black != d0->black) {
+            err = "The shots differ in ISO"; goto out;
         } else {
             dng_rd_t r;
             if (!i) {
                 uint32_t n = d0->w * d0->h;
+                dark = d0->black;
                 if (average) tot = (uint32_t *)api->alloc(n * 4u);
                 else sum = (uint16_t *)api->alloc(n * 2u);
                 row = (uint16_t *)api->alloc(d0->w * 2u);
@@ -227,7 +230,7 @@ static const char *blend(void) {
                 if (!r.bad) dng_row(&r, cur, i ? row : s);
                 if (r.bad && (!i || !fade)) break;
                 for (uint32_t x = 0; r.bad && x < d0->w; x++) row[x] = 0u;   /* below the tear the older light fades all the same */
-                for (uint32_t x = 0; i && fade && x < d0->w; x++) if (s[x] > BLACK) s[x] = (uint16_t)(s[x] - ((s[x] - BLACK) * fade >> 16));
+                for (uint32_t x = 0; i && fade && x < d0->w; x++) if (s[x] > dark) s[x] = (uint16_t)(s[x] - ((s[x] - dark) * fade >> 16));
                 for (uint32_t x = 0; i && x < d0->w; x++) if (row[x] > s[x]) s[x] = row[x];
                 if (low && !r.bad) darkest(low + y * d0->w, i ? row : s, d0->w);
                 if (!(y & 255u) && leave()) { err = "Stopped"; goto out; }

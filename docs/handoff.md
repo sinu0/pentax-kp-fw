@@ -478,9 +478,10 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [x] Star Trails: "Comet" (INFO): lighten, with older light fading; the fade follows the number of shots
 - [ ] KP (owner): Star Trails on a real night series: no coloured dots left, stars near the pole not dimmed
 - [x] The preview (half size) and the thumbnail inside a Star Trails DNG are made from the result, by a small JPEG writer in the app (`kphb_jpeg.h`, same size and quality as libjpeg)
+- [x] Fixed: the black level is read from the file (128 at ISO 400, 512 at ISO 3200): before, high-ISO shots were developed with a colour cast, and Grad ND of two ISOs was off
 - [x] Fixed: DNGs written by Star Trails and Grad ND on real KP files had a stale preview offset (the KP leaves up to 15 bytes between the raw strip and the preview); the raw data were always right
 - [x] Grad ND: its preview comes from the result too (`kphb_view.h`)
-- [x] Astro Process takes the last DNG shot (half size, KP white balance and colours) and writes `KPHB\ASTRO\ASnnnn.JPG`; the colours follow the camera's own preview (correlation 0.98), darker, because the DNG's BaselineExposure (+0.5 EV) and the camera's tone curve are not applied
+- [x] Astro Process takes the last DNG shot (half size, KP white balance and colours) and writes `KPHB\ASTRO\ASnnnn.JPG`; the colours and tones follow the camera's own preview: its tone curve was measured on four shots (image tone Bright), greys agree within 4 of 255 levels up to 120
 - [ ] KP (owner): Astro Process on a real night-sky DNG: how it looks, how many seconds
 
 ### Pre-record (`prerec_s` in MJPEG.INI, docs/mjpeg-video.md)

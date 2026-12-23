@@ -90,7 +90,8 @@ def main():
             shutil.rmtree(gdir)                          # as on a card that never had it
             for folder, no, val in (("100_1201", 9, 1), ("101_1223", 7, 500), ("101_1223", 8, 4000), ("101_1223", 12, 12000)):
                 (sd / "DCIM" / folder).mkdir(parents=True, exist_ok=True)
-                (sd / f"DCIM/{folder}/IMGP{no:04d}.DNG").write_bytes(make_kp_dng([[val + (x & 1) for x in range(w)]] * h))
+                (sd / f"DCIM/{folder}/IMGP{no:04d}.DNG").write_bytes(make_kp_dng([[val + (x & 1) + 384 * (no == 12) for x in range(w)]] * h,
+                                                                                        black=512 if no == 12 else 128))
             (sd / "DCIM/101_1223/IMGP0013.JPG").write_bytes(b"no DNG")
             at = len(q.log)
             q.press("ok", 150)

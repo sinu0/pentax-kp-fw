@@ -10,6 +10,8 @@
 
 typedef struct {
     uint32_t w, h, bits;               /* bits per sample; 16 when plain */
+    uint32_t black, white;             /* the KP: 128 and 16254, at high ISO 512 and 15871 (3200 checked) */
+    uint32_t raw_ifd;                  /* the file offset of the raw picture's directory */
     uint32_t off, len;                 /* the raw strip */
     uint32_t len_at;                   /* file offset of the strip's byte count */
     uint32_t next_off, next_at;        /* the preview strip after it and the file offset of its offset; 0 = none */
@@ -87,6 +89,7 @@ static int dng_open(const uint8_t *b, uint32_t sz, dng_t *d) {
     d->next_off = d->next_at = d->packed = 0u;
     for (uint32_t k = 0u; k < n; k++) {
         uint32_t o = ifd[k], cnt, w = 0u, h = 0u, bpp = 0u, comp = 1u, off = 0u, len = 0u, spp = 1u, len_at = 0u, off_at = 0u;
+        uint32_t black = 128u, white = 16254u;
         if (o > sz - 2u || (cnt = dng_le(b + o, 2)) * 12u > sz - 2u - o) return 0;
         for (uint32_t i = 0; i < cnt; i++) {
             const uint8_t *e = b + o + 2u + i * 12u;
@@ -98,6 +101,11 @@ static int dng_open(const uint8_t *b, uint32_t sz, dng_t *d) {
             else if (tag == 277u) spp = v;
             else if (tag == 273u && num == 1u) { off = v; off_at = (uint32_t)(e + 8 - b); }
             else if (tag == 279u && num == 1u) { len = v; len_at = (uint32_t)(e + 8 - b); }
+            else if (tag == 50717u && num == 1u) white = v;
+            else if (tag == 50714u && dng_le(e + 2, 2) == 4u && num <= 4u) {   /* the KP: four times the same number */
+                if (num == 1u) black = v;
+                else if (v <= sz - 16u) black = dng_le(b + v, 4);
+            }
             else if (tag == 330u && !k) {
                 if (num == 1u) ifd[n++] = v;
                 else if (num <= 3u && v <= sz - 4u * num) for (uint32_t j = 0; j < num; j++) ifd[n++] = dng_le(b + v + 4u * j, 4);
@@ -108,6 +116,8 @@ static int dng_open(const uint8_t *b, uint32_t sz, dng_t *d) {
             ((comp == 7u && bpp <= 16u) || (comp <= 1u && bpp == 16u && sz - off >= w * h * 2u))) {
             d->w = w; d->h = h; d->bits = 16u; d->off = off; d->len = comp == 7u ? len : w * h * 2u;
             d->len_at = len_at; d->packed = comp == 7u;
+            if (white > 65535u || black >= white) { black = 128u; white = 16254u; }
+            d->black = black; d->white = white; d->raw_ifd = o;
             found = 1u;
         } else if (found && d->packed && off - (d->off + d->len) < 4096u) {   /* the KP leaves 0..15 bytes between them */
             d->next_off = off; d->next_at = off_at; d->next_len = len; d->next_ifd = o;

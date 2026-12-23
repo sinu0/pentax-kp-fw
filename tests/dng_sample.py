@@ -42,7 +42,7 @@ def pack_ljpeg(rows, bits=14) -> bytes:
     return data + bytes(-len(data) % 4)
 
 
-def make_kp_dng(rows, preview=b"\xff\xd8PREVIEW!\xff\xd9") -> bytes:
+def make_kp_dng(rows, preview=b"\xff\xd8PREVIEW!\xff\xd9", black=128, white=16254) -> bytes:
     raw, h, w = pack_ljpeg(rows), len(rows), len(rows[0])
 
     def ifd(tags):
@@ -51,18 +51,18 @@ def make_kp_dng(rows, preview=b"\xff\xd8PREVIEW!\xff\xd9") -> bytes:
             for t, ty, n, v in tags) + bytes(4)
     size = lambda n: 2 + 12 * n + 4  # noqa: E731
     sub1 = 8 + size(8) + 8
-    sub2 = sub1 + size(9)
+    sub2 = sub1 + size(11)
     thumb = sub2 + size(8)
-    at = thumb + 12
+    at = thumb + 12 + 16
     return (b"II*\0" + struct.pack("<I", 8)
             + ifd([(254, 4, 1, 1), (256, 4, 1, 2), (257, 4, 1, 2), (259, 3, 1, 1), (273, 4, 1, thumb), (277, 3, 1, 3),
                    (279, 4, 1, 12), (330, 4, 2, 8 + size(8))])
             + struct.pack("<II", sub1, sub2)
             + ifd([(254, 4, 1, 0), (256, 4, 1, w), (257, 4, 1, h), (258, 3, 1, 14), (259, 3, 1, 7), (262, 3, 1, 32803),
-                   (273, 4, 1, at), (277, 3, 1, 1), (279, 4, 1, len(raw))])
+                   (273, 4, 1, at), (277, 3, 1, 1), (279, 4, 1, len(raw)), (50714, 4, 4, thumb + 12), (50717, 4, 1, white)])
             + ifd([(254, 4, 1, 1), (256, 4, 1, w), (257, 4, 1, h), (259, 3, 1, 7), (262, 3, 1, 6), (273, 4, 1, at + len(raw) + 12),
                    (277, 3, 1, 3), (279, 4, 1, len(preview))])
-            + bytes(12) + raw + bytes(12) + preview)
+            + bytes(12) + struct.pack("<4I", *[black] * 4) + raw + bytes(12) + preview)
 
 
 def read_kp_dng(data: bytes, preview=b"\xff\xd8PREVIEW!"):
