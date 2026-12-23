@@ -77,7 +77,7 @@ APPS_INI = (
     "[Firmware log]\r\nbin=C:\\KPHB\\APPS\\FWLOG.KPHB\r\nbg=1\r\nuses=none\r\ndesc=Appends the camera's own log to KPHB/FW.LOG (hangs, resets); OK again stops\r\n\r\n"
     "[State snapshot]\r\nbin=C:\\KPHB\\APPS\\SNAP.KPHB\r\nbg=1\r\nuses=raw\r\ndesc=RAW appends tasks, LCD, audio and interrupt state to KPHB/SNAP.TXT; OK stops\r\n\r\n"
     "[Motion Shot]\r\nbin=C:\\KPHB\\APPS\\MOTION.KPHB\r\nbg=1\r\ndesc=Live view: a picture when something moves. RAW arms it; KPHB/MOTION.INI; OK stops\r\n\r\n"
-    "[Star Trails, ND, HDR]\r\nbin=C:\\KPHB\\APPS\\STARTRL.KPHB\r\ndesc=Last N DNG shots into one: trails, comet, average (ND filter), or a bracket as HDR (KPHB/TRAILS)\r\n"
+    "[Trails ND HDR Focus]\r\nbin=C:\\KPHB\\APPS\\STARTRL.KPHB\r\ndesc=Last N DNG shots into one: trails, comet, ND filter, HDR / low noise, focus stack (KPHB/TRAILS)\r\n"
 )
 
 

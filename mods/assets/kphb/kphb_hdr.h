@@ -9,7 +9,7 @@
 #include "kphb_dng.h"
 #include "kphb_jpeg.h"   /* jpg_div */
 
-#define HDR_MAX 5u
+#define HDR_MAX 8u               /* the bits of a set */
 #define HDR_BLACK 512u
 #define HDR_WHITE 65016u         /* 512 + 4 x 16126, the KP's range with two more bits */
 #define HDR_ONE 1024u            /* the first shot's exposure */

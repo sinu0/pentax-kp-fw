@@ -3,6 +3,7 @@
 three times with noise, clipping and something that moves; the result against the scene. With LibRaw and a real KP file
 there, the packed file is also read by LibRaw."""
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -67,8 +68,112 @@ int main(int c, char **v) {
     printf("%u %u %u %u\n", h.t[1], h.t[2], h.shortest, hdr_ev(&h));
 }
 """
+ALIGN = r"""
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "kphb_focus.h"
+#define W 2048u
+#define H 1536u
+static double noise(int x, int y) { uint32_t n = x * 374761393u + y * 668265263u; n = (n ^ n >> 13) * 1274126177u; return (n ^ n >> 16) / 4294967296.0; }
+static double smooth(double x, double y) {
+    int i = floor(x), j = floor(y); double u = x - i, v = y - j; u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v);
+    return (noise(i, j) * (1 - u) + noise(i + 1, j) * u) * (1 - v) + (noise(i, j + 1) * (1 - u) + noise(i + 1, j + 1) * u) * v;
+}
+static double focus = -1;   /* 0..1: sharp there from left to right, blurred further away; -1: sharp everywhere */
+static double left(double size, double x) {   /* of detail of that size, after the blur */
+    double r = focus < 0 ? 0 : fabs(x / W - focus) * 60 / size;
+    return exp(-2 * r * r);
+}
+static double light(double x, double y) {   /* detail of 300, 40 and 9 pixels */
+    double v = .5 + (smooth(x / 300, y / 300) - .5) * .6 + (smooth(x / 40 + 99, y / 40) - .5) * .3 * left(40, x)
+             + (smooth(x / 9, y / 9 + 77) - .5) * .2 * left(9, x);
+    return 9000 * v * v * v;
+}
+static double gauss(void) { double s = 0; for (int i = 0; i < 12; i++) s += rand() / (double)RAND_MAX; return s - 6; }
+static uint16_t *shot(double ev, double dx, double dy, double turn, double scale) {   /* at pixel p + move(p) lies the scene's p */
+    uint16_t *p = malloc(W * H * 2);
+    const double k = 1 + scale, n = k * k + turn * turn;
+    for (uint32_t y = 0; y < H; y++) for (uint32_t x = 0; x < W; x++) {
+        double cx = x - W / 2. - dx, cy = y - H / 2. - dy;
+        double l = light((k * cx + turn * cy) / n + W / 2., (k * cy - turn * cx) / n + H / 2.) * pow(2, ev);
+        double v = 128 + l + gauss() * sqrt(9 + l * .3);
+        p[y * W + x] = v < 0 ? 0 : v > 16254 ? 16254 : v;
+    }
+    return p;
+}
+int main(void) {
+    static al_pic_t a, b; static al_move_t m;
+    static const double t[][5] = {{0, 0, 0, 0, 0}, {0, 38, -22, 0, 0}, {-3, -61, 17, 0, 0}, {2.5, 12, 90, 0, 0}, {0, 8, -6, .004, 0},
+                                  {-2, 0, 0, -.003, 0}, {1, -30, 44, .01, 0}, {0, 0, 0, 0, .03}, {-2, 21, 9, .003, -.02}, {-7, 20, 20, 0, 0}};
+    uint16_t *ra = shot(0, 0, 0, 0, 0), *room = malloc(al_pic_room(W, H)), *room2 = malloc(al_pic_room(W, H)), *row = malloc(W * 2);
+    uint32_t *maps = malloc(2 * al_map_room(W, H));
+    al_pic(&a, room, ra, W, H, 128);
+    for (uint32_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        uint16_t *rb = shot(t[i][0], t[i][1], t[i][2], t[i][3], t[i][4]);
+        al_pic(&b, room2, rb, W, H, 128);
+        al_find(&m, &a, &b, 4 * 16126, maps);
+        double worst = 0, sum = 0; uint32_t n = 0;
+        for (int32_t y = 40; y < (int32_t)H; y += 80) for (int32_t x = 40; x < (int32_t)W; x += 80) {
+            double cx = x - W / 2., cy = y - H / 2.;
+            int32_t u = x / 2 - (int32_t)W / 4, v = y / 2 - (int32_t)H / 4;
+            double e = hypot(2 * al_round(al_x(&m, u, v)) - (t[i][1] + t[i][4] * cx - t[i][3] * cy),
+                             2 * al_round(al_y(&m, u, v)) - (t[i][2] + t[i][3] * cx + t[i][4] * cy));
+            sum += e; n++; if (e > worst) worst = e;
+        }
+        al_row(&m, rb, W, H, 700, row);
+        printf("%g EV, moved %g %g, turn %g, scale %g: found %.1f %.1f %.4f %.4f, error mean %.2f worst %.2f\n", t[i][0], t[i][1], t[i][2],
+               t[i][3], t[i][4], m.x / 32768., m.y / 32768., m.turn / 65536., m.scale / 65536., sum / n, worst);
+        free(rb);
+    }
+    /* a focus stack: 5 shots, each sharp elsewhere, larger and moved */
+    static fs_t f; static al_pic_t p[2]; static al_move_t s;
+    uint16_t *out = 0;
+    double alone = 1e9, stack;
+    al_move_t all = {0, 0, 0, 0};
+    uint32_t *blocks = malloc(fs_room(W, H));
+    fs_start(&f, blocks, W, H);
+    for (uint32_t i = 0; i < 6; i++) {
+        if (i < 5) {
+            focus = .1 + .2 * i;
+            uint16_t *rb = shot(0, 3. * i, -2. * i, 0, .006 * i);
+            al_pic(&p[i & 1], i & 1 ? room2 : room, rb, W, H, 128);
+            if (i) { al_find(&s, &p[~i & 1], &p[i & 1], 4 * 16126, maps); al_then(&all, &s); }
+            fs_detail(&f, &p[i & 1], &all);
+            fs_choose(&f, !i);
+            if (!i) { out = rb; continue; }
+            for (uint32_t y = 0; y < H; y++) { al_row(&all, rb, W, H, y, row); fs_row(&f, W, y, row, out + y * W); }
+            free(rb);
+        }
+        uint16_t *q = i < 5 ? shot(0, 0, 0, 0, 0) : out;   /* what one shot gives at best, then the stack */
+        focus = -1;
+        double e = 0; uint32_t n = 0;
+        for (uint32_t y = 100; y < H - 100; y += 3) for (uint32_t x = 100; x < W - 100; x += 3) {
+            double d = q[y * W + x] - 128 - light(x, y);
+            e += d * d; n++;
+        }
+        e = sqrt(e / n);
+        if (i < 5) { if (e < alone) alone = e; free(q); } else stack = e;
+    }
+    printf("focus stack of 5: scale %.4f moved %.1f %.1f, error %.1f, of the best shot alone %.1f\n", all.scale / 65536., all.x / 32768., all.y / 32768., stack, alone);
+}
+"""
 W, H = 160, 96
 MOVED = (range(40, 48), range(100, 110))   # rows and columns where only the third shot has something
+
+
+def align(td):
+    """Shots with other exposures, moved and turned: how many pixels the shift found for each tile is off."""
+    (td / "a.c").write_text(ALIGN)
+    subprocess.run(["gcc", "-O2", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-Wall", "-Wextra", "-Werror",
+                    "-Wno-unused-function", f"-I{ROOT / 'mods/assets/kphb'}", str(td / "a.c"), "-o", str(td / "a"), "-lm"], check=True)
+    out = subprocess.run([str(td / "a")], capture_output=True, text=True, env={"ASAN_OPTIONS": "detect_leaks=0"})
+    assert out.returncode == 0, out.stderr[-1500:]
+    print("      " + out.stdout.replace("\n", "\n      ").rstrip())
+    lines = out.stdout.splitlines()
+    stack, alone = (float(v) for v in re.search(r"error ([\d.]+), .* ([\d.]+)$", lines.pop()).groups())
+    assert stack < alone * .6, (stack, alone)
+    return [float(line.rsplit(" ", 1)[1]) for line in lines]
 
 
 def main():
@@ -92,6 +197,8 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="kp-hdr-") as td:
         td = Path(td)
+        worst = align(td)
+        assert worst[0] == 0 and max(worst[:9]) < 3, worst
         (td / "t.c").write_text(HOST)
         subprocess.run(["gcc", "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-Wall", "-Wextra",
                         "-Werror", "-Wno-unused-function", f"-I{ROOT / 'mods/assets/kphb'}", str(td / "t.c"), "-o", str(td / "t")], check=True)

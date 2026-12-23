@@ -19,6 +19,8 @@ them are in [features.md](features.md); native-menu ideas in [native-menu.md](na
 - **Sound in MJPEG clips**: a second AVI stream from the movie audio driver. QEMU now makes a 1 kHz tone, so sync can be tested. M.
 - **Waveform and false colour** on the camera, as Studio has them: waveform is cheap at 10 Hz; false colour needs per-pixel work
   on the display layer, so only for a frozen frame. S and M.
+- **Blend the shots in the camera**: built 2026-12-23 in `startrail.kphb`: HDR / low noise (hand-held too) and focus stack. Open: panorama
+  from the same alignment (the picture gets larger than one frame, so a new DNG header). M.
 - **Focus map after a stack**: which frame is sharp where, from the reduced previews, so a gap shows before the tripod moves. M.
 - **Star trails and lighten blend in the camera** from a series of DNGs: built 2026-12-23 (`startrail.kphb`). Hot pixels go out
   without a dark frame (five shots or more). The preview and thumbnail in the DNG show the result. Open: closing the gaps between shots. S.

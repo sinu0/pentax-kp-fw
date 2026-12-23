@@ -72,7 +72,7 @@ def main():
             assert q.wait(rf"\[TRAILS\] open, {SHOTS} DNG in C:\\DCIM\\100_1223", 5000, at), q.text()[-1500:]
             q.run(300)
             for keys, first, unread, name in (((), 0, 1, "TR0001"), (("info",), 0, 1, "TR0002"), (("info",), 0, 1, "TR0003"),
-                                               (("info", "info", "down", "right"), 3, 1, None), (("left",), 4, 0, "TR0004")):
+                                               (("info", "info", "info", "down", "right"), 3, 1, None), (("left",), 4, 0, "TR0004")):
                 if name == "TR0002":                    # torn in another way: whole length, but the data stops half-way
                     whole = make_kp_dng(shots[3])
                     files[3] = whole[:len(whole) // 2] + b"\xff\xd9" + whole[len(whole) // 2 + 2:]
@@ -140,15 +140,32 @@ def main():
                 q.run(200)
             at = len(q.log)
             q.press("ok", 150)
-            line = q.wait(r"\[TRAILS\] saved C:\\KPHB\\TRAILS\\TR0005\.DNG HDR 96x64 shots=3 exposures 1024 \d+ \d+ 0 0 ", 15_000, at)
+            line = q.wait(r"\[TRAILS\] saved C:\\KPHB\\TRAILS\\TR0005\.DNG HDR 96x64 shots=3 ", 15_000, at)
             assert line, q.text()[-1500:]
-            short, long = (int(v) for v in re.search(r"exposures 1024 (\d+) (\d+)", line).groups())
+            short, long = (int(v) for v in re.findall(r"shot \d: exposure (\d+) of 1024, moved 0 0", q.text()))
             assert abs(short - 256) <= 1 and abs(long - 4096) <= 8, line
             q.run(400)
             got = read_kp_dng((sd / "KPHB/TRAILS/TR0005.DNG").read_bytes(), b"\xff\xd8\xff")
             assert all(abs(got[y][x] - 512 - ramp[y][x]) <= 4 + ramp[y][x] // 200 for y in range(H) for x in range(W)), got[5][:12]
             preview((sd / "KPHB/TRAILS/TR0005.DNG").read_bytes())
             print("  ok  TR0005.DNG: HDR of 3 shots 2 EV apart, 16 bits")
+
+            # Focus stack (INFO once more): fine detail left in one shot, right in the other
+            fine = [[5000 + 400 * ((x // 2 + y // 2) & 1) for x in range(W)] for y in range(H)]
+            for i in range(3):
+                (new / f"IMGP{40 + i:04d}.DNG").write_bytes(make_kp_dng(
+                    [[fine[y][x] if x * 3 // W == i else 5200 for x in range(W)] for y in range(H)]))
+            q.press("info", 150)
+            q.run(300)
+            at = len(q.log)
+            q.press("ok", 150)
+            assert q.wait(r"\[TRAILS\] saved C:\\KPHB\\TRAILS\\TR0006\.DNG Focus 96x64 shots=3 ", 15_000, at), q.text()[-1500:]
+            q.run(400)
+            got = read_kp_dng((sd / "KPHB/TRAILS/TR0006.DNG").read_bytes(), b"\xff\xd8\xff")
+            for i in range(3):                                         # the middle of each third is that shot's
+                part = [(y, x) for y in range(16, 48) for x in range(32 * i + 12, 32 * i + 20)]
+                assert sum(abs(got[y][x] - fine[y][x]) for y, x in part) < 40 * len(part), (i, [got[20][x] for x in range(W)])
+            print("  ok  TR0006.DNG: focus stack of 3 shots")
             at = len(q.log)
             q.press("erase", 150)
             assert q.wait(r"\[TRAILS\] close", 5000, at), q.text()[-1500:]
