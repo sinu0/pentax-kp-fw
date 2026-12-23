@@ -100,6 +100,7 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
     (sd / "DUMP.REQ").unlink(missing_ok=True)
     for stale in ("AUTOEXEC.BIN", "MENU.KPHB", "PATCHER.KPHB", "AGENT.KPHB"):   # MENU.KPHB wins over AUTOEXEC.BIN at boot
         (sd / "KPHB" / stale).unlink(missing_ok=True)
+        (sd / "KPHB" / stale).with_suffix(".KPH").unlink(missing_ok=True)
 
     if mode == "dump":
         req = dump_req if dump_req is not None else "130\r\n"
@@ -150,6 +151,8 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
             shutil.copy2(KPHB_DIR / "patcher.kphb", sd / "KPHB/PATCHER.KPHB")
             if not (sd / "KPHB/MODS.INI").exists():
                 (sd / "KPHB/MODS.INI").write_text(DEFAULT_MODS_INI)
+        for app in list((sd / "KPHB").rglob("*.KPHB")):   # 8.3 names: a FAT32 card opens no others on the KP; the loader tries X.KPH for X.KPHB
+            app.replace(app.with_suffix(".KPH"))
         print(f"prepared ZERO-FLASH launcher card at {sd} (hold GREEN+INFO for the menu{', mods on' if mods else ''})")
     else:
         raise ValueError(f"unknown mode: {mode}")

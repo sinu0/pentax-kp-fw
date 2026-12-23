@@ -780,7 +780,7 @@ mod tests {
         assert!(jobs.contains(r#""done":1,"id":2,"msg":"","state":"done","total":1,"type":"hdr""#), "{jobs}");
         assert!(req(addr, "GET", "/api/setting?id=0x2d", "").await.1.contains(r#""val":64"#));
         let (c, b) = req(addr, "POST", "/api/sync", "{}").await;
-        assert_eq!((c, b.contains("AGENT.KPHB") || !root.join("mods/assets/kphb/agent.kphb").exists()), (200, true), "{b}");
+        assert_eq!((c, b.contains("AGENT.KPH\"") || !root.join("mods/assets/kphb/agent.kphb").exists()), (200, true), "{b}");
         assert!(req(addr, "POST", "/api/sync", "{}").await.1.contains(r#""updated":[]"#)); // the second time all is the same
         assert_eq!(req(addr, "POST", "/api/key", r#"{"key":"lv"}"#).await.0, 400); // not in the agent's table
         let st: Value = serde_json::from_str(&req(addr, "GET", "/api/state", "").await.1).unwrap();

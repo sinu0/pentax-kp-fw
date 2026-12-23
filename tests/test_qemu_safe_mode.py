@@ -33,7 +33,7 @@ def card(base):
     for getter in DEBUG_MODE:
         struct.pack_into("<2I", mb, getter - 0x40000000, 0xE3A00001, 0xE12FFF1E)   # mov r0, #1; bx lr
     (root / "main.bin").write_bytes(mb)
-    shutil.copy2(ROOT / "mods/assets/kphb/patcher.kphb", sd / "KPHB/PATCHER.KPHB")
+    shutil.copy2(ROOT / "mods/assets/kphb/patcher.kphb", sd / "KPHB/PATCHER.KPH")
     (sd / "KPHB/MODS.INI").write_text("zebra_high=235\r\n")
     return root, sd
 
@@ -80,7 +80,7 @@ def main():
         assert SAFE_LINE in log and "zebra" not in log, log
         print("  ok  boot 2: leftover mark -> SAFE MODE logged, banner, no mod words, mark deleted")
 
-        (sd / "KPHB/AGENT.KPHB").unlink()
+        (sd / "KPHB/AGENT.KPH").unlink()
         mods_boot(sd, root, "MENU")
     print("qemu safe mode ok")
 

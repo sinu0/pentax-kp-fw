@@ -358,7 +358,8 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
     /* Safe mode needs someone to clear the mark: only the RAM loader starts AGENT.KPHB / MENU.KPHB */
     uint32_t mh = 0;
     int guarded = KPHB_HAS(api, shared) && api->shared &&
-                  (file_exists(api, "C:\\KPHB\\AGENT.KPHB") || file_exists(api, "C:\\KPHB\\MENU.KPHB"));
+                  (file_exists(api, "C:\\KPHB\\AGENT.KPH") || file_exists(api, "C:\\KPHB\\MENU.KPH") ||   /* 8.3 names first, as the loader */
+                   file_exists(api, "C:\\KPHB\\AGENT.KPHB") || file_exists(api, "C:\\KPHB\\MENU.KPHB"));
     int mark = guarded && file_exists(api, BOOT_MARK);
     if (mark && !api->file_delete(BOOT_MARK)) {
         /* a mark nobody can delete (card locked) would keep every boot safe: apply the mods instead */
