@@ -8,12 +8,15 @@
  *
  *   Focus stack: every part from the shot that is sharpest there (kphb_focus.h), for the series of Fine Focus and Stack.
  *
+ *   Star stack: the mean with the sky held still (kphb_stars.h): round stars and less noise without a tracker. The ground
+ *   blurs. A shot without stars that fit the first one (clouds) is left out.
+ *
  * Interactive app from the Launcher's Apps tab. Works on the raw values: C:\KPHB\TRAILS\TRnnnn.DNG keeps the header, EXIF,
  * colours and white balance of the first shot of the series, so any raw converter opens it as a KP picture. The big
  * preview (half size) and the thumbnail are made from the result; the 720 x 480 one in the maker notes is still the first shot's.
  * The shots themselves are only read.
  * From five shots on, hot pixels are taken out without a dark frame: the sky moves and they do not, so they stand alone in the
- * darkest value of every pixel over the series.
+ * darkest value of every pixel over the series. Star stack does it before it moves a shot, with the shots up to that one.
  */
 #include <stdint.h>
 #include "kphb_api.h"
@@ -25,6 +28,7 @@ static const kphb_api_t *api;
 #include "kphb_view.h"
 #include "kphb_hdr.h"
 #include "kphb_focus.h"
+#include "kphb_stars.h"
 
 #define W KPHB_LCD_W
 #define H KPHB_LCD_H
@@ -42,9 +46,9 @@ static char status[96];
 static dcim_t dcim;
 static uint32_t count;           /* how many of the last shots */
 static int main_on;
-enum { LIGHTEN, COMET, AVERAGE, HDR, FOCUS };
+enum { LIGHTEN, COMET, AVERAGE, HDR, FOCUS, STACK };
 static uint32_t way;
-static const char *const way_name[] = {"Lighten", "Comet", "Average", "HDR / low noise", "Focus stack"};
+static const char *const way_name[] = {"Lighten", "Comet", "Average", "HDR / low noise", "Focus stack", "Star stack"};
 
 static void fill(int x, int y, int w, int h, uint32_t c) {
     for (int j = y; j < y + h; j++)
@@ -88,8 +92,10 @@ static void draw(void) {
         text(20, 180, line, C_DIM, 2);
         text(20, 250, way == HDR ? "A bracket or a burst, the best shot first; hand-held works too. New file,"
                     : way == FOCUS ? "The frames of a focus stack, in their order. OK makes a new file,"
+                    : way == STACK ? "Night sky from a tripod: round stars and less noise. The ground blurs;"
                                    : "Same camera settings in all of them. OK makes a new file,", C_DIM, 1);
-        text(20, 270, "the shots stay as they are. Keep the battery charged.", C_DIM, 1);
+        text(20, 270, way == STACK ? "Average keeps it sharp. The first shot needs clear stars. OK makes a new file."
+                                   : "the shots stay as they are. Keep the battery charged.", C_DIM, 1);
     } else {
         text(20, 90, "Needs two or more DNG pictures", C_TEXT, 2);
         text(20, 130, "in the newest DCIM folder.", C_TEXT, 2);
@@ -393,15 +399,53 @@ out:
     return err;
 }
 
+typedef struct { al_pic_t pic; st_t a[ST_MAX], b[ST_MAX]; st_move_t move, last; uint32_t na, from, hot; } sky_t;
+
+/* Star stack: shot i from its file onto the sums, the sky as in the first shot, whose stars are found with last = 0 and which
+ * goes in at the end (last = 1), when the hot pixels are known best. 0 = it does not fit or cannot be read */
+static int sky_shot(sky_t *s, const dng_t *d, const uint8_t *b, uint32_t i, int last, uint16_t *img, uint16_t *room, uint16_t *low, uint32_t *sum) {
+    const uint32_t w = d->w, h = d->h;
+    dng_rd_t r;
+    dng_read_start(&r, d, b);
+    for (uint32_t y = 0; y < h; y++) {
+        dng_row(&r, d, img + y * w);
+        if (r.bad || (!(y & 255u) && leave())) return 0;
+    }
+    for (uint32_t y = 0; !last && y < h; y++) darkest(low + y * w, img + y * w, w);
+    s->hot = 0u;
+    for (uint32_t y = 0; y < h; y++) s->hot += cool_row(low, w, h, y, img + y * w);
+    if (last) {
+        for (uint32_t k = 0; k < ST_TERMS; k++) s->move.x[k] = s->move.y[k] = 0;
+    } else {
+        al_pic(&s->pic, room, img, w, h, d->black);
+        const uint32_t n = st_find(i ? s->b : s->a, &s->pic);
+        if (!i) {
+            s->na = n;
+            return n >= ST_FEW;
+        }
+        for (uint32_t k = 0; k < ST_TERMS; k++) { s->move.x[k] = s->last.x[k]; s->move.y[k] = s->last.y[k]; }
+        st_guess(&s->move, s->from, i);
+        const uint32_t fit = st_find_move(&s->move, s->a, s->na, s->b, n);
+        api->printf("[TRAILS] shot %u: %u stars, %u of %u fit, moved %d %d\n", i + 1u, n, fit, s->na, s->move.x[0] >> 16, s->move.y[0] >> 16);
+        if (!fit) return 0;
+        for (uint32_t k = 0; k < ST_TERMS; k++) { s->last.x[k] = s->move.x[k]; s->last.y[k] = s->move.y[k]; }
+        s->from = i;
+    }
+    for (uint32_t y = 0; y < h; y++) st_add(&s->move, img, w, h, y, sum + y * w);
+    return 1;
+}
+
 /* 0 = done, else what went wrong */
 static const char *blend(void) {
-    const int average = way == AVERAGE;
+    const int stack = way == STACK, average = way == AVERAGE || stack;
+    static sky_t sky;
+    static uint32_t parts[ST_SHOTS + 1u];   /* Star stack: a pixel at the edge is not in every shot */
     /* comet, of 65536: over the whole series about 1/50 of the light is left, whatever the number of shots */
     const uint32_t fade = way == COMET ? reciprocal(count + 4u) >> 14 : 0u;
     const uint32_t first = dcim.n - count;
     const char *err = "Not enough memory";
     uint8_t *b0 = 0, *b = 0, *strip = 0;
-    uint16_t *sum = 0, *row = 0, *low = 0;
+    uint16_t *sum = 0, *row = 0, *low = 0, *img = 0, *room = 0;
     uint32_t hot = 0;
     view_t *view = 0;
     uint32_t *tot = 0;     /* average: the sums; `sum` is the picture in lighten mode */
@@ -431,10 +475,22 @@ static const char *blend(void) {
                 row = (uint16_t *)api->alloc(d0->w * 2u);
                 if (!(average ? (void *)tot : (void *)sum) || !row) goto out;
                 for (uint32_t k = 0; average && k < n; k++) tot[k] = 0u;
-                if (count >= HOT_SHOTS) low = (uint16_t *)api->alloc(n * 2u);   /* without it the hot pixels stay */
+                if (count >= HOT_SHOTS || stack) low = (uint16_t *)api->alloc(n * 2u);   /* without it the hot pixels stay */
                 for (uint32_t k = 0; low && k < n; k++) low[k] = 0xFFFFu;
+                if (stack) {
+                    img = (uint16_t *)api->alloc(n * 2u);
+                    room = (uint16_t *)api->alloc(al_pic_room(d0->w, d0->h));
+                    if (!low || !img || !room) goto out;
+                    for (uint32_t k = 0; k < ST_TERMS; k++) sky.last.x[k] = sky.last.y[k] = 0;
+                    sky.from = 0u;
+                }
             }
-            if (average) {
+            if (stack) {
+                const int fits = sky_shot(&sky, cur, b, i, 0, img, room, low, tot);
+                if (!fits && leave()) { err = "Stopped"; goto out; }
+                if (!fits && !i) { err = "Too few stars in the first shot"; goto out; }
+                done += (uint32_t)fits;
+            } else if (average) {
                 uint32_t got = add_rows(cur, b, d0->h, 0, tot, row, low);
                 if (got < d0->h && leave()) { err = "Stopped"; goto out; }
                 if (got < d0->h && !i) { err = "Cannot read the first shot"; goto out; }
@@ -465,6 +521,14 @@ static const char *blend(void) {
     }
     put_s(status, "Writing...");
     draw();
+    if (stack) {
+        if (done < 2u) { err = "No shot has the stars of the first"; goto out; }
+        if (!sky_shot(&sky, d0, b0, 0u, 1, img, room, low, tot)) { err = "Stopped"; goto out; }
+        hot = sky.hot;
+        for (uint32_t n = 2u; n <= done; n++) parts[n] = reciprocal(n);
+        api->free(img); api->free(room); api->free(low);
+        img = room = low = 0;
+    }
     {
         uint32_t scale = reciprocal(done);
         /* brighter pixels and more detail than one shot: up to 16 bits a sample, the noise of one shot is about 9 */
@@ -476,7 +540,11 @@ static const char *blend(void) {
         view = view_start(d0, b0, sz0);
         for (uint32_t y = 0; y < d0->h; y++) {
             const uint32_t *s = tot + y * d0->w;
-            for (uint32_t x = 0; average && x < d0->w; x++)
+            for (uint32_t x = 0; stack && x < d0->w; x++) {
+                const uint32_t n = s[x] >> 24, v = s[x] & 0xFFFFFFu;
+                row[x] = n == 1u ? (uint16_t)v : (uint16_t)((uint64_t)(v + (n >> 1)) * parts[n] >> 32);
+            }
+            for (uint32_t x = 0; average && !stack && x < d0->w; x++)
                 row[x] = done == 1u ? (uint16_t)s[x] : (uint16_t)((uint64_t)(s[x] + (done >> 1)) * scale >> 32);
             uint16_t *line = average ? row : sum + y * d0->w;
             if (low && done >= HOT_SHOTS) hot += cool_row(low, d0->w, d0->h, y, line);
@@ -487,7 +555,7 @@ static const char *blend(void) {
         if (err) goto out;
     }
     p = put_s(status, "Saved "); p = put_s(p, path + 15); p = put_s(p, " of "); p = put_u(p, done); p = put_s(p, " shots");
-    if (skipped) { p = put_s(p, ", unread: "); p = put_u(p, skipped); }
+    if (skipped) { p = put_s(p, stack ? ", left out: " : ", unread: "); p = put_u(p, skipped); }
     if (hot) { p = put_s(p, ", hot pixels: "); put_u(p, hot); }
     api->printf("[TRAILS] saved %s %s %ux%u shots=%u unread=%u hot=%u %u ms\n", path, way_name[way], d0->w, d0->h, done, skipped, hot,
                 api->ticks_ms() - t0);
@@ -498,6 +566,8 @@ out:
     if (row) api->free(row);
     if (sum) api->free(sum);
     if (low) api->free(low);
+    if (img) api->free(img);
+    if (room) api->free(room);
     if (tot) api->free(tot);
     if (b) api->free(b);
     if (b0 && b0 != b) api->free(b0);
@@ -548,17 +618,18 @@ void app_main(const kphb_api_t *a) {
         for (uint32_t k = 0; k < 4u; k++)
             if (hit >> k & 1u) {
                 int32_t v = (int32_t)count + step[k];
-                const int32_t most = way == HDR && dcim.n > HDR_MAX ? (int32_t)HDR_MAX : (int32_t)dcim.n;
+                const uint32_t limit = way == HDR ? HDR_MAX : way == STACK ? ST_SHOTS : DCIM_MAX;
+                const int32_t most = (int32_t)(dcim.n > limit ? limit : dcim.n);
                 count = (uint32_t)(v > most ? most : v);
                 if (v < 2) count = dcim.n < 2u ? dcim.n : 2u;
             }
         if (hit & 32u) {
-            way = way == FOCUS ? LIGHTEN : way + 1u;
-            const uint32_t usual = way == HDR ? 3u : way == FOCUS ? 5u : dcim.n;   /* a bracket; the stack app's default */
+            way = way == STACK ? LIGHTEN : way + 1u;
+            const uint32_t usual = way == HDR ? 3u : way == FOCUS ? 5u : way == STACK ? 10u : dcim.n;   /* a bracket; the stack app's default */
             if (way != COMET && way != AVERAGE) count = usual < dcim.n ? usual : dcim.n;
         }
         if ((hit & 16u) && count >= 2u) {
-            const char *err = way >= HDR ? merge() : blend();
+            const char *err = way == HDR || way == FOCUS ? merge() : blend();
             if (err) {
                 put_s(status, err);
                 api->printf("[TRAILS] %s\n", err);
