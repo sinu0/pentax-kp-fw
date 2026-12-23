@@ -13,8 +13,8 @@
  * status 0 the done IRQ was ignored and Doom's queue only moved by its own kick and 400 ms watchdog (bursts of 4).
  * The microphone hears a steady 1 kHz tone (peak 1/8 of full scale), so a movie's sound track can be checked for gaps.
  * shortcut: no host microphone, and the other HDMAC registers stay unimplemented.
- * shortcut: play is fixed 48 kHz stereo s16 (the only format the driver accepts); what the voice has no room for is
- * dropped; no volume or speaker routing.
+ * A play buffer can be longer than the voice has room for (a movie's are half a second): it waits in `queue`.
+ * shortcut: play is fixed 48 kHz stereo s16 (the only format the driver accepts); no volume or speaker routing.
  */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
@@ -38,6 +38,7 @@ static QEMUTimer *rec_timer, *play_timer;
 static AudioBackend *be;
 static SWVoiceOut *voice;
 static bool no_audio;
+static GByteArray *queue;          /* sound the voice had no room for yet */
 
 static uint32_t rec_dest, rec_bytes, rec_frame;   /* rec_frame: position in the tone, 48 frames a period */
 
@@ -60,6 +61,11 @@ static void play_done(void *opaque)
 
 static void voice_cb(void *opaque, int avail)
 {
+    guint n = MIN(queue->len, (guint)MAX(avail, 0));
+
+    if (n) {
+        g_byte_array_remove_range(queue, 0, audio_be_write(be, voice, queue->data, n));
+    }
 }
 
 static void arm(QEMUTimer *t, uint32_t bytes)
@@ -82,7 +88,7 @@ static bool play_start(ARMCPU *cpu, void *opaque)
 
     if (!voice && !no_audio) {
         Error *err = NULL;
-        be = audio_get_default_audio_be(&err);
+        be = audio_be_by_name("kp", &err);   /* the -audiodev of emu/targets/qemu.py: it is not QEMU's default one */
         voice = be ? audio_be_open_out(be, NULL, "kp", NULL, voice_cb, &as) : NULL;
         if (voice) {
             audio_be_set_active_out(be, voice, true);
@@ -93,11 +99,11 @@ static bool play_start(ARMCPU *cpu, void *opaque)
             }
         }
     }
-    if (voice && bytes <= 0x100000) {
-        void *buf = g_malloc(bytes);
-        kp_read(cpu, src, buf, bytes);
-        audio_be_write(be, voice, buf, bytes);
-        g_free(buf);
+    if (voice && bytes <= 0x100000 && queue->len <= 0x100000) {
+        guint at = queue->len;
+
+        g_byte_array_set_size(queue, at + bytes);
+        kp_read(cpu, src, queue->data + at, bytes);
     }
     kp_log("[AUDIO] play %u bytes\n", bytes);
     arm(play_timer, bytes);
@@ -126,6 +132,7 @@ static bool status(ARMCPU *cpu, void *opaque)
 
 void kp_stub_audio_init(void)
 {
+    queue = g_byte_array_new();
     rec_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, rec_done, NULL);
     play_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, play_done, NULL);
     kp_hook(REC_DMA_START, KP_DC, rec_start, NULL);
