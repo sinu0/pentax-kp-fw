@@ -127,11 +127,24 @@ SmartSave (`smartsave.rs`): `backup` in `POST /api/session` names a second folde
 | `POST /api/jobs` | `{"type": "stack", "frames": 10, "step": 40, "settle_ms": 300, "return": true}` focus stacking (`camctl_drivefocus` steps between shots) |
 | | `{"type": "pull", "from": 0, "to": 800, "duration_s": 5, "ease": "inout"}` focus pull A->B |
 | | `{"type": "interval", "every_s": 10, "frames": 100, "bulb_s": null}` intervalometer (bulb = hold `swr` for that time, Bulb mode only) |
+| | the same with `"ramp": {"shutter_max_s": 6, "iso_max": 3200}`: the exposure follows the light (M mode, see "Ramping" below); `shutter_max_s` null = interval - 4 s, at most 30 |
 | | `{"type": "hdr", "ev": [-2, 0, 2]}` HDR bracketing: one frame per EV offset from the current exposure compensation (1..9 frames, each -5..5) |
 | `GET /api/jobs` | `{"ok": true, "jobs": [{"id", "type", "state": "running"|"done"|"failed"|"cancelled", "done", "total", "msg"}]}` |
 | `DELETE /api/jobs/<id>` | cancel; the job releases every key it holds |
 
 One job at a time (409 if one runs). Events: `{"type": "job", "id", "state", "done", "total", "msg"}`.
+
+Ramping (`studio/server/src/ramp.rs` is the rule, `jobs.rs` turns the camera): a day-to-night series, or back. The camera is in M on the status screen, lens on A, focus on MF; the exposure set there and the light of the first frame decide how bright the whole series is.
+- **Light**: the viewfinder meter in M (AE byte 0x16, `docs/usb-live.md`), five readings just after each frame while the meter is still awake; a half press wakes it if it is not. Not the live view (mirror up, heat and battery for hours) and not the last picture's brightness (it needs a download per frame, clips at both ends, and QEMU's pictures do not follow the exposure, so it could not be tested). Cover the eyepiece: light through it is metered too.
+- **Rule**: light through a low-pass filter (60 s), a dead band of 3/4 step, then at most one camera step (1/3 or 1/2 EV) a frame. A passing cloud is mostly ignored, a steady scene changes nothing, a sunset is followed about 1/2 EV behind at most. Twilight loses up to ~1 EV in 4 minutes, so an interval over ~80 s cannot keep up at 1/3 EV a frame.
+- **What changes**: when it gets dark the shutter up to its limit, then ISO up to its limit; when it gets light ISO down to 100, then the shutter to 1/6000. Never the aperture. The shutter goes by single clicks of the front dial, read back (the turning direction is learnt by one click there and back before frame 1); ISO by the journaled setter (0x6a). A step that fails costs no frame: the message says so and the next frame tries again.
+- **Limits**: `shutter_max_s` at least 4 s shorter than the interval (half press, writing, dial). Slow Shutter NR takes a dark frame as long as the exposure: switch it off, or the frames come late.
+- **End** (done, cancelled or failed): the exposure stays where the light took it, and `msg` says it: `camera left at 1/60 ISO 160 (started at 1/125 ISO 100)`. Putting the day's exposure back at night would make a series that is started again black.
+- **Refused** (job `failed`, nothing shot): not in M, not on the status screen, the front dial does not set the shutter in M, or Custom 1 "Sensitivity Steps" on whole EV unless ISO stays at 100 (the picture would take ISO 160 as 200, `docs/sysparam.md`).
+- `msg` while it runs: `C:\DCIM\100_0101\IMGP0004.JPG · 1/80 ISO 100 · light -0.8 EV, falling` (filtered light against the first frame).
+- No shutter action besides the frames. Test: `tests/test_studio_timelapse.py` (Exif of the pictures against `scene-ev`). Not tried on the KP.
+
+Every shot now waits for its exposure: the return to a known GUI mode has 5 s plus 2.2 times the shutter time (before, a shot over ~5 s could be reported while it was still exposing).
 
 HDR: exposure compensation is setting 0x2d (Xv code, 64 = 0 EV, 8 per EV, lower = brighter; steps from 0x173, `docs/sysparam.md`). Writing 0x2d does not reach the AE, so the job moves it the camera's way: `hold xvavset`, `dial rd` clicks (-3..3 per line), `release xvavset`, then reads 0x2d back and fails if it is not the wanted code. The job fails (`msg`) in M or B, when an offset is not a whole number of the camera's 1/3 or 1/2 EV steps, or when current + offset leaves ±5 EV; nothing is changed then. The original compensation is dialled back at the end, also after a cancel or a failed frame; the job releases `xvavset` with `swr`/`sws`. Needs `--allow-shoot` on the KP like the other shooting jobs. QEMU (`./kp emu-link` + own server, 2026-11-28): `[-2, 0, 2]` in P wrote 3 JPEGs with Exif ExposureCompensation -2.0 / 0 / +2.0 (1/180 F5.0, 1/125 F2.8, 1/100 F2.8 ISO 400), 0x2d back to 64; a cancel after frame 1 and an Av run also restored it; 1.5 EV on 1/3 steps and M mode were refused. Not tried on the KP.
 
