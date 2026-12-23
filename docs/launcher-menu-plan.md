@@ -129,7 +129,7 @@ Extend `kphb_api_t` backward-compatibly (`version = 2`, keeping all v1 fields in
 - [x] Update `tools/zeroflash_sd.py` with `--mode launcher` (stages `PATCHER.KPHB`, `MODS.INI`, `MENU.KPHB`, `APPS.INI`, `APPS/DOOM.KPHB`, `APPS/HELLO.KPHB`) and wire into `./kp card`.
 - [x] Add `tests/test_qemu_launcher.py` (QEMU MTTCG: boot → normal camera Mode 1 → `GREEN+INFO` opens menu → `OK` launches Doom → `ERASE` returns to menu → `MENU` returns to stock camera → `MENU` opens Pentax Mode 74).
 - [ ] Live test on physical Pentax KP.
-- [ ] Choose a menu hotkey the stock GUI ignores: INFO of GREEN+INFO opens the control panel (mode 28) before the menu pauses the GUI, so the camera returns there
+- [ ] Choose a menu hotkey the stock GUI ignores: INFO of GREEN+INFO opens the control panel (mode 28) before the menu pauses the GUI, so the camera returns there (since 2026-12-23 the launcher closes that panel with MENU when it closes itself, so the camera is back where it was; not before a script, which presses MENU itself)
 - [ ] Add `fw_rw_base()` to the API (moved out of phase 1: the patcher keeps its own 0xB0000000 window until the Mods tab needs it)
 
 **File names (2026-12-23):** on the card the apps are `.KPH`, not `.KPHB`: on a FAT32 card the KP opens only 8.3 names (GitHub issue #2). The loader tries `X.KPH` first, then `X.KPHB`, so `APPS.INI` and older cards keep working. New files on the card need 8.3 names too.

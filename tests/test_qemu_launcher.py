@@ -113,13 +113,9 @@ def main():
             inside = "\n".join(line for _, line in q.log[mark:])
             assert "New Mode Id" not in inside and "IMGP" not in inside, inside[-2000:]
 
-            # shortcut: the stock GUI sees INFO before the menu pauses it and opens the control panel (mode 28),
-            # so the camera comes back there; MENU leaves it. A hotkey the GUI ignores would fix it (owner's choice)
-            q.run(700)
-            if not any(re.search(r"New Mode Id 1$", line) for _, line in q.log[mark:]):   # else the panel timed out by itself
-                at = len(q.log)
-                q.press("menu", 150)
-                assert q.wait(r"New Mode Id 1$", 5000, at), q.text()[-2000:]
+            # INFO of the hotkey opened the control panel (mode 28); the launcher closes it, and nothing else
+            assert q.wait(r"New Mode Id 1$", 3000, mark), q.text()[-2000:]
+            at = len(q.log)
             q.run(500)
             q.press("menu", 150)
             assert q.wait(r"New Mode Id 74$", 5000, at), q.text()[-2000:]

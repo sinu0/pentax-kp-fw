@@ -684,6 +684,37 @@ static void wait_release(void) {
     for (int i = 0; i < 200 && any_menu_key(); i++) api->sleep_ms(25);
 }
 
+#define FW_GUI_FACTORY      0x4101FDE0u   /* *(+4) = GuiApp*, *(GuiApp+0xac) = GuiModeManager* */
+#define FW_GUI_ACTIVE_MODE  0x406ED14Cu   /* uint GuiModeManager::GetActiveModeId(mgr) */
+
+/* GuiModeManager* with the active mode in *mode, or 0 while there is no GUI mode yet */
+static uint32_t gui_mode(uint32_t *mode) {
+    uint32_t gui = *(const volatile uint32_t *)(FW_GUI_FACTORY + 4u);
+    if (gui < 0x40000000u || gui >= 0x80000000u) return 0;   /* no GuiApp in DRAM yet */
+    uint32_t mgr = *(const volatile uint32_t *)(gui + 0xACu);
+    if (mgr < 0x40000000u || mgr >= 0x80000000u) return 0;
+    *mode = ((uint32_t (*)(uint32_t))FW_GUI_ACTIVE_MODE)(mgr);
+    return *mode && *mode != 0xFFFFFFFFu ? mgr : 0;
+}
+
+#define MODE_PANEL          28u
+#define KEY_EMULATE(id, val) ((int (*)(uint32_t, uint32_t))0x40A57538u)(id, val)   /* 0 down, 1 up, 0xFF hardware */
+
+static uint32_t mode_before;    /* the GUI mode when INFO was last up */
+
+/* INFO of GREEN+INFO also opens the camera's control panel, before the pause or right after it: MENU closes it */
+static void close_panel(void) {
+    uint32_t mode = 0;
+    if (!mode_before || mode_before == MODE_PANEL) return;
+    for (uint32_t t = 0; t < 400u && !(gui_mode(&mode) && mode == MODE_PANEL); t += 20u) api->sleep_ms(20);
+    if (mode != MODE_PANEL || !api->key_is_down(KPHB_KEY_MAIN)) return;
+    KEY_EMULATE(KPHB_KEY_MENU, 0u);
+    api->sleep_ms(100);
+    KEY_EMULATE(KPHB_KEY_MENU, 1u);
+    api->sleep_ms(50);
+    KEY_EMULATE(KPHB_KEY_MENU, 0xFFu);
+}
+
 static void menu_session(int tab) {
     uint32_t ow, oh, op, ofb = api->osd_get_fb(&ow, &oh, &op);
     int main_on = api->key_is_down(KPHB_KEY_MAIN) != 0;
@@ -778,20 +809,7 @@ static void menu_session(int tab) {
     api->camera_pause(0);
     menu_up = 0;
     api->printf("[MENU] close (OSD1 taken back %u times)\n", retakes);
-}
-
-/* Safe mode (patcher.c): the same stable point as AGENT.KPHB's boot_mark_tick, for a card without the agent */
-#define FW_GUI_FACTORY      0x4101FDE0u   /* *(+4) = GuiApp*, *(GuiApp+0xac) = GuiModeManager* */
-#define FW_GUI_ACTIVE_MODE  0x406ED14Cu   /* uint GuiModeManager::GetActiveModeId(mgr) */
-
-/* GuiModeManager* with the active mode in *mode, or 0 while there is no GUI mode yet */
-static uint32_t gui_mode(uint32_t *mode) {
-    uint32_t gui = *(const volatile uint32_t *)(FW_GUI_FACTORY + 4u);
-    if (gui < 0x40000000u || gui >= 0x80000000u) return 0;   /* no GuiApp in DRAM yet */
-    uint32_t mgr = *(const volatile uint32_t *)(gui + 0xACu);
-    if (mgr < 0x40000000u || mgr >= 0x80000000u) return 0;
-    *mode = ((uint32_t (*)(uint32_t))FW_GUI_ACTIVE_MODE)(mgr);
-    return *mode && *mode != 0xFFFFFFFFu ? mgr : 0;
+    if (!leave) close_panel();   /* a script presses MENU itself (docs/launcher-menu-plan.md) */
 }
 
 /* The `auto=1` apps, 1.5 s after the first GUI mode: early enough that a start it hangs keeps the BOOTING mark, so the
@@ -815,6 +833,7 @@ static void autostart_tick(void) {
     }
 }
 
+/* Safe mode (patcher.c): the same stable point as AGENT.KPHB's boot_mark_tick, for a card without the agent */
 static void boot_mark_tick(void) {
     static uint32_t t0, done;
     uint32_t mode;
@@ -845,6 +864,7 @@ void app_main(const kphb_api_t *a) {
     uint32_t held = 0;
     for (;;) {
         api->sleep_ms(50);
+        if (!api->key_is_down(KPHB_KEY_INFO) && !gui_mode(&mode_before)) mode_before = 0;
         int combo = api->key_is_down(KPHB_KEY_GREEN) && api->key_is_down(KPHB_KEY_INFO) &&
                     !api->key_is_down(KPHB_KEY_SWS) && !api->key_is_down(KPHB_KEY_SWR);
         held = combo ? held + 50u : 0u;
