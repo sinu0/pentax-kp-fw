@@ -12,11 +12,8 @@
  */
 #include <stdint.h>
 #include "kphb_api.h"
+#include "kphb_setting.h"
 
-#define FW_SETTING_FACTORY 0x4105C808u
-#define FW_SETTING_SYNC    0x4072FE70u
-#define FW_SETTING_GET     0x40731F34u
-#define FW_SETTING_SET     0x407305ECu
 #define USER_SET_MAX       0x1AEu
 
 static const kphb_api_t *api;
@@ -43,19 +40,17 @@ static uint32_t parse_u32(const char *s) {
 
 static int get_setting(uint32_t id, uint32_t *out) {
     if (id >= USER_SET_MAX) return 0;
-    uint32_t svc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
-    if (!svc) return 0;
-    /* Do NOT call FW_SETTING_SYNC (0x4072FE70): unlocked 22.7 KB memcpy into svc+0x18 while GUI/AF run */
-    *out = ((uint32_t (*)(uint32_t, uint32_t, uint32_t))FW_SETTING_GET)(svc, id, 0xFFu) & 0xFFu;
+    if (!*(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u)) return 0;
+    *out = setting_read(id);
     return 1;
 }
 
-static int set_setting(uint32_t id, uint32_t val) {
+static int set_setting(uint32_t id, uint32_t val, uint32_t um) {
     if (id >= USER_SET_MAX || val > 0xFFu) return 0;
     uint32_t svc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
     if (!svc) return 0;
     /* FW_SETTING_SET updates both svc+0x18 and *(svc+0x10) for this single ID */
-    ((void (*)(uint32_t, uint32_t, uint32_t, uint32_t))FW_SETTING_SET)(svc, id, val, 0xFFu);
+    ((void (*)(uint32_t, uint32_t, uint32_t, uint32_t))FW_SETTING_SET)(svc, id, val, um);
     return 1;
 }
 
@@ -117,24 +112,25 @@ void app_main(const kphb_api_t *a) {
     api->printf("[FXHOLD] running key=0x%02x setting=0x%x hold=%u\n", key_id, set_id, hold_val);
 
     int active = 0, was_on = api->key_is_down(KPHB_KEY_MAIN) != 0u;
-    uint32_t saved_val = 0;
+    uint32_t saved_val = 0, um = 0;   /* um: the user mode it was saved from; the mode dial may turn while the button is held */
     while (!api->stop_requested()) {
         int combo = api->key_is_down(KPHB_KEY_GREEN) && api->key_is_down(KPHB_KEY_INFO);
         int down = !combo && (api->key_is_down(key_id) != 0u) && !(was_on && !api->key_is_down(KPHB_KEY_MAIN));   /* power off: restore first */
         if (down && !active) {
-            if (get_setting(set_id, &saved_val) && set_setting(set_id, hold_val)) {
+            um = *(const volatile uint32_t *)FW_USER_MODE;
+            if (get_setting(set_id, &saved_val) && set_setting(set_id, hold_val, um)) {
                 active = 1;
                 api->printf("[FXHOLD] active: set 0x%x=%u (saved=%u)\n", set_id, hold_val, saved_val);
             }
         } else if (!down && active) {
-            set_setting(set_id, saved_val);
+            set_setting(set_id, saved_val, um);
             active = 0;
             api->printf("[FXHOLD] released: restored 0x%x=%u\n", set_id, saved_val);
         }
         api->sleep_ms(25);
     }
     if (active) {
-        set_setting(set_id, saved_val);
+        set_setting(set_id, saved_val, um);
         api->printf("[FXHOLD] restored on stop 0x%x=%u\n", set_id, saved_val);
     }
     api->printf("[FXHOLD] stopped\n");
