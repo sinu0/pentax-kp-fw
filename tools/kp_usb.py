@@ -125,6 +125,8 @@ BLOCKED_SHELL_PREFIXES = (
     "MED_NF", "MED_MW", "MED_MRW", "MED_MINIT", "MED_DEL", "MED_FW", "MED_FP",
     "MED_RM", "MED_COPY", "MED_UTEST", "MED_DMTEST",
     "SYS_WRITE", "SYS_VENDOR", "SYS_CC", "SYS_CRASH",
+    "SYS_RCF", "SYS_SCRIPT", "SYS_REG", "SYS_DMACOPY", "SYS_DMAFILL", "SYS_GPIO", "SYS_CHIPSEL",
+    "SYS_COPYINFO", "MED_MKDIR", "MED_FOPEN",
 )
 BLOCKED_SHELL_SUBSTRS = ("FORMAT", "FWUP", "NAND", "EEPROM", "FLASH")
 
@@ -134,7 +136,8 @@ def check_shell_cmd(cmdline: str) -> str:
     if not s:
         raise PtpError("empty shell command")
     tok = s.split()[0].upper()
-    if any(tok.startswith(p) for p in BLOCKED_SHELL_PREFIXES) or any(k in tok for k in BLOCKED_SHELL_SUBSTRS):
+    # The firmware's shell unquotes a word: "MED_mwrite" with the quotes would pass as a name below
+    if tok[0] in "\"'" or any(tok.startswith(p) for p in BLOCKED_SHELL_PREFIXES) or any(k in tok for k in BLOCKED_SHELL_SUBSTRS):
         raise PtpError(f"refusing potentially persistent/destructive shell command: {tok}")
     return s
 
