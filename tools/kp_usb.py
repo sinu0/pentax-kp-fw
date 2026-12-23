@@ -60,6 +60,7 @@ SYNC = {
     "focstack.kphb":  "C:\\KPHB\\APPS\\FOCSTACK.KPH",
     "staraf.kphb":    "C:\\KPHB\\APPS\\STARAF.KPH",
     "fwlog.kphb":     "C:\\KPHB\\APPS\\FWLOG.KPH",
+    "snap.kphb":      "C:\\KPHB\\APPS\\SNAP.KPH",
 }
 
 CMD, DATA, RESP, EVENT = 1, 2, 3, 4

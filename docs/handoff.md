@@ -207,7 +207,10 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [ ] Test eye AF on the KP: AF area = face detection in live view, `eye_af_side` 1 and 2, which physical eye is which
 - [ ] Eye frame on the LCD and "always the eye" with a guard (code cave or app); eye AF in movie AF-C
 - [x] Focus bracketing with fine focus in one app (`focstack.kphb`, live view only)
-- [ ] Scripts tab in the launcher (`camctl_drivefocus`, `rlsdrv_rls` and other shell commands from `C:\script\*.TTL`; reuse the agent's safe command filter)
+- [x] Scripts tab in the launcher (`camctl_drivefocus`, `rlsdrv_rls` and other shell commands from `C:\script\*.TTL`; reuse the agent's safe command filter): `docs/launcher-menu-plan.md` "Scripts tab", `tests/test_qemu_scripts.py`; `rlsdrv_rls` refused (decision #43)
+- [ ] KP test, Scripts tab (live view, AF lens): the two-step focus script of `docs/launcher-menu-plan.md`: does the control panel close, the lens move twice, and the tab then say `done, commands 5`? Then the picture script from the status screen: one picture, shutter not held after it
+- [ ] Owner: decide on `rlsdrv_rls` in scripts (decision #43)
+- [ ] Close the gaps in the `shell` deny list for USB (`kphb_shell.h`, `tools/kp_usb.py`, `studio/server/src/ptp.rs`): `SYS_rcf` (registers any address as a command), `SYS_script`, `SYS_reg set`, `SYS_dmafill`/`SYS_dmacopy`, `MED_mkdir A:\...`, `MED_fopen` pass it (scripts have an allow list, so not these); the two host copies also miss the quoted-name case that `kphb_shell.h` now refuses
 - [ ] KP test, Fine Focus and Stack (tripod, live view, AF lens, lever on AF, drive Single): start it in the launcher, RAW, RIGHT/LEFT: does the picture change focus, and which way is nearer? INFO, RAW: a stack of 3-5 frames, sharp in different places, no refocus between them, lens back at the start
 - [ ] KP test, same app: a short RAW press during a stack stops it; afterwards the half press focuses again and the menu's AF button setting is as before; power switch off during a stack, then on: the same
 - [ ] KP test, power switch off inside USER Mode BOX, Grad ND, Astro Process, and while Fx While Pressed is held: the app closes, the held setting is back
@@ -309,7 +312,8 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [ ] Name the GetAllCondition words by diffing dumps taken while turning one dial at a time (`./kp usb condition -o`)
 - [x] Write a `fwlog` KPHB app: copy the firmware's `Log()` output (ring buffer or a hook) to `C:\KPHB\FW.LOG`, so KP runs can be diffed against QEMU logs (also the way to catch the P-mode live-view reset)
 - [ ] KP test, Firmware log: start it in the launcher, provoke the P-mode live-view reset, then read the end of `KPHB\FW.LOG` on the computer (does the camera write lines at idle, and is the last second before the reset there?)
-- [ ] Write a `snap` KPHB app: on a key, save the task list, LCD/OSD layer registers, AudioDriver/AudioService structs and GIC enable/pending bits to the card; compare with QEMU in the same state
+- [x] Write a `snap` KPHB app: on a key, save the task list, LCD/OSD layer registers, AudioDriver/AudioService structs and GIC enable/pending bits to the card; compare with QEMU in the same state (`snap.kphb`: RAW appends to `KPHB\SNAP.TXT`; `tests/test_qemu_snap.py`; the comparison is the next line)
+- [ ] KP test, State snapshot: start it in the launcher, press RAW in the status screen, in live view and in playback, copy `KPHB\SNAP.TXT`, then diff it with a QEMU run in the same modes (GIC enable words, OSD layers, audio driver, tasks one side lacks)
 - [ ] Dump the lens ROM from RAM on the KP for every lens (no photo needed), then `--lens file:DUMP` in QEMU (with the tag 0x207 path as a fallback)
 - [ ] Record the CC<->lens exchange during AF and aperture moves on the KP, for a lens model that answers like the real lens
 - [ ] Save real live-view luma/chroma frames (main layer 0x200C4210) to the card and feed them to `kp-framesrc` (histogram, peaking, eye AF on real content; faces for the detector)
