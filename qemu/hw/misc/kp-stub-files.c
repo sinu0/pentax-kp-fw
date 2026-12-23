@@ -15,6 +15,7 @@
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "qapi/visitor.h"
+#include "system/reset.h"
 #include "kp-hook.h"
 
 /* FatFileSystemWrapper methods: (this, ...) -> 1 ok / 0 failed, error code in this+8 */
@@ -35,6 +36,9 @@
 #define FIND_NEXT 0x4041F644   /* (record, search) */
 #define FIND_CLOSE 0x4041FAF4  /* (search) */
 #define SD_OPEN 0x404DA208     /* SdMemoryDriver open (driver): +0x31 initialized, +0x36 card kind (1 SD) */
+#define MOVIE_READ 0x40320DC4  /* H264ContentsReadService::EventStreamDataRead: one GOP and its sound, in the file task */
+#define SLEEP 0x4074036C       /* (ms): the calling task sleeps */
+#define MOVIE_READ_MS 100      /* [G] a GOP is up to 1.5 MB */
 #define MEDIA_SERVICE 0x41002704  /* MediaConnectionService*: +0xc drive table (24 bytes, letter at +4), +0x18 count */
 
 enum { OK = 0, BAD_HANDLE = 2, FAILED = 4, NOT_FOUND = 5 };
@@ -537,6 +541,35 @@ static bool sd_open(ARMCPU *cpu, void *opaque)
     return false;
 }
 
+/*
+ * The card takes a while to read a movie: the file task sleeps before each GOP. With no delay the third GOP arrives while the
+ * first one's sound plays and before AudioService has queued the second one's, and the firmware then plays the third in
+ * its place (FUN_406E494C sets the driver's next buffer whenever that is empty).
+ */
+static struct { bool asleep; uint32_t regs[4], lr; } movie_wait;
+
+static bool movie_read(ARMCPU *cpu, void *opaque)
+{
+    CPUARMState *env = &cpu->env;
+
+    movie_wait.asleep = !movie_wait.asleep;
+    if (!movie_wait.asleep) {              /* back from SLEEP: run the function with its own arguments */
+        memcpy(env->regs, movie_wait.regs, sizeof(movie_wait.regs));
+        env->regs[14] = movie_wait.lr;
+        return false;
+    }
+    memcpy(movie_wait.regs, env->regs, sizeof(movie_wait.regs));
+    movie_wait.lr = env->regs[14];
+    env->regs[0] = MOVIE_READ_MS;
+    env->regs[14] = MOVIE_READ;
+    return kp_jump(cpu, SLEEP);
+}
+
+static void movie_reset(void *opaque)
+{
+    movie_wait.asleep = false;
+}
+
 static bool unsupported(ARMCPU *cpu, void *what)
 {
     char name[PATH];
@@ -560,7 +593,7 @@ void kp_stub_files_init(const char *firmware_dir, const char *sdcard)
         { SEEK, op_seek }, { TELL, op_tell }, { DELETE, op_delete }, { MKDIR, op_mkdir },
         { GET_ATTR, op_get_attr }, { CAPACITY, op_capacity }, { CAPACITY_2, op_capacity, (void *)1 },
         { STAT_PATH, op_stat_path }, { STAT_HANDLE, op_stat_handle }, { FIND_FIRST, op_find_first },
-        { FIND_NEXT, op_find_next }, { FIND_CLOSE, op_find_close }, { SD_OPEN, sd_open },
+        { FIND_NEXT, op_find_next }, { FIND_CLOSE, op_find_close }, { SD_OPEN, sd_open }, { MOVIE_READ, movie_read },
         { 0x4041F004, unsupported, (void *)"remove directory" }, { 0x4041F080, unsupported, (void *)"rename" },
         { 0x4041F14C, unsupported, (void *)"set attributes" }, { 0x4041FD68, unsupported, (void *)"set file time" },
     };
@@ -580,6 +613,7 @@ void kp_stub_files_init(const char *firmware_dir, const char *sdcard)
     files = object_new("container");
     object_property_add_child(qdev_get_machine(), "kp-files", files);
     object_property_add(files, "free-kb", "uint32", free_kb_get, free_kb_set, NULL, NULL);
+    qemu_register_reset(movie_reset, NULL);
     for (int i = 0; i < ARRAY_SIZE(hooks); i++) {
         kp_hook(hooks[i].addr, KP_DC, hooks[i].fn, hooks[i].opaque);
     }
