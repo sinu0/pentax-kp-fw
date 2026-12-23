@@ -3,18 +3,19 @@
 import { $, el, on, apiRaw } from "./core.js";
 import { parseMods, modStateText } from "./logic.js";
 
-let busy = false;
+let busy = false, last = [];
 async function mod(args = "") {
   if (busy) return;
-  busy = true;
+  busy = $("#mods").inert = true;
   $("#mods").setAttribute("aria-busy", "true");
   const j = await apiRaw("/api/cmd", { lines: [`mod ${args}`.trim()] });
-  busy = false;
+  busy = $("#mods").inert = false;
   $("#mods").removeAttribute("aria-busy");
   const r = j.ok === false ? { ok: false, msg: j.error, mods: [] } : parseMods(j.out ?? "");
   $("#mods-msg").textContent = r.msg || (r.mods.some((m) => m.state === "restart") ? "Save, then switch the camera off and on for the ones that need a restart." : "");
   $("#mods-msg").classList.toggle("err", !r.ok);
-  if (r.mods.length) render(r.mods);
+  if (r.mods.length) last = r.mods;
+  render(last); // no answer: back to what the camera said last, not what was clicked
   return r;
 }
 
