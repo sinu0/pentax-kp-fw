@@ -4,7 +4,7 @@ unpacked.log
 __pycache__/
 .venv/
 ext/
-# Ricoh product photo used by qemu view and Studio; local only (copyright)
+# Ricoh's product photo, used before kp_body.jpg; never commit it (copyright)
 emu/kp/kp_rear.jpg
 # Per-camera calibration backups from Development Menu2 (serial/MAC/calibration, local only)
 camera-backup/

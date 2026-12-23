@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB_DIR = ROOT / "studio/web"
-BODY_JPG = ROOT / "emu/kp/kp_rear.jpg"
+BODY_JPG = ROOT / "emu/kp/kp_body.jpg"
 
 
 class Handler(BaseHTTPRequestHandler):

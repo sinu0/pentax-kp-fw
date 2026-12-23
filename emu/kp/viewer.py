@@ -6,8 +6,7 @@ A subclass runs the machine in `_run` and implements the key, dial and state hoo
 page are queued and applied by the run thread.
 
     GET  /           the page (interactive Pentax KP rear body + inline JS/CSS)
-    GET  /body.jpg   rear photo of the black Pentax KP, 905x695 (emu/kp/kp_rear.jpg; not in git: it is
-                     Ricoh's product photo. Without it the hotspots sit on a plain grey body)
+    GET  /body.jpg   rear photo of a silver Pentax KP, 905x695 (emu/kp/kp_body.jpg, CC BY-SA 4.0, credit in README.md)
     GET  /frame.png  the latest LCD frame (overlaid into the body's LCD window)
     GET  /stream.mjpg  multipart/x-mixed-replace JPEG stream of the LCD, one part per changed frame (only when
                      the viewer has a `stream`, see emu/targets/qemu_view.py); the page shows it instead of polling /frame.png
@@ -28,7 +27,7 @@ from urllib.parse import parse_qs, urlparse
 
 from emu.kp.keys import DIAL_POSITIONS, NAMES, ROTARY, parse_dial
 
-BODY_IMAGE = Path(__file__).with_name("kp_rear.jpg")
+BODY_IMAGE = Path(__file__).with_name("kp_body.jpg")
 
 MAX_UPLOAD = 500 << 20
 VIDEO_EXT = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".mpg", ".mpeg", ".gif"}   # what /upload takes
@@ -55,15 +54,15 @@ BUTTONS = [
 ]
 _BY_LABEL = {label: names for label, names, _ in BUTTONS}
 
-# Hotspots mapped onto kp_rear.jpg (905x695, black Pentax KP), coordinates in % (left, top, width, height, shape, kind, target, title)
+# Hotspots mapped onto kp_body.jpg (905x695), coordinates in % (left, top, width, height, shape, kind, target, title)
 # kind: "key" (momentary), "toggle" (lever toggle), "dial" (mode dial), "sfd" (smart function dial), "rotary" (rd/sd)
 HOTSPOTS = [
     # Top dials & levers
-    (4.0, 19.5, 14.5, 10.5, "rect", "dial", "dial", "Mode dial (click or scroll)"),
-    (55.2, 19.0, 14.0, 8.5, "rect", "sfd", "sfd", "Smart Function Dial (click or scroll)"),
-    (59.5, 26.2, 8.8, 5.2, "rect", "toggle", "Live view", "Live View lever (click to toggle, L)"),
-    (71.5, 25.0, 6.4, 5.2, "round", "key", "Release", "Shutter release (click/hold; Shift+click = Half press, S / Space)"),
-    (78.0, 24.0, 12.2, 6.4, "rect", "rotary", "sd", "3rd Setting dial (left/right click or scroll)"),
+    (5.4, 17.0, 13.4, 11.8, "rect", "dial", "dial", "Mode dial (click or scroll)"),
+    (55.0, 16.2, 14.0, 8.4, "rect", "sfd", "sfd", "Smart Function Dial (click or scroll)"),
+    (60.6, 24.2, 7.8, 5.0, "rect", "toggle", "Live view", "Live View lever (click to toggle, L)"),
+    (71.8, 21.4, 7.6, 5.6, "round", "key", "Release", "Shutter release (click/hold; Shift+click = Half press, S / Space)"),
+    (77.8, 22.8, 12.0, 6.8, "rect", "rotary", "sd", "3rd Setting dial (left/right click or scroll)"),
     # Rear upper buttons & thumb dial
     (9.8, 31.2, 5.6, 7.4, "round", "key", "Erase", "Fx2 / Erase (Backspace)"),
     (60.4, 33.8, 12.8, 6.4, "rect", "rotary", "rd", "Rear E-Dial (left/right click or scroll)"),

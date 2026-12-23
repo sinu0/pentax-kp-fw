@@ -516,7 +516,7 @@ async fn send_file(path: PathBuf) -> Response {
 }
 
 async fn body_jpg(State(app): S) -> Response {
-    send_file(app.root.join("emu/kp/kp_rear.jpg")).await
+    send_file(app.root.join("emu/kp/kp_body.jpg")).await
 }
 
 async fn static_file(State(app): S, uri: Uri) -> Response {

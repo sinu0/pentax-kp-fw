@@ -137,3 +137,5 @@ Doom also needs these:
 ## License
 
 GPL-2.0 (`LICENSE`), the same as QEMU, on which the emulator board in `qemu/` is built.
+
+The camera photo `emu/kp/kp_body.jpg` is not under the GPL: [Rückseite Pentax KP](https://commons.wikimedia.org/wiki/File:2017123010_Rueckseite_Pentax_KP_2017.jpg) by VSchagow, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0), cropped, straightened and made smaller here; this version has the same licence.

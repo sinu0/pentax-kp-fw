@@ -81,7 +81,7 @@ Visual reference mockups are saved in the repo:
 - **Browser WebGL2 (`studio/web/`)**:
   - Uploads `Y` (`R8`, 720×480) + `UV` (`RG8`, 360×240) + cached `OSD0`/`OSD1` (`RGBA8`) directly to GPU textures. The `LV ½` toggle (key 4) asks for the LV at half size (`Y` 360×240, `UV` 180×120), scaled to the OSD by the GPU.
   - Fragment shader computes BT.601 `NV12 -> RGB`, layer compositing (`LV+OSD` / `Clean LV` / `OSD only`), **Sobel Focus Peaking**, **animated Zebras**, **Atomos-style False Color IRE**, a CPU **luma Waveform** card (`W`, NV12 Y, only without LV JPG like the histogram), **Onion-Skin**, **Split A|B**, **Loupe 2×/4× + Pan**, and **Flip** in <0.5 ms on GPU.
-  - Reuses existing interactive KP rear body (`emu/kp/kp_rear.jpg` + 17 hotspot coordinates from `emu/kp/viewer.py`) in the `Tools` tab (KP Body).
+  - Reuses existing interactive KP rear body (`emu/kp/kp_body.jpg` + 17 hotspot coordinates from `emu/kp/viewer.py`) in the `Tools` tab (KP Body).
 
 ### Fast Frame Opcode Specification: `0x9F0A KPHB_FRAME` (Camera-side in `agent.c`)
 
@@ -144,7 +144,7 @@ Currently `./kp usb screen` issues 4 separate PTP transactions totaling ~3.3 MB/
 1. Create Cargo project under `studio/server/` (Rust toolchain already installed at `/usr/bin/rustc` & `/usr/bin/cargo`):
    - `src/ptp.rs`: `nusb` USB PTP transport (`25fb:017f`), session open/close, all `0x9F00..0x9F0A` + stock/vendor opcodes, zero-flash safety guards (mirroring `agent.c` & `kp_usb.py`).
    - `src/worker.rs`: dedicated async/thread USB loop with hot-plug auto-reconnect and **high-priority command channel** preempting `KPHB_FRAME` polling.
-   - `src/http.rs`: `axum` static server for `studio/web/`, `/body.jpg` (optional `emu/kp/kp_rear.jpg`), REST/WS JSON API for commands & state, and **binary WebSocket `/ws/feed`** streaming raw `KFRM` frames (NV12 + delta OSD) with backpressure (drop stale frames rather than queuing lag!).
+   - `src/http.rs`: `axum` static server for `studio/web/`, `/body.jpg` (optional `emu/kp/kp_body.jpg`), REST/WS JSON API for commands & state, and **binary WebSocket `/ws/feed`** streaming raw `KFRM` frames (NV12 + delta OSD) with backpressure (drop stale frames rather than queuing lag!).
    - `--demo` CLI flag for camera-less UI testing.
 2. Upgrade `studio/web/` to match `docs/mockups/studio-main.jpg` 1:1 (clean Studio design system across all tabs) and add real **NV12 (`Y` R8 + `UV` RG8) + OSD0/OSD1 RGBA8** WebGL2 shader decoding + client-side OSD RLE decoder.
 3. Add `./kp studio` shortcut in `./kp`.
@@ -190,7 +190,7 @@ Implement clean, cancellable job runner in Rust (`src/jobs.rs`) with live WebSoc
 5. **RAM Setting Presets**: snapshot & restore curated `SettingDataService` IDs (validated safe IDs only, RAM-only).
 
 ### Stage 6 — `Tools` tab (KP Body, Developer; was `KP Body` and `Dev / Logs`), and `OBS / v4l2loopback`
-1. **`KP Body` (in `Tools`)**: connect the 17 rear-body hotspots (`emu/kp/kp_rear.jpg`) + embedded live WebGL2 LCD canvas to real `KPHB_CMD` hold/release/dial RPCs.
+1. **`KP Body` (in `Tools`)**: connect the 17 rear-body hotspots (`emu/kp/kp_body.jpg`) + embedded live WebGL2 LCD canvas to real `KPHB_CMD` hold/release/dial RPCs.
 2. **`Developer` (in `Tools`, was `Dev`)**: live `KPHB_LOG` (`0x9F09`) stream, interactive debug shell with dual safety guard, `C:\`/`A:\`/`E:\` file browser, 1-click KPHB sync & `spawn` (`LVHIST`, `DOOM`, etc.).
 3. **Virtual Webcam (`OBS / v4l2`)**: optional Rust output sink converting `NV12` (Clean LV) into Linux `v4l2loopback` (`/dev/videoN`, YUYV or NV12) so OBS / Zoom / Meet can use the Pentax KP directly over USB with no capture card.
 
