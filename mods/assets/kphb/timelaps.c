@@ -313,7 +313,7 @@ static void series(void) {
         if (left > 0 && !quit) {
             put_s(put_u(put_s(line[2], "next picture in "), ((uint32_t)left + 999u) / 1000u), " s   RAW: stop");
             hud(1);
-            nap(left < 100 ? (uint32_t)left : 100u);
+            nap(left < 20 ? (uint32_t)left : 20u);   /* until then our box is off after the camera has drawn its screen again */
             continue;
         }
         if (!wait_status(60000u)) { if (!quit) why = "the status screen is gone"; }   /* a menu may be open for a minute */

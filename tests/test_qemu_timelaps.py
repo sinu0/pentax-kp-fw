@@ -94,10 +94,15 @@ def main():
                 by its blue line, 410 px from (4, 298)."""
                 q.press("sws", 200)
                 q.run(1200)
-                w, h, px, colours = q.screendump(Path(td) / "lcd.png")
-                step = len(px) // (w * h)
-                assert colours > 50, "the LCD is off"
-                return all(px[(298 * w + x) * step:][:3] == bytes((0x40, 0x90, 0xFF)) for x in (6, 200, 412))
+                seen = 0
+                for _ in range(5):      # when the camera draws its screen again, the box is off for a moment
+                    w, h, px, colours = q.screendump(Path(td) / "lcd.png")
+                    step = len(px) // (w * h)
+                    assert colours > 50, "the LCD is off"
+                    seen += all(px[(298 * w + x) * step:][:3] == bytes((0x40, 0x90, 0xFF)) for x in (6, 200, 412))
+                    q.run(130)
+                assert seen in (0, 4, 5), f"the box flickers: there in {seen} of 5 pictures"
+                return seen > 0
 
             assert q.wait(r"New Mode Id 1$", 15_000), q.text()[-1500:]
             assert q.wait(r"\[TIMELAPS\] running", 8000), q.text()[-1500:]
