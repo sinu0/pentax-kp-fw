@@ -205,8 +205,8 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [ ] AHIP model (`kp-stub-ahip.c`): report a face from the picture source, so face AF can be tested in QEMU
 - [ ] KP (owner): does holding the shutter through the end of a movie start a second clip? QEMU does
 - [x] QEMU: find which movie-standby blocks the emulator never frees, so LV after movie allocates over the KPHB slots 0x48000000..0x49C00000 and hangs (`docs/stage4-stage6.md`; the real KP is fine, 4 cycles checked). None: Pool 0 free total is constant over LV/movie cycles; the walk down is the firmware's first-fit pool (seen with agent lever holds, matches the KP overwrite), `tests/test_qemu_pool_cycles.py`
-- [ ] Reserve the KPHB slots in Pool 0 at boot (hardening: nothing keeps the firmware from handing them out under heavy pool use)
-- [ ] Measure the lowest IMAGE-pool address during movie recording in QEMU (the free-RAM proof covers live view and stills only; KPHB app slots are 0x48000000..0x49C00000); REC start measured 2026-11-27: lowest 0x5B6E9800, re-confirmed 2026-11-28 with the fixed probe (`docs/stage4-stage6.md`); remeasure once the encoder runs (S1 step 3) — 2026-11-30: 0x5B6E9800 with the codec waits skipped, but no frame is encoded; needs the codec model (`docs/stage4-stage6.md`)
+- [x] Reserve the KPHB slots in Pool 0 at boot — not needed: every app is relocatable and the loader puts it into a pool block of its own
+- [x] Measure the lowest IMAGE-pool address during movie recording in QEMU (the free-RAM proof covers live view and stills only; KPHB app slots are 0x48000000..0x49C00000); REC start measured 2026-11-27: lowest 0x5B6E9800, re-confirmed 2026-11-28 with the fixed probe (`docs/stage4-stage6.md`); remeasure once the encoder runs (S1 step 3) — 2026-11-30: 0x5B6E9800 with the codec waits skipped, but no frame is encoded; needs the codec model (`docs/stage4-stage6.md`) — measured 2026-12-23 with real clips: 0x5B22F000 in the first clip, 0x4ABB0800 in the second, 0x44DB9800 in the third, free total the same after each (first fit walks down, no leak)
 - [ ] Owner: find what resets the camera / loses the shot after changing a setting in P-mode live view (bisect: histogram off, Mods off one by one, startup.ttl off = debug mode only)
 - [ ] Check on the KP: Doom with 43 ms buffers and the DMA kick (0x4055f584) has no gaps (SOUND.LOG kicks/stalls); QEMU now gives starts=1 kicks=0 stalls=0 with done ~= play ms / 43, so any KP kicks or stalls are a real IRQ-vs-next-buffer race (the KP stall had next set and drv+0x5e 1), not the emulator's
 - [ ] Doom music (MUS -> OPL) if wanted
@@ -243,7 +243,7 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [ ] Owner: decide whether to try a `[SAVE_NANDFS]`-only card on the KP (door-open cold boot; read-only by static check and in the emulator, not on hardware)
 - [x] Fix the NAND geometry stub (+0x48 = sectors per page) so `SAVE_NANDFS` runs in the emulator (`tests/test_soc_save_nandfs.py`: no NAND write before the power-off, the power-off writes as a normal one; developers-mode.md)
 - [x] Add a `door-open` property to `kp-keys.c` and port `test_soc_save_nandfs.py` to QEMU (`tests/test_qemu_save_nandfs.py`; `-machine kp,flash=FILE` added; developers-mode.md)
-- [ ] Plan the QEMU + Rust level-2 emulator (decision #27) from a recon of qemu-expeed and QEMU's Rust device support
+- [x] Plan the QEMU + Rust level-2 emulator (decision #27) from a recon of qemu-expeed and QEMU's Rust device support
 - [ ] Drop `emu/soc/kp_rear.jpg` from history (commit 83a45d5) before any public push
 - [x] Move the local, git-ignored `emu/soc/kp_rear.jpg` to `emu/kp/kp_rear.jpg` in the main checkout (Studio's KP Body tab and `qemu view` look there now)
 - [x] QEMU test for the CC AF-sensor start-up: M100 found, no AF errors for 300 ms, no lens and KAF (was test_soc_afsensor; needs the CC's cc_Log lines on QEMU) (done: `tests/test_qemu_afsensor.py`)
@@ -280,7 +280,7 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [ ] MJPEG: find why some clips encode at 75-89 ms/frame (4-6 fps) while others take 8-9 ms (candidates from the code and the new `enc/max/sub/fail` log fields: docs/mjpeg-video.md "Throughput rework"; read them in the KP test)
 - [x] MJPEG: find where still LV picks the sensor drive mode (the 0x406795CC patch leaves the LV vsync at 59.8/s) and why eDebugLiveViewMode=6 does not give 3000x2000 on the KP
 - [x] MJPEG 3K (branch `mjpeg-3k`, 2026-12-01, QEMU + static): the eDebugLV flag gives drive mode 0x24 / 3000x2000 whenever it is written before the LV session is set up, nothing in the firmware resets it; the KP's 2000x800 "3K" means the flag came after LV entry. The app now refuses such a clip, shows a hint, logs the arming state and gives the 6096x4144 slot size back (docs/mjpeg-video.md "True 3K")
-- [ ] Review and merge `mjpeg-3k` into `mjpeg-slots` (sensor-mode part of mjpeg.c, three main-loop calls, test_qemu_mjpeg step 4)
+- [x] Review and merge `mjpeg-3k` into `mjpeg-slots` (sensor-mode part of mjpeg.c, three main-loop calls, test_qemu_mjpeg step 4)
 - [x] KP (owner): 3K test, 4 steps in docs/mjpeg-video.md "True 3K": expect `sensor mode=36 sync=25 ... dbg=1:6`, `SRC:3000x2000`, a 2992x1680 clip; note `vd/s*10` (75 or 150) — done 2026-12-01: `mode=36 sync=25 dbg=1:6`, `vd/s*10` 149-157 (15 fps), MJP_0050/0051 2992x1680 at 15.0 fps, enc 13 ms, drop 0, pink 0; `cpw=39/41/to` on every frame (ColorProcess never idle within 40 ms in 0x24)
 - [x] MJPEG: opening the launcher (GREEN+INFO) while the app runs moves it to the next preset when GREEN goes down first (seen in QEMU: preset 3 -> 4); take GREEN on release without INFO — done (branch `mjpeg-next`)
 - [x] KP (owner): 3K tear check: a fast pan in preset 3 (ColorProcess status stays busy in mode 0x24, so the idle wait times out at 40 ms every frame; check frames for a seam), and the preset 5 pan for the still-LV tear fix (not recorded yet) — done 2026-12-01: 3K 24p pan `MJP_0058` 24.00 fps, no seam, no duplicates (wait cut to 12 ms in 3K); still-LV preset 5 `MJP_0052` `cpw=7/10/to0`
@@ -453,7 +453,7 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] KP (owner): time Grad ND on a pair of 24 MP DNGs (icount counts instructions, not memory waits)
 
 ### Ideas ([ideas.md](ideas.md))
-- [ ] Owner: pick from the list (suggested first: pre-record in MJPEG, trigger on movement)
+- [x] Owner: pick from the list (suggested first: pre-record in MJPEG, trigger on movement)
 - [ ] KP (owner), read only: does the chip have NEON (MVFR0/MVFR1 from an app with VFP on)
 
 ### Motion Shot (`motion.kphb`)
