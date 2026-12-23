@@ -1934,6 +1934,8 @@ static void store_tail(rec_t *r, uint32_t per_us) {
         r->cur = g_ring + (g_ring_head & (RING_BLKS - 1u)) * g_blk_size;
         r->pos = 0u;
     }
+    n = aud_due(end, n);  /* again: the sound ring may have gone round while the card was waited for */
+    if (!n) return;
     put_audio(r, n);
     if (r->go) go_submit(r);
 }
@@ -2604,7 +2606,7 @@ static int preset_list(void) {
         if (depth > 1) api->camera_pause(0);
         return 0;
     }
-    uint32_t w, h, pitch, fb = api->osd_get_fb(&w, &h, &pitch), sel = g_preset, q = g_quality_pct, pre = g_prerec_s, go = g_prerec_go, mot = g_motion, was = 0xFFu, act = 0u;
+    uint32_t w, h, pitch, fb = api->osd_get_fb(&w, &h, &pitch), sel = g_preset, q = g_quality_pct, pre = g_prerec_s, go = pre ? g_prerec_go : 0u, mot = g_motion, was = 0xFFu, act = 0u;
     osd0_hide();
     api->printf("[MJPEG] list open\n");
     list_draw(sel, q, pre, go, mot);
