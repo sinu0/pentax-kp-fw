@@ -30,7 +30,7 @@ These take DNG shots from the newest DCIM folder and only read them. The new DNG
 |---|---|---|
 | Fine Focus and Stack | Moves the focus in small steps, takes a focus stack. AF lever on AF | Opens the focus keys (the box on the screen lists them); again: starts the stack |
 | Motion Shot | A picture whenever something moves. Tripod, focus first | Arms and disarms |
-| LV histogram | Brightness histogram; the last bar is red when more than 1 % is burnt out | |
+| LV waveform | Brightness (bottom to top) for every place left to right in the picture, so it shows *where* it is too bright; red at the top = burnt out. The camera has its own histogram | |
 | Tone Curve | The tone curve in use | |
 | Star FWHM | Size of the brightest star in the middle: smaller is sharper | |
 | Star AF | The same, and focuses on that star | Starts the focus sweep |

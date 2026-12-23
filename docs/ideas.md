@@ -17,8 +17,8 @@ them are in [features.md](features.md); native-menu ideas in [native-menu.md](na
 
 ## More to try later
 - **Sound in MJPEG clips**: a second AVI stream from the movie audio driver. QEMU now makes a 1 kHz tone, so sync can be tested. M.
-- **Waveform and false colour** on the camera, as Studio has them: waveform is cheap at 10 Hz; false colour needs per-pixel work
-  on the display layer, so only for a frozen frame. S and M.
+- **Waveform and false colour** on the camera, as Studio has them: waveform built 2026-12-23 (`lvhist.kphb`); false colour needs per-pixel work
+  on the display layer, so only for a frozen frame. M.
 - **Blend the shots in the camera**: built 2026-12-23 in `startrail.kphb`: HDR / low noise (hand-held too) and focus stack. Open: panorama
   from the same alignment (the picture gets larger than one frame, so a new DNG header). M.
 - **Focus map after a stack**: which frame is sharp where, from the reduced previews, so a gap shows before the tripod moves. M.
