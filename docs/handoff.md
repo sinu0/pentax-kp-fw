@@ -27,7 +27,7 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
    d. Preset 4 (1080p50 True): `rot 1`, `pink=0`.
    e. Movie lever position (movie standby LV), one clip: `rot 1`, no duplicate frames, no tear on a pan.
    f. Studio: MJPEG folder thumbnails, a clip over 256 MB plays (loading %) and downloads.
-Between card syncs: `./kp e2e smoke`. Decisions waiting: #39 (safe mode: confirm the 5 s window and the retry), the AF-C mods.
+Between card syncs: `./kp e2e smoke`. Decisions waiting: the AF-C mods (#39, safe mode, confirmed 2026-12-23).
 
 ## Day 2026-11-30: Studio + emulator reliability pass (owner away, camera untouched)
 
@@ -441,7 +441,7 @@ checked before the write and read back after, as `./kp e2e mods` does from the h
 - [x] Mark `movie_progressive` unsafe: off by default in MODS.INI and the menu's Mods tab, with a warning (it hangs 1080 recording on the KP); rework only after the encoder load is understood (done as retirement on branch `retire-progressive`, see below)
 - [ ] KP (owner, decision #23: a new firmware mod): `mjpeg.kphb` (Gemini; owner approved and merged into emu-level1 2026-11-30; `docs/mjpeg-video.md` on that branch): `mjpeg.kphb` records MJPEG AVI with the hardware JPEG codec from the full-size LV buffer, around the H.264 level-4.1 limit (2K 24p, 2.5K 1:1 30p, 3K 7.5p, true 1080p50, 720p100 / 540p150 / 480p200 slow motion); `test_qemu_mjpeg` re-run green by Claude (6 clips, bench, stock instruction restored). Review notes: it patches `SelectSensorDriveMode` 0x406795CC (.text) at runtime, so pick the preset before the first LV entry (I-cache); QEMU has no sensor, so real frame rates, heat and SD speed are KP-only (run its HW Bench preset first); keep the Studio LV feed off while recording (it shares the JPEG codec); no sound. Test plan in that doc
 - [x] Owner: two retirements of `movie_progressive` exist (`retire-progressive`, rebased and tested; Gemini's `movie-progressive`, older base, also deletes `mods/video_1080p60.py`); keep one, drop the other (owner 2026-11-30: retire it; `retire-progressive` merged, `video_1080p60.py` deleted; Gemini's `movie-progressive` branch is superseded)
-- [x] Merge branch `safe-mode`: the patcher writes `C:\KPHB\BOOTING`, the agent (5 s after the GUI has a mode; menu 6 s) deletes it, a caught fault writes it again; a mark found at boot = one boot without MODS.INI (decision #39 needs owner confirmation; KP check below, not yet run)
+- [x] Merge branch `safe-mode`: the patcher writes `C:\KPHB\BOOTING`, the agent (5 s after the GUI has a mode; menu 6 s) deletes it, a caught fault writes it again; a mark found at boot = one boot without MODS.INI (decision #39 confirmed by the owner 2026-12-23; KP check below, not yet run)
 - [x] Merge branch `lv-af-shot` (via `lv-af-shot-stress`): a Studio shot from live view with an AF lens waits for the contrast-AF result (ContrastAfService +0x154) instead of 400 ms (KP check above, "Studio shot in LV with an AF lens", not yet run)
 - [ ] KP (owner): `movie_progressive` retired (merged into emu-level1 2026-11-30): sync the card from emu-level1, power-cycle, check PATCHER.LOG has `movie_progressive: retired, ignored` and `TOTAL ... err=0`, the menu's Mods tab has no "Movie 1080p60", and 1080/59.94i records 10 s
 - [x] KP: `bitrate_factor_pct=150` alone (progressive off): 1080/59.94i records at 32.9 Mbit/s (IMGP4504, 3 s; stock ~21.8)
