@@ -9,8 +9,11 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::camctl::{ISO, ISO_STEPS};
+use crate::exposure::{self, Meter};
 use crate::files;
 use crate::ptp::{Error, Result};
+use crate::ramp::{Limits, Ramp, Step};
 use crate::session::Sessions;
 use crate::worker::Hub;
 
@@ -149,6 +152,9 @@ pub enum Spec {
         frames: u32,
         #[serde(default)]
         bulb_s: Option<f64>,
+        /// Exposure ramping in M: shutter, then ISO, follow the light (crate::ramp).
+        #[serde(default)]
+        ramp: Option<Limits>,
     },
     /// EV offsets from the current exposure compensation, one frame each.
     Hdr {
@@ -230,10 +236,16 @@ impl Spec {
                 }
                 Ok(("pull".into(), 1))
             }
-            Spec::Interval { every_s, frames, bulb_s } => {
+            Spec::Interval { every_s, frames, bulb_s, ramp } => {
                 let b = bulb_s.unwrap_or(0.0);
                 if !(1..=100_000).contains(&frames) || !(0.5..=86_400.0).contains(&every_s) || !(0.0..=3600.0).contains(&b) {
                     return bad("interval: frames 1..100000, every_s 0.5..86400, bulb_s 0..3600");
+                }
+                if let Some(l) = ramp {
+                    if b > 0.0 {
+                        return bad("ramp: not with a bulb time (it sets the shutter itself, in M)");
+                    }
+                    l.check(every_s).map_err(Error::Refused)?;
                 }
                 Ok(("interval".into(), frames))
             }
@@ -498,8 +510,10 @@ impl Ctl {
             hub.run(|c| c.cmd_async(&["release swr".into(), "release sws".into()])).await?;
             wait_done().await?;
         }
-        // back on a known GUI mode, twice in a row 200 ms apart, or 5 s
-        let (end, mut ok) = (Instant::now() + Duration::from_secs(5), 0);
+        // back on a known GUI mode, twice in a row 200 ms apart, or 5 s after the exposure (and the dark frame of
+        // Slow Shutter NR, as long again)
+        let secs = hub.exposure.lock().unwrap().shutter.as_deref().and_then(exposure::shutter_secs).unwrap_or(0.0);
+        let (end, mut ok) = (Instant::now() + Duration::from_secs_f64(5.0 + 2.2 * secs), 0);
         tokio::time::sleep(Duration::from_millis(300)).await;
         while Instant::now() < end && ok < 2 {
             let m = hub.run(|c| c.gui_mode()).await;
@@ -582,14 +596,16 @@ impl Ctl {
         }
         let me = self.clone();
         tokio::spawn(async move {
-            let r = me.run_job(id, &spec, &flag).await;
+            let mut note = String::new();
+            let r = me.run_job(id, &spec, &flag, &mut note).await;
             // keys are always released, whatever the job did
             let rel = me.hub.release_all(if matches!(spec, Spec::Hdr { .. }) { &["swr", "sws", "xvavset"] } else { &["swr", "sws"] }).await;
             let (state, msg) = match (r, rel) {
-                (Ok(()), _) if flag.load(Relaxed) => ("cancelled", String::new()),
-                (Ok(()), Ok(())) => ("done", String::new()),
+                (Ok(()), _) if flag.load(Relaxed) => ("cancelled", note),
+                (Ok(()), Ok(())) => ("done", note),
                 (Ok(()), Err(e)) => ("failed", format!("releasing keys: {e}")),
-                (Err(e), _) => ("failed", e.to_string()),
+                (Err(e), _) if note.is_empty() => ("failed", e.to_string()),
+                (Err(e), _) => ("failed", format!("{e}; {note}")),
             };
             me.update(id, |j| (j.state, j.msg) = (state, msg));
             *me.cancel.lock().unwrap() = None;
@@ -615,7 +631,8 @@ impl Ctl {
         }
     }
 
-    async fn run_job(self: &Arc<Self>, id: u32, spec: &Spec, cancel: &AtomicBool) -> Result<()> {
+    /// `note`: what the owner should know when the job ends, however it ends.
+    async fn run_job(self: &Arc<Self>, id: u32, spec: &Spec, cancel: &AtomicBool, note: &mut String) -> Result<()> {
         let done = |n: u32, msg: String| self.update(id, |j| (j.done, j.msg) = (n, msg));
         match spec.clone() {
             Spec::Stack { frames, step, settle_ms, ret } => {
@@ -655,14 +672,36 @@ impl Ctl {
                 }
                 done(1, format!("at {}", self.hub.focus_pos.load(Relaxed)));
             }
-            Spec::Interval { every_s, frames, bulb_s } => {
+            Spec::Interval { every_s, frames, bulb_s, ramp } => {
+                let mut ramp = match ramp {
+                    Some(lim) => Some(self.ramp_start(lim, every_s).await?),
+                    None => None,
+                };
                 for i in 0..frames {
                     if cancel.load(Relaxed) {
                         break;
                     }
                     let t0 = Instant::now();
                     let f = self.shoot(bulb_s.filter(|b| *b > 0.0).map(|b| (b, cancel))).await?;
-                    done(i + 1, f.unwrap_or_else(|| "no new file".into()));
+                    let f = f.unwrap_or_else(|| "no new file".into());
+                    done(i + 1, f.clone());
+                    if let Some((r, first, dial)) = ramp.as_mut().filter(|_| i + 1 < frames && !cancel.load(Relaxed)) {
+                        // a failed step costs no frame: the exposure stays and the next frame tries again
+                        match self.ramp_step(r, dial).await {
+                            Ok((now, at_limit)) => {
+                                if now.label() != *first {
+                                    // left there, not put back: a series started again goes on from this light
+                                    *note = format!("camera left at {} (started at {first})", now.label());
+                                }
+                                let limit = if at_limit { ", at the limit" } else { "" };
+                                done(i + 1, format!("{f} · {}{limit} · {}", now.label(), r.trend()));
+                            }
+                            Err(e) => {
+                                eprintln!("kp-studio: ramp: {e}");
+                                done(i + 1, format!("{f} · exposure not changed: {e}"));
+                            }
+                        }
+                    }
                     if i + 1 < frames {
                         self.sleep((t0 + Duration::from_secs_f64(every_s)).saturating_duration_since(Instant::now()), cancel).await;
                     }
@@ -700,6 +739,118 @@ impl Ctl {
             }
         }
         Ok(())
+    }
+
+    /// The exposure and the meter in M, awake (a half press wakes it, no shutter action); `dev` is the mean of 5
+    /// readings, so a flickering lamp counts with its average.
+    async fn meter(&self) -> Result<(Meter, f64)> {
+        let read = || async {
+            let m = self.hub.run(|c| c.meter()).await?;
+            m.ok_or_else(|| Error::Refused("ramp: set the mode dial to M, with the lens on A (the job turns the shutter, then ISO)".into()))
+        };
+        let mut m = read().await?;
+        for _ in 0..3 {
+            if m.awake {
+                break;
+            }
+            self.hub.run(|c| c.cmd(&["press sws 300".into(), "sleep 300".into()])).await?;
+            m = read().await?;
+        }
+        if !m.awake {
+            return Err(Error::Ptp("ramp: the meter does not wake up".into()));
+        }
+        let mut light = m.light();
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            m = read().await?;
+            light += m.light();
+        }
+        Ok((m, light / 5.0))
+    }
+
+    /// One click of the shutter in M (`dir` -1 slower, 1 faster) by the front dial, read back. `dial` is the turn
+    /// that makes it faster, learnt here (the camera's Rotation Direction can be reversed). None: the camera has no
+    /// further step there. Single clicks: QEMU took `dial fd 3` in M as one step.
+    async fn shutter_click(&self, m: Meter, dir: i32, dial: &mut i32) -> Result<Option<Meter>> {
+        let (mut now, mut idle) = (m, 0);
+        for _ in 0..6 {
+            let turn = dir * *dial;
+            self.hub.run(move |c| c.cmd(&[format!("dial fd {turn}")])).await?;
+            let (t, was) = (Instant::now(), now);
+            while (now.tv, now.av) == (was.tv, was.av) && t.elapsed() < Duration::from_millis(1200) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                now = self.hub.run(|c| c.meter()).await?.ok_or_else(|| Error::Refused("ramp: the camera left M".into()))?;
+            }
+            if now.av != was.av {
+                self.hub.run(move |c| c.cmd(&[format!("dial fd {}", -turn)])).await?;
+                return Err(Error::Refused("ramp: the front dial sets the aperture in M; it must set the shutter (E-Dial Programming)".into()));
+            }
+            if now.tv == was.tv {
+                idle += 1; // a dropped click, or the end of the range
+                if idle == 2 {
+                    return Ok(None);
+                }
+            } else if (now.tv > was.tv) != (dir > 0) {
+                *dial = -*dial;
+            } else if (now.tv as i32 - m.tv as i32) * dir > 0 {
+                return Ok(Some(now));
+            }
+        }
+        Err(Error::Ptp("ramp: the front dial does not move the shutter as expected".into()))
+    }
+
+    /// Before the first frame: the camera must be in M on the status screen and the front dial must turn the shutter
+    /// (one click there and back), so a wrong setup fails now and not at dusk. The rule, the exposure, the dial's sign.
+    async fn ramp_start(&self, lim: Limits, every_s: f64) -> Result<(Ramp, String, i32)> {
+        let _one = self.shot.lock().await;
+        self.ramp_ready().await?;
+        let per_ev = if self.hub.run(|c| c.setting_get(EV_STEPS)).await? == 1 { 3 } else { 2 };
+        let ((m, _), mut dial) = (self.meter().await?, 1);
+        // on whole EV steps the camera shows the 1/3 ISO written, but the picture is taken at the nearest whole one
+        // (QEMU, Exif: 125 -> 100, 160 -> 200): a jump of 1 EV
+        if (lim.iso_max > 100 || m.sv > 32) && self.hub.run(|c| c.setting_get(ISO_STEPS)).await? == 0 {
+            return Err(Error::Refused("ramp: set Sensitivity Steps (Custom 1 menu) to As EV Steps, or ISO 100 on the camera and as the highest ISO".into()));
+        }
+        let dir = if m.tv > 68 { -1 } else { 1 }; // away from the end of the range
+        if let Some(there) = self.shutter_click(m, dir, &mut dial).await? {
+            let back = self.shutter_click(there, -dir, &mut dial).await?;
+            if back.map(|b| b.tv) != Some(m.tv) {
+                return Err(Error::Ptp(format!("ramp: the front dial did not bring the shutter back to {}", m.label())));
+            }
+        }
+        Ok((Ramp::new(lim, every_s, per_ev), m.label(), dial))
+    }
+
+    /// The dial and the viewfinder meter work on the status screen only.
+    async fn ramp_ready(&self) -> Result<()> {
+        if !self.hub.demo && self.hub.run(|c| c.gui_mode()).await? != 1 {
+            return Err(Error::Refused("ramp: the camera must show the status screen (leave live view and menus)".into()));
+        }
+        Ok(())
+    }
+
+    /// After a frame: meters the light and changes the exposure by at most one step. The exposure now, and whether
+    /// a limit kept it.
+    async fn ramp_step(&self, r: &mut Ramp, dial: &mut i32) -> Result<(Meter, bool)> {
+        let _one = self.shot.lock().await;
+        self.ramp_ready().await?;
+        let (m, light) = self.meter().await?;
+        match r.next(m.tv, m.sv, light) {
+            Step::Hold => Ok((m, false)),
+            Step::Limit => Ok((m, true)),
+            Step::Shutter(dir) => Ok(self.shutter_click(m, dir, dial).await?.map_or((m, true), |now| (now, false))),
+            Step::Iso(code) => {
+                self.hub.run(move |c| c.setting_set(ISO, code as u32)).await?;
+                let t = Instant::now();
+                while t.elapsed() < Duration::from_millis(1500) {
+                    if let Some(now) = self.hub.run(|c| c.meter()).await?.filter(|n| n.sv == code) {
+                        return Ok((now, false));
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(Error::Ptp(format!("ramp: the camera did not take ISO {}", exposure::iso(code, false).unwrap_or_default())))
+            }
+        }
     }
 
     /// Exposure compensation to `clicks` steps through the camera's own path (EV button held, rear dial), then
@@ -773,11 +924,15 @@ mod tests {
         assert!(p.check().is_ok());
         let i: Spec = serde_json::from_str(r#"{"type": "interval", "every_s": 10, "frames": 100, "bulb_s": null}"#).unwrap();
         assert!(i.check().is_ok());
+        let r: Spec = serde_json::from_str(r#"{"type": "interval", "every_s": 10, "frames": 100, "bulb_s": null, "ramp": {"shutter_max_s": 6, "iso_max": 3200}}"#).unwrap();
+        assert!(r.check().is_ok());
         for bad in [
             r#"{"type": "stack", "frames": 0, "step": 40}"#,
             r#"{"type": "interval", "every_s": 0.1, "frames": 3}"#,
             r#"{"type": "pull", "from": 0, "to": 1, "duration_s": -1}"#,
             r#"{"type": "pull", "from": 0, "to": 1, "duration_s": 1, "ease": "bounce"}"#,
+            r#"{"type": "interval", "every_s": 10, "frames": 3, "ramp": {"shutter_max_s": 8, "iso_max": 3200}}"#,
+            r#"{"type": "interval", "every_s": 40, "frames": 3, "bulb_s": 20, "ramp": {"iso_max": 3200}}"#,
         ] {
             assert!(serde_json::from_str::<Spec>(bad).unwrap().check().is_err(), "{bad}");
         }
@@ -828,6 +983,32 @@ mod tests {
         usb.allow_shoot.store(true, Relaxed);
         assert!(usb.shoot_allowed().is_ok());
         assert!(ctl("emu").shoot_allowed().is_ok() && ctl("demo").shoot_allowed().is_ok());
+    }
+
+    #[tokio::test]
+    async fn ramp_on_the_demo_camera() {
+        for faster in [1, -1] { // the dial's direction is learnt
+            let (hub, rx) = Hub::new(true, "demo");
+            std::thread::spawn(move || {
+                let mut cam = crate::demo::Demo::new(std::path::Path::new("/nonexistent"));
+                cam.fd_faster = faster;
+                while let Ok(job) = rx.recv() {
+                    let _ = job(Ok(&mut cam));
+                }
+            });
+            let ctl = Ctl::new(hub, PathBuf::new(), Sessions::open(PathBuf::from("/nonexistent")));
+            let (_, label, mut dial) = ctl.ramp_start(Limits { shutter_max_s: None, iso_max: 800 }, 5.0).await.unwrap();
+            let (m, _) = ctl.meter().await.unwrap();
+            assert_eq!((label.as_str(), m.tv, dial), ("1/125 ISO 100", 124, faster)); // the check left the exposure as it was
+            let slower = ctl.shutter_click(m, -1, &mut dial).await.unwrap().unwrap();
+            assert_eq!(slower.tv, 121);
+            assert_eq!(ctl.shutter_click(slower, 1, &mut dial).await.unwrap().unwrap().tv, 124);
+            // a light far below the first frame's: one step, and the ISO when the shutter is at its limit
+            let mut r = Ramp::new(Limits { shutter_max_s: Some(1.0 / 125.0), iso_max: 800 }, 5.0, 3);
+            assert_eq!(r.next(124, 32, 400.0), Step::Hold);
+            let (now, at_limit) = ctl.ramp_step(&mut r, &mut dial).await.unwrap();
+            assert_eq!((now.tv, now.sv, at_limit), (124, 35, false));
+        }
     }
 
     #[test]

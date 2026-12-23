@@ -24,14 +24,14 @@ const DRIVE_LAST: u32 = 0x13a; // follows 0x0 on every popup change
 const WB: u32 = 0x32;
 const KELVIN_K1: u32 = 0x55;
 const ISO_AUTO: u32 = 0x69;
-const ISO: u32 = 0x6a;
+pub const ISO: u32 = 0x6a;
 const ISO_SV: u32 = 0x2e; // Sv mode's own ISO, same Sv code (KP 2026-11-29: ISO 3200 -> 1000 in Sv changed only 0x2e, 72 -> 59)
 const SV_MODE: u32 = 0x1_0000; // not a setting: read_raw puts 1 here when the camera is in Sv
 const AF: u32 = 0xa0;
 const FORMAT: u32 = 0xd2;
 const RAW_FORMAT: u32 = 0xd7;
 const METERING: u32 = 0xda;
-const ISO_STEPS: u32 = 0x174; // Custom 1 "Sensitivity Steps": 0 = 1 EV, 1 = as EV steps (0x173)
+pub const ISO_STEPS: u32 = 0x174; // Custom 1 "Sensitivity Steps": 0 = 1 EV, 1 = as EV steps (0x173)
 /// The only settings this module writes (checked in QEMU, docs/sysparam.md).
 pub const WRITABLE: [u32; 13] = [DRIVE, DRIVE_CONT, DRIVE_TIMER, DRIVE_LAST, WB, KELVIN_K1, ISO_AUTO, ISO, ISO_SV, AF, FORMAT, RAW_FORMAT, METERING];
 const READ: [u32; 16] = [DRIVE, DRIVE_CONT, DRIVE_TIMER, DRIVE_LAST, WB, KELVIN_K1, ISO_AUTO, ISO, ISO_SV, AF, FORMAT, RAW_FORMAT, METERING, EV_COMP, EV_STEPS, ISO_STEPS];

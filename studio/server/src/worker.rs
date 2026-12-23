@@ -86,6 +86,10 @@ pub trait Cam: Send {
     fn exposure(&mut self) -> Result<Exposure> {
         Ok(Exposure::default())
     }
+    /// The exposure and the viewfinder meter in M; None in other modes or where unavailable.
+    fn meter(&mut self) -> Result<Option<crate::exposure::Meter>> {
+        Ok(None)
+    }
     /// Firmware shutter-readiness flags (StateInformationService + ReleaseService), None where unavailable.
     fn shot_readiness(&mut self) -> Result<Option<crate::exposure::ShotReadiness>> {
         Ok(None)
