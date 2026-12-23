@@ -122,6 +122,39 @@ def main():
                 _, res = cam.call("KphbCmdRes", (0, 0x8000))
                 assert res.startswith(b"id ptp-1"), res
 
+                # 5b. `setting get` reads the store all UserDataService instances share. A change in the control panel
+                #     (Custom Image, 0xe6) goes through the GUI's instance; the copy of factory + 4, which the getter
+                #     reads by default, lags until the scheduler's next sync (about 0.1 s).
+                def u32(a):
+                    return int.from_bytes(cam.kphb_peek(a, 4), "little")
+                svc = u32(0x4105C808 + 4)
+                store, copy, at = u32(svc + 0x10), svc + 0x18, 0x97A + 0xE6   # slot 0 = P
+                assert (store, u32(svc + 0x58E4)) == (0x410844AC, 0x4100FE9C), "kphb_setting.h"
+                old = cam.kphb_peek(store + at, 1)[0]
+                out = cam.kphb_cmd(["press info", "sleep 1200", "dial rd 1"]
+                                   + ["setting get 0xe6", f"peek {copy + at:#x} 1", "sleep 4"] * 60)
+                got = [int(v) for v in re.findall(r"setting ok 0x\w+ \((\d+)\)", out)]
+                copies = [int(v, 16) for v in re.findall(r"^\s+[0-9a-fA-F]{8}: (\w\w)", out, re.M)]
+                new = got[-1]
+                assert len(got) == len(copies) == 60 and new != old and copies[-1] == new, out
+                stale = sum(g == new and c == old for g, c in zip(got, copies))
+                assert stale, f"no stale copy seen: {list(zip(got, copies))}"
+                assert got == sorted(got, key=lambda v: v == new) and got.index(new) < copies.index(new), list(zip(got, copies))
+                cam.kphb_cmd(["dial rd -1", "sleep 500", "press info", "sleep 1200"])
+                assert cam.kphb_peek(store + at, 1)[0] == old and mode() == 1
+                q.qom_set("/machine/kp-keys", "dial", 2)   # U1: its own block (slot 2)
+                q.run(1500)
+                u1 = cam.kphb_peek(store + 2 * 0x70E + at, 1)[0]
+                assert u1 != old and f"({u1})" in cam.kphb_cmd(["setting get 0xe6"]), (old, u1)
+                frame = cam.call("KphbFrame", (0x80, 0, 0))[1]   # the exposure trailer: 8 settings of the mode in use at +19
+                block = cam.kphb_peek(store + 2 * 0x70E + 0x97A, 0x1AE)
+                want = bytes(block[i] for i in (0x32, 0x69, 0x8F, 0xD2, 0xD3, 0xD6, 0xD7, 0xE6))
+                assert frame[5] & 2 and frame[-28] & 32 and frame[-9:-1] == want, (frame[-28:].hex(), want.hex())
+                q.qom_set("/machine/kp-keys", "dial", 1)
+                q.run(1500)
+                assert f"({old})" in cam.kphb_cmd(["setting get 0xe6"])
+                print(f"settings ok: panel change {old} -> {new} read at once, the instance's copy was stale in {stale} of 60 samples")
+
                 # 6. KPHB_LOG is fed by the agent loop alone and still carries the firmware's lines
                 _, text = cam.kphb_log(0)
                 assert "New Mode Id" in text, text[-500:]

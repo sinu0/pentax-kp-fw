@@ -24,13 +24,14 @@
  */
 #include <stdint.h>
 #include "kphb_api.h"
+#include "kphb_shell.h"
+#include "kphb_setting.h"
 
 /* --- Verified fw 1.31 addresses --- */
 #define FW_ACRE_TSK         0x40326ECCu
 #define FW_EXT_TSK          0x40316B74u
 #define FW_DEL_TSK          0x403272F4u
 #define FW_KEY_EMULATE      0x40A57538u   /* (id, val): keys 0..52, fd=0x2c, rd=0x2d, md=0x0e, sfd=0x2f */
-#define FW_SHELL_EXEC       0x4073E4E4u   /* int Shell_ExecuteLine(const char *line) */
 #define FW_USB_DETECT       0x409C2B4Cu   /* int USB_Detect(void) -> 1 if sw_usb (0x1a) active */
 #define FW_GET_FILESVC      0x4073F0C0u   /* GetFileService() -> *(ret + 0x10) = FileSystemService* */
 #define FW_FS_FIND_FIRST    0x40703598u   /* (fs, dir, pattern, attr, find_ctx) -> ok */
@@ -62,10 +63,6 @@
 #define FW_GUI_FACTORY      0x4101FDE0u   /* *(+4) = GuiApp*, *(GuiApp+0xac) = GuiModeManager* */
 #define FW_GUI_ACTIVE_MODE  0x406ED14Cu   /* uint GuiModeManager::GetActiveModeId(mgr) */
 
-#define FW_SETTING_FACTORY  0x4105C808u   /* *(+4) = SettingDataService* */
-#define FW_SETTING_SYNC     0x4072FE70u   /* (svc) */
-#define FW_SETTING_GET      0x40731F34u   /* (svc, id, 0xff) -> val */
-#define FW_SETTING_SET      0x407305ECu   /* (svc, id, val, 0xff) */
 
 #define FW_UART_CTRL        0x41081F30u   /* +0x14: u8 polled_mode (1=direct FIFO, 0=ring 0x4107ff20) */
 #define FW_UART_RING        0x4107FF20u   /* +0x04 wpos (0..0x1fff), +0x08 used, +0x10 char buf[0x2000] */
@@ -185,17 +182,6 @@ static int streq(const char *a, const char *b) {
     return *a == *b;
 }
 
-static char to_upper(char c) {
-    return (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
-}
-
-static int starts_with_ci(const char *s, const char *pre) {
-    while (*pre) {
-        if (to_upper(*s++) != to_upper(*pre++)) return 0;
-    }
-    return 1;
-}
-
 static int contains_fwdc_root(const char *path) {
     /* Refuse any path with a component named FWDC* (also "C:\\FWDC232B.BIN\\" with a trailing separator) */
     if (starts_with_ci(path, "FWDC")) return 1;
@@ -203,43 +189,6 @@ static int contains_fwdc_root(const char *path) {
         if ((*p == '\\' || *p == '/') && starts_with_ci(p + 1, "FWDC")) return 1;
     }
     return 0;
-}
-
-static int contains_ci(const char *s, const char *sub) {
-    for (; *s; s++) {
-        const char *a = s, *b = sub;
-        while (*b && to_upper(*a) == to_upper(*b)) a++, b++;
-        if (!*b) return 1;
-    }
-    return 0;
-}
-
-static int shell_cmd_safe(const char *line) {
-    /* Defense in depth: block shell commands that could touch NAND, flash, EEPROM, calibration, or erase all media */
-    static const char *const blocked_pre[] = {
-        "MED_NF", "MED_MW", "MED_MRW", "MED_MINIT", "MED_DEL", "MED_FW", "MED_FP",
-        "MED_RM", "MED_COPY", "MED_UTEST", "MED_DMTEST",
-        "SYS_WRITE", "SYS_VENDOR", "SYS_CC", "SYS_CRASH",
-    };
-    static const char *const blocked_sub[] = {
-        "FORMAT", "FWUP", "NAND", "EEPROM", "FLASH",
-    };
-    while (*line == ' ' || *line == '\t') line++;
-    for (uint32_t i = 0; i < sizeof(blocked_pre) / sizeof(blocked_pre[0]); i++) {
-        if (starts_with_ci(line, blocked_pre[i])) return 0;
-    }
-    /* Check only the command token (first word) for dangerous substrings */
-    char tok[48];
-    uint32_t n = 0;
-    while (line[n] && line[n] != ' ' && line[n] != '\t' && n < sizeof(tok) - 1u) {
-        tok[n] = line[n];
-        n++;
-    }
-    tok[n] = 0;
-    for (uint32_t i = 0; i < sizeof(blocked_sub) / sizeof(blocked_sub[0]); i++) {
-        if (contains_ci(tok, blocked_sub[i])) return 0;
-    }
-    return 1;
 }
 
 static int path_write_ok(const char *path) {
@@ -464,10 +413,8 @@ static uint32_t get_gui_mode_id(void) {
 
 static uint32_t get_setting(uint32_t id) {
     if (id >= SETTING_COUNT) return 0xFFFFFFFFu;
-    uint32_t svc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
-    if (!svc) return 0xFFFFFFFFu;
-    /* Do NOT call FW_SETTING_SYNC (0x4072FE70): unlocked 22.7 KB memcpy into svc+0x18 while GUI/AF run */
-    return ((uint32_t (*)(uint32_t, uint32_t, uint32_t))FW_SETTING_GET)(svc, id, 0xFFu);
+    if (!*(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u)) return 0xFFFFFFFFu;
+    return setting_read(id);
 }
 
 static int set_setting(uint32_t id, uint32_t val) {
@@ -2068,22 +2015,10 @@ static int frame_pack_exp(uint8_t out[28]) {
         mask |= 16u;
         out[18] = sr[5];
     }
-    uint32_t ssvc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
-    if (ram_ptr_ok(ssvc)) {
-        /* UserModeInformation::GetUserModeMenuIndex (0x4031a2f0, table 0x40d9a15e):
-         * for these 8 user settings, um 0..6 map to slots [0, 0, 2, 3, 4, 5, 6] (um=1 uses 0; um=6 is U5). */
-        uint32_t um = *(const volatile uint8_t *)(ssvc + 0x58E0u);
-        uint32_t slot = (um == 1u || um > 6u) ? 0u : um;
-        const uint8_t *st = (const uint8_t *)(ssvc + 0x18u + slot * 0x70Eu + 0x97Au);
+    if (ram_ptr_ok(*(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u))) {
+        static const uint8_t ids[8] = { 0x32, 0x69, 0x8F, 0xD2, 0xD3, 0xD6, 0xD7, 0xE6 };
         mask |= 32u;
-        out[19] = st[0x32];
-        out[20] = st[0x69];
-        out[21] = st[0x8F];
-        out[22] = st[0xD2];
-        out[23] = st[0xD3];
-        out[24] = st[0xD6];
-        out[25] = st[0xD7];
-        out[26] = st[0xE6];
+        for (uint32_t i = 0; i < sizeof(ids); i++) out[19u + i] = (uint8_t)setting_read(ids[i]);
     }
     out[0] = mask;
     return mask != 0u;

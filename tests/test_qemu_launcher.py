@@ -53,8 +53,8 @@ def main():
             menu = q.screendump(Path(td) / "menu.png")[2]
             assert menu != camera, "the menu is not on the LCD"
             # menu.c colours (0xAABBGGRR): title bar, background, the selected first app row
-            assert [pixel(menu, *xy) for xy in ((700, 24), (700, 300), (700, 80))] == [BAR, BG, SEL], \
-                [pixel(menu, *xy) for xy in ((700, 24), (700, 300), (700, 80))]
+            assert [pixel(menu, *xy) for xy in ((714, 24), (700, 300), (700, 80))] == [BAR, BG, SEL], \
+                [pixel(menu, *xy) for xy in ((714, 24), (700, 300), (700, 80))]
 
             # Mods tab: OK turns the first mod on, Save (below the mods) writes MODS.INI with the others commented out
             n = n_mods()
@@ -69,7 +69,7 @@ def main():
             ini = (sd / "KPHB/MODS.INI").read_text().splitlines()
             assert ini[1:4] == ["bitrate_factor_pct=150", "#no_25min_limit=1", "#zebra_high=235"], ini
             assert len(ini) == n + 1 and ini[-1].startswith("#debug_banner="), ini
-            for _ in range(3):   # Info, Crash, then back to Apps
+            for _ in range(4):   # Info, Crash, Scripts, then back to Apps
                 q.press("info", 150)
                 q.run(300)
 

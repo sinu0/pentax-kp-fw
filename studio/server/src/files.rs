@@ -591,7 +591,7 @@ pub async fn gallery(hub: &Hub, sess: &Sessions, folder: Option<String>) -> Resu
 }
 
 /// What `./kp usb sync` copies (tools/kp_usb.py SYNC).
-pub const SYNC: [(&str, &str); 12] = [
+pub const SYNC: [(&str, &str); 13] = [
     ("loader_ram.bin", "C:\\KPHB\\LOADER.BIN"),
     ("menu.kphb", "C:\\KPHB\\MENU.KPH"),
     ("agent.kphb", "C:\\KPHB\\AGENT.KPH"),
@@ -604,6 +604,7 @@ pub const SYNC: [(&str, &str); 12] = [
     ("focstack.kphb", "C:\\KPHB\\APPS\\FOCSTACK.KPH"),
     ("staraf.kphb", "C:\\KPHB\\APPS\\STARAF.KPH"),
     ("fwlog.kphb", "C:\\KPHB\\APPS\\FWLOG.KPH"),
+    ("snap.kphb", "C:\\KPHB\\APPS\\SNAP.KPH"),
 ];
 
 /// `POST /api/sync`: each built file that differs on the card is written and read back;

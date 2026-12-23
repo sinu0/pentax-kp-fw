@@ -25,6 +25,8 @@ with tempfile.TemporaryDirectory(prefix="kp-card-") as td:
     zeroflash_sd.prepare_sd(card, "launcher", mods=True)
     (card / "KPHB/MODS.INI").write_text("zebra_high=235\r\n")
     (card / "KPHB/PATCHER.LOG").write_text("FROM THE CAMERA\r\n")
+    for i in range(20):   # more root files than one directory cluster of the card image holds
+        (card / f"ROOT{i}.TXT").write_text("x")
     before = snapshot(card)
     out = io.StringIO()
     with contextlib.redirect_stdout(out):

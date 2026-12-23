@@ -11,6 +11,7 @@
  */
 #include <stdint.h>
 #include "kphb_api.h"
+#include "kphb_setting.h"
 #include "font8x16.h"
 
 #define W KPHB_LCD_W
@@ -23,12 +24,6 @@
 #define C_DIM  0xFF98A0A8u
 #define C_OK   0xFF60D870u
 #define C_DARK 0xFF101010u
-
-/* Verified fw 1.31 SettingDataService (docs/kp-studio-api.md, agent.c) */
-#define FW_SETTING_FACTORY 0x4105C808u  /* *(+4) = SettingDataService* */
-#define FW_SETTING_SYNC    0x4072FE70u  /* (svc) */
-#define FW_SETTING_GET     0x40731F34u  /* (svc, id, 0xff) -> val */
-#define FW_SETTING_SET     0x407305ECu  /* (svc, id, val, 0xff) */
 
 #define USER_SET_COUNT     0x1AEu       /* 430 per-USER-mode settings (0x000..0x1AD) */
 #define N_SLOTS            8
@@ -96,13 +91,8 @@ static void slot_path(int idx, char *out) {
 }
 
 static int read_current_settings(uint8_t out[USER_SET_COUNT]) {
-    uint32_t svc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
-    if (!svc) return 0;
-    ((void (*)(uint32_t))FW_SETTING_SYNC)(svc);
-    for (uint32_t id = 0; id < USER_SET_COUNT; id++) {
-        uint32_t v = ((uint32_t (*)(uint32_t, uint32_t, uint32_t))FW_SETTING_GET)(svc, id, 0xFFu);
-        out[id] = (uint8_t)(v & 0xFFu);
-    }
+    if (!*(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u)) return 0;
+    for (uint32_t id = 0; id < USER_SET_COUNT; id++) out[id] = (uint8_t)setting_read(id);
     return 1;
 }
 

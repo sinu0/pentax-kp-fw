@@ -46,6 +46,7 @@ def main():
                 b"setting set 0x2f8 1\r\n"
                 b"shell USB_status\r\n"
                 b"shell MED_nfformat\r\n"
+                b"shell \"MED_mwrite\"\r\n"
                 b"dial rd 1\r\n"
                 b"press menu\r\n"
                 b"bogus\r\n"
@@ -60,7 +61,7 @@ def main():
             assert "peek ok" in res and "setting ok" in res, res
             assert "setting err" in res, f"out-of-range setting ID 0x2f8 was not refused:\n{res}"
             assert "[USBDet] 0" in res, f"shell stdout capture failed:\n{res}"
-            assert "shell err blocked unsafe command" in res, f"unsafe shell cmd was not blocked:\n{res}"
+            assert res.count("shell err blocked unsafe command") == 2, f"unsafe shell cmd (plain, quoted) was not blocked:\n{res}"
             assert "dial ok rd 1" in res and "press ok menu" in res and "bogus err" in res, res
             assert q.wait(r"New Mode Id 74$", 3000, at), q.text()[-2000:]
 

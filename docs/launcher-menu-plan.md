@@ -136,6 +136,36 @@ needed yet. Since 2026-11-27 the slots are only link addresses: the firmware's p
 overwrote MENU on the KP), so every app and the loader itself are relocated into pool blocks kept for the power cycle
 (`docs/stage4-stage6.md`, "Relocated modules"). Boot: dump -> PATCHER.KPHB if MODS.INI -> MENU.KPHB, else AUTOEXEC.BIN. Doom frees its heap and closes
 its files on exit (`kp_libc_cleanup`). Card: `./kp card SD --mode launcher [--mods]`; emulator: `./kp app launcher`.
+**Scripts tab (2026-12-23, `menu.c`):** lists `C:\script\*.TTL` (8.3 names, at most 20 files of 4 KB). OK checks the whole
+file first; one bad line and nothing runs (the tab shows `refused, line N: ...`; `STARTUP.TTL` itself is always refused).
+Then the menu closes and a task of its own runs the lines beside the camera: `camctl_*` commands wait without a timeout
+for tasks that the open menu keeps suspended, so inside the menu they would hang. If the menu is opened meanwhile, the
+script waits before its next line; OK on the tab stops it, and so does the power switch. The tab shows how the last
+script ended, not what its commands print. A command that never returns blocks the tab until a power cycle, not the menu
+or the camera.
+
+- Statements: `sendln "command"` (or `'...'`), `mpause MS` (at most 99999), `;` comments. No other TTL.
+- Commands: they must pass the agent's filter (`kphb_shell.h`) and be on a short list: `camctl_drivefocus`,
+  `camctl_rlvaf`, `camctl_rlvmag`, `SW_sws`, `SW_swr`, `SW_menu`. Not `rlsdrv_rls` (decision #43).
+- `SW_x 0` holds a key down, `1` is up, `255` gives it back to the hardware; leave 50 ms between them. All three keys are
+  released when the script ends. While a script holds `SW_sws` or `SW_swr` the menu does not open: stop it with the power switch. GREEN+INFO leaves the camera in its control panel, so a live-view script presses MENU first:
+
+```
+; two focus steps in live view
+mpause 500
+sendln "SW_menu 0"
+mpause 150
+sendln "SW_menu 1"
+mpause 50
+sendln "SW_menu 255"
+mpause 2500
+sendln "camctl_drivefocus 600"
+mpause 500
+sendln "camctl_drivefocus 600"
+```
+
+A picture: `SW_sws 0`, `mpause 1500`, `SW_swr 0`, `mpause 300`.
+
 Adding an app = copy the `.kphb` to `C:\KPHB\APPS\` and add `[Name]` / `bin=` / `desc=` to `APPS.INI`; the order of
 the sections is the order in the menu.
 

@@ -10,11 +10,13 @@ use crate::ptp::Result;
 /// +0x48 ShakeReductionInformationService.
 const REGISTRY: u32 = 0x4104_9d84;
 const REGISTRY_VT: u32 = 0x40e2_af58;
-/// SettingDataServiceFactory: *(+4) = SettingDataService*; +0x58e0 = active user_mode (0..6; menu slot = [0,0,2,3,4,5,6][um], um > 6 reads slot 0, see read()),
-/// +0x18 + user_mode * 0x70e + 0x97a + id = u8 user setting (0..0x1ad).
+/// UserDataServiceFactory: *(+4) is 0 until the settings services are built.
 const SETTING_FACTORY: u32 = 0x4105_c808;
-const SETTING_UM_OFF: u32 = 0x58e0;
-const SETTING_BLOCK_OFF: u32 = 0x18;
+/// The user mode in use (0..6; menu slot = [0,0,2,3,4,5,6][um], um > 6 reads slot 0, see read()).
+const USER_MODE: u32 = 0x4100_fe9c;
+/// The settings store all 6 UserDataService instances share; their own copies (svc + 0x18) lag it (docs/sysparam.md).
+/// + slot * 0x70e + 0x97a + id = u8 user setting (0..0x1ad).
+const SETTING_STORE: u32 = 0x4108_44ac;
 const SETTING_UM_STRIDE: u32 = 0x70e;
 const SETTING_TABLE_OFF: u32 = 0x97a;
 const SETTING_PEEK_LEN: usize = 0x1ae; // all user settings 0..0x1ad in one 430-byte KPHB_PEEK
@@ -167,7 +169,7 @@ pub struct Raw {
     pub batt: Option<Vec<u8>>,
     pub horiz: Option<Vec<u8>>,
     pub sr: Option<Vec<u8>>,
-    /// Slice from SettingDataService active user-mode block starting at +0x97a (user settings 0..0x1ad).
+    /// Slice from the settings store: the active user-mode block starting at +0x97a (user settings 0..0x1ad).
     pub settings: Option<Vec<u8>>,
 }
 
@@ -206,18 +208,17 @@ pub fn read(mut peek: impl FnMut(u32, usize) -> Result<Vec<u8>>) -> Result<Raw> 
             Ok(b) => b,
             Err(_) => return Ok(None),
         };
-        let svc = word(&sf, 0);
-        if !ram(svc) {
+        if !ram(word(&sf, 0)) {
             return Ok(None);
         }
-        let um_b = match peek(svc + SETTING_UM_OFF, 1) {
+        let um_b = match peek(USER_MODE, 1) {
             Ok(b) if !b.is_empty() => b[0] as u32,
             _ => return Ok(None),
         };
         // UserModeInformation::GetUserModeMenuIndex (0x4031a2f0, table 0x40d9a15e):
         // um 0..6 map to slots [0, 0, 2, 3, 4, 5, 6] (um=1 uses slot 0; um=6 is U5).
         let um = if um_b == 1 || um_b > 6 { 0 } else { um_b };
-        let addr = svc + SETTING_BLOCK_OFF + um * SETTING_UM_STRIDE + SETTING_TABLE_OFF;
+        let addr = SETTING_STORE + um * SETTING_UM_STRIDE + SETTING_TABLE_OFF;
         Ok(peek(addr, SETTING_PEEK_LEN).ok().filter(|d| d.len() == SETTING_PEEK_LEN))
     })()?;
     Ok(Raw { ae, mode, batt, horiz, sr, settings })
@@ -665,8 +666,8 @@ mod tests {
             put(REGISTRY, &[0; 0x4c]);
             put(REGISTRY, &REGISTRY_VT.to_le_bytes());
             put(SETTING_FACTORY + 4, &svc.to_le_bytes());
-            put(svc + SETTING_UM_OFF, &[um_val]);
-            let base = svc + SETTING_BLOCK_OFF + slot_expected * SETTING_UM_STRIDE + SETTING_TABLE_OFF;
+            put(USER_MODE, &[um_val]);
+            let base = SETTING_STORE + slot_expected * SETTING_UM_STRIDE + SETTING_TABLE_OFF;
             let mut block = vec![0u8; SETTING_PEEK_LEN];
             block[0xe6] = 11; // Mono
             put(base, &block);
