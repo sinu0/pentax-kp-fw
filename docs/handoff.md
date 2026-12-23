@@ -13,6 +13,15 @@ Read next: `README.md` (commands), `docs/index.md` (every doc in one line), `doc
 - **Known emulator issues:** on a very busy host (24 busy loops) lever LV sometimes does not start within 8 s (cause open; the CC's `AfSensor.cpp:360` lost-answer assertion and the RX113 presses are fixed, `docs/qemu-plan.md`); the Log-task Data Abort is a firmware log-ring race worked around in `kp.c`.
 - **Owner's priority:** emulation, understanding the firmware and better tools; no new firmware mods until the owner says so (decision #23).
 
+## Night 2026-12-23 (owner away, camera untouched): what is new and only tested in QEMU
+
+- **Apps:** Trails ND HDR Focus (star trails, comet, average, hand-held HDR / low noise, focus stack with a map of the shots), Time-lapse from day to night, Motion Shot, LV waveform instead of the histogram, USER Mode BOX that knows the lens, up to three background apps at once, `auto=1`.
+- **MJPEG video:** sound, pre-record (also one that goes on after RAW), a clip on movement, 3K 24p timing.
+- **Launcher:** groups, opens where it was left, what each mod does, safe mode after a boot that did not finish.
+- **Emulator:** movie recording to a MOV, faces, lens ROMs that match the lens, faster boot with a full lens ROM. **Studio:** time-lapse that follows the light, player for MJPEG clips with sound.
+- **First on the KP, lowest risk first:** (1) safe mode, with PATCHER, AGENT and MENU copied as one set; (2) the launcher and one app start each, since the Thumb loader never ran on the KP; (3) the DNG apps, which only read shots and write new files, noting the seconds; (4) MJPEG: `sound=0`, then `sound=1`, then pre-record; (5) Time-lapse, 5 frames; (6) Fine Focus and Stack, Motion Shot. The details are the open `KP (owner)` tasks below.
+- **Decisions for the owner:** #43 to #48 in `docs/decisions.md`.
+
 ## Next KP session (owner present), in this order
 
 1. emu-level1 as is (no card change): Studio shot from meter sleep (readiness poll), Camera Control after a change on the camera / a battery swap, AF/metering chips, the INFO toast, the camera's own shot in Recent.

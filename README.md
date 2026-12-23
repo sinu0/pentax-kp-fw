@@ -83,11 +83,12 @@ The camera saves its own "script mode" setting and switches off. It is a camera 
 
 Put the card in and switch the camera on normally. Hold **GREEN + INFO** to open the launcher, which lists:
 
-- live-view histogram, zebra and tone curve;
+- brightness waveform and tone curve in live view;
 - Star AF and star FWHM;
 - fine focus and focus stacking;
-- MJPEG video up to 3K, with 720p100 slow motion, pre-record and a clip on movement;
-- star trails, graduated ND and an astro look from the DNG shots on the card;
+- MJPEG video up to 3K with sound, 720p100 slow motion, pre-record and a clip on movement;
+- a time-lapse whose exposure follows the light from day to night;
+- star trails, HDR, less noise, focus stacks, graduated ND and an astro look from the DNG shots on the card;
 - a picture whenever something moves;
 - subject tracking in live view;
 - USER mode banks;
