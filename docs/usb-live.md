@@ -160,6 +160,7 @@ Read-only: `KPHB_PEEK` of RAM plus at most one `setting get 0x69` per read. No v
 | aperture | AE 0x11 (id 3) | Av code, 68 = F1.0, 116 = F8.0; `null` for programs 10/11/12 (no A-position lens, the LCD shows `F--`) |
 | ISO | AE 0x12 (id 4) | Sv code, 32 = ISO 100, 56 = 800; `AUTO 400` when ISO AUTO is on (the value the camera picked) |
 | EV | AE 0x13 + 0x14 (ids 5 + 6, summed as the Wi-Fi API does) | 64 = 0.0, 8 per EV, lower is plus: 59 = +0.7, 67 = -0.3 |
+| meter in M | AE 0x16 (id 8) | exposure set against the meter, Xv-like: 64 = as metered, 8 per EV, higher = darker, clipped at 126. QEMU, 1/125 F8.0 ISO 100: `scene-ev` 10 -> 88, 12 -> 72, 15 -> 48, 5 and less -> 126. AE 0x23 bit 0x10 (id 0x23): metering is on; without it the value is the last one. Studio's ramping uses it (`exposure::Meter`) |
 | program | Mode 0x00 (id 0) | 1 AUTO, 2 P, 4 Tv, 5 Av, 6 Tv (P shifted with the front dial, "HYPER"), 8 M, 9 B, 13 TAv, 15 Sv; 10/11/12 Av/M/B without an A lens; 7, 11, 12, 14 per `GetCaptureMode` (0x406199a8) |
 | mode dial | Mode 0x12 (id 0x36) | 1 P, 5 Sv, 7 Tv, 6 Av, 14 TAv, 15 M, 12 B, 3 AUTO, 2/10/11/9/8 = U1..U5 (the API says `U1`.. for the user modes) |
 | ISO AUTO | program + setting 0x69 | TAv always, Sv/M/B never, P/Tv/Av/AUTO when setting 0x69 is not 0 (`FUN_4070adac`, `FUN_4070d674`, `FUN_4070d728`) |

@@ -16,7 +16,8 @@ function readJob(form, dir) {
     return { type: t, from: dir === "ba" ? b : a, to: dir === "ba" ? a : b, duration_s: num("duration_s"), ease: v("ease") };
   }
   if (t === "hdr") return { type: t, ev: hdrOffsets(num("frames"), num("step")) };
-  return { type: t, every_s: num("every_s"), frames: num("frames"), bulb_s: num("bulb_s") };
+  const ramp = form.elements.ramp.checked ? { ramp: { shutter_max_s: num("shutter_max_s"), iso_max: num("iso_max") } } : {};
+  return { type: t, every_s: num("every_s"), frames: num("frames"), bulb_s: num("bulb_s"), ...ramp };
 }
 
 function estimate(form) {
@@ -43,7 +44,10 @@ function drawCurve({ from, to, ease }) {
 }
 
 for (const form of forms) {
-  form.oninput = () => { $(".form-err", form).textContent = estimate(form) || ""; };
+  form.oninput = () => {
+    for (const x of $$("[data-ramp]", form)) x.disabled = !form.elements.ramp.checked;
+    $(".form-err", form).textContent = estimate(form) || "";
+  };
   form.onsubmit = async (e) => {
     e.preventDefault();
     const job = readJob(form, e.submitter?.value), err = validateJob(job);

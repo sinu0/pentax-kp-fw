@@ -20,6 +20,9 @@ pub struct Demo {
     files: Vec<(String, PathBuf)>,
     focus: i32,
     dials: [i32; 4], // fd, rd, md, sfd
+    /// The shutter in M (Tv code), and the front dial's click that makes it faster (-1: Rotation Direction reversed).
+    tv: u8,
+    pub fd_faster: i32,
     af: bool,
     /// The EV button: the rear dial then moves exposure compensation (setting 0x2d), as on the camera.
     xv: bool,
@@ -107,10 +110,12 @@ impl Demo {
             files,
             focus: 0,
             dials: [0; 4],
+            tv: 124,
+            fd_faster: 1,
             af: false,
             mode: 3,
             // EV compensation 0 EV in 1/3 EV steps
-            settings: (0..crate::ptp::SETTING_COUNT).map(|i| [(0x2d, 64), (0x173, 1), (0x69, 1), (0x6a, 32), (0x55, 34), (0xa0, 1)].iter().find(|s| s.0 == i).map_or(0, |s| s.1)).collect(),
+            settings: (0..crate::ptp::SETTING_COUNT).map(|i| [(0x2d, 64), (0x173, 1), (0x174, 1), (0x69, 1), (0x6a, 32), (0x55, 34), (0xa0, 1)].iter().find(|s| s.0 == i).map_or(0, |s| s.1)).collect(),
             xv: false,
             log: Vec::new(),
             async_out: None,
@@ -168,6 +173,9 @@ impl Demo {
             ["dial", d, v] => match (["fd", "rd", "md", "sfd"].iter().position(|x| x == d), num(v)) {
                 (Some(i), Some(v)) => {
                     self.dials[i] = if i < 2 { self.dials[i] + v as i32 } else { v as i32 };
+                    if i == 0 && v != 0 {
+                        self.tv = crate::ramp::neighbour(68, self.tv, v.signum() as i32 * self.fd_faster, 3).clamp(28, 168);
+                    }
                     let ev = crate::jobs::ev_clicks(self.settings[0x2d], 3);
                     if let (true, 1, Some(n)) = (self.xv, i, ev) {
                         self.settings[0x2d] = crate::jobs::ev_code((n + v as i32).clamp(-15, 15), 3);
@@ -285,6 +293,15 @@ impl Cam for Demo {
     /// Fixed codes: about 36 (A), 41 (B) and 44 (C) °C.
     fn temp_ad(&mut self) -> Result<Vec<u8>> {
         Ok([600u16, 600, 580, 580, 700, 600, 580].iter().flat_map(|v| v.to_be_bytes()).collect())
+    }
+
+    /// M at F8 under a light that falls 8 EV and comes back, 1 EV in 20 s: a sunset to watch the ramping on.
+    fn meter(&mut self) -> Result<Option<crate::exposure::Meter>> {
+        let ev = (self.t0.elapsed().as_secs_f64() / 20.0) % 16.0;
+        let light = 104.0 - 8.0 * if ev < 8.0 { ev } else { 16.0 - ev };
+        let (tv, av, sv) = (self.tv, 116, self.settings[crate::camctl::ISO as usize]);
+        let dev = 64.0 + (tv as f64 + av as f64 - sv as f64 - 104.0) - light;
+        Ok(Some(crate::exposure::Meter { tv, av, sv, dev: dev.round().clamp(2.0, 126.0) as u8, awake: true }))
     }
 
     fn gui_mode(&mut self) -> Result<u32> {

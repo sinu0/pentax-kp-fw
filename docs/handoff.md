@@ -459,6 +459,18 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [x] Owner: pick from the list (suggested first: pre-record in MJPEG, trigger on movement)
 - [ ] KP (owner), read only: does the chip have NEON (MVFR0/MVFR1 from an app with VFP on)
 
+### Time-lapse ramping (Studio interval job, `docs/kp-studio-api.md` "Ramping")
+- [x] Interval job follows the light in M: viewfinder meter, filter + dead band, one step a frame, shutter then ISO (`ramp.rs`, `tests/test_studio_timelapse.py`)
+- [x] Shots longer than ~5 s are waited for (`shot_keys`)
+- [ ] KP (owner), first: M on the status screen, set Sensitivity Steps to As EV Steps, MF, Slow Shutter NR off; a 1-frame job with "Follow the light" (one picture): the shutter must go one step away and back before it
+- [ ] KP (owner): 10 frames every 10 s in a room, then dim the lamp slowly: the message's light follows, the exposure goes one way only, and the pictures' Exif matches it; the same scene without a change: no step (meter noise)
+- [ ] KP (owner): time from the start of a frame to the end of the dial click (the 4 s gap in `ramp.rs` / `logic.js` is a guess), with DNG and with Slow Shutter NR on and off
+- [ ] KP (owner): an 8 s and a 30 s shot from Studio: is the GUI mode 259 for the whole exposure, and does the camera answer over USB meanwhile?
+- [ ] KP (owner): how dark the meter still reads in M (it clips 7.75 EV under the exposure set; the sensor's own floor is not known), and how much the covered eyepiece changes at night
+- [ ] Owner: confirm decision #48 (the exposure stays where the light took it)
+- [ ] In-camera time-lapse app with the same rule (ideas.md #3), if wanted
+- [ ] QEMU: why the M shutter stops at 1/180 (flash-up switch or lens?)
+
 ### Motion Shot (`motion.kphb`)
 - [x] App and test: takes a picture when something moves in live view, seen after about 50 ms in QEMU
 - [ ] KP (owner), tripod, live view, drive Single, lens on MF or focused first: start "Motion Shot" in the launcher, RAW, step back, wave a hand in the picture (expect a picture, at most 20, `[MOTION]` lines in the log); then `dry=1` in `KPHB/MOTION.INI` and a still scene for a minute: does noise in dim light count as movement? Afterwards the half press focuses again

@@ -12,6 +12,7 @@ mod jobs;
 mod knob;
 mod mode_names;
 mod ptp;
+mod ramp;
 mod session;
 mod xmp;
 #[cfg(test)]

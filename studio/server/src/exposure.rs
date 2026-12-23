@@ -276,7 +276,38 @@ pub fn decode_packed(b: &[u8]) -> Option<Exposure> {
     Some(e)
 }
 
+/// The exposure set in M and what the viewfinder meter says about it, as exposure codes (8 per EV).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Meter {
+    pub tv: u8,
+    pub av: u8,
+    pub sv: u8,
+    /// AeInformationService id 8: the exposure against the meter as an Xv code, 64 = as metered, higher = darker
+    /// (QEMU, M: 64 + 8 x (EV set - scene EV), up to 126).
+    pub dev: u8,
+    /// Id 0x23: metering is on (power hold); without it `dev` is the last one.
+    pub awake: bool,
+}
+
+impl Meter {
+    /// The light metered: EV at ISO 100, x 8.
+    pub fn light(&self) -> f64 {
+        self.tv as f64 + self.av as f64 - self.sv as f64 - 104.0 - (self.dev as f64 - 64.0)
+    }
+
+    /// `1/60 ISO 100`
+    pub fn label(&self) -> String {
+        format!("{} ISO {}", shutter(self.tv).unwrap_or("?"), iso(self.sv, false).unwrap_or_default())
+    }
+}
+
 impl Raw {
+    /// The meter in M with the lens on A (exposure program 8); None in every other mode.
+    pub fn meter(&self) -> Option<Meter> {
+        let a = self.ae.as_ref().filter(|_| self.prog() == Some(8))?;
+        Some(Meter { tv: a[0x10], av: a[0x11], sv: a[0x12], dev: a[0x16], awake: a[0x23] & 0x10 != 0 })
+    }
+
     /// Whether ISO AUTO depends on setting 0x69 AND we could not peek it from SettingDataService directly.
     pub fn needs_iso_setting(&self) -> bool {
         self.settings.is_none() && self.ae.is_some() && self.prog().is_some_and(|p| iso_auto(p, None).is_none())
@@ -333,7 +364,7 @@ impl Raw {
         let prog = m[0];
         // AeInformationService ids 2..6: bytes 0x10 Tv, 0x11 Av, 0x12 Sv, 0x13 + 0x14 Xv
         e.mode = mode(prog, m[0x12]).map(Into::into);
-        e.shutter = if matches!(prog, 9 | 12) { Some("Bulb".into()) } else { nearest(TV, a[0x10]).map(Into::into) };
+        e.shutter = if matches!(prog, 9 | 12) { Some("Bulb".into()) } else { shutter(a[0x10]).map(Into::into) };
         // 10, 11, 12: Av, M, B without an A-position lens (the LCD shows "F--")
         e.aperture = if matches!(prog, 10..=12) { None } else { nearest(AV, a[0x11]).map(|f| format!("F{f}")) };
         e.iso = iso_auto(prog, iso_s).and_then(|auto| iso(a[0x12], auto));
@@ -462,6 +493,19 @@ pub fn file_format(fmt: u8, raw_fmt: u8, sz: u8, q: u8) -> Option<String> {
 }
 
 /// The table entry within 2/8 EV of `code` (the program line gives any 1/8 step; the LCD shows the nominal one).
+/// The shutter as the camera names it, for a Tv code.
+pub fn shutter(code: u8) -> Option<&'static str> {
+    nearest(TV, code)
+}
+
+/// Seconds of a shutter name (`1/60`, `0.3"`, `15"`); None for "Bulb".
+pub fn shutter_secs(name: &str) -> Option<f64> {
+    match name.strip_prefix("1/") {
+        Some(n) => n.parse::<f64>().ok().map(|n| 1.0 / n),
+        None => name.strip_suffix('"')?.parse().ok(),
+    }
+}
+
 fn nearest(t: &[(u8, &'static str)], code: u8) -> Option<&'static str> {
     t.iter().min_by_key(|(k, _)| k.abs_diff(code)).filter(|(k, _)| k.abs_diff(code) <= 2).map(|(_, s)| *s)
 }
@@ -613,6 +657,7 @@ mod tests {
         put(0x4305_a200, &[w(SR.1), w(0), w(0x4305_a1b0), w(0x4305_a180), w(idx)].concat());
         let mut ae = [0u8; 0x40];
         ae[0x10..0x15].copy_from_slice(&[124, 116, 32, 64, 0]);
+        (ae[0x16], ae[0x23]) = (88, 0x31);
         let mut md = [0u8; 0x28];
         (md[0], md[2], md[4], md[0x0c], md[0x12]) = (prog, 0, 1, 0, 15);
         let mut hz = [0u8; 0x12];
@@ -627,6 +672,16 @@ mod tests {
         put(if cur { 0x4305_a27c + 4 } else { 0x4305_a2a4 + 4 }, &hz);
         put(if cur { 0x4305_a180 + 4 } else { 0x4305_a1b0 + 4 }, &sr);
         move |a, n| (0..n as u32).map(|i| mem.get(&(a + i)).copied().ok_or(Error::Ptp(format!("unmapped {:#x}", a + i)))).collect()
+    }
+
+    #[test]
+    fn meter_in_m() {
+        // QEMU, M, 1/125 F8 ISO 100, scene-ev 10: 3 EV under
+        let m = read(fake(8, 0)).unwrap().meter().unwrap();
+        assert_eq!(m, Meter { tv: 124, av: 116, sv: 32, dev: 88, awake: true });
+        assert_eq!((m.light(), m.label().as_str()), (80.0, "1/125 ISO 100"));
+        assert_eq!(read(fake(5, 0)).unwrap().meter(), None); // Av
+        assert_eq!((shutter_secs("1/60"), shutter_secs("15\""), shutter_secs("0.3\""), shutter_secs("Bulb")), (Some(1.0 / 60.0), Some(15.0), Some(0.3), None));
     }
 
     #[test]

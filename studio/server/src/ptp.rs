@@ -604,6 +604,10 @@ impl Cam for Camera {
         Ok(raw.decode(iso))
     }
 
+    fn meter(&mut self) -> Result<Option<crate::exposure::Meter>> {
+        Ok(crate::exposure::read(|a, n| self.peek(a, n))?.meter())
+    }
+
     fn shot_readiness(&mut self) -> Result<Option<crate::exposure::ShotReadiness>> {
         crate::exposure::read_readiness(|a, n| self.peek(a, n))
     }

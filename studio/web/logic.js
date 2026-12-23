@@ -75,6 +75,8 @@ export function histRgba(rgba, step = 1) {
 // (shutter + feed resume, a KP DNG); measure them on the camera and update.
 export const SHOT_S = 1.5;
 export const BYTES_PER_SHOT = 28e6;
+// Exposure ramping: what a frame needs besides the exposure (GAP_S in studio/server/src/ramp.rs).
+export const RAMP_GAP_S = 4;
 
 // Error text for an invalid job, or null.
 export function validateJob(j) {
@@ -93,6 +95,13 @@ export function validateJob(j) {
     if (j.bulb_s != null) {
       if (!(j.bulb_s >= 1 && j.bulb_s <= 3600)) return "Bulb: 1 to 3600 s";
       if (j.bulb_s + SHOT_S > j.every_s) return `Interval must be at least bulb + ${SHOT_S} s`;
+    }
+    if (j.ramp) {
+      const { shutter_max_s: s, iso_max: iso } = j.ramp;
+      if (j.bulb_s != null) return "Follow the light works in M, without a bulb time";
+      if (j.every_s < RAMP_GAP_S + 1) return `Follow the light: interval of at least ${RAMP_GAP_S + 1} s`;
+      if (s != null && !(s > 0 && s <= 30 && s + RAMP_GAP_S <= j.every_s)) return `Longest shutter: at most 30 s, and ${RAMP_GAP_S} s shorter than the interval`;
+      if (!int(iso, 100, 819200)) return "Highest ISO: 100 to 819200";
     }
   } else if (j.type === "hdr") {
     if (!Array.isArray(j.ev) || j.ev.length < 1 || j.ev.length > 9) return "Frames: 1 to 9";
