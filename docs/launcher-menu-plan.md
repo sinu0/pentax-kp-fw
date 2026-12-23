@@ -146,6 +146,12 @@ its files on exit (`kp_libc_cleanup`). Card: `./kp card SD --mode launcher [--mo
 Before, it asked with `camera_pause(1)` and `(0)`, which stopped the ten tasks, the shutter's among them, several times a second.
 Apps still do that on a card with an older loader.
 
+**`camera_pause(1)` stops nobody who holds a lock (2026-12-23, QEMU):** the ten tasks were suspended wherever they were. When RAW
+opened the focus keys of Fine Focus and Stack, `ReleaseCheckService` was still handling that key and held the mutex `AESwitchDial`:
+`AEFlashDataAssist` waited for it, `FocusService` for that one, and the app's lens move never came back. The launcher could be hit
+the same way. Now the loader looks at the tasks' states and at who holds each mutex (`ref_tsk`, `ref_mtx`), and if a stopped task
+was at work or holds one, it lets all of them go on for 5 ms and tries again, 100 times at most. The log line has the number of tries.
+
 **Scripts tab (2026-12-23, `menu.c`):** lists `C:\script\*.TTL` (8.3 names, at most 20 files of 4 KB). OK checks the whole
 file first; one bad line and nothing runs (the tab shows `refused, line N: ...`; `STARTUP.TTL` itself is always refused).
 Then the menu closes and a task of its own runs the lines beside the camera: `camctl_*` commands wait without a timeout

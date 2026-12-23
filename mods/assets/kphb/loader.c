@@ -41,6 +41,9 @@ extern uint8_t __kphb_start[], __kphb_end[];   /* build.py: the image, then its 
 #define FW_GET_TSK_NAME    0x407402C8u  /* const char *FUN_407402c8(int tid), tid=1..0x96 (real KP, Doom) */
 #define FW_SUS_TSK         0x403C348Cu  /* int FUN_403c348c(int tid) -> 0 ok (real KP, Doom) */
 #define FW_RSM_TSK         0x403E4690u  /* int rsm_tsk(int tid) -> 0 ok (real KP, Doom) */
+#define FW_REF_TSK         0x403E4934u  /* int ref_tsk(int tid, u16 *): [0] state, 8 = ready but suspended, 0xC = waiting and suspended */
+#define FW_REF_MTX         0x404903B4u  /* int ref_mtx(int id, u16 *): [0] the task that holds it, 0 = none */
+#define FW_MTX_MAX         0xB4
 
 #define FW_PRINTF          0x407425A4u  /* printf(fmt, ...) */
 #define FW_SPRINTF         0x40740B4Du  /* sprintf(buf, fmt, ...) [Thumb] */
@@ -865,31 +868,57 @@ static int str_eq(const char *a, const char *b) {
     return *a == *b;
 }
 
+/* Nobody was stopped at work or holds a mutex: a camera task that goes on would wait for it until the resume, and an app
+ * that waits for that one (a lens move, a shot) would hang with it. */
+static int susp_clean(void) {
+    uint16_t r[32];   /* longer than T_RTSK */
+    for (uint32_t i = 0; i < g_susp_n; i++)
+        if (((int (*)(int, uint16_t *))FW_REF_TSK)(g_susp_tids[i], r) == 0 && r[0] == 8u) return 0;
+    for (int m = 1; m <= FW_MTX_MAX; m++) {
+        if (((int (*)(int, uint16_t *))FW_REF_MTX)(m, r) != 0 || !r[0]) continue;
+        for (uint32_t i = 0; i < g_susp_n; i++) if (g_susp_tids[i] == (int)r[0]) return 0;
+    }
+    return 1;
+}
+
+static void resume_all(void) {
+    for (int i = (int)g_susp_n - 1; i >= 0; i--) ((int (*)(int))FW_RSM_TSK)(g_susp_tids[i]);
+}
+
+static void suspend_all(void) {
+    const char *(*get_name)(int) = (const char *(*)(int))FW_GET_TSK_NAME;
+    g_susp_n = 0;
+    for (int tid = 1; tid <= 0x96 && g_susp_n < BLOCK_TASKS; tid++) {
+        const char *name = get_name(tid);
+        if (!name || !name[0]) continue;
+        for (uint32_t i = 0; i < BLOCK_TASKS; i++) {
+            if (str_eq(name, g_block_tasks[i])) {
+                if (((int (*)(int))FW_SUS_TSK)(tid) == 0) g_susp_tids[g_susp_n++] = tid;
+                break;
+            }
+        }
+    }
+}
+
 static int api_camera_pause(int pause) {
     if (pause) {
         if (g_pause_depth++ == 0) {
-            const char *(*get_name)(int) = (const char *(*)(int))FW_GET_TSK_NAME;
-            g_susp_n = 0;
-            for (int tid = 1; tid <= 0x96 && g_susp_n < BLOCK_TASKS; tid++) {
-                const char *name = get_name(tid);
-                if (!name || !name[0]) continue;
-                for (uint32_t i = 0; i < BLOCK_TASKS; i++) {
-                    if (str_eq(name, g_block_tasks[i])) {
-                        if (((int (*)(int))FW_SUS_TSK)(tid) == 0) g_susp_tids[g_susp_n++] = tid;
-                        break;
-                    }
-                }
+            uint32_t again = 0;
+            suspend_all();
+            while (!susp_clean() && again < 100u) {   /* the key that opened the app is still being handled: about 0.5 s at most */
+                resume_all();
+                api_sleep_ms(5);
+                suspend_all();
+                again++;
             }
-            g_kphb_api.printf("[KPHB] camera paused (%u tasks)\n", g_susp_n);
+            g_kphb_api.printf("[KPHB] camera paused (%u tasks, try %u)\n", g_susp_n, again + 1u);
         }
     } else if (g_pause_depth > 0 && --g_pause_depth == 0) {
         /* a held Shutter or half press would reach the stock release tasks the moment they run again */
         for (uint32_t i = 0; i < 100u && (api_key_is_down(KPHB_KEY_SWR) || api_key_is_down(KPHB_KEY_SWS)); i++) {
             api_sleep_ms(50);
         }
-        for (int i = (int)g_susp_n - 1; i >= 0; i--) {
-            ((int (*)(int))FW_RSM_TSK)(g_susp_tids[i]);
-        }
+        resume_all();
         g_kphb_api.printf("[KPHB] camera resumed (%u tasks)\n", g_susp_n);
         g_susp_n = 0;
     }

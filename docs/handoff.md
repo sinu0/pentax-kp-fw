@@ -494,6 +494,8 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] KP (owner), Time-lapse app: Instant Review on its longest time: does the app's half press end it in time for the next picture?
 - [ ] KP (owner), Time-lapse app: a night series of some hours: the pictures' brightness, the battery, and whether the LCD goes dark a few seconds after each picture as in QEMU
 - [x] Motion Shot, Star AF, Fine Focus and Stack: a picture by hand could be lost: `gui_paused()` asks by pausing the camera's tasks, and with the shutter button down the resume waits for its release; it no longer asks then (`kphb_lens.h`)
+- [x] Loader: `camera_pause(1)` could stop a camera task that held a lock, and the app hung on its next lens move (`docs/launcher-menu-plan.md`)
+- [ ] KP (owner): open and close the launcher ten times from live view and from the status screen, then read `camera paused (10 tasks, try N)` in the log: N is usually 1 to 5; 101 = a task held a lock for half a second
 - [ ] QEMU: why the M shutter stops at 1/180 (flash-up switch or lens?)
 
 ### Motion Shot (`motion.kphb`)
