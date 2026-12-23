@@ -4,13 +4,13 @@ import { $, el, S, on, api, sendKey, beacon, renderers, showError } from "./core
 import { MD_MODES, mdPosition, backdropToAlpha } from "./logic.js";
 import { createRenderer } from "./gl.js";
 
-// emu/kp/viewer.py HOTSPOTS on kp_body.jpg (905x695), in %: left, top, width, height, shape, kind, target, title.
+// emu/kp/viewer.py HOTSPOTS on kp_rear.jpg (905x695), in %: left, top, width, height, shape, kind, target, title.
 const HOTSPOTS = [
-  [5.4, 17.0, 13.4, 11.8, "rect", "dial", "md", "Mode dial"],
-  [55.0, 16.2, 14.0, 8.4, "rect", "sfd", "sfd", "Smart Function Dial"],
-  [60.6, 24.2, 7.8, 5.0, "rect", "key", "Live view", "Live View"],
-  [71.8, 21.4, 7.6, 5.6, "round", "key", "Release", "Shutter release (Shift = half press only)"],
-  [77.8, 22.8, 12.0, 6.8, "rect", "rotary", "sd", "3rd setting dial (its key ID is not decoded yet)"],
+  [4.0, 19.5, 14.5, 10.5, "rect", "dial", "md", "Mode dial"],
+  [55.2, 19.0, 14.0, 8.5, "rect", "sfd", "sfd", "Smart Function Dial"],
+  [59.5, 26.2, 8.8, 5.2, "rect", "key", "Live view", "Live View"],
+  [71.5, 25.0, 6.4, 5.2, "round", "key", "Release", "Shutter release (Shift = half press only)"],
+  [78.0, 24.0, 12.2, 6.4, "rect", "rotary", "sd", "3rd setting dial (its key ID is not decoded yet)"],
   [9.8, 31.2, 5.6, 7.4, "round", "key", "Erase", "Fx2 / Erase"],
   [60.4, 33.8, 12.8, 6.4, "rect", "rotary", "rd", "Rear e-dial"],
   [75.3, 31.2, 5.8, 7.4, "round", "key", "AF/AE-L", "AF / AE-L"],

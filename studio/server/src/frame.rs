@@ -433,7 +433,7 @@ mod tests {
     #[test]
     fn jpeg_kfrm_decode() {
         // Minimal valid 16x16 baseline 4:2:0 JPEG (solid gray Y=128, Cb=128, Cr=128)
-        let jpg = std::fs::read(std::path::Path::new(crate::ROOT).join("emu/kp/kp_body.jpg"));
+        let jpg = std::fs::read(std::path::Path::new(crate::ROOT).join("emu/kp/kp_rear.jpg"));
         if let Ok(jpg) = jpg {
             let mut hdr = [0u32; 12];
             (hdr[0], hdr[1], hdr[4]) = (MAGIC, 0x101, (480 << 16) | 720);

@@ -9,7 +9,7 @@ Names: the product is shown as Prism Studio (was KP Studio). Tabs, renamed 2026-
 | Method, path | Body | Answer |
 |---|---|---|
 | `GET /` and `/<file>` | | static files from `studio/web/` |
-| `GET /body.jpg` | | `emu/kp/kp_body.jpg` (404 if missing) |
+| `GET /body.jpg` | | `emu/kp/kp_rear.jpg` (404 if missing) |
 | `GET /api/state` | | `State` JSON (below) |
 | `POST /api/cmd` | `{"lines": ["press menu", "sleep 300"]}` | `{"ok": true, "out": "..."}`: agent commands over `KPHB_CMD` (0x9F03/0x9F04) |
 | `POST /api/key` | `{"key": "menu", "ms": 120}` | `{"ok": true}`: press = `hold`, wait `ms`, `release` |

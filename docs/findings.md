@@ -59,4 +59,4 @@ Stable reference facts moved out of `docs/handoff.md` on 2026-11-28.
 - Card files: `SYSPARAM.TXT` sets ~60 debug/factory keys in RAM; `NANDFS.IMG` is written (NAND read, card write) from the `SAVE_NANDFS` token of a mode-set file `C:\%08ld.%03ld` (`docs/modeset-file.md`, `docs/nandfs-img.md`).
 - Space for code in the update file: the main slot is 16 MB, the compressed main uses ~6.2 MB. Code loaded from the card needs no space in the firmware.
 - The LCD going dark on a half press is the firmware's own doing (`UiService::DoSwitch`); QEMU matches it.
-- `emu/soc/kp_rear.jpg` is Ricoh's product photo: replaced by a freely licensed one (`emu/kp/kp_body.jpg`), but commit 83a45d5 still holds it (open task below).
+- `emu/soc/kp_rear.jpg` is Ricoh's product photo: kept out of git now, but commit 83a45d5 still holds it (open task below).
