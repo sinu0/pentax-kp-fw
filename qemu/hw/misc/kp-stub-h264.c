@@ -1,6 +1,7 @@
 /*
  * H.264 codec: a separate CPU ("RB" middleware) that the DC drives through a register block and tables in DRAM
- * (docs/movie-qemu-plan.md 2.2, "Codec protocol"). The model speaks that protocol and encodes with libx264.
+ * (docs/movie-qemu-plan.md 2.2, "Codec protocol", "Movie playback"). The model speaks that protocol; it encodes with
+ * libx264 and decodes with libavcodec.
  *
  * 0xD0010000: +0x34 / +0x44 interrupt status (write 1 to clear) and enable A, +0x38 / +0x48 the same for the errors (both
  * GIC 194); +0x4100.. the memory map (codec bus address = CPU address - 0x40000000); +0x8000 + 2n 16-bit register n.
@@ -12,10 +13,15 @@
  * streams 0x25FB.., 0x100 start, 0x200 stop, 0x400 end of the stream. Unasked: 0x800 booted, 0x1000 streams wait,
  * 0x2000 raw frames were freed. A queue is 6 bytes, high byte first, ended by 0xFF. The tables are big endian.
  *
+ * The same engine decodes for movie playback, with its own firmware and memory map (the parameters at base + 0x2000 instead
+ * of 0x108000 tell the model which). The doorbells keep their numbers: 1 = take one stream entry (register 0x25F9), 2 =
+ * publish a freed one (0x25FA number waiting, 0x25FB entry), 4 = publish a decoded picture (0x25FC, 0x25FD bank), 8 = take a
+ * freed bank (0x25FF). The firmware counts the events, so there is one 0x1000 per picture and one 0x2000 per stream.
+ *
  * The firmware picks each frame's type (I at a GOP start, else P), so the encoder only follows.
- * shortcut: a frame takes ENC_MS whatever its content, so the codec is never too slow; the camera's limit is not modelled.
- * shortcut: interlaced recording is refused (logged; the recording waits), x264 has no field pictures; decoding (movie
- * playback) is not modelled.
+ * shortcut: a frame takes FRAME_MS whatever its content, so the codec is never too slow; the camera's limit is not modelled.
+ * shortcut: interlaced recording is refused (logged; the recording waits), x264 has no field pictures.
+ * shortcut: built without libavcodec, a movie plays as grey pictures.
  */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
@@ -27,16 +33,21 @@
 #include "qom/object.h"
 #include "kp-hook.h"
 #include <x264.h>
+#if __has_include(<libavcodec/avcodec.h>)
+#include <libavcodec/avcodec.h>
+#define HAVE_AVCODEC 1
+#endif
 
 #define TYPE_KP_H264 "kp-h264"
 OBJECT_DECLARE_SIMPLE_TYPE(KpH264State, KP_H264)
 
 #define H264_GIC 194
 #define MACRO_GIC 72
-#define ENC_MS 10              /* a 1080p60 encoder has 16 ms per frame */
+#define FRAME_MS 10            /* 1080p60 leaves 16 ms per frame */
 #define BANKS 48               /* entries of the raw and stream tables */
 #define FIFO_MAX 6
 #define NALS_MAX 8
+#define PICTURES 20            /* decoded-picture banks (FUN_408E4C84) */
 
 /* codec registers, by number */
 #define R_RUN 2                /* 0x1F = run */
@@ -45,7 +56,16 @@ OBJECT_DECLARE_SIMPLE_TYPE(KpH264State, KP_H264)
 #define R_RAW_FREE 0x25EF
 #define R_STREAM_DONE 0x25F5
 #define R_STREAM_FREE 0x25FB
+#define R_DEC_REQ 0x25F9       /* decoding: one entry, and in the register before it how many wait */
+#define R_DEC_FREED 0x25FB
+#define R_DEC_DONE 0x25FD
+#define R_DEC_RETURN 0x25FF
 /* memory map, offsets in the block */
+#define M_PICTURE 0x4100       /* decoded pictures: base, luma size, picture size, pitch */
+#define M_PICTURE_LUMA 0x4104
+#define M_PICTURE_SIZE 0x4108
+#define M_PICTURE_PITCH 0x410C
+#define M_PARAM 0x4130
 #define M_BASE 0x4188
 #define M_RAW 0x41A0
 #define M_RAW_LUMA 0x41A4
@@ -83,6 +103,12 @@ struct KpH264State {
     x264_t *enc;
     unsigned w, h, frames;
     uint64_t bytes;
+    bool decoding;
+    uint32_t busy;             /* decoded-picture banks the firmware holds, a bit each */
+    unsigned picture;          /* next bank */
+#ifdef HAVE_AVCODEC
+    AVCodecContext *dec;
+#endif
 };
 
 static uint16_t codec_reg(KpH264State *s, unsigned n)
@@ -328,13 +354,149 @@ static void encode(KpH264State *s, uint8_t bank)
     s->bytes += total;
 }
 
+static void decoder_close(KpH264State *s)
+{
+    if (s->decoding) {
+        kp_log("h264: decoder closed, %u pictures\n", s->frames);
+    }
+    s->decoding = false;
+#ifdef HAVE_AVCODEC
+    avcodec_free_context(&s->dec);
+#endif
+}
+
+static void decoder_open(KpH264State *s)
+{
+    decoder_close(s);
+    s->decoding = true;
+    s->frames = s->busy = s->picture = 0;
+#ifdef HAVE_AVCODEC
+    av_log_set_level(AV_LOG_ERROR);
+    s->dec = avcodec_alloc_context3(avcodec_find_decoder(AV_CODEC_ID_H264));
+    s->dec->flags |= AV_CODEC_FLAG_LOW_DELAY;   /* a picture for every frame in: the camera's files have no B frames */
+    s->dec->thread_count = 1;
+    if (avcodec_open2(s->dec, NULL, NULL) < 0) {
+        avcodec_free_context(&s->dec);
+    }
+    if (!s->dec) {
+        kp_log("h264: libavcodec has no H.264 decoder; grey pictures instead\n");
+    }
+#else
+    kp_log("h264: built without libavcodec; grey pictures instead\n");
+#endif
+    kp_log("h264: decoder start\n");
+}
+
+#ifdef HAVE_AVCODEC
+/* One stream entry through libavcodec, the picture (if this entry completes one) to `out`: luma, then Cb Cr. 1 = a picture,
+ * 0 = none yet (the first field of two), -1 = an error. */
+static int decode_picture(KpH264State *s, const uint8_t *data, uint32_t n, uint32_t *pts, uint8_t *out, unsigned pitch,
+                          uint32_t luma)
+{
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *f = av_frame_alloc();
+    int r = av_new_packet(pkt, n);
+
+    if (!r) {
+        memcpy(pkt->data, data, n);
+        pkt->pts = *pts;
+        r = avcodec_send_packet(s->dec, pkt);
+    }
+    if (!r) {
+        r = avcodec_receive_frame(s->dec, f);
+    }
+    if (!r && (f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P)) {
+        unsigned w = MIN(f->width, pitch), h = MIN(f->height, luma / pitch);
+
+        for (unsigned y = 0; y < h; y++) {
+            memcpy(out + (size_t)y * pitch, f->data[0] + (ptrdiff_t)y * f->linesize[0], w);
+        }
+        for (unsigned y = 0; y < h / 2; y++) {
+            const uint8_t *cb = f->data[1] + (ptrdiff_t)y * f->linesize[1], *cr = f->data[2] + (ptrdiff_t)y * f->linesize[2];
+            uint8_t *c = out + luma + (size_t)y * pitch;
+
+            for (unsigned x = 0; x < w / 2; x++) {
+                c[2 * x] = cb[x];
+                c[2 * x + 1] = cr[x];
+            }
+        }
+        *pts = f->pts;
+        r = 1;
+    } else if (!r) {
+        kp_log("h264: decoded pixel format %d is not 4:2:0\n", f->format);
+        r = -1;
+    } else if (r == AVERROR(EAGAIN)) {
+        r = 0;
+    } else {
+        kp_log("h264: picture %u not decoded: %s\n", s->frames, av_err2str(r));
+        r = -1;
+    }
+    av_frame_free(&f);
+    av_packet_free(&pkt);
+    return r;
+}
+#endif
+
+/* Decode one stream entry into the next free bank; the firmware always gets a picture, a grey one with an error code if
+ * need be, as it waits for one per frame. */
+static void decode(KpH264State *s, uint8_t entry)
+{
+    uint32_t in = base(s) + W_RAW_TABLE + entry * 0x40, size = ram_be32(in + 0x18), pts = ram_be32(in + 0xC);
+    uint32_t luma = ldl_le_p(s->r + M_PICTURE_LUMA), bytes = ldl_le_p(s->r + M_PICTURE_SIZE);
+    unsigned pitch = lduw_le_p(s->r + M_PICTURE_PITCH) & 0x7FF, bank = s->picture;
+    uint32_t out = base(s) + W_STREAM_TABLE + bank * 0x60;
+    g_autofree uint8_t *stream = NULL, *yuv = NULL;
+    int r = -1;
+
+    if (size > W_RING_END - W_RING || !pitch || luma + luma / 2 > bytes || bytes > 1920 * 1088 * 2) {
+        kp_log("h264: bad stream entry %u: %u bytes, picture %u + %u, pitch %u\n", entry, size, luma, bytes, pitch);
+        return;
+    }
+    stream = g_malloc(size);
+    yuv = g_malloc(bytes);
+    kp_time_stop();
+    memset(yuv, 0x80, bytes);
+#ifdef HAVE_AVCODEC
+    if (s->dec) {
+        ram_read(base(s) + ram_be32(in + 0x14), stream, size);
+        r = decode_picture(s, stream, size, &pts, yuv, pitch, luma);
+    }
+#endif
+    if (r) {
+        ram_write(ldl_le_p(s->r + M_PICTURE) + 0x40000000 + bank * bytes, yuv, bytes);
+        for (int i = 0; i < 0x60; i += 4) {
+            ram_wbe32(out + i, 0);
+        }
+        ram_wbe32(out, s->frames++);
+        ram_wbe32(out + 4, VALID);
+        ram_wbe32(out + 0xC, pts);
+        ram_wbe32(out + 0x10, pts);        /* decoding time: equal, there are no B frames */
+        ram_wbe32(out + 0x40, ram_be32(in));
+        ram_wbe32(out + 0x44, r < 0 ? 1 << 16 : 0);
+        s->busy |= 1u << bank;
+        s->picture = (bank + 1) % PICTURES;
+        fifo_push(&s->done, bank);
+    }
+    kp_time_start();
+    fifo_push(&s->raw_free, entry);
+    raise_status(s, r ? 0x3000 : 0x2000);
+}
+
+/* One entry of f and how many there were (0 = none), for the decoder's queues. */
+static void publish_one(KpH264State *s, Fifo *f, unsigned reg)
+{
+    stw_le_p(s->r + 0x8000 + 2 * (reg - 1), f->n);
+    stw_le_p(s->r + 0x8000 + 2 * reg, f->n ? fifo_pop(f) : 0);
+}
+
 static void run(KpH264State *s)
 {
-    if (s->raw.n && s->enc && !timer_pending(s->timer)) {
-        timer_mod(s->timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + ENC_MS);
+    if (s->raw.n && (s->enc || (s->decoding && !(s->busy >> s->picture & 1))) && !timer_pending(s->timer)) {
+        timer_mod(s->timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + FRAME_MS);
     } else if (!s->raw.n && s->stopping) {
         s->stopping = false;
         encoder_close(s);
+        decoder_close(s);
         raise_status(s, 0x200);
     }
 }
@@ -344,14 +506,43 @@ static void frame_done(void *opaque)
     KpH264State *s = opaque;
     uint8_t bank;
 
-    if (!s->raw.n || !s->enc) {
+    if (!s->raw.n || (!s->enc && !s->decoding)) {
         return;
     }
     bank = fifo_pop(&s->raw);
+    if (s->decoding) {
+        decode(s, bank);
+        run(s);
+        return;
+    }
     encode(s, bank);
     fifo_push(&s->raw_free, bank);
     raise_status(s, 0x3000);
     run(s);
+}
+
+/* The queue doorbells of the decoder; false: the request is the same for both engines. */
+static bool decoder_doorbell(KpH264State *s, uint16_t req)
+{
+    switch (req) {
+    case 1:
+        fifo_push(&s->raw, codec_reg(s, R_DEC_REQ) % 32);
+        break;
+    case 2:
+        publish_one(s, &s->raw_free, R_DEC_FREED);
+        break;
+    case 4:
+        publish_one(s, &s->done, R_DEC_DONE);
+        break;
+    case 8:
+        s->busy &= ~(1u << codec_reg(s, R_DEC_RETURN) % 32);
+        break;
+    default:
+        return false;
+    }
+    raise_status(s, req);
+    run(s);
+    return true;
 }
 
 static void doorbell(KpH264State *s, uint16_t req)
@@ -359,6 +550,9 @@ static void doorbell(KpH264State *s, uint16_t req)
     uint8_t v[FIFO_MAX];
     unsigned n;
 
+    if (s->decoding && decoder_doorbell(s, req)) {
+        return;
+    }
     switch (req) {
     case 1:
         n = take(s, R_RAW_REQ, v);
@@ -381,7 +575,13 @@ static void doorbell(KpH264State *s, uint16_t req)
         }
         break;
     case 0x100:
-        encoder_open(s);
+        if (ldl_le_p(s->r + M_PARAM) == ldl_le_p(s->r + M_BASE) + 0x2000) {
+            encoder_close(s);
+            decoder_open(s);
+        } else {
+            decoder_close(s);
+            encoder_open(s);
+        }
         break;
     case 0x200:
         s->stopping = true;
@@ -434,6 +634,7 @@ static void regs_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
         s->raw.n = s->raw_free.n = s->done.n = s->slot = 0;
         s->ring = W_RING;
         s->stopping = false;
+        decoder_close(s);
         s->status = s->error = 0;
         raise_status(s, 0x800);
     }
@@ -501,6 +702,7 @@ static void h264_reset(void *opaque)   /* a power cycle, also in the middle of a
 
     timer_del(s->timer);
     encoder_close(s);
+    decoder_close(s);
     memset(s->r, 0, sizeof(s->r));
     s->raw.n = s->raw_free.n = s->done.n = s->slot = 0;
     s->control = s->status = s->error = 0;
