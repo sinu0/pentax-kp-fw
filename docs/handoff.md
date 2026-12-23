@@ -442,6 +442,10 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [x] Grad ND and Astro Process: no division per pixel (the Cortex-A9 has no divide instruction); same bytes out, 1504x1000 in QEMU icount: 2236 -> 101 ms and 2488 -> 572 ms, card reads and writes included. `-O2` instead of `-Os` changed nothing
 - [ ] KP (owner): time Grad ND on a pair of 24 MP DNGs (icount counts instructions, not memory waits)
 
+### Ideas ([ideas.md](ideas.md))
+- [ ] Owner: pick from the list (suggested first: pre-record in MJPEG, trigger on movement)
+- [ ] KP (owner), read only: does the chip have NEON (MVFR0/MVFR1 from an app with VFP on)
+
 ### Mod daemon (plan 2026-11-27, owner's idea; RAM and card files only, no NAND)
 One small resident task that alone writes firmware RAM for the mods, so mods turn on and off without a restart and a
 failure is traced to a mod. A low-priority µITRON task blocked on a mailbox / event flag (no polling; one wake a second

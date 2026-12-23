@@ -1,0 +1,39 @@
+# Ideas for new features (2026-12-23)
+
+For the owner to choose from; nothing here is started unless it says so. Each idea rests on something that already works; the last
+column is the first step, always in QEMU. Size: S = hours, M = days, L = a week or more. Sony-style features and what blocks
+them are in [features.md](features.md); native-menu ideas in [native-menu.md](native-menu.md).
+
+## Best value for the work
+
+| # | Feature | What it gives | Built on | Size | Risk / open question | First step |
+|---|---|---|---|---|---|---|
+| 1 | **Pre-record** in the MJPEG app: it records all the time into RAM, RAW saves the last N seconds and goes on | the moment before you pressed: birds, sport, lightning | the RAM burst and its writer task (`burst_s`); every preset is about 7..11 MB/s, so 10 s is about 110 MB | S-M | memory shared with stills: keep `POOL_MARGIN`; the codec runs all the time, so battery and heat | let the burst block wrap and write it from its oldest frame |
+| 2 | **Trigger on movement** for stills or a clip | camera traps, lightning, a slow-motion clip that starts by itself | the live-view luma that `lvtrack` and `lvhist` read; MJPEG clip start; the Fine Focus and Stack way to shoot | S-M | exposure steps look like movement: compare blocks after removing the mean | block differences on a 45x30 grid, 10 times a second |
+| 3 | **Time-lapse with ramping** (day to night) | no jumps in brightness at sunset | the live-view exposure the agent already sends to Studio; `setting_set`; Studio's interval job | M | needs live view between shots, or metering on the last picture; wear: one shutter action per frame | Studio job first, in-camera app after |
+| 4 | **Settings per lens**: a USER Mode BOX slot chosen by the lens on the camera | AF fine adjustment, crop, SR focal length and Fx keys follow the lens | `userbox`, lens ROM id from `CameraInformationService` | S | must not change settings behind the owner's back: ask on the screen first | show the lens id in Camera info |
+| 5 | **Several background apps at once, started at boot** | histogram box, Fx While Pressed and MJPEG together, without a visit to the menu | the menu's `bg=1` start; now one overlay at a time | M | the loader has 0 bytes left, so MENU has to do it; two apps on one OSD layer must share it | `auto=1` in APPS.INI for one app |
+| 6 | **ND filter without a filter**: average 16..256 live-view frames into one picture | smooth water in daylight, less noise, no shutter wear | full-size slots of the MJPEG 3K preset (3000x2000), 16-bit sums | M | about 6 million pixels per frame: see "Processor" below for whether it keeps up | average in QEMU, count instructions |
+
+## More to try later
+- **Sound in MJPEG clips**: a second AVI stream from the movie audio driver. QEMU now makes a 1 kHz tone, so sync can be tested. M.
+- **Waveform and false colour** on the camera, as Studio has them: waveform is cheap at 10 Hz; false colour needs per-pixel work
+  on the display layer, so only for a frozen frame. S and M.
+- **Focus map after a stack**: which frame is sharp where, from the reduced previews, so a gap shows before the tripod moves. M.
+- **Star trails and lighten blend in the camera** from a series of DNGs (the Grad ND reader and writer already do 16 bits). S.
+- **Hyperfocal and depth-of-field box** from the lens position, focal length and aperture. S, but the distance table of a lens is
+  only as good as its ROM.
+- **Studio: record MJPEG over USB** straight to the computer, with no card limit: the feed already carries JPEGs. M.
+- **Studio: replay a QEMU or KP session** (keys, dials, log) from one file, for bug reports. M.
+
+## Processor: where there is still something to gain
+- **No divide instruction.** The Cortex-A9 divides in software (dozens of instructions). Grad ND and Astro Process divided for every
+  pixel; taking it out made them 22 and 4 times shorter (QEMU, instruction count). Rule for new apps: no `udiv`/`sdiv` or `/ variable`
+  in a pixel loop. The other apps divide once per frame, which costs nothing. `-O2` instead of `-Os` changed nothing.
+- **NEON** (8 or 16 pixels per instruction) would help 6, false colour and frame averaging the most. Not known: whether this chip
+  has it. The Doom build proves the scalar VFP on the KP. To find out: read MVFR0 and MVFR1 in an app that has VFP switched on
+  (a read only), then write one loop both ways. Apps started in the script task have VFP off.
+- **Let hardware do it**: JPEG codec, scaler (ColorProcess) and the AE cell sums exist already for every live-view frame. An app that
+  needs brightness per region should read the AE cells instead of the picture.
+- **Do not poll**: in live view DC core is about 84 % idle in QEMU, so the apps are not short of time but of latency. A loop above the
+  LV task must sleep on the VSYNC flag (`docs/mjpeg-video.md`, "Steady timing").

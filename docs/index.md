@@ -8,6 +8,7 @@ One line per file in `docs/`. Each file's own header says what it covers and how
 - [handoff](handoff.md): Current state and all open tasks (`- [ ]`).
 - [findings](findings.md): Stable facts: file format, platform, limits, related projects, recovery background.
 - [decisions](decisions.md): Decisions log from unattended runs, open for review.
+- [ideas](ideas.md): New features to choose from, and where the processor still has room.
 - [features](features.md): Sony-style feature ideas ranked by value, effort and risk.
 - [go-no-go](go-no-go.md): Pre-flash checklist and verified mod bundles; nothing is flashed automatically.
 - [kp-e2e](kp-e2e.md): Real-camera end-to-end checks run by `./kp e2e` at milestones.
