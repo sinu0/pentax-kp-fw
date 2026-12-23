@@ -26,24 +26,26 @@
  *  12: 3K 16:9 24p        (2992x1680 @ 23.98p, eDebugLV=6 -> 0x24, line time 708 (-6.6%); 30p only via 3k_mode=30)
  *
  * Controls in Live View (Mode 3):
- *   - GREEN (alone): cycle preset (re-enter LV for a new sensor drive mode)
+ *   - GREEN (alone, also on the status screen): list of presets and quality; the choice goes into MJPEG.INI
+ *     (re-enter LV for a new sensor drive mode)
  *   - RAW / Fx1:     start / stop MJPEG AVI recording (or run HW Bench)
  *
  * Optional C:\KPHB\MJPEG.INI:
  *   preset=0..12           (or preset=bench)
  *   quality_pct=50..150    (scales target KB/frame, default 100)
  *   slowmo_out_fps=0|24|30 (AVI playback fps for slow-mo presets 6..9; default 24)
- *   max_frames=N           (auto-stop after N frames; 0 = manual stop)
+ *   max_frames=N           (auto-stop after N encoded frames; 0 = manual stop)
  *   override_sensor=1|0    (apply preset sensor drive mode on next LV entry; default 1)
  *   burst_s=0..60          (slow-mo presets 6..9: record N s into RAM, then write the AVI; 0 = stream; default 3)
+ *   prerec_s=0..30         (pre-record, every preset: RAW arms a loop in RAM, the next RAW writes the last N s; default 0)
  *   ring_mb=8..256         (RAM between the capture and the card writer task, 4 blocks; default 32)
- *   lv_cap=0|1             (100/150/200 Hz & 3K presets: cap the LV AE exposure to one frame, so no dropped VDs)
+ *   lv_cap=0|1             (LV AE exposure of at most one frame, so dim light does not divide the rate; default 1)
  *   3k_mode=0|stock|15|22|24|30 (3K sync 0x19 tier: 0=preset default, stock=untouched, 15=AE-fixed 758x6348,
  *                                22=stock XHS 758x4240, 24=708x4248 Cinema, 30=540x4456 HS)
  *   3k_hd=450..1620        (optional custom XHS clocks for 3K sync 0x19; 0=from 3k_mode)
  *   3k_vd=4060..9000       (optional custom VD XHS ticks for 3K sync 0x19; 0=from 3k_mode)
  *   3k_rot=0|1             (3K 4-slot rotating Ch0 via CreateRecipeSequence type 2; 0=1-slot RAM-only default,
- *                           1=4-slot rotating, eliminates 28 ms timed wait & gives 125 ms tear-free window)
+ *                           1=4-slot rotating, no timed start)
  */
 #include <stdint.h>
 #include "kphb_api.h"
@@ -51,7 +53,6 @@
 
 /* --- Firmware 1.31 verified addresses --- */
 #define FW_LV_FACTORY        0x4054C470u  /* LiveViewServiceFactory* (): +0x14 LVState*, +0x18 LVService* */
-#define FW_LVBM_RING_IDX     0x410037DCu  /* AllocRecipeBuffer(2) active ring index (0..3) */
 #define FW_SELECT_SENSOR_MOV 0x406795CCu  /* SelectSensorDriveMode: mov r4, #6 (0xE3A04006) */
 #define FW_SELECT_STOCK_WORD 0xE3A04006u
 #define FW_CREATE_REC_MOV2   0x4067495Cu  /* CreateRecipeSequence: movne r5, #2 (0x13A05002 -> 0xE3A05002 = 4-slot) */
@@ -195,6 +196,7 @@ static uint32_t g_slowmo_fps    = 24u;
 static uint32_t g_max_frames    = 0u;
 static uint32_t g_override_sens = 1u;
 static uint32_t g_ring_mb       = 32u;
+static uint32_t g_prerec_s      = 0u;     /* > 0: loop in RAM, the stop writes the last N s */
 static uint32_t g_burst_s       = 3u;     /* slow-mo presets: seconds into RAM, then to the card; 0 = stream */
 static uint32_t g_3k_mode       = 0u;     /* 0=preset default, 1=stock(untouched), 15/22/24/30=tuned sync 0x19 */
 static uint32_t g_3k_hd         = 0u;     /* optional custom XHS clocks for 3K sync 0x19 (450..1620) */
@@ -722,62 +724,65 @@ static int lv_wait_vsync(uint32_t last_v, uint32_t *t_chk_out) {
 
 /* One line per LV entry to MJPEG.LOG: what the sensor really runs (drive mode, sync entry, SG timing, VD rate since
  * the sample (t0, v0)). No sleep here: the main loop must keep seeing key edges. */
-/* --- LV exposure cap (lv_cap=1, docs/mjpeg-video.md "Why still LV tops out at 50/s") ---
- * With the 100/150 Hz sync redirect, 200 Hz drive mode (sync 0xE..0x11), or 3K mode 0x24 (sync 0x19, SetupAeConfig
- * iVar7=6) the LV AE may integrate over 2-6 frames (SVR >= 1) and the sensor drops VDs.
- * LVA+0x6810 (AE max exposure us, VD x 6 from SetupAeConfig) = one VD (+0x6848). RAM only; SetupAeConfig rewrites it
- * at every LV entry, so leaving LV needs no restore (and the LV factory must not be called outside LV: it crashed QEMU
- * later in rel_mpl).
- * Not the debug object's LV_INTEG_TIME: its master byte D+4 crashed QEMU in rel_mpl (data abort 0x4046C11C). */
-static uint32_t g_lv_cap = 0u;              /* MJPEG.INI lv_cap=0|1 */
-static uint32_t g_cap_lva, g_cap_lva_orig;  /* the LVA patched and its old max */
+/* --- LV exposure cap (lv_cap=0 turns it off, docs/mjpeg-video.md "Exposure cap") ---
+ * The LV AE (FUN_409ACD64 and the other program functions) integrates over at most *(LVA+0x6974) sensor frames:
+ * SetupAeConfig 0x4069BA28 writes 6 for drive mode 6 and 0x18..0x24 (still LV, 3K), 2 for 0x10/0x11, 4 for 0x12/0x13
+ * and 1 for the movie modes 1..5. Over 1 the sensor delivers every 2nd..6th frame in dim light (KP: 100 Hz -> 50/s).
+ * The app uses the movie modes' 1. RAM only; SetupAeConfig rewrites it at every LV entry, so leaving LV needs no
+ * restore (and the LV factory must not be called outside LV: it crashed QEMU later in rel_mpl). */
+#define LVA_MAX_VD 0x6974u
+static uint32_t g_lv_cap = 1u;              /* MJPEG.INI lv_cap=0|1 */
+static uint32_t g_cap_lva, g_cap_lva_orig;  /* the LVA patched and its old limit */
+
+static uint32_t lv_ae(void) {
+    uint32_t lv = lv_service(), lva = ram_ptr(lv) ? *(const volatile uint32_t *)(lv + 0xAA4u) : 0u;
+    return ram_ptr(lva) ? lva : 0u;
+}
 
 static void lv_cap_apply(void) {
-    if (!g_lv_cap) return;
-    if (!g_ssd_slot && !g_ssd19_slot) {  /* no redirect: high-rate drive modes (0xE..0x11) or stock 3K (0x19) */
-        uint32_t ssd = sync_driver();
-        uint32_t sid = ssd ? *(const volatile uint8_t *)(ssd + 0x80u) : 0u;
-        if ((sid < 0x0Eu || sid > 0x11u) && sid != SSD_SYNC_3K) return;
-    }
-    uint32_t lv = lv_service(), lva = ram_ptr(lv) ? *(const volatile uint32_t *)(lv + 0xAA4u) : 0u;
-    if (!ram_ptr(lva)) return;
-    uint32_t vd = *(const volatile uint32_t *)(lva + 0x6848u);
-    volatile uint32_t *mx = (volatile uint32_t *)(lva + 0x6810u);
-    if (vd < 2000u || vd > 100000u || *mx == vd) return;
-    if (g_cap_lva != lva) {  /* first write this LV session: only onto SetupAeConfig's VD x N (N 2..8) */
-        uint32_t m = *mx;
-        if (m < 2u * vd || m > 8u * vd) return;
-        g_cap_lva = lva; g_cap_lva_orig = m;
-    }
-    *mx = vd;
+    if (!g_lv_cap || !g_override_sens || g_preset == PRESET_BENCH) return;
+    uint32_t lva = lv_ae();
+    if (!lva) return;
+    volatile uint32_t *mx = (volatile uint32_t *)(lva + LVA_MAX_VD);
+    if (*mx < 2u || *mx > 8u) return;       /* already 1, or not a value SetupAeConfig writes */
+    g_cap_lva = lva;
+    g_cap_lva_orig = *mx;
+    *mx = 1u;
 }
 
 static int in_liveview(void);
 static void lv_cap_restore(void) {  /* app exit while in LV */
-    uint32_t lva = g_cap_lva, lv = (lva && in_liveview()) ? lv_service() : 0u;
-    if (ram_ptr(lv) && *(const volatile uint32_t *)(lv + 0xAA4u) == lva &&
-        *(const volatile uint32_t *)(lva + 0x6810u) == *(const volatile uint32_t *)(lva + 0x6848u))
-        *(volatile uint32_t *)(lva + 0x6810u) = g_cap_lva_orig;
+    if (g_cap_lva && in_liveview() && lv_ae() == g_cap_lva && *(volatile uint32_t *)(g_cap_lva + LVA_MAX_VD) == 1u)
+        *(volatile uint32_t *)(g_cap_lva + LVA_MAX_VD) = g_cap_lva_orig;
     g_cap_lva = 0u;
+}
+
+/* Sensor frame timing as programmed: XHS clocks per line, lines per frame (SG setters 0x409FC370). 0 = unknown */
+static int sg_timing(uint32_t *hd, uint32_t *vd) {
+    uint32_t ssd = sync_driver(), sg = ssd ? *(const volatile uint32_t *)(ssd + 0x90u) : 0u;
+    if (!ram_ptr(sg)) return 0;
+    *hd = *(const volatile uint16_t *)(sg + 0x64u) + 1u;
+    *vd = *(const volatile uint16_t *)(sg + 0x6Au) + 1u;
+    return *hd >= 200u && *hd <= 2000u && *vd >= 500u && *vd <= 10000u;
 }
 
 static void sensor_diag(uint32_t t0, uint32_t v0) {
     uint32_t lv = lv_service(), ssd = sync_driver();
     if (!ram_ptr(lv) || !ssd) return;
     uint32_t fevd = *(const volatile uint32_t *)(lv + 0xA38u);
-    uint32_t sg = *(const volatile uint32_t *)(ssd + 0x90u);
+    uint32_t hd, vd;
     uint32_t dt = api->ticks_ms() - t0, dv = (*(const volatile uint16_t *)(lv + 0x7E8u) - v0) & 0xFFFFu;
     char line[224], *p = line;
     p = put_s(p, "[MJPEG] sensor mode="); p = put_u(p, *(const volatile uint32_t *)(fevd + 0x20u));
     p = put_s(p, " sync="); p = put_u(p, *(const volatile uint8_t *)(ssd + 0x80u));
-    if (ram_ptr(sg)) {
-        p = put_s(p, " hd="); p = put_u(p, *(const volatile uint16_t *)(sg + 0x64u) + 1u);
-        p = put_s(p, " vd="); p = put_u(p, *(const volatile uint16_t *)(sg + 0x6Au) + 1u);
+    if (sg_timing(&hd, &vd)) {
+        p = put_s(p, " hd="); p = put_u(p, hd);
+        p = put_s(p, " vd="); p = put_u(p, vd);
     }
     p = put_s(p, " hs="); p = put_u(p, *(const volatile uint16_t *)(ssd + 0x94u));
     p = put_s(p, " kind="); p = put_u(p, *(const volatile uint8_t *)(lv + 0x7DBu));
     p = put_s(p, " zoom="); p = put_u(p, *(const volatile uint16_t *)(lv + 0x94B8u));
-    p = put_s(p, " vd/s*10="); p = put_u(p, dt ? udiv32(dv * 10000u, dt) : 0u);
+    p = put_s(p, " vd/s*10="); p = put_u(p, dt && dv < 0x8000u ? udiv32(dv * 10000u, dt) : 0u);  /* 0: counter restarted */
     uint32_t dfac = ((uint32_t (*)(void))FW_LV_FACTORY)(), dbg = ram_ptr(dfac) ? *(const volatile uint32_t *)(dfac + 0x14u) : 0u;
     if (ram_ptr(dbg)) {  /* eDebugLV on:index as the firmware has it now */
         p = put_s(p, " dbg="); p = put_u(p, *(const volatile uint8_t *)(dbg + 0x0Fu));
@@ -788,9 +793,9 @@ static void sensor_diag(uint32_t t0, uint32_t v0) {
     log_append(line);
     /* LV AE as sent to the sensor (docs/mjpeg-video.md "Why still LV tops out at 50/s"): SVR >= 1 = integration over
      * several VDs, the sensor then drops VDs. FEVD+0x18/0x1A SVR/SHR; LVA = *(lv+0xAA4): +0x69B0 gain, +0x69B4 time us,
-     * +0x69B8 SVR, +0x69BC SHR, +0x6810 max us, +0x6814..0x681C flicker, +0x6848 / +0x6968 VD us */
+     * +0x69B8 SVR, +0x69BC SHR, +0x6810 max us, +0x6814..0x681C flicker, +0x6848 / +0x6968 VD us; last: max frames */
     static const uint16_t lva_off[] = { 0x69B0u, 0x69B4u, 0x69B8u, 0x69BCu, 0x6810u, 0x6814u, 0x6818u, 0x681Cu,
-                                        0x6848u, 0x6968u };
+                                        0x6848u, 0x6968u, LVA_MAX_VD };
     uint32_t lva = *(const volatile uint32_t *)(lv + 0xAA4u);
     p = put_s(line, "[MJPEG] lvae svr=");
     if (ram_ptr(fevd)) {
@@ -802,7 +807,7 @@ static void sensor_diag(uint32_t t0, uint32_t v0) {
             p = put_s(p, i ? "," : " lva=");
             p = put_u(p, *(const volatile uint32_t *)(lva + lva_off[i]));
         }
-    p = put_s(p, " lvcap="); p = put_u(p, g_lv_cap); p = put_s(p, g_cap_lva ? " max=vd" : "");
+    p = put_s(p, " lvcap="); p = put_u(p, g_lv_cap); p = put_s(p, g_cap_lva ? " max=1vd" : "");
     p = put_s(p, "\r\n");
     log_append(line);
     /* ColorProcess Ch0 output unit (0x20061000: YWCTL +0x204 bank mode bits 8-9, YWBANK +0x210 start bank bits 4-5,
@@ -840,7 +845,7 @@ typedef struct {
     uint32_t w;
     uint32_t h;
     uint32_t pitch;
-    uint32_t ring_idx;
+    uint32_t slot;        /* the YCC slot taken */
     uint32_t vsync;
     uint8_t  is_fullres;
     uint8_t  rot;         /* Ch0 rotates over the 4 slots (movie / remote LV, drive modes 0x10..0x17) */
@@ -863,20 +868,18 @@ static int get_lv_frame_src(lv_frame_src_t *out) {
                 uint32_t sh = *(const volatile uint16_t *)(bayer + 8u);
                 uint32_t sp = *(const volatile uint16_t *)(bayer + 10u);
                 uint32_t uv_off = *(const volatile uint32_t *)(lvbm + 0x108u);
-                uint32_t ridx = *(const volatile uint32_t *)FW_LVBM_RING_IDX & 3u;
                 /* Recipe types 0/3 (still and magnified LV, +0x440 = 1): ColorProcess Ch0 always writes YCC slot 0 (the
                  * firmware's LCD resize reads it, SetupResizeProcessConfig 0x409C8130; KP: the other slots are never
                  * written). Types 1/2/4/5 (remote LV lv+0x7DB bit 1, movie lv+0x959C, drive modes 0x10..0x17:
                  * CreateRecipeSequence / FUN_409D0760) rotate over the slots: the Ch0 start bank YWBANK 0x20061210 bits 4-5
-                 * is the slot of the frame being written or the next; once ColorProcess is idle (0x20060004 bits 0-3
-                 * clear) the last finished frame is the one before it. The capture loop waits for that idle. */
+                 * is the slot of the frame being written or, once the LV task has set up the next frame, the one after it. Two
+                 * slots before it is finished in both cases and stays untouched for over a frame. */
                 uint32_t fevd = *(const volatile uint32_t *)(lv + 0xA38u);
                 uint32_t mode = ram_ptr(fevd) ? *(const volatile uint8_t *)(fevd + 0x20u) : 0u;
                 uint32_t rot = *(const volatile uint8_t *)(lv + 0x959Cu) || (*(const volatile uint8_t *)(lv + 0x7DBu) & 2u) ||
                                (mode >= 0x10u && mode <= 0x17u) ||
                                (g_patched_3k_rot && *(const volatile uint8_t *)(lv + 0xF4Cu) == 0u);
-                uint32_t slot = rot ? ((R(0x20061210u) >> 4) + 3u) & 3u : 0u;
-                (void)ridx;
+                uint32_t slot = rot ? ((R(0x20061210u) >> 4) + 2u) & 3u : 0u;
                 uint32_t yb = *(const volatile uint32_t *)(lvbm + 0x4Cu + slot * 4u);
                 if (yb >= RAM_BASE && yb < 0x80000000u &&
                     sw >= 160u && sw <= 6096u && sh >= 120u && sh <= 4144u &&
@@ -886,7 +889,7 @@ static int get_lv_frame_src(lv_frame_src_t *out) {
                     out->w          = sw;
                     out->h          = sh;
                     out->pitch      = sp;
-                    out->ring_idx   = ridx;
+                    out->slot       = slot;
                     out->vsync      = *(const volatile uint16_t *)(lv + 0x7E8u);
                     out->is_fullres = 1u;
                     out->rot        = (uint8_t)rot;
@@ -907,7 +910,6 @@ static int get_lv_frame_src(lv_frame_src_t *out) {
         out->w          = w;
         out->h          = h;
         out->pitch      = p;
-        out->ring_idx   = *(const volatile uint32_t *)FW_LVBM_RING_IDX & 3u;
         out->vsync      = api->ticks_ms();
         out->is_fullres = 0u;
         return 1;
@@ -920,9 +922,9 @@ static int get_lv_frame_src(lv_frame_src_t *out) {
  * hw_jpeg_submit / hw_jpeg_wait split the two so the caller works while the codec runs. */
 static uint32_t g_enc_to, g_enc_ovf, g_enc_bad;  /* failed encodes: no answer in 250 ms, too big/empty, no SOI */
 static uint32_t g_pink;  /* frames whose Y samples are all 0xFF: a buffer the ISP never wrote (KP self-check) */
-static uint32_t g_cpw_n, g_cpw_sum, g_cpw_max, g_cpw_to;  /* rotating slots: waits for ColorProcess idle (ms), timeouts */
-static uint32_t g_k3_seen, g_k3_chk, g_k3_unk, g_k3_late, g_k3_lag_sum, g_k3_lag_max;  /* 3K timed start: VD timed while the codec ran / by a recent read, skipped (time unknown, VD went by), detection lag ms */
-
+static uint32_t g_cpw_n, g_cpw_sum, g_cpw_max, g_cpw_to;  /* waits for a finished slot (ms), timeouts */
+static uint32_t g_k3_seen, g_k3_chk, g_k3_unk, g_k3_late, g_k3_lag_sum, g_k3_lag_max;  /* timed start: VD timed while the codec ran / by a recent read, skipped (time unknown, VD went by), detection lag ms */
+static uint32_t g_vd_rst;  /* LV frame drops: the LV task missed a VSYNC and restarted the counter */
 static uint32_t hw_jpeg_submit(const lv_frame_src_t *src, uint32_t out_w, uint32_t out_h, uint8_t *dst) {
     if (!dst || !g_eflg_ok || out_w < 64u || out_h < 64u) return 0u;
     if (out_w > src->w) out_w = src->w;
@@ -953,7 +955,7 @@ static uint32_t hw_jpeg_submit(const lv_frame_src_t *src, uint32_t out_w, uint32
     *(uint16_t *)(cfg + 0x12u) = (uint16_t)out_w;
     *(uint16_t *)(cfg + 0x14u) = (uint16_t)out_h;
     *(uint16_t *)(cfg + 0x16u) = 4u;
-    uint32_t max_jpg = (g_blk_size && g_blk_size < JPG_MAX_BYTES) ? (g_blk_size - 64u) : JPG_MAX_BYTES;
+    uint32_t max_jpg = (g_blk_size && g_blk_size < JPG_MAX_BYTES) ? (g_blk_size - 4096u) : JPG_MAX_BYTES;  /* + chunk header, MAX_GAP */
     g_jcs_cfg[6] = max_jpg;
     g_jcs_cfg[8] = g_jpg_q;
     cfg[0x24u] = 0u;    /* full resolution (no 1/2 downscale) */
@@ -1057,15 +1059,15 @@ static void hud_box(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t c) 
             g_osd_fb[j * OSD_W + i] = c;
 }
 
-static void hud_text(uint32_t x, uint32_t y, const char *s, uint32_t c) {
+static void hud_text(uint32_t x, uint32_t y, const char *s, uint32_t c, uint32_t sc) {  /* sc: 1 = 8x16, 2 = 16x32 */
     if (!g_osd_fb) return;
-    for (; *s && x + 8u <= OSD_W; s++, x += 8u) {
+    for (; *s && x + 8u * sc <= OSD_W; s++, x += 8u * sc) {
         unsigned ch = (unsigned char)*s;
         if (ch < 32u || ch > 126u) ch = '?';
         const unsigned char *g = g_font8x16[ch - 32u];
         for (uint32_t r = 0u; r < 16u; r++)
             for (uint32_t b = 0u; b < 8u; b++)
-                if (g[r] & (0x80u >> b)) g_osd_fb[(y + r) * OSD_W + (x + b)] = c;
+                if (g[r] & (0x80u >> b)) hud_box(x + b * sc, y + r * sc, sc, sc, c);
     }
 }
 
@@ -1085,7 +1087,7 @@ static void hud_draw(int recording, const lv_frame_src_t *src, uint32_t frames, 
     p = put_u(p, g_preset);
     p = put_s(p, "] ");
     p = put_s(p, pr->name);
-    hud_text(HUD_X + 10u, HUD_Y + 8u, line, recording ? 0xFF5050FFu : 0xFFFFFFFFu);
+    hud_text(HUD_X + 10u, HUD_Y + 8u, line, recording ? 0xFF5050FFu : 0xFFFFFFFFu, 1u);
 
     p = line;
     if (recording) {
@@ -1107,14 +1109,14 @@ static void hud_draw(int recording, const lv_frame_src_t *src, uint32_t frames, 
         p = put_u(p, src->w);
         p = put_s(p, "x");
         p = put_u(p, src->h);
-        p = put_s(p, src->is_fullres ? " RAW=REC GREEN=MODE" : " (LCD) RAW=REC");
+        p = put_s(p, src->is_fullres ? " RAW=REC GREEN=LIST" : " (LCD) RAW=REC");
     } else {
-        p = put_s(p, "RAW=REC  GREEN=NEXT PRESET");
+        p = put_s(p, "RAW=REC  GREEN=PRESET LIST");
     }
-    hud_text(HUD_X + 10u, HUD_Y + 28u, line, 0xFFE0E0E0u);
+    hud_text(HUD_X + 10u, HUD_Y + 28u, line, 0xFFE0E0E0u, 1u);
 
     if (g_status[0]) {
-        hud_text(HUD_X + 10u, HUD_Y + 48u, g_status, 0xFF80FF80u);
+        hud_text(HUD_X + 10u, HUD_Y + 48u, g_status, 0xFF80FF80u, 1u);
     }
     api->dcache_clean(g_osd_fb + HUD_Y * OSD_W, HUD_H * OSD_W * 4u);
     osd0_show();
@@ -1280,17 +1282,17 @@ static void build_avi_header(uint8_t *hdr, uint32_t w, uint32_t h, uint32_t fps_
     put_4cc(hdr + 0xFFCu, 'm', 'o', 'v', 'i');
 }
 
-static void next_avi_path(char *dst) {
+static int next_avi_path(char *dst) {  /* 0 = all 9999 names are taken */
     api->file_mkdir("C:\\KPHB\\MJPEG");
-    for (uint32_t seq = 1u; seq < 9999u; seq++) {
+    for (uint32_t seq = 1u; seq <= 9999u; seq++) {
         char *p = put_s(dst, "C:\\KPHB\\MJPEG\\MJP_");
         p = put_u4(p, seq);
         put_s(p, ".AVI");
         uint32_t h = 0u;
-        if (!api->file_open(dst, KPHB_O_RDONLY, &h)) return;
+        if (!api->file_open(dst, KPHB_O_RDONLY, &h)) return 1;
         api->file_close(h);
     }
-    put_s(dst, "C:\\KPHB\\MJPEG\\MJP_9999.AVI");
+    return 0;
 }
 
 /* --- Built-in Hardware JPEG & SD Write Benchmark --- */
@@ -1398,7 +1400,9 @@ static void pool_info(uint32_t *free_total, uint32_t *largest) {
 #define WR_CHUNK_BYTES (1u << 20)      /* 1 MiB chunks (>= fw 0x40a28514 1 MiB fast L2-way-clean threshold) */
 #define WR_STACK       0x2000u
 #define WR_PRI         15              /* above the GUI (16), so a busy GUI does not starve the card */
-#define CAP_PRI        10              /* recording loop: it sleeps in the codec and frame waits */
+/* Recording loop: above LiveViewSvc (9), which busy-polls ColorProcess for up to a whole frame when it is late
+ * (FUN_40671D60; KP: encodes of 17 + 41 ms at 24p). So this loop must never spin: every wait sleeps. */
+#define CAP_PRI        8
 
 typedef struct { uint32_t tskatr, exinf, task, itskpri, stksz, stk; } t_ctsk_t;
 
@@ -1406,6 +1410,7 @@ static uint8_t *g_ring;                /* RING_BLKS blocks of g_blk_size bytes *
 static volatile uint32_t g_blk_len[RING_BLKS];
 static volatile uint32_t g_ring_head, g_ring_tail;  /* blocks handed to the writer / written by it */
 static volatile uint32_t g_wr_fh, g_wr_run, g_wr_err, g_wr_alive, g_wr_max_ms;
+static volatile uint32_t g_wr_done;    /* movi bytes on the card */
 static int   g_wr_tid;
 static void *g_wr_stk;
 
@@ -1425,6 +1430,7 @@ static void writer_task(uint32_t exinf) {
             while (rem > 0u && !g_wr_err) {
                 uint32_t n = (rem >= 2u * WR_CHUNK_BYTES) ? WR_CHUNK_BYTES : rem;
                 if (!api->file_write(g_wr_fh, base + off, n)) g_wr_err = 1u;
+                else g_wr_done += n;
                 off += n;
                 rem -= n;
                 if (rem > 0u && g_wr_run) api->sleep_ms(1u);
@@ -1479,16 +1485,90 @@ static void ring_submit(uint32_t len) {
 typedef struct {
     uint8_t *cur;
     uint32_t pos, movi_bytes, frames, max_frame, t_first, t_last, dropped;
+    uint32_t vd, dups;  /* sensor frame index of the last chunk; empty chunks written */
     uint32_t burst;  /* 1: one block (g_ring, g_blk_size) filled in RAM, no writer; full = stop */
+    uint32_t keep;   /* pre-record: the block is a loop of at most this many frames; g_idx_off = place in the block */
+    uint32_t first, wrap_end, base;  /* oldest frame kept, end of the previous lap, first frame of the rate measurement */
 } rec_t;
 static rec_t g_rec;
 
-/* Append one JPEG (captured at t_cap ms) as a 00dc chunk. 0 = the clip is full, stop. */
-static int store_frame(const uint8_t *jpg, uint32_t n, uint32_t t_cap) {
-    rec_t *r = &g_rec;
+/* One 00dc chunk at cur. idx1 offsets count from the "movi" FourCC at 0xFFC, so the first chunk is at +4 */
+static void put_chunk(rec_t *r, const uint8_t *jpg, uint32_t n) {
     uint32_t pad = n & 1u, chunk = 8u + n + pad;
-    if (r->frames >= MAX_FRAMES ||
-        AVI_HDR_SIZE + r->movi_bytes + chunk + (r->frames + 1u) * 16u + 8u >= MAX_AVI_BYTES) return 0;
+    g_idx_off[r->frames] = r->keep ? r->pos : 4u + r->movi_bytes;
+    g_idx_len[r->frames] = n;
+    uint8_t *d = r->cur + r->pos;
+    put_4cc(d, '0', '0', 'd', 'c');
+    put_le32(d + 4u, n);
+    mem_copy(d + 8u, jpg, n);
+    if (pad) d[8u + n] = 0u;
+    r->pos        += chunk;
+    r->movi_bytes += chunk;
+    r->frames++;
+}
+
+/* Append one JPEG (sensor frame vd, captured at t_cap ms). Sensor frames since the last chunk that were not encoded or
+ * not stored get an empty 00dc chunk each (AVI's "repeat the last frame"), so the clip keeps the sensor's constant
+ * rate; full copies flooded the card writer (KP 9e65c5b: 474 copies, 323 frames dropped). 0 = the clip is full, stop. */
+#define MAX_GAP 240u
+
+/* Pre-record: room for n frames (chunk bytes together) at r->pos, at the cost of the oldest ones */
+static void loop_room(rec_t *r, uint32_t n, uint32_t chunk, uint32_t t_cap) {
+    if (r->frames + n >= MAX_FRAMES) {  /* index full: move the kept part to the front, measure the rate anew */
+        for (uint32_t i = r->first; i < r->frames; i++) {
+            g_idx_off[i - r->first] = g_idx_off[i];
+            g_idx_len[i - r->first] = g_idx_len[i];
+        }
+        r->frames -= r->first;
+        r->first = 0u;
+        r->base = r->frames + n - 1u;
+        r->t_first = t_cap;
+    }
+    if (r->pos + chunk > g_blk_size) {  /* next lap; what is left of the previous one behind pos is the oldest */
+        while (r->first < r->frames && g_idx_off[r->first] >= r->pos) r->first++;
+        r->wrap_end = r->pos;
+        r->pos = 0u;
+    }
+    while (r->first < r->frames && ((g_idx_off[r->first] >= r->pos && g_idx_off[r->first] < r->pos + chunk) ||
+                                    r->frames + n - r->first > r->keep)) r->first++;
+}
+
+/* Pre-record stopped: index and times of the kept frames alone, as if the clip had started there. Their bytes are
+ * seg[0..1] = {offset, length} in the block. */
+static void loop_close(rec_t *r, uint32_t per_us, uint32_t seg[2][2]) {
+    uint32_t span = r->t_last - r->t_first, cnt = r->frames - r->base, n = 0u, at = 4u;
+    if (cnt > 24u && span >= 1000u && span < 4000000u) per_us = udiv32(span * 1000u, cnt - 1u);
+    while (r->first < r->frames && !g_idx_len[r->first]) r->first++;  /* nothing before it to repeat */
+    uint32_t from = r->first < r->frames ? g_idx_off[r->first] : r->pos;
+    seg[0][0] = from;
+    seg[0][1] = from < r->pos ? r->pos - from : r->first < r->frames ? r->wrap_end - from : 0u;
+    seg[1][0] = 0u;
+    seg[1][1] = from < r->pos || r->first >= r->frames ? 0u : r->pos;
+    r->max_frame = 0u;
+    r->dups = 0u;
+    for (uint32_t i = r->first; i < r->frames; i++, n++) {
+        uint32_t len = g_idx_len[i];
+        g_idx_off[n] = at;
+        g_idx_len[n] = len;
+        at += 8u + len + (len & 1u);
+        if (len > r->max_frame) r->max_frame = len;
+        if (!len) r->dups++;
+    }
+    r->frames = n;
+    r->movi_bytes = at - 4u;
+    r->t_first = r->t_last - (n ? udiv32((n - 1u) * per_us, 1000u) : 0u);
+}
+
+static int store_frame(const uint8_t *jpg, uint32_t n, uint32_t t_cap, uint32_t vd) {
+    rec_t *r = &g_rec;
+    uint32_t gap = r->frames ? vd - r->vd - 1u : 0u;
+    if (gap > MAX_GAP) gap = MAX_GAP;
+    uint32_t chunk = 8u * gap + 8u + n + (n & 1u);
+    if (r->keep) {
+        if (chunk > g_blk_size) return 0;
+        loop_room(r, gap + 1u, chunk, t_cap);
+    } else if (r->frames + gap >= MAX_FRAMES ||
+        AVI_HDR_SIZE + r->movi_bytes + chunk + (r->frames + gap + 1u) * 16u + 8u >= MAX_AVI_BYTES) return 0;
     if (r->cur && r->pos + chunk > g_blk_size) {  /* hand the full block to the writer */
         if (r->burst) return 0;
         ring_submit(r->pos);
@@ -1499,20 +1579,13 @@ static int store_frame(const uint8_t *jpg, uint32_t n, uint32_t t_cap) {
         r->cur = g_ring + (g_ring_head & (RING_BLKS - 1u)) * g_blk_size;
         r->pos = 0u;
     }
-    /* idx1 entry: offset from the "movi" FourCC at 0xFFC, so the first chunk is at +4 */
-    g_idx_off[r->frames] = 4u + r->movi_bytes;
-    g_idx_len[r->frames] = n;
-    uint8_t *d = r->cur + r->pos;
-    put_4cc(d, '0', '0', 'd', 'c');
-    put_le32(d + 4u, n);
-    mem_copy(d + 8u, jpg, n);
-    if (pad) d[8u + n] = 0u;
-    r->pos        += chunk;
-    r->movi_bytes += chunk;
-    if (n > r->max_frame) r->max_frame = n;
     if (!r->frames) r->t_first = t_cap;
+    for (uint32_t i = 0u; i < gap; i++) put_chunk(r, jpg, 0u);
+    put_chunk(r, jpg, n);
+    r->dups += gap;
+    r->vd = vd;
     r->t_last = t_cap;
-    r->frames++;
+    if (n > r->max_frame) r->max_frame = n;
     return 1;
 }
 
@@ -1525,6 +1598,11 @@ static int y_unwritten(const lv_frame_src_t *s) {
         if (*(const volatile uint32_t *)a != 0xFFFFFFFFu) return 0;
     }
     return 1;
+}
+
+/* Read the source again; 0 = it is not the one the clip started on */
+static int clip_src(lv_frame_src_t *s, uint32_t fullres, uint32_t rot, uint32_t w, uint32_t h) {
+    return get_lv_frame_src(s) && s->is_fullres == fullres && s->rot == rot && s->w >= w && s->h >= h;
 }
 
 /* --- Main MJPEG AVI recording session --- */
@@ -1546,14 +1624,14 @@ static void record_avi_session(void) {
     if (target_bytes < 16384u) target_bytes = 16384u;
     if (target_bytes > JPG_MAX_BYTES - 32768u) target_bytes = JPG_MAX_BYTES - 32768u;
 
-    uint32_t burst = (pr->is_slowmo && g_burst_s) ? 1u : 0u;
+    uint32_t burst_s = g_prerec_s ? g_prerec_s : pr->is_slowmo ? g_burst_s : 0u, burst = burst_s ? 1u : 0u;
     uint32_t pool_free0 = 0u, pool_big0 = 0u;
     pool_info(&pool_free0, &pool_big0);
     g_ring = (uint8_t *)0;
     if (burst) {
         /* One RAM block for burst_s seconds at the preset's rate with 50% size headroom, at most the pool's
          * largest free block minus POOL_MARGIN (left for the camera's own shots) */
-        uint32_t want = g_burst_s * udiv32(pr->cap_fps_x10, 10u) * (target_bytes + (target_bytes >> 1) + 16u);
+        uint32_t want = burst_s * udiv32(pr->cap_fps_x10, 10u) * (target_bytes + (target_bytes >> 1) + 16u);
         uint32_t room = pool_big0 > POOL_MARGIN ? pool_big0 - POOL_MARGIN : 0u;  /* free >= largest: >= margin stays */
         if (want > room) want = room;
         want &= ~0xFFFFu;
@@ -1580,10 +1658,10 @@ static void record_avi_session(void) {
     }
 
     char path[48];
-    next_avi_path(path);
     uint32_t fh = 0u;
-    if (!api->file_open(path, KPHB_O_CREATE, &fh)) {
+    if (!next_avi_path(path) || !api->file_open(path, KPHB_O_CREATE, &fh)) {
         api->free(g_ring);
+        g_blk_size = 0u;
         put_s(g_status, "ERR: cannot create AVI");
         return;
     }
@@ -1595,12 +1673,14 @@ static void record_avi_session(void) {
     set_clip_aspect(&src, out_w, out_h);
     build_avi_header(g_avi_hdr, out_w, out_h, play_x1000, 0u, target_bytes, 0u, 0u);
     g_ring_head = g_ring_tail = 0u;
-    g_wr_err = 0u;
+    g_wr_err = g_wr_done = 0u;
     g_wr_max_ms = 0u;
     if (!api->file_write(fh, g_avi_hdr, AVI_HDR_SIZE) || (!burst && !writer_start(fh))) {
         api->file_close(fh);
+        api->file_delete(path);
         api->free(g_ring);
-        put_s(g_status, "ERR: AVI header / writer task");
+        g_blk_size = 0u;
+        put_s(g_status, "ERR: card write (full?) / writer task");
         return;
     }
 
@@ -1611,30 +1691,34 @@ static void record_avi_session(void) {
     r->burst = burst;
     g_enc_to = g_enc_ovf = g_enc_bad = g_pink = 0u;
     g_cpw_n = g_cpw_sum = g_cpw_max = g_cpw_to = 0u;
-    g_k3_seen = g_k3_chk = g_k3_unk = g_k3_late = g_k3_lag_sum = g_k3_lag_max = 0u;
+    g_k3_seen = g_k3_chk = g_k3_unk = g_k3_late = g_k3_lag_sum = g_k3_lag_max = g_vd_rst = 0u;
     uint32_t missed = 0u;               /* sensor frames that came and went between two encodes */
     uint32_t enc_n = 0u, enc_ms_sum = 0u, enc_max = 0u, sub_ms_sum = 0u, ci_ms_sum = 0u;
     uint32_t pend_n = 0u, pend_t = 0u;  /* encoded frame waiting to be stored (in g_jpg_buf[pend_k]) */
-    uint32_t pend_v = 0u, dups = 0u;     /* its VD; 3K: copies written for VDs no encode caught (constant frame rate) */
+    uint32_t pend_vd = 0u, vd_n = 0u;    /* its sensor frame; sensor frames since the clip's first (never goes back) */
     uint32_t k = 0u, pend_k = 0u;
     uint32_t last_vsync = 0xFFFFFFFFu;
     const uint32_t full0 = src.is_fullres;  /* the source kind the clip started on */
-    /* 3K (mode 0x24, 1-slot still LV): ColorProcess writes slot 0 line by line through almost the whole frame (24p:
-     * ~40 of 41.7 ms), so it is never idle; timed start at VD + (last row read) x (row time) - 8 ms keeps the codec
-     * behind the write and done before the next frame's write reaches it. When 4-slot rotating 3K (3k_rot=1, src.rot=1)
-     * is active, k3_d = 0 and the codec starts immediately on the completed slot (YWBANK - 1) & 3! */
+    const uint32_t rot0 = src.rot;
+    uint32_t hd = 0u, vd = 0u, last_slot = 0xFFu;
+    int sg = sg_timing(&hd, &vd);
+    uint32_t per_us = sg ? udiv32(hd * vd * 200u, 14423u) : udiv32(10000000u, pr->cap_fps_x10);  /* hd x vd / 72.115 MHz */
+    r->keep = udiv32(g_prerec_s * 1000000u, per_us);
+    /* Still LV has one slot, rewritten line by line every frame (3K 24p: ~40 of 41.7 ms, 150 Hz: ~6 of 6.7 ms), so
+     * waiting for ColorProcess to go idle misses the gap. Timed start: the codec starts at the VD + the time the last
+     * row it reads is written, less half its own run time (~3.4 ns per pixel on the KP; 8 ms at most), so it stays
+     * behind this frame's write and ahead of the next one's. Row time: 1 XHS in drive mode 6, 2 in 3K (KP). */
     /* t_chk: last ms the counter read unchanged; t_vd_us: the VD time used, us since t_start */
-    uint32_t k3_d = 0u, k3_per_us = 0u, k3_have = 0u, t_vd_us = 0u, t_chk = 0u, seen_v = 0xFFFFFFFFu, seen_t = 0u;
-    if (pr->use_debug_lv && src.still && !src.rot) {
-        uint32_t hd = g_ssd19_slot ? g_sync19_custom.hd : 758u, vd = g_ssd19_slot ? g_sync19_custom.vd : 6348u;
-        k3_per_us = udiv32(hd * vd * 200u, 14423u);  /* frame period: hd x vd / 72.115 MHz */
-        uint32_t rows = (((src.h - out_h) >> 1) & ~1u) + out_h;
-        uint32_t ms = udiv32(rows * 2u * hd, 72115u);  /* time to write the last row read: rows x 2 XHS x hd / 72.115 MHz */
-        k3_d = ms > 20u ? ms - 8u : 12u;
-        if (k3_d > 40u) k3_d = 40u;
-        char line[96], *q = put_s(line, "[MJPEG] 3K timed start: VD + ");
-        q = put_u(q, k3_d); q = put_s(q, " ms (rows "); q = put_u(q, rows); q = put_s(q, ", hd "); q = put_u(q, hd);
-        put_s(q, ")\r\n");
+    uint32_t td_us = 0u, late_run = 0u, vd_have = 0u, t_vd_us = 0u, t_chk = 0u, seen_v = 0xFFFFFFFFu, seen_t = 0u;
+    uint32_t mode = sensor_mode_now(), xhs = mode == 6u ? 1u : mode == 0x24u ? 2u : 0u;
+    if (src.is_fullres && src.still && !src.rot && sg && xhs) {
+        uint32_t rows = (((src.h - out_h) >> 1) & ~1u) + out_h, lead = udiv32(out_w * out_h, 600u);
+        td_us = udiv32(rows * xhs * hd * 200u, 14423u);
+        lead = lead > 8000u ? 8000u : lead;
+        td_us = td_us > lead + 1000u ? td_us - lead : 1000u;
+        char line[96], *q = put_s(line, "[MJPEG] timed start: VD + ");
+        q = put_u(q, td_us); q = put_s(q, " us of "); q = put_u(q, per_us); q = put_s(q, " (rows "); q = put_u(q, rows);
+        q = put_s(q, ", hd "); q = put_u(q, hd); put_s(q, ")\r\n");
         log_append(line);
     }
     uint32_t t_start = api->ticks_ms();
@@ -1653,7 +1737,8 @@ static void record_avi_session(void) {
                               (uint32_t)g_ring, burst ? g_blk_size : g_blk_size * RING_BLKS, sl[0], sl[1], sl[2], sl[3],
                               src.uv_base - src.y_base + src.pitch * (src.h >> 1));
     }
-    put_s(g_status, path + 14); /* "MJP_NNNN.AVI" */
+    char *st = put_s(g_status, path + 14); /* "MJP_NNNN.AVI" */
+    if (r->keep) { st = put_s(st, " PRE-REC: RAW keeps last "); st = put_u(st, g_prerec_s); put_s(st, " s"); }
     hud_draw(1, &src, 0u, 0u, 0u, 0u);
     api->printf("[MJPEG] REC START %s %ux%u (src %ux%u rot %u) preset=%u (%s) target=%uKB %s=%ux%uKB pool free=%u max=%u\n",
                 path, out_w, out_h, src.w, src.h, src.rot, g_preset, pr->name, target_bytes >> 10, burst ? "burst" : "ring",
@@ -1665,21 +1750,21 @@ static void record_avi_session(void) {
         /* Stop on fresh RAW press, on the shutter button, or when live view ends */
         uint32_t raw_down = api->key_is_down(KPHB_KEY_RAW);
         if (!raw_down) raw_was_down = 0u;
-        else if (!raw_was_down && (r->frames || pend_n)) { why = "raw"; break; }
+        else if (!raw_was_down && enc_n) { why = "raw"; break; }
         if (api->key_is_down(KPHB_KEY_SWS) || api->key_is_down(KPHB_KEY_SWR)) { why = "shutter"; break; }
         uint32_t now0 = api->ticks_ms();
         if (now0 - t_lv >= 50u) {
             if (!in_liveview()) { why = "lv"; break; }
             t_lv = now0;
         }
-        if (burst && r->frames && now0 - r->t_first >= g_burst_s * 1000u) { why = "time"; break; }
+        if (burst && !r->keep && r->frames && now0 - r->t_first >= g_burst_s * 1000u) { why = "time"; break; }
 
         /* KP: after the lever ends LV the source falls back to the LCD plane, whose "vsync" is the ms tick; at prio 10
          * that encoded junk at ~500 fps and starved the GUI until the burst was full */
-        if (!get_lv_frame_src(&src) || src.is_fullres != full0 || src.w < out_w || src.h < out_h) { why = "src"; break; }
+        if (!clip_src(&src, full0, rot0, out_w, out_h)) { why = "src"; break; }
         if (src.vsync == last_vsync) {  /* a ring index change is a recipe handout, not a frame */
             if (src.is_fullres) {
-                if (lv_wait_vsync(last_vsync, &t_chk) && k3_d) {
+                if (lv_wait_vsync(last_vsync, &t_chk)) {
                     uint32_t vnow = lv_vsync();
                     if (vnow != last_vsync) { seen_v = vnow; seen_t = api->ticks_ms(); }
                 }
@@ -1689,43 +1774,62 @@ static void record_avi_session(void) {
             }
             continue;
         }
-        if (src.is_fullres && last_vsync != 0xFFFFFFFFu) {
-            uint32_t d = (src.vsync - last_vsync) & 0xFFFFu;
-            if (d > 1u && d < 0x8000u) missed += d - 1u;  /* a backward step is a counter reset, not 65k frames */
+        uint32_t now = api->ticks_ms(), now_us = (now - t_start) * 1000u, first = last_vsync == 0xFFFFFFFFu, n = 1u;
+        if (src.is_fullres && !first) {
+            n = (src.vsync - last_vsync) & 0xFFFFu;
+            if (n >= 0x8000u) {  /* FUN_4067B11C: the LV task missed a VSYNC and restarted the counter at 0; ask the clock */
+                g_vd_rst++;
+                n = udiv32(now_us - t_vd_us + 1500u, per_us);
+            }
         }
-        uint32_t first = last_vsync == 0xFFFFFFFFu, dv = (src.vsync - last_vsync) & 0xFFFFu;
         last_vsync = src.vsync;
-        if (k3_d) {
-            uint32_t now = api->ticks_ms();
-            uint32_t now_us = (now - t_start) * 1000u, lo_us = (t_chk - t_start) * 1000u;
-            if (seen_v == src.vsync && dv == 1u) { t_vd_us = (seen_t - t_start) * 1000u; g_k3_seen++; } /* exact ISR or watch */
-            else if (k3_have || (!first && now - t_chk <= 8u)) {
-                uint32_t pred = k3_have ? t_vd_us + dv * k3_per_us : now_us;
+        if (!n) { t_chk = now; seen_v = 0xFFFFFFFFu; continue; }  /* restarted within the frame already taken */
+        vd_n += n;
+        missed += n - 1u;
+        if (src.is_fullres) {
+            uint32_t lo_us = (t_chk - t_start) * 1000u;
+            if (seen_v == src.vsync && n == 1u) { t_vd_us = (seen_t - t_start) * 1000u; g_k3_seen++; } /* exact ISR or watch */
+            else if (vd_have || (!first && now - t_chk <= 8u)) {
+                uint32_t pred = vd_have ? t_vd_us + n * per_us : now_us;
                 t_vd_us = pred < lo_us ? lo_us : (pred > now_us ? now_us : pred);
                 g_k3_chk++;
             } else { seen_v = 0xFFFFFFFFu; g_k3_unk++; continue; }              /* first VD, time unknown: next one */
-            k3_have = 1u;
+            vd_have = 1u;
             seen_v = 0xFFFFFFFFu;
+        }
+        if (td_us) {
             uint32_t lag = (now_us > t_vd_us) ? udiv32(now_us - t_vd_us, 1000u) : 0u;
             g_k3_lag_sum += lag; if (lag > g_k3_lag_max) g_k3_lag_max = lag;
-            uint32_t tgt_ms = t_start + udiv32(t_vd_us + k3_d * 1000u + 500u, 1000u);
+            uint32_t tgt_ms = t_start + udiv32(t_vd_us + td_us + 999u, 1000u);
             while ((int32_t)(tgt_ms - api->ticks_ms()) > 0) {
                 uint32_t dms = tgt_ms - api->ticks_ms();
                 api->sleep_ms(dms > 10u ? 10u : dms);
             }
-            if (!get_lv_frame_src(&src) || src.is_fullres != full0 || src.w < out_w || src.h < out_h) { why = "src"; break; }
-            if (src.vsync != last_vsync) { g_k3_late++; continue; }             /* a VD went by meanwhile: too late */
-        } else if (src.is_fullres) {  /* wait (bounded) for ColorProcess idle: rotating slots then take the slot before the bank;
-            * still LV's only slot 0 is rewritten every frame, and encoding from the VD on tore the frame where the codec
-            * overtook ColorProcess (KP MJP_0048: seam at 48% height). After idle the codec (~7 ms) stays ahead of the next write. */
-            uint32_t tw = api->ticks_ms(), lim = src.rot ? 12u : 40u;
-            while ((R(0x20060004u) & 0xFu) && api->ticks_ms() - tw < lim) {
-                if (!src.rot || pr->use_debug_lv) api->sleep_ms(1);
+            if (!clip_src(&src, full0, rot0, out_w, out_h)) { why = "src"; break; }
+            if (src.vsync != last_vsync) {
+                if (((src.vsync - last_vsync) & 0xFFFFu) < 0x8000u || (api->ticks_ms() - t_start) * 1000u >= t_vd_us + per_us) {
+                    g_k3_late++;  /* the next VD went by meanwhile: too late; but a seam now and then beats no clip at all */
+                    if (++late_run < 3u) continue;
+                } else {
+                    g_vd_rst++;   /* restarted within this frame */
+                    last_vsync = src.vsync;
+                }
             }
+            late_run = 0u;
+        } else if (src.is_fullres) {
+            /* Rotating slots: until the LV task has set up the next bank the finished slot is still the last one taken.
+             * One slot, row time unknown (drive modes 1, 7, 9): let ColorProcess start, then wait for its idle. */
+            uint32_t tw = now, lim = udiv32(per_us, 1000u) + 2u, ok = 1u;
+            if (!rot0) api->sleep_ms(2);
+            while (ok && (rot0 ? src.slot == last_slot : (R(0x20060004u) & 0xFu) != 0u) && api->ticks_ms() - tw < lim) {
+                api->sleep_ms(1);
+                ok = clip_src(&src, full0, rot0, out_w, out_h);
+            }
+            if (!ok) { why = "src"; break; }
             uint32_t dw = api->ticks_ms() - tw;
             g_cpw_n++; g_cpw_sum += dw; if (dw > g_cpw_max) g_cpw_max = dw;
-            if (R(0x20060004u) & 0xFu) g_cpw_to++;
-            if (!get_lv_frame_src(&src) || src.is_fullres != full0 || src.w < out_w || src.h < out_h) { why = "src"; break; }
+            if (rot0 ? src.slot == last_slot : (R(0x20060004u) & 0xFu) != 0u) g_cpw_to++;
+            last_slot = src.slot;
         }
         if (src.is_fullres && (enc_n < 8u || !(enc_n & 63u)) && y_unwritten(&src)) g_pink++;
 
@@ -1739,65 +1843,64 @@ static void record_avi_session(void) {
             uint32_t tci = api->ticks_ms();
             cache_inv_dma((uint32_t)g_jpg_buf[pend_k], pend_n);
             ci_ms_sum += api->ticks_ms() - tci;
-            full = !store_frame(g_jpg_buf[pend_k], pend_n, pend_t);
-            /* 3K: the VDs between that frame and this one got no encode (stalls up to ~85 ms on the KP); an empty
-             * 00dc chunk per VD (AVI's "repeat the last frame") keeps the clip at the sensor's constant 23.976. Full
-             * copies (KP 9e65c5b) filled the card writer: 474 copies, 323 frames dropped. */
-            uint32_t gap = k3_d ? ((last_vsync - pend_v - 1u) & 0xFFFFu) : 0u;
-            for (uint32_t i = 0u; i < gap && i < 24u && !full; i++, dups++) full = !store_frame(g_jpg_buf[pend_k], 0u, pend_t);
+            full = !store_frame(g_jpg_buf[pend_k], pend_n, pend_t, pend_vd);
             pend_n = 0u;
         }
-        uint32_t now = api->ticks_ms();
-        if (now - t_hud >= 500u) {
+        now = api->ticks_ms();
+        if (now - t_hud >= 500u && !burst) {  /* no redraw in the seconds of a 100..200 fps burst: ~2 ms of a 5 ms frame */
             uint32_t dt = (now > t_start) ? (now - t_start) : 1u;
             if (pr->cap_fps_x10 >= 1000u || pr->use_debug_lv) {  /* 100+ fps & 3K: LV AE integrating over N frames (SVR) divides the rate */
                 uint32_t lvs = lv_service(), fe = ram_ptr(lvs) ? *(const volatile uint32_t *)(lvs + 0xA38u) : 0u;
                 uint32_t svr = ram_ptr(fe) ? *(const volatile uint16_t *)(fe + 0x18u) : 0u;
                 char *q = put_s(g_status, path + 14);
-                if (svr && svr < 10u) { q = put_s(q, "  AE "); q = put_u(q, svr + 1u); put_s(q, " frames: more light/lv_cap=1"); }
+                if (svr && svr < 10u) { q = put_s(q, "  AE "); q = put_u(q, svr + 1u); put_s(q, " frames: more light"); }
             }
             hud_draw(1, &src, r->frames, udiv32(r->frames * 10000u, dt),
                      udiv32(udiv32(r->movi_bytes, 1024u) * 10u, dt), enc_n ? udiv32(enc_ms_sum, enc_n) : 0u);
             t_hud = now;
         }
 
-        if (k3_d && jcs) {  /* check VD edge right before blocking on g_eflg (zero sleep_ms(1) polling jitter!) */
+        if (src.is_fullres && jcs) {  /* check VD edge right before blocking on g_eflg (zero sleep_ms(1) polling jitter!) */
             uint32_t v = lv_vsync();
             if (v == last_vsync) t_chk = api->ticks_ms();
             else if (seen_v == 0xFFFFFFFFu) { seen_v = v; seen_t = api->ticks_ms(); }
         }
         uint32_t jlen = jcs ? hw_jpeg_wait(jcs, g_jpg_buf[k], target_bytes) : 0u;
-        if (k3_d && lv_vsync() == last_vsync) t_chk = api->ticks_ms();
+        if (src.is_fullres && lv_vsync() == last_vsync) t_chk = api->ticks_ms();
         uint32_t te = api->ticks_ms() - te0;
         enc_n++;
         enc_ms_sum += te;
         if (te > enc_max) enc_max = te;
         if (jlen) {
-            pend_n = jlen; pend_t = te0; pend_k = k; pend_v = last_vsync;
+            pend_n = jlen; pend_t = te0; pend_k = k; pend_vd = vd_n;
             k ^= 1u;
         }
         if (full) { why = "full"; break; }
-        if (g_max_frames && r->frames + (pend_n ? 1u : 0u) >= g_max_frames) { why = "max"; break; }
+        if (g_max_frames && r->frames - r->dups + (pend_n ? 1u : 0u) >= g_max_frames) { why = "max"; break; }
     }
     if (pend_n) {
         cache_inv_dma((uint32_t)g_jpg_buf[pend_k], pend_n);
-        if (!store_frame(g_jpg_buf[pend_k], pend_n, pend_t)) why = "full";
+        if (!store_frame(g_jpg_buf[pend_k], pend_n, pend_t, pend_vd)) why = "full";
     }
+    uint32_t seg[2][2] = { { 0u, r->pos }, { 0u, 0u } };
+    if (r->keep) loop_close(r, per_us, seg);
     uint32_t frames = r->frames, movi_bytes = r->movi_bytes, max_frame_sz = r->max_frame;
     uint32_t t_first = r->t_first, t_last = r->t_last, dropped = r->dropped;
 
     ((int (*)(int, int))FW_CHG_PRI)(0, pri0);
     if (burst) {
         /* RAM -> card in 4 MB pieces, with the progress on the HUD */
-        for (uint32_t off = 0u; off < r->pos && !g_wr_err;) {
-            uint32_t n = r->pos - off;
+        for (uint32_t off = 0u, s = 0u; !g_wr_err; ) {
+            if (off >= seg[s][1]) { if (s++) break; off = 0u; continue; }
+            uint32_t n = seg[s][1] - off;
             if (n > (4u << 20)) n = 4u << 20;
             char *p = put_s(g_status, "BURST -> card ");
-            p = put_u(p, udiv32(udiv32(off, 1024u) * 100u, udiv32(r->pos, 1024u) + 1u));
+            p = put_u(p, udiv32((g_wr_done >> 10) * 100u, (movi_bytes >> 10) + 1u));
             put_s(p, "%");
             hud_draw(1, &src, frames, 0u, 0u, 0u);
             uint32_t t0 = api->ticks_ms();
-            if (!api->file_write(fh, g_ring + off, n)) g_wr_err = 1u;
+            if (!api->file_write(fh, g_ring + seg[s][0] + off, n)) g_wr_err = 1u;
+            else g_wr_done += n;
             if (api->ticks_ms() - t0 > g_wr_max_ms) g_wr_max_ms = api->ticks_ms() - t0;
             off += n;
         }
@@ -1821,17 +1924,25 @@ static void record_avi_session(void) {
         log_append(m);
     }
 
+    /* Card full or write error: keep the chunks that reached the card, the index goes over the torn rest */
+    if (g_wr_err) {
+        while (frames && g_idx_off[frames - 1u] + 4u + g_idx_len[frames - 1u] + (g_idx_len[frames - 1u] & 1u) > g_wr_done) frames--;
+        movi_bytes = frames ? g_idx_off[frames - 1u] + 4u + g_idx_len[frames - 1u] + (g_idx_len[frames - 1u] & 1u) : 0u;
+        api->file_seek(fh, (int32_t)(AVI_HDR_SIZE + movi_bytes), KPHB_SEEK_SET);
+    }
+
     /* Append idx1 chunk (16 bytes per frame) */
-    uint32_t idx1_bytes = frames * 16u;
-    if (frames > 0u) {
+    /* (a signed 32-bit seek cannot reach a torn end past 2 GiB: no index then, players rebuild it) */
+    uint32_t idx1_bytes = (g_wr_err && movi_bytes >= 0x7FFF0000u) ? 0u : frames * 16u, idx_ok = 1u;
+    if (idx1_bytes) {
         uint8_t idx_hdr[8];
         put_4cc(idx_hdr, 'i', 'd', 'x', '1');
         put_le32(idx_hdr + 4u, idx1_bytes);
-        api->file_write(fh, idx_hdr, 8u);
+        idx_ok &= api->file_write(fh, idx_hdr, 8u) != 0;
         uint32_t ipos = 0u;
         for (uint32_t i = 0u; i < frames; i++) {
             if (ipos + 16u > WRITE_BUF_SIZE) {
-                api->file_write(fh, g_wbuf, ipos);
+                idx_ok &= api->file_write(fh, g_wbuf, ipos) != 0;
                 ipos = 0u;
             }
             put_4cc(g_wbuf + ipos + 0u, '0', '0', 'd', 'c');
@@ -1840,23 +1951,26 @@ static void record_avi_session(void) {
             put_le32(g_wbuf + ipos + 12u, g_idx_len[i]);
             ipos += 16u;
         }
-        if (ipos > 0u) api->file_write(fh, g_wbuf, ipos);
+        if (ipos > 0u) idx_ok &= api->file_write(fh, g_wbuf, ipos) != 0;
+        if (!idx_ok) { g_wr_err = 1u; idx1_bytes = 0u; }
     }
 
     /* Finalize RIFF/AVI header at offset 0 */
-    uint32_t cap_ms = (frames >= 2u && t_last != t_first) ? t_last - t_first : 1u;  /* capture span, not the card flush */
-    uint32_t cap_x1000 = (frames >= 2u) ? fps_x1000(frames - 1u, t_last - t_first) : 0u;
+    /* capture span, not the card flush; all frames taken, also those a card error cut off */
+    uint32_t cap_ms = (r->frames >= 2u && t_last != t_first) ? t_last - t_first : 1u;
+    uint32_t cap_x1000 = (r->frames >= 2u) ? fps_x1000(r->frames - 1u, t_last - t_first) : 0u;
     if (cap_x1000 >= 1000u && !(pr->is_slowmo && g_slowmo_fps)) play_x1000 = cap_x1000;
     else if (pr->is_slowmo && g_slowmo_fps) play_x1000 = g_slowmo_fps * 1000u;
     build_avi_header(g_avi_hdr, out_w, out_h, play_x1000, frames, max_frame_sz, movi_bytes, idx1_bytes);
     api->file_seek(fh, 0, KPHB_SEEK_SET);
-    api->file_write(fh, g_avi_hdr, AVI_HDR_SIZE);
+    if (!api->file_write(fh, g_avi_hdr, AVI_HDR_SIZE)) g_wr_err = 1u;
     api->file_close(fh);
+    if (!frames) api->file_delete(path);
 
-    uint32_t mbps_x10 = udiv32(udiv32(movi_bytes, 1024u) * 10u, cap_ms);
+    uint32_t mbps_x10 = udiv32(udiv32(r->movi_bytes, 1024u) * 10u, cap_ms);
     uint32_t avg_enc = enc_n ? udiv32(enc_ms_sum, enc_n) : 0u;
 
-    char line[336];  /* the SAVED line reaches ~300 with the ci= and k3= fields */
+    char line[384];  /* the SAVED line reaches ~330 with every field */
     char *p = put_s(line, "[MJPEG] SAVED ");
     p = put_s(p, path);
     p = put_s(p, " "); p = put_u(p, out_w); p = put_s(p, "x"); p = put_u(p, out_h);
@@ -1872,16 +1986,17 @@ static void record_avi_session(void) {
     p = put_s(p, " fail="); p = put_u(p, g_enc_to); p = put_s(p, "/"); p = put_u(p, g_enc_ovf);
     p = put_s(p, "/"); p = put_u(p, g_enc_bad);
     p = put_s(p, " pink="); p = put_u(p, g_pink);
-    if (g_cpw_n) {  /* rotating slots: ColorProcess idle wait avg/max ms and timeouts */
+    if (g_cpw_n) {  /* wait for a finished slot avg/max ms and timeouts */
         p = put_s(p, " cpw="); p = put_u(p, udiv32(g_cpw_sum, g_cpw_n)); p = put_s(p, "/"); p = put_u(p, g_cpw_max);
         p = put_s(p, "/to"); p = put_u(p, g_cpw_to);
     }
-    if (g_k3_seen + g_k3_chk + g_k3_unk) {  /* 3K timed start: VDs timed (codec watch / recent read), skipped, lag */
+    if (td_us) {  /* timed start: VDs timed (codec watch / recent read), skipped, lag */
         p = put_s(p, " k3="); p = put_u(p, g_k3_seen); p = put_s(p, "/"); p = put_u(p, g_k3_chk);
         p = put_s(p, "/unk"); p = put_u(p, g_k3_unk); p = put_s(p, "/late"); p = put_u(p, g_k3_late);
         p = put_s(p, "/lag"); p = put_u(p, udiv32(g_k3_lag_sum, g_k3_seen + g_k3_chk + 1u)); p = put_s(p, ":"); p = put_u(p, g_k3_lag_max);
-        p = put_s(p, " dup="); p = put_u(p, dups);
     }
+    p = put_s(p, " dup="); p = put_u(p, r->dups);
+    p = put_s(p, " rst="); p = put_u(p, g_vd_rst);
     p = put_s(p, " drop="); p = put_u(p, dropped);
     p = put_s(p, " miss="); p = put_u(p, missed);
     p = put_s(p, burst ? " burst" : " blk="); if (!burst) p = put_u(p, g_ring_head);
@@ -1890,7 +2005,7 @@ static void record_avi_session(void) {
     p = put_s(p, g_wr_err ? " WRITE ERROR\r\n" : "\r\n");
     log_append(line);
 
-    p = put_s(g_status, "OK ");
+    p = put_s(g_status, !frames ? "NO FRAMES " : g_wr_err ? "CARD ERROR (full?) " : "OK ");
     p = put_s(p, path + 14);
     p = put_s(p, " "); p = put_u(p, frames); p = put_s(p, "f ");
     p = put_fps(p, cap_x1000);
@@ -1901,10 +2016,12 @@ static void record_avi_session(void) {
 }
 
 /* --- Load optional C:\KPHB\MJPEG.INI --- */
+#define INI_PATH "C:\\KPHB\\MJPEG.INI"
+#define INI_MAX  2048u
 static void load_config(void) {
-    static char buf[512];
+    static char buf[INI_MAX];
     uint32_t h = 0u, sz = 0u;
-    if (!api->file_open("C:\\KPHB\\MJPEG.INI", KPHB_O_RDONLY, &h)) return;
+    if (!api->file_open(INI_PATH, KPHB_O_RDONLY, &h)) return;
     if (!api->file_size(h, &sz) || sz == 0u || sz >= sizeof(buf)) { api->file_close(h); return; }
     if (!api->file_read(h, buf, sz)) sz = 0u;
     api->file_close(h);
@@ -1939,6 +2056,9 @@ static void load_config(void) {
                 } else if (str_eq(p, "burst_s")) {
                     uint32_t v = parse_u32(val);
                     if (v <= 60u) g_burst_s = v;
+                } else if (str_eq(p, "prerec_s")) {
+                    uint32_t v = parse_u32(val);
+                    if (v <= 30u) g_prerec_s = v;
                 } else if (str_eq(p, "lv_cap")) {
                     uint32_t v = parse_u32(val);
                     if (v <= 1u) g_lv_cap = v;
@@ -1966,6 +2086,120 @@ static void load_config(void) {
         }
         p = save ? end + 1 : end;
     }
+}
+
+static int starts_with(const char *s, const char *pre) {
+    while (*pre && *s == *pre) { s++; pre++; }
+    return !*pre;
+}
+
+/* Put the picked preset, quality and pre-record into MJPEG.INI for the next start; every other line stays as it was */
+static void save_choice(void) {
+    static char in[INI_MAX], out[INI_MAX + 56u];
+    uint32_t h = 0u, sz = 0u;
+    if (api->file_open(INI_PATH, KPHB_O_RDONLY, &h)) {
+        int ok = api->file_size(h, &sz) && sz < sizeof(in) && (!sz || api->file_read(h, in, sz));
+        api->file_close(h);
+        if (!ok) return;  /* not ours to rewrite */
+    }
+    in[sz] = 0;
+    char *p = put_s(out, "preset=");
+    p = put_u(p, g_preset); p = put_s(p, "\r\nquality_pct="); p = put_u(p, g_quality_pct);
+    p = put_s(p, "\r\nprerec_s="); p = put_u(p, g_prerec_s); p = put_s(p, "\r\n");
+    for (const char *l = in; *l;) {
+        const char *e = l;
+        while (*e && *e != '\n') e++;
+        if (*e) e++;
+        if (!starts_with(l, "preset=") && !starts_with(l, "quality_pct=") && !starts_with(l, "prerec_s="))
+            for (const char *c = l; c < e; c++) *p++ = *c;
+        l = e;
+    }
+    *p = 0;
+    if (!api->file_open(INI_PATH, KPHB_O_CREATE, &h)) return;
+    api->file_write(h, out, str_len(out));
+    api->file_close(h);
+}
+
+/* --- Preset list: GREEN alone (released, INFO not touched: GREEN+INFO is the launcher's combo) --- */
+static int green_tap(void) {
+    static uint8_t down, combo;
+    if (api->key_is_down(KPHB_KEY_GREEN)) {
+        if (!down) combo = 0u;
+        down = 1u;
+        if (api->key_is_down(KPHB_KEY_INFO)) combo = 1u;
+        return 0;
+    }
+    int tap = down && !combo;
+    down = 0u;
+    return tap;
+}
+
+static void list_draw(uint32_t sel, uint32_t q, uint32_t pre) {
+    char line[64], *p;
+    hud_box(0u, 0u, OSD_W, OSD_H, 0xFF101010u);
+    hud_text(16u, 8u, "MJPEG VIDEO: PRESET", 0xFF60C0FFu, 1u);
+    for (uint32_t i = 0u; i < N_PRESETS; i++) {
+        const mjpeg_preset_t *pr = &PRESETS[i];
+        uint32_t y = 28u + i * 30u;
+        if (i == sel) hud_box(8u, y, OSD_W - 16u, 30u, 0xFF804010u);
+        hud_text(16u, y, pr->name, i == sel ? 0xFFFFFFFFu : 0xFFC0C0C0u, 2u);
+        if (i == PRESET_BENCH) continue;
+        p = put_u(line, pr->out_w); p = put_s(p, "x"); p = put_u(p, pr->out_h);
+        p = put_s(p, "  "); p = put_u(p, udiv32(udiv32(pr->target_kb * q, 100u) * pr->cap_fps_x10, 10240u)); put_s(p, " MB/s");
+        hud_text(330u, y, line, i == sel ? 0xFFFFFFFFu : 0xFF909090u, 2u);
+    }
+    p = put_s(line, "< QUALITY "); p = put_u(p, q); p = put_s(p, "% >   PRE-RECORD ");
+    if (pre) { p = put_u(p, pre); put_s(p, " s"); } else put_s(p, "OFF");
+    hud_text(16u, 422u, line, 0xFF80FF80u, 2u);
+    hud_text(16u, 458u, "UP/DOWN preset   LEFT/RIGHT quality   INFO pre-record   OK use it   MENU or GREEN cancel", 0xFF909090u, 1u);
+    api->dcache_clean(g_osd_fb, OSD_W * OSD_H * 4u);
+    api->osd_set_fb((uint32_t)g_osd_fb, OSD_W, OSD_H, KPHB_LCD_PITCH);
+}
+
+/* Full-screen list on OSD1 with the stock UI tasks paused, as the launcher menu does. 1 = another preset.
+ * Nothing is drawn or taken while the launcher itself holds the pause. */
+static int preset_list(void) {
+    static const uint8_t keys[] = { KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_LEFT, KPHB_KEY_RIGHT, KPHB_KEY_OK, KPHB_KEY_MENU, KPHB_KEY_GREEN, KPHB_KEY_INFO };
+    if (!KPHB_HAS(api, camera_pause)) return 0;
+    int depth = api->camera_pause(1);
+    if (depth != 1) {
+        if (depth > 1) api->camera_pause(0);
+        return 0;
+    }
+    uint32_t w, h, pitch, fb = api->osd_get_fb(&w, &h, &pitch), sel = g_preset, q = g_quality_pct, pre = g_prerec_s, was = 0xFFu, act = 0u;
+    osd0_hide();
+    api->printf("[MJPEG] list open\n");
+    list_draw(sel, q, pre);
+    while (!act && !api->stop_requested()) {
+        uint32_t now = 0u;
+        for (uint32_t i = 0u; i < sizeof(keys); i++) now |= (api->key_is_down(keys[i]) ? 1u : 0u) << i;
+        uint32_t hit = now & ~was;
+        was = now;
+        if (hit & 1u)  sel = sel ? sel - 1u : N_PRESETS - 1u;
+        if (hit & 2u)  sel = sel + 1u < N_PRESETS ? sel + 1u : 0u;
+        if ((hit & 4u) && q >= 60u)  q -= 10u;
+        if ((hit & 8u) && q <= 140u) q += 10u;
+        if (hit & 128u) pre = pre < 3u ? 3u : pre < 5u ? 5u : pre < 10u ? 10u : 0u;
+        act = (hit >> 4) & 7u;
+        if (hit & 143u) list_draw(sel, q, pre);
+        else if (api->osd_get_fb(0, 0, 0) != (uint32_t)g_osd_fb) api->osd_set_fb((uint32_t)g_osd_fb, OSD_W, OSD_H, KPHB_LCD_PITCH);
+        api->sleep_ms(20);
+    }
+    api->osd_set_fb(fb, w, h, pitch);
+    /* the closing key must not reach the stock UI (nor open the list again) */
+    for (uint32_t i = 0u, up = 0u; i < 200u && up < 5u; i++) {  /* released for 100 ms; a MENU just let go opened the menu */
+        uint32_t held = 0u;
+        for (uint32_t j = 0u; j < sizeof(keys); j++) held |= api->key_is_down(keys[j]);
+        up = held ? 0u : up + 1u;
+        api->sleep_ms(25);
+    }
+    api->camera_pause(0);
+    mem_zero(g_osd_fb, OSD_W * OSD_H * 4u);
+    int changed = (act & 1u) && sel != g_preset;
+    if ((act & 1u) && (changed || q != g_quality_pct || pre != g_prerec_s)) { g_preset = sel; g_quality_pct = q; g_prerec_s = pre; save_choice(); }
+    api->printf("[MJPEG] preset -> %u (%s) q=%u%% pre=%us%s\n", g_preset, PRESETS[g_preset].name, g_quality_pct, g_prerec_s,
+                changed ? "" : " (same)");
+    return changed;
 }
 
 void app_main(const kphb_api_t *a) {
@@ -1998,7 +2232,7 @@ void app_main(const kphb_api_t *a) {
                 g_preset, PRESETS[g_preset].name, g_quality_pct, g_slowmo_fps, g_max_frames, g_override_sens);
 
     int osd_on = 0;
-    uint32_t green_was = 0u, raw_was = 0u, sensor_pending = 0u;
+    uint32_t raw_was = 0u, sensor_pending = 0u;
     uint32_t last_hud = 0u;
 
     uint32_t lv_since = 0u;   /* ticks of LV entry, 0 = not in LV, 1 = diag done */
@@ -2008,21 +2242,16 @@ void app_main(const kphb_api_t *a) {
         debug_lv_keep();
         if (!lv) {
             lv_since = 0u;
-            g_cap_lva = 0u;  /* SetupAeConfig rewrites the max at the next LV entry */
+            g_cap_lva = 0u;  /* SetupAeConfig rewrites the limit at the next LV entry */
             if (osd_on) { osd0_hide(); osd_on = 0; }
-            /* Allow GREEN alone on status screen to cycle preset before entering LV */
             if (sensor_pending) {   /* a preset picked in LV: the sensor switch waits for LV to end */
                 apply_preset_sensor_mode(g_preset);
                 sensor_pending = 0u;
             }
             lvbm_restore_if_idle();
-            uint32_t g_down = api->key_is_down(KPHB_KEY_GREEN) && !api->key_is_down(KPHB_KEY_INFO);
-            if (g_down && !green_was) {
-                g_preset = (g_preset + 1u) % N_PRESETS;
-                apply_preset_sensor_mode(g_preset);
-                api->printf("[MJPEG] preset -> %u (%s)\n", g_preset, PRESETS[g_preset].name);
-            }
-            green_was = g_down;
+            /* status screen (1) and the control panel the launcher's INFO opens (28); elsewhere GREEN is the camera's */
+            uint32_t gm = get_gui_mode();
+            if (green_tap() && (gm == 1u || gm == 28u) && preset_list()) apply_preset_sensor_mode(g_preset);
             raw_was = api->key_is_down(KPHB_KEY_RAW);
             api->sleep_ms(50);
             continue;
@@ -2039,17 +2268,15 @@ void app_main(const kphb_api_t *a) {
         lv_frame_src_t src;
         int has_src = get_lv_frame_src(&src);
 
-        uint32_t g_down = api->key_is_down(KPHB_KEY_GREEN) && !api->key_is_down(KPHB_KEY_INFO);
-        if (g_down && !green_was) {
-            g_preset = (g_preset + 1u) % N_PRESETS;
-            sensor_pending = 1u;   /* never retime the sensor under a running LV (it stalled the app in QEMU) */
-            api->printf("[MJPEG] preset -> %u (%s)\n", g_preset, PRESETS[g_preset].name);
-            put_s(g_status, "Re-enter LV for sensor mode");
+        if (green_tap()) {
+            if (preset_list()) {
+                sensor_pending = 1u;   /* never retime the sensor under a running LV (it stalled the app in QEMU) */
+                put_s(g_status, "Re-enter LV for sensor mode");
+            }
             hud_draw(0, has_src ? &src : (lv_frame_src_t *)0, 0u, 0u, 0u, 0u);
             osd_on = 1;
             last_hud = api->ticks_ms();
         }
-        green_was = g_down;
 
         uint32_t r_down = api->key_is_down(KPHB_KEY_RAW) && !api->key_is_down(KPHB_KEY_GREEN);
         if (r_down && !raw_was) {

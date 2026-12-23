@@ -35,7 +35,7 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
      - `lv = *(fac + 0x04)` (`LiveViewService`; VSYNC counter at `lv + 0x7E8`)
      - `lvbm = *(fac + 0x1C)` (`LiveViewBufferManager`; 4 YCC slot bases at `lvbm + 0x4C + slot*4`, UV plane offset at `*(lvbm + 0x108)`)
      - `bset = *(fac + 0x20)` (`CaptureBayerParameterSetting`; active `CaptureBayerParameter*` at `*(bset + 0x17E4)`, `w/h/pitch` at `+6/+8/+10`)
-   - Reads completed slot `(ridx + 2) & 3` where `ridx = *(uint32_t *)0x410037DC` (`AllocRecipeBuffer(2)`). Falls back to `LCD_MAIN` (`720×480`) only if `ColorProcess` buffers are unavailable.
+   - Still LV: slot 0. Rotating sources (movie, drive modes 0x10..0x17, `3k_rot=1`): slot `(YWBANK bank - 2) & 3`, see "Steady timing" at the end. Falls back to `LCD_MAIN` (`720×480`) only if `ColorProcess` buffers are unavailable.
 2. **Reversible sensor mode switching:**
    - **Zero-patch (`0x06`):** uses stock Still LV directly.
    - **Pure data write (`eDebugLV = 6` -> `0x24`):** writes `*(u32*)(*(fac + 0x14) + 0x10) = 6` and `*(u8*)(*(fac + 0x14) + 0x0F) = 1`; cleared on preset change / exit.
@@ -47,11 +47,16 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
    - Two 1 MiB output buffers (ping-pong): while the codec encodes frame N, the loop copies frame N-1 into the ring and draws the HUD.
    - Adjusts `g_jpg_q` (`180..900`) between frames based on previous frame size vs target KB — zero retries per frame.
 4. **Capture loop and card writer (branch `mjpeg-fast`):**
-   - The recording loop raises its own task to priority 10 (apps start at 20, the GUI runs at 16) and goes back on stop. It polls the LV vsync counter (`LiveViewService+0x7E8`) with `sleep_ms(1)`; the KPHB API has no vsync wait.
+   - The recording loop raises its own task to priority 8 (above `LiveViewSvc`, 9; apps start at 20, the GUI runs at 16) and goes back on stop. It never spins: it waits on the LV VSYNC event flag, sleeps to the timed start and waits on the codec's event flag ("Steady timing" at the end).
    - Chunks go into a RAM ring of 4 blocks (`ring_mb`, default 32 MB = 4 x 8 MB, from the IMAGE pool per clip). A writer task (priority 15, 8 KB stack) writes full blocks to the card; capture never calls `file_write`. With all 4 blocks queued, frames are dropped and counted (`drop=`).
    - On stop: last block to the writer, wait for it, delete the task; `idx1` and the RIFF/AVI header (4096 B, `00dc` chunks from `0x1000`) are written by the main task. The AVI rate is the measured one (see below).
    - Caps at `0xEC000000` B (FAT32 safe) and 36000 frames per clip. Output: `C:\KPHB\MJPEG\MJP_NNNN.AVI`.
 5. **RAM burst (slow-mo presets 6..9, `burst_s`, default 3):** one IMAGE pool block for `burst_s` x preset fps x 1.5 x target size, at most the largest free block minus 64 MB (`POOL_MARGIN`; a still capture takes ~57 MB); under 8 MB the clip is refused with `BURST: no RAM, pool max N MB` on the HUD. No writer runs: frames stay in RAM until `burst_s` has passed or the block is full, then the main task writes the block in 4 MB pieces (`BURST -> card N%` on the HUD), and frees it. JPEG, not raw NV12: the codec takes 1-3 ms at 640x368 and 3-9 ms at 720p on the KP, a 848x480 NV12 frame is 610 KB (5-10x a JPEG frame), and raw frames would need a CPU copy and cache maintenance over every frame plus a second encode pass afterwards.
+   **Pre-record (`prerec_s=N`):** the same block used as a loop (`loop_room`): each frame pushes out the oldest ones, by place
+   and by count (N s of sensor frames). RAW, a half press of the shutter or leaving live view stops it and `loop_close` writes
+   what is kept, oldest first, with a fresh index. N is an upper limit: 3K reserves ~14 MB per second and the block leaves 64 MB of
+   the pool free. The screen shows `PRE-REC` once at the start and is not redrawn. In the GREEN list INFO steps it: off, 3, 5, 10 s. `tests/test_mjpeg_prerec.py` checks the loop
+   on the host, `run_prerec_steps` in QEMU.
 
 ## Presets (0..10)
 
@@ -76,7 +81,7 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
 ## Controls & Configuration
 
 - **Launch:** Open KPHB Launcher (`GREEN+INFO`), select **MJPEG Video** (`bg=1`), close menu (`MENU`).
-- **`GREEN` (alone):** Cycle preset `0..10` (on status screen before entering LV, or inside LV followed by re-entering LV so the sensor re-initializes in the new drive mode).
+- **`GREEN` (alone, on release, on the status screen, the control panel or in live view):** opens the preset list. UP/DOWN picks the preset, LEFT/RIGHT the quality (50..150 %), OK takes them, MENU or GREEN cancels. The choice is written into `MJPEG.INI` (other lines are kept). A preset picked inside live view needs leaving and re-entering it, so the sensor starts in the new drive mode. GREEN+INFO (the launcher) does not touch the preset.
 - **`RAW/Fx` (in Live View):** Start / stop recording (`MJP_NNNN.AVI`) or run `HW Bench`. A shutter half or full press or leaving live view also stops (and saves) the clip, a burst too.
 - **Stop app:** Toggle **MJPEG Video** off in Launcher — automatically restores `0x406795CC` to stock `0xE3A04006` and clears `eDebugLiveViewMode`.
 - **Optional config `C:\KPHB\MJPEG.INI`:**
@@ -84,13 +89,14 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
   preset=0            # 0..9 or bench (default 0)
   quality_pct=100     # 50..150 scaling of target KB/frame (default 100)
   slowmo_out_fps=24   # 0=measured capture fps, 24, 25, or 30 (default 24)
-  max_frames=0        # 0=unlimited up to 16384/3.95 GiB
+  max_frames=0        # 0=unlimited up to 36000 frames / 3.68 GiB; counts encoded frames
   override_sensor=1   # 1=enable sensor mode switching, 0=keep stock LV mode 0x06
   burst_s=3           # slow-mo presets 6..9: seconds into RAM, then to the card; 0 = stream to the card (0..60)
+  prerec_s=0          # pre-record, every preset: RAW arms a loop in RAM, the next RAW writes the last N s (0..30, 0 = off)
   ring_mb=32          # RAM between capture and the card writer, 4 blocks (8..256)
-  lv_cap=0            # 1 = 100/150/200 Hz presets: cap the LV AE exposure to one frame (more gain, no dropped VDs)
+  lv_cap=1            # 1 (default) = LV AE exposure of at most one sensor frame; 0 = the firmware's 2..6 (docs below)
   ```
-- **High frame rates (KP, 2026-11-30):** pick the preset on the status screen (or leave LV and re-enter: the sensor mode changes only at LV entry). Preset 6 gives real 100 fps when the LV auto-exposure keeps its exposure under one frame (`lvae svr=0` in `MJPEG.LOG`): bright light, or `lv_cap=1`. The M-mode shutter and ISO do not set the LV exposure; with `svr=1` the sensor skips every other frame (50 fps).
+- **High frame rates (KP, 2026-11-30):** pick the preset on the status screen (or leave LV and re-enter: the sensor mode changes only at LV entry). Preset 6 gives real 100 fps when the LV auto-exposure keeps its exposure under one frame (`lvae svr=0` in `MJPEG.LOG`): bright light, or the exposure cap (on by default since 2026-12-23). The M-mode shutter and ISO do not set the LV exposure; with `svr=1` the sensor skips every other frame (50 fps).
 - **Logs:** `C:\KPHB\MJPEG.LOG` records every saved clip and full `HW Bench` tables. A clip line: `SAVED <path> WxH f=<frames> cap=<measured fps> play=<AVI fps> <MB/s from first to last frame> enc=<avg ms per encode> max=<ms> sub=<ms in EncodeProcess: codec mutex wait + setup> fail=<timeouts>/<overflow or empty>/<no SOI> pink=<frames from an unwritten LV buffer, 0 expected> drop=<ring full> miss=<sensor frames never encoded> blk=<blocks written> | burst wmax=<slowest card write ms> stop=<raw|shutter|lv|time|full|max|card|src|app>`, then `buffer freed: pool free A -> B`. Each LV entry adds (2.5 s in) `sensor` (drive mode, sync, SG HD x VD, measured VD/s), `lvae` (the LV AE's SVR/SHR and limits, `lvcap`) and `yw` (ColorProcess Ch0 bank registers vs the LV slots).
 - **AVI frame rate:** normal presets get the measured capture rate (`cap=`, frames 1..N over their capture times) in `avih` (us/frame) and `strh` (rate/scale = fps x 1000 / 1000); slow-mo presets get `slowmo_out_fps` (`play=`), the real rate stays in `cap=`.
 
@@ -301,18 +307,20 @@ KP test (owner present; RAM only, no .text patch in this preset: two heap fields
 - Movie LV (`kind=1`, mode 3) never showed pink frames with the old slot guess either.
 - Next: cap the LV exposure to one frame at 100/150 Hz (E2 in "Why still LV tops out at 50/s", debug object, owner's word needed), then 150/200 Hz.
 
-### LV exposure cap `lv_cap=1` (2026-11-30, QEMU only)
+### Exposure cap (`lv_cap`, on by default since 2026-12-23) `[code]` `[QEMU]`
 
-- `MJPEG.INI` `lv_cap=1` (first write only onto a max of 2..8 VDs, so a wrong pointer or a stale value is left alone): while the 100/150 Hz sync redirect or a 200 Hz drive mode (sync id 0xE..0x11) is active, the app sets LVA+0x6810 (the LV AE's max exposure, VD x 6 from `SetupAeConfig`) to one VD (+0x6848), so the AE should raise gain instead of integrating over 2-3 frames (svr >= 1). A RAM data write; `SetupAeConfig` rewrites it at every LV entry, so leaving LV needs no restore. The `lvae` line ends with `lvcap=<0|1>` and ` max=vd` while applied. [QEMU] the field reads 9999 after the write; the AE in QEMU has no svr >= 1 case, so the effect is KP-only. Field meaning [code, ~50%].
+- The 2026-11-30 version wrote LVA+0x6810 (max exposure in us). That field is read only in a debug branch of `FUN_409ACD64`, so `lv_cap=1` did nothing useful; no KP clip was ever made with it.
+- [code] The LV AE programs (`FUN_409ACD64`, `409B2578`, `409AD7C0`, `409AFCF8`, `409B1134`, `409B1750`) limit the exposure by the number of sensor frames in **LVA+0x6974** (AE struct +0x198). Its only writer is `SetupAeConfig` (0x4069BF70), at LV entry: 6 for drive mode 6 and 0x18..0x24 (still LV, 3K), 2 for 0x10/0x11, 4 for 0x12/0x13, 1 for the movie modes 1..5. In dim light the AE uses them, the sensor then delivers every 2nd..6th frame (KP 2026-11-30: 100 Hz -> 50/s with svr=1).
+- The app writes 1, the movie modes' own value, once per LV session, only over a 2..8 and only for recording presets with `override_sensor=1`. App exit in LV restores the old value; an LV entry rewrites it anyway. The `lvae` line has the field last, then `lvcap=<0|1>` and ` max=1vd` while applied.
+- Cost: in dim light the picture gets more gain (noise) and, at the gain limit, gets darker. `lv_cap=0` gives the long exposures back.
 - Rejected: the debug object's LV_INTEG_TIME (`FUN_40725B30()`, flag 0x26 = D+0x17, D+0x9C us). `FUN_40728CC0` reads one byte per flag only while the master byte D+4 is set, but the app must not call the LV factory outside LV either: both showed up as a `rel_mpl` data abort (0x4046C11C) in QEMU. That abort turned out to be the LV stub feeding the buffers of ended LV sessions (fixed: recipes are dropped at LV stop), so the debug route is not proven bad, only unneeded.
-- KP test (next session): preset 6 and preset 7 (150 Hz), ISO 3200 1/400 s in the dim room where svr=1/2 gave 50/s: once `lv_cap=0`, once `lv_cap=1`. Expect `svr=0`, `vd/s*10` ~1000 / ~1500 and `cap=` 100 / 150 with lv_cap=1, a noisier but not darker picture.
 
 ### Rotating slots: movie LV and drive modes 0x10..0x17 (branch `mjpeg-slots`, 2026-11-30, static analysis)
 
 - [code, 90%] YWBANK 0x20061210 bits 4-5 = Ch0 start bank (`FUN_4037DAA0`, recipe+0x14C), bits 6-7 = **Ch1** start bank (`FUN_4037DAC4`, recipe+0x1C0; the small YCC / VRAM ring): the 0..3 values seen in still LV were Ch1. YWCTL 0x204 bits 8-9 / 10-11 = Ch0 / Ch1 bank mode. `ColorProcessService::SetupWriteUnit` 0x409566A8; per frame `FUN_409575D4` writes only the banks.
 - [code, 85%] `CreateRecipeSequence` sets +0x440 = 1 only for recipe types 0 (still LV) and 3 (magnified); type 2 = movie (lv+0x959C), 1/4 = remote LV (lv+0x7DB 2/3), **5 = drive modes 0x10..0x17** (`FUN_409D0760`) all rotate Ch0 over the 4 slots (bank = recipe+0x74). So the **200 Hz preset (mode 0x13) and 1080p50 True (preset 4, mode 0x10) on emu-level1 read slot 0 and will be right one frame in four** (pink/stale frames), and the movie-LV guess `(ridx + 2) & 3` races the LV task.
 - [code, 70%] The frame-start step `FUN_40678424` busy-polls ColorProcess status 0x20060004 bits 0-3 until set, then programs the next recipe; idle (bits clear) is between frames, and then the bank already names the next frame's slot: last finished = `(bank - 1) & 3`. CP-done interrupt YINTF 0x20061084 bit 0x80 is cleared by the ISR at once (`FUN_406FB994`) and EventFlag lv+0x9848 bit 0x20 is never cleared: no usable edge.
-- Branch change: rotating sources wait (at most 12 ms, busy) for CP idle after the VD counter moves, then take `(bank - 1) & 3`; still/magnified LV keeps slot 0 (KP-proven). The SAVED line of such a clip adds `cpw=<avg>/<max ms waited>/to<timeouts>` (QEMU skips the CP poll, so only the KP tells; a separate blocking measurement after LV entry swallowed RAW presses, so it lives in the capture loop).
+- (Replaced 2026-12-23, "Steady timing" at the end.) Branch change: rotating sources wait (at most 12 ms, busy) for CP idle after the VD counter moves, then take `(bank - 1) & 3`; still/magnified LV keeps slot 0 (KP-proven). The SAVED line of such a clip adds `cpw=<avg>/<max ms waited>/to<timeouts>` (QEMU skips the CP poll, so only the KP tells; a separate blocking measurement after LV entry swallowed RAW presses, so it lives in the capture loop).
 - Not handled: magnified LV resizes Ch0 when bayer table +0xE/+0x10 differ from +6/+8 (the app takes +6/+8); the debug "Output Bayer" (LiveViewState +0xD) sends Ch0 to PDSP SRAM.
 - KP test (owner): (1) a movie-standby clip: `cpw=` small, `to0`, `pink=0`; (2) a movie-standby clip: no duplicate frames (framemd5), no tear line on a fast pan; (3) preset 8 (200 Hz): `pink=0` and distinct frames, compared with emu-level1's build (expect pink ~3/4 there).
 
@@ -321,7 +329,7 @@ KP test (owner present; RAM only, no .text patch in this preset: two heap fields
 - [code] `EncodeProcess` 0x40508AC4 hands cfg+0x20 to `FUN_40508888`: q = u/10 (IJG quality), s = (q > 50 ? (100 - q)/50 : 50/q) x 1000, each Annex K entry (luma 0x40B3F867, chroma 0x40B3F8A7) = clamp((base x s + 500)/1000, 1, 255), into the codec at 0x24138100 / 0x24138140. 900 = Q90 (0.2 x Annex K), 950 = 0.1 x, 1000 = all 1; above 1000 the same as 1000 [85%]. cfg[6] >> 9 is only a hard size cap (overflow), no rate control.
 - [code] The firmware never uses a fixed Q: `JpegCodecPipeService` aims at a byte target in 3 passes (Q 950 first), picking Q from a size model (1001 u16 at 0x41002E44, Q 950 = 10000; Q 900 = 6740, 1000 = 19030), Q clamped 1..1000. Still targets 0.57 / 0.25 / 0.125 B per pixel (`FUN_408E2690`); remote LV 70 / 30 / 10 KB.
 - So the app's old 100..900 clamp held KP frames at about a third of the target (1280x720 35-65 KB for 110 KB). Branch change: clamp 100..1000, start 900, and when a frame leaves the target +-12.5 % the next Q is the model's Q for (current size x target / got, at most 4x), half way there. Host check: a scene giving 50 KB at Q 900 settles at Q 971 / 97 KB for a 110 KB target in 5 frames.
-- HUD (branch): while recording a 100+ fps preset, the status line shows `AE N frames: more light/lv_cap=1` when the LV AE integrates over N frames (FEVD+0x18 SVR = N - 1), i.e. the clip runs at 1/N of the rate.
+- HUD (branch): while recording a 100+ fps preset, the status line shows `AE N frames: more light` (not in a RAM burst) when the LV AE integrates over N frames (FEVD+0x18 SVR = N - 1), i.e. the clip runs at 1/N of the rate.
 - KP test: preset 5/6 clips: frame sizes near target (MB/s ~ target x fps), `enc=` (bigger output may take longer), `drop=`/`wmax=` with ~2-3x the card rate, `fail=` overflow count, and a look at the picture against an emu-level1 clip.
 
 ### Still LV: torn frames and squeezed aspect (branch `mjpeg-slots`, 2026-12-01)
@@ -383,7 +391,7 @@ Full-width APS-C (1.0× crop, square pixels) 3K via factory sensor drive mode `0
 4. **Why `eDebugLiveViewMode = 6` is kept instead of patching `SelectSensorDriveMode`:**
    - Zero `.text` patch / I-cache risk; disables ColorProcess Ch1 sub-image (`SetupDevelopmentDestinationCh1` `bVar15 = 0`, avoiding downscale asserts and saving ISP bandwidth); selects `recipe + 0x38d = 1` in `SetupResizeProcessConfig` for >2000 px LCD resize; and picks DPC tables `0x10/0x11` in `FUN_4054d118`.
 5. **LV AE `lv_cap=1` & JPEG buffer headroom:**
-   - `SetupAeConfig` sets `iVar7 = 6` (up to 6 VDs) for mode `0x24`. `lv_cap_apply()` now also caps `sync 0x19` (`vd` upper bound raised to `100000 µs`), and the recording HUD warns on `SVR >= 1` in 3K presets.
+   - `SetupAeConfig` sets `iVar7 = 6` (up to 6 VDs) for mode `0x24`. The app caps it to 1 ("Exposure cap"), and the recording HUD warns on `SVR >= 1` in 3K presets.
    - `JPG_MAX_BYTES` raised `1 MiB -> 2 MiB` so detailed 5–6 MP 3K frames never overflow the codec DMA buffer; initial Q starts at `820` for >4 MP outputs.
 
 ### 3K timing tiers (`MJPEG.INI`: `3k_mode`, `3k_hd`, `3k_vd`)
@@ -452,5 +460,22 @@ Why `MJP_0066`/`0067` (480 KB target, 24p timed start at `VD + 28 ms`) averaged 
 1. **Default (`3k_rot=0`, zero `.text` patch, full 480 KB target)** — Preset 12 (`3K 16:9 24p`), `lv_cap=1`: check `MJPEG.LOG` for `enc=` drop (~20 ms -> ~11–13 ms), `ci=0`, `lag=0..1`, `cap=` ~23.9–24.0 fps, `miss=0`, no seam.
 2. **4-slot rotating 3K (`3k_rot=1` in `MJPEG.INI`)** — Preset 12 (`3K 16:9 24p`, then Preset 11 `3K 3:2 22p` and `3k_mode=30`): verify `f4c=0`, `rot 1`, `pink=0`, `cpw=` small, no seam on a fast pan, and full sensor FPS at 480–560 KB/frame.
 
+## Steady timing (branch `mjpeg-next`, 2026-12-23)
 
+Causes of the 3K stalls and the slow-motion pacing errors, from the KP's `MJPEG.LOG` / `camera.log` of 2026-12-01 and the code. Fixes are QEMU-tested; QEMU has no codec time, no row-by-row ColorProcess and no busy-wait, so the frame rates below need the KP.
 
+1. **The VSYNC counter restarts.** `[code]` `[KP log]` `FUN_4067B11C` (LV task, every frame) compares the counter lv+0x7E8 with the expected lv+0x7EA; when the task missed a VSYNC it logs `Frame Drop by Process` and sets them to 0 and 1. The app took the step back for 65535 lost frames and filled in its maximum of 24. `MJP_0069`: `dup=474` = 19 x 24 + 18, with about 20 such lines in `camera.log` during the clip. The empty chunks of `58cf75e` would have frozen the picture for a second per restart instead.
+   Fix: after a step back the ms clock and the programmed frame period (SG HD x VD / 72.115 MHz) say how many frames passed. `rst=` counts the restarts. A clip now fills every lost sensor frame of any preset with one empty `00dc` chunk, also those a full ring dropped, so slow motion keeps an even pace.
+2. **The LV task holds the CPU.** `[code]`, KP timing agrees, not proven: `LiveViewSvc` runs at priority 9 and waits for ColorProcess by polling (`FUN_40671D60`, no sleep, up to 1 s). At 3K 24p ColorProcess ends ~1.4 ms before the next VD; when the task is late it polls for a whole frame, and the recorder at priority 10 stood still: `enc` max 57..59 ms = 17 + 41.7, `lag` max 84..90 ms = two frames, and no such spikes at 15p (max 15 ms), where the codec never overlaps the VD.
+   Fix: the capture loop runs at priority 8 and never spins. The LV task may still drop frames of its own (`rst=`), which costs the clip those frames only.
+3. **Slow motion waited for an idle that hardly exists.** `[code]` ColorProcess is busy ~6.0 of 6.7 ms at 150 Hz, so polling its idle state every 1 ms missed it (as in 3K before the timed start). Fix: the timed start now covers every still-LV source whose row time is known (drive mode 6: 60/100/150 Hz, 1 XHS per row; 3K: 2 XHS): VD + time to write the last row read - half the codec time (at most 8 ms). Log line `timed start: VD + N us of M`; 3K 24p keeps its 28 ms. A start that comes after the next VD is skipped (`late`), at most two in a row.
+4. **The 200 Hz / 1080p50 slot.** The 12 ms spin for the idle state took most of the CPU at 200 Hz. Fix: two slots before the YWBANK bank is a finished frame whether or not the LV task has set up the next one; the loop sleeps until that slot changes. `cpw=` avg/max ms and `to` = the slot did not change within a frame + 2 ms (a repeated picture).
+5. **Exposure over one frame**: see "Exposure cap".
+
+Also changed: a card write error (card full) keeps the chunks that reached the card, with a matching index and header, and says `CARD ERROR` (`WRITE ERROR` in the log); a clip without frames is deleted; RAW stops a clip even when every encode fails; no clip overwrites `MJP_9999.AVI`; `MJPEG.INI` may have 2047 bytes (it was ignored from 512 on).
+
+`SAVED` line: `dup=` empty chunks, `rst=` LV frame drops, `miss=` sensor frames without an encode, `drop=` frames lost to a full ring, `k3=<exact>/<predicted>/unk/late/lag` the timed start (all still-LV presets now), `cpw=` as above.
+
+If 3K 24p still shows `rst=` over ~5 per 10 s, try `3k_hd=680` with `3k_vd=4424`: the same 23.97 fps with ~3 ms instead of 1.4 ms between the end of ColorProcess and the next VD (a guess from the row timing, never run on the sensor).
+
+KP steps: `docs/handoff.md`, "MJPEG `mjpeg-next`".

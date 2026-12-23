@@ -206,12 +206,15 @@ static int run_process(const uint8_t lv[6]) {
         uint32_t r2max = (uint32_t)(cx * cx + cy * cy);
         if (r2max == 0u) r2max = 1u;
         uint32_t k_q8 = (uint32_t)lv[5] * 36u; /* up to ~1.7x at extreme corner at lv=5 */
+        uint32_t recip = udiv(0xFFFFFFFFu, r2max);   /* one division per image, not per pixel: the A9 has no divide instruction */
         for (uint32_t y = 0; y < ih; y++) {
             int32_t dy = (int32_t)y - cy;
             for (uint32_t x = 0; x < iw; x++) {
                 int32_t dx = (int32_t)x - cx;
                 uint32_t r2 = (uint32_t)(dx * dx + dy * dy);
-                uint32_t gain = 256u + udiv(r2 * k_q8, r2max);
+                uint32_t n = r2 * k_q8, q = (uint32_t)(((uint64_t)n * recip) >> 32);
+                for (n -= q * r2max; n >= r2max; n -= r2max) q++;   /* the rounded-down reciprocal is at most 2 short */
+                uint32_t gain = 256u + q;
                 uint8_t *p = rgb + (y * iw + x) * 3u;
                 p[0] = clamp8((int32_t)((p[0] * gain + 128u) >> 8));
                 p[1] = clamp8((int32_t)((p[1] * gain + 128u) >> 8));
@@ -246,7 +249,7 @@ static int run_process(const uint8_t lv[6]) {
         /* Fringe Reduction: suppress purple/magenta halo where R > G and B > G */
         if (lv[4] > 0u && r > g && b > g) {
             int32_t ex = (r - g) < (b - g) ? (r - g) : (b - g);
-            int32_t cut = sdiv(ex * (int32_t)lv[4] * 18, 100); /* up to 90% suppression */
+            int32_t cut = ex * (int32_t)lv[4] * 18 / 100; /* up to 90% suppression */
             r -= cut;
             b -= cut;
         }
@@ -256,7 +259,7 @@ static int run_process(const uint8_t lv[6]) {
             int32_t lum = (r + 2 * g + b) >> 2;
             int32_t thr = 36;
             if (lum > thr) {
-                int32_t boost_q8 = 256 + sdiv((int32_t)lv[2] * 24 * (lum - thr), 220);
+                int32_t boost_q8 = 256 + (int32_t)lv[2] * 24 * (lum - thr) / 220;
                 r = (r * boost_q8 + 128) >> 8;
                 g = (g * boost_q8 + 128) >> 8;
                 b = (b * boost_q8 + 128) >> 8;
@@ -273,22 +276,13 @@ static int run_process(const uint8_t lv[6]) {
         if (copy) {
             for (uint32_t i = 0; i < npix * 3u; i++) copy[i] = rgb[i];
             int32_t k = (int32_t)lv[1] * 28; /* Q8 clarity gain */
+            const int32_t stride = (int32_t)(iw * 3u), floor = sky_luma / 4;
             for (uint32_t y = 1u; y + 1u < ih; y++) {
-                for (uint32_t x = 1u; x + 1u < iw; x++) {
-                    uint32_t idx = (y * iw + x) * 3u;
-                    for (int c = 0; c < 3; c++) {
-                        int32_t avg = (
-                            (int32_t)copy[((y - 1u) * iw + x) * 3u + (uint32_t)c] +
-                            (int32_t)copy[((y + 1u) * iw + x) * 3u + (uint32_t)c] +
-                            (int32_t)copy[(y * iw + x - 1u) * 3u + (uint32_t)c] +
-                            (int32_t)copy[(y * iw + x + 1u) * 3u + (uint32_t)c]
-                        ) >> 2;
-                        int32_t cur = (int32_t)copy[idx + (uint32_t)c];
-                        int32_t diff = cur - avg;
-                        if (cur > sky_luma / 4) {
-                            rgb[idx + (uint32_t)c] = clamp8(cur + ((diff * k) >> 8));
-                        }
-                    }
+                const uint8_t *c = copy + y * (uint32_t)stride + 3u, *end = c + stride - 6;
+                uint8_t *out = rgb + (c - copy);
+                for (; c < end; c++, out++) {
+                    int32_t cur = *c;
+                    if (cur > floor) *out = clamp8(cur + (((cur - ((c[-stride] + c[stride] + c[-3] + c[3]) >> 2)) * k) >> 8));
                 }
             }
             api->free(copy);

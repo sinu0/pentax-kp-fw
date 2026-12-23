@@ -16,6 +16,7 @@ export function parseAvi(buf) {
       else if (id === "avih" && d + 40 <= len) { usPerFrame = v.getUint32(d, true); a.w = v.getUint32(d + 32, true); a.h = v.getUint32(d + 36, true); }
       else if (id === "strh" && d + 28 <= len && cc(d) === "vids" && v.getUint32(d + 20, true)) a.fps = v.getUint32(d + 24, true) / v.getUint32(d + 20, true);
       else if (id === "vprp" && d + 24 <= len && v.getUint16(d + 20, true) && v.getUint16(d + 22, true)) a.aspect = v.getUint16(d + 22, true) / v.getUint16(d + 20, true); // dwFrameAspectRatio x:y
+      else if (id === "00dc" && !sz) { if (a.frames.length) a.frames.push(a.frames.at(-1)); } // empty: repeat the last frame
       else if (id === "00dc" && d + sz <= len) a.frames.push({ o: d, n: sz });
       o = d + sz + (sz & 1); // chunks are padded to even length
     }

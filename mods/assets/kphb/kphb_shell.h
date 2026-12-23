@@ -28,11 +28,14 @@ static int contains_ci(const char *s, const char *sub) {
 }
 
 static int shell_cmd_safe(const char *line) {
-    /* Defense in depth: block shell commands that could touch NAND, flash, EEPROM, calibration, or erase all media */
+    /* Defense in depth: block shell commands that could touch NAND, flash, EEPROM, calibration, or erase all media,
+     * and those that reach any address or register (SYS_RCF: SYS_rcf, SYS_rcftb) or create files on any drive */
     static const char *const blocked_pre[] = {
         "MED_NF", "MED_MW", "MED_MRW", "MED_MINIT", "MED_DEL", "MED_FW", "MED_FP",
         "MED_RM", "MED_COPY", "MED_UTEST", "MED_DMTEST",
         "SYS_WRITE", "SYS_VENDOR", "SYS_CC", "SYS_CRASH",
+        "SYS_RCF", "SYS_SCRIPT", "SYS_REG", "SYS_DMACOPY", "SYS_DMAFILL", "SYS_GPIO", "SYS_CHIPSEL",
+        "SYS_COPYINFO", "MED_MKDIR", "MED_FOPEN",
     };
     static const char *const blocked_sub[] = {
         "FORMAT", "FWUP", "NAND", "EEPROM", "FLASH",

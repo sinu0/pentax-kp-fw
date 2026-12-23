@@ -46,6 +46,12 @@ test("parseAvi: refuses other files and files without frames; a half chunk is dr
   assert.equal(parseAvi(b.slice(0, b.byteLength - 3)).frames.length, 2);
 });
 
+test("parseAvi: an empty chunk (a sensor frame the recorder missed) repeats the frame before it", () => {
+  const f = parseAvi(avi({ frames: [F[0], [], F[1]] })).frames;
+  assert.equal(f.length, 3);
+  assert.deepEqual(f[1], f[0]);
+});
+
 test("parseAvi: display aspect from vprp (x in the high word), none without it", () => {
   assert.equal(parseAvi(avi({ frames: F, vprp: [3, 2] })).aspect, 1.5);
   assert.equal(parseAvi(avi({ frames: F })).aspect, 0);

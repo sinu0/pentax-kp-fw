@@ -214,7 +214,7 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [x] Scripts tab in the launcher (`camctl_drivefocus`, `rlsdrv_rls` and other shell commands from `C:\script\*.TTL`; reuse the agent's safe command filter): `docs/launcher-menu-plan.md` "Scripts tab", `tests/test_qemu_scripts.py`; `rlsdrv_rls` refused (decision #43)
 - [ ] KP test, Scripts tab (live view, AF lens): the two-step focus script of `docs/launcher-menu-plan.md`: does the control panel close, the lens move twice, and the tab then say `done, commands 5`? Then the picture script from the status screen: one picture, shutter not held after it
 - [ ] Owner: decide on `rlsdrv_rls` in scripts (decision #43)
-- [ ] Close the gaps in the `shell` deny list for USB (`kphb_shell.h`, `tools/kp_usb.py`, `studio/server/src/ptp.rs`): `SYS_rcf` (registers any address as a command), `SYS_script`, `SYS_reg set`, `SYS_dmafill`/`SYS_dmacopy`, `MED_mkdir A:\...`, `MED_fopen` pass it (scripts have an allow list, so not these); the two host copies also miss the quoted-name case that `kphb_shell.h` now refuses
+- [x] Close the gaps in the `shell` deny list for USB (`kphb_shell.h`, `tools/kp_usb.py`, `studio/server/src/ptp.rs`): `SYS_rcf` (registers any address as a command), `SYS_script`, `SYS_reg set`, `SYS_dmafill`/`SYS_dmacopy`, `MED_mkdir A:\...`, `MED_fopen` pass it (scripts have an allow list, so not these); the two host copies also miss the quoted-name case that `kphb_shell.h` now refuses — done 2026-12-23, with `SYS_gpio`, `SYS_chipsel` and `SYS_copyinfo`; test_shell_filter keeps the three lists equal
 - [ ] KP test, Fine Focus and Stack (tripod, live view, AF lens, lever on AF, drive Single): start it in the launcher, RAW, RIGHT/LEFT: does the picture change focus, and which way is nearer? INFO, RAW: a stack of 3-5 frames, sharp in different places, no refocus between them, lens back at the start
 - [ ] KP test, same app: a short RAW press during a stack stops it; afterwards the half press focuses again and the menu's AF button setting is as before; power switch off during a stack, then on: the same
 - [ ] KP test, power switch off inside USER Mode BOX, Grad ND, Astro Process, and while Fx While Pressed is held: the app closes, the held setting is back
@@ -258,9 +258,9 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [x] MJPEG: preset 6 (720p100) runs at the sensor's 50 Hz on the KP (`vd/s*10=500`), not 100 Hz: find why the still-LV sync redirect does not reach 100 Hz (lv-sensor-modes) (2026-11-30: LV AE exposure over one frame, svr>=1; real 99.5 fps when svr=0)
 - [x] MJPEG: keep 100/150 Hz in dim light: cap the LV exposure to one frame (`lv_cap=1`: LVA+0x6810 = one VD; QEMU only)
 - [x] QEMU: model the ColorProcess write unit (0x20061200: YWCTL, YWBANK, Ch0 banks) so rotating recipes can be tested: tried 2026-11-30 as plain storage plus feeding only YWBANK's Ch0 bank; QEMU's firmware never rewrites YWBANK per frame (stays 0x00000F11, the per-frame `FUN_409575D4` path does not run under the stub), so the model needs that path first; reverted — done 2026-11-30: YWBANK is rewritten per VSYNC; Ch0 of a 4-bank recipe goes into the named bank (test_qemu_liveview `movie_banks`; CP status 0x20060004 still reads 0)
-- [ ] Fix `test_qemu_mjpeg` at step "720p100 Slow-Mo": no `SAVED` line within 35 s after REC (2026-12-23, fails on plain emu-level1 58cf75e too, so not from the safe-mode / PTP-priority / LV-AF merges; under host load)
+- [x] Fix `test_qemu_mjpeg` at step "720p100 Slow-Mo": no `SAVED` line within 35 s after REC (2026-12-23, fails on plain emu-level1 58cf75e too, so not from the safe-mode / PTP-priority / LV-AF merges; under host load) — done: under real time a loaded host starves 100 Hz live view and the 150 ms RAW tap is lost; the test holds RAW until the app acts, and the preset and error groups run in icount
 - [ ] KP (owner): branch `mjpeg-slots` (JPEG quality up to 1000 = IJG Q100 with the firmware's size model: frames near target, check `enc=`/`drop=`/`wmax=` and the picture; rotating Ch0 slots, docs/mjpeg-video.md "Rotating slots" on that branch): preset 4 (1080p50 True) and 8 (200 Hz) with `pink=0` and distinct frames, a movie-standby clip without duplicates or tears, `cpw=` small with `to0`; on emu-level1 presets 4 and 8 read slot 0 and are expected to give ~3/4 pink frames
-- [ ] KP (owner): `lv_cap=1` on presets 6 and 7 in the dim room (svr, vd/s, cap=; docs/mjpeg-video.md "LV exposure cap"), then 200 Hz (preset 8)
+- [x] KP (owner): `lv_cap=1` on presets 6 and 7 in the dim room — dropped: that field had no effect; replaced by step 3 of MJPEG `mjpeg-next` below
 - [x] MJPEG (blocker): many KP frames are pink (NV12 never written, all 0xFF) or noise, alternating with good ones in every clip since the first test: `get_lv_frame_src` takes slot (ring idx + 2) & 3 of lvbm+0x4C, an unverified guess (QEMU fills every slot, so it cannot catch it); find the buffer of the last completed frame (Studio's LCD_MAIN feed is always right). The 100 Hz clip MJP_0031 has no good frame sampled
 - [x] KP (owner): MJPEG slot-0 fix: record presets 5 and 6 (still LV), expect `pink=0` and real pictures; read the `yw` line (Ch0 bank registers vs slots)
 - [x] QEMU: `kp-stub-liveview.c` fills all 4 ring banks; in still LV (recipe+0x440) fill only bank 0 like the KP, and let test_qemu_mjpeg check frame content, so a wrong slot shows up in QEMU (full suite after: movie tests read the banks too)
@@ -270,20 +270,25 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [x] Studio: downloading a clip over 256 MB is still refused (`read_all`); stream it to the session file instead (16 MB pieces, the .part removed on error)
 - [ ] KP (owner): Studio gallery: play a clip over 256 MB (1080p60 ~60 s) and watch the loading %; the MJPEG folder's tiles show each clip's first frame (`/api/thumb` reads 2 MB)
 - [x] Merge `mjpeg-fast` into emu-level1 (KP test passed; mjpeg, kphb_build, quick green; launcher failed once at -j 4 under load waiting 5 s for "New Mode Id 1", green alone)
-- [ ] MJPEG: wait on an LV vsync event instead of polling the counter with `sleep_ms(1)` (find the event flag the LV task sets per frame) — research done 2026-11-30 (`docs/mjpeg-video.md`: flag lv+0x9848 bit 4, never clear it); the app change (camera code) waits for the owner
+- [x] MJPEG: wait on an LV vsync event instead of polling the counter with `sleep_ms(1)` (find the event flag the LV task sets per frame) — research done 2026-11-30 (`docs/mjpeg-video.md`: flag lv+0x9848 bit 4, never clear it); the app change (camera code) waits for the owner — done in `76ac263`
 - [x] QEMU: `kp-stub-liveview.c` fills every recipe seen since boot, also those of ended LV sessions whose buffers the pool has handed out again (it overwrote the MJPEG ring); drop a recipe at LV stop, then let `test_qemu_mjpeg.py` run in one boot
 - [ ] MJPEG: find why some clips encode at 75-89 ms/frame (4-6 fps) while others take 8-9 ms (candidates from the code and the new `enc/max/sub/fail` log fields: docs/mjpeg-video.md "Throughput rework"; read them in the KP test)
 - [x] MJPEG: find where still LV picks the sensor drive mode (the 0x406795CC patch leaves the LV vsync at 59.8/s) and why eDebugLiveViewMode=6 does not give 3000x2000 on the KP
 - [x] MJPEG 3K (branch `mjpeg-3k`, 2026-12-01, QEMU + static): the eDebugLV flag gives drive mode 0x24 / 3000x2000 whenever it is written before the LV session is set up, nothing in the firmware resets it; the KP's 2000x800 "3K" means the flag came after LV entry. The app now refuses such a clip, shows a hint, logs the arming state and gives the 6096x4144 slot size back (docs/mjpeg-video.md "True 3K")
 - [ ] Review and merge `mjpeg-3k` into `mjpeg-slots` (sensor-mode part of mjpeg.c, three main-loop calls, test_qemu_mjpeg step 4)
 - [x] KP (owner): 3K test, 4 steps in docs/mjpeg-video.md "True 3K": expect `sensor mode=36 sync=25 ... dbg=1:6`, `SRC:3000x2000`, a 2992x1680 clip; note `vd/s*10` (75 or 150) — done 2026-12-01: `mode=36 sync=25 dbg=1:6`, `vd/s*10` 149-157 (15 fps), MJP_0050/0051 2992x1680 at 15.0 fps, enc 13 ms, drop 0, pink 0; `cpw=39/41/to` on every frame (ColorProcess never idle within 40 ms in 0x24)
-- [ ] MJPEG: opening the launcher (GREEN+INFO) while the app runs moves it to the next preset when GREEN goes down first (seen in QEMU: preset 3 -> 4); take GREEN on release without INFO
+- [x] MJPEG: opening the launcher (GREEN+INFO) while the app runs moves it to the next preset when GREEN goes down first (seen in QEMU: preset 3 -> 4); take GREEN on release without INFO — done (branch `mjpeg-next`)
 - [x] KP (owner): 3K tear check: a fast pan in preset 3 (ColorProcess status stays busy in mode 0x24, so the idle wait times out at 40 ms every frame; check frames for a seam), and the preset 5 pan for the still-LV tear fix (not recorded yet) — done 2026-12-01: 3K 24p pan `MJP_0058` 24.00 fps, no seam, no duplicates (wait cut to 12 ms in 3K); still-LV preset 5 `MJP_0052` `cpw=7/10/to0`
 - [x] MJPEG: rename preset 3 to "3K 15p" (KP runs 0x24 at 15.0 fps, not 7.5) and set its target/play rate to 15 — done: presets 3 = 3K 15p, 11 = 3:2 22p, 12 = 24p (merge of mjpeg-3k-alt)
 - [ ] KP (owner): 3K 3:2 22p after the 12 ms wait (expect ~22 fps), then `3k_mode=30` (line time -29%, riskiest; needs MJPEG.INI on the card)
 - [x] KP (owner): 3K 24p pan after the timed start (`1b7d6ce`): no mid-frame seam, `cap=` ~24, log line `3K timed start: VD + 28 ms` — done: no seam; 21.1 fps after the VD prediction (`2ab0f9d`), owner: nice video
-- [ ] MJPEG 3K 24p: reach ~24 fps (encode spikes to 59 ms drop ~11 % of frames): try a 400 KB frame target, then check `k3=`/`enc=` on the KP
-- [ ] MJPEG (owner, later): easier mode setup: pick preset/quality in the launcher's own menu or a Pentax menu entry instead of GREEN cycling and MJPEG.INI
+- [x] MJPEG 3K 24p: reach ~24 fps (encode spikes to 59 ms drop ~11 % of frames): try a 400 KB frame target, then check `k3=`/`enc=` on the KP — causes found and fixed in code (branch `mjpeg-next`, docs/mjpeg-video.md "Steady timing"); KP steps below
+- [x] MJPEG (owner, later): easier mode setup: pick preset/quality in the launcher's own menu or a Pentax menu entry instead of GREEN cycling and MJPEG.INI — done: on-screen list on GREEN (branch `mjpeg-next`), choice kept in MJPEG.INI
+- [ ] KP (owner), MJPEG `mjpeg-next` 1: status screen, app on, GREEN: the list opens; pick "3K 16:9 24p", OK; GREEN+INFO must not change the preset; the status screen comes back clean
+- [ ] KP (owner), MJPEG `mjpeg-next` 2: 3K 24p, 20 s pan: expect `cap=` ~23.97, `enc` max under 30, `dup=` = `miss=` (+ `late`) small, `drop=0`, no seam; note `rst=` and how the screen behaves (the recorder now runs above the LV task)
+- [ ] KP (owner), MJPEG `mjpeg-next` 3: dim room, 720p100 and 540p150, then the same with `lv_cap=0`: with the cap expect `svr=0`, `lva=...,1 lvcap=1`, `cap=` ~100 / ~150, a noisier or darker picture; tell whether the default should stay
+- [ ] KP (owner), MJPEG `mjpeg-next` 4: 480p200 and 1080p50: `cap=` ~200 / ~50, `pink=0`, `cpw=` small with `to0`, no repeated frames on a pan; 1080p60 once for the seam
+- [ ] QEMU: `kp-stub-files.c` `op_rw`: `n = ... == size ? size : -1` is unsigned, so a failed card write reports success to the firmware; cast to `ssize_t` (then the card-full step of test_qemu_mjpeg runs)
 - [ ] MJPEG (idea, owner's word first): eDebugLV index 0 = drive mode 0x21, 6000x4000 at 5 Hz, for a 3840x2160 1:1 crop preset (frames over the 1 MiB JPEG buffer need a bigger one)
 - [ ] KP (owner): run the 5 steps of mjpeg-video.md "Sensor drive modes in still LV" with the `lv-sensor-modes` MJPEG.KPHB and copy the `[MJPEG] sensor` lines of MJPEG.LOG into that doc
 - [ ] If the KP diag shows `hd=540 vd=1334` but `vd/s*10` stays ~600: trace how the SG shadow (`ssd+0x90`, `FUN_409fceac`/`FUN_409fbc84`) reaches the hardware
@@ -437,6 +442,29 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [x] Studio optional pro add-ons (2026-11-28): backdrop-evenness EV grid (key J), Scan SKU (key Q, USB scanner or BarcodeDetector), self-timer 2/5/10 s, `POST /api/trigger`, `--v4l2 /dev/videoN` (docs/kp-studio-api.md)
   - [ ] Check `--v4l2` live: no v4l2loopback device here (video0-3 are a real webcam); owner runs `sudo modprobe v4l2loopback devices=1 video_nr=10 exclusive_caps=1`, then `./kp studio --demo --v4l2 /dev/video10` and opens it in OBS
   - [ ] Try Scan SKU with a real USB barcode scanner and a printed QR in the live view (BarcodeDetector is untested outside the keystroke path)
+
+### App speed
+- [x] Grad ND and Astro Process: no division per pixel (the Cortex-A9 has no divide instruction); same bytes out, 1504x1000 in QEMU icount: 2236 -> 101 ms and 2488 -> 572 ms, card reads and writes included. `-O2` instead of `-Os` changed nothing
+- [ ] KP (owner): time Grad ND on a pair of 24 MP DNGs (icount counts instructions, not memory waits)
+
+### Ideas ([ideas.md](ideas.md))
+- [ ] Owner: pick from the list (suggested first: pre-record in MJPEG, trigger on movement)
+- [ ] KP (owner), read only: does the chip have NEON (MVFR0/MVFR1 from an app with VFP on)
+
+### Motion Shot (`motion.kphb`)
+- [x] App and test: takes a picture when something moves in live view, seen after about 50 ms in QEMU
+- [ ] KP (owner), tripod, live view, drive Single, lens on MF or focused first: start "Motion Shot" in the launcher, RAW, step back, wave a hand in the picture (expect a picture, at most 20, `[MOTION]` lines in the log); then `dry=1` in `KPHB/MOTION.INI` and a still scene for a minute: does noise in dim light count as movement? Afterwards the half press focuses again
+- [ ] Measure on the KP how long the picture comes after the movement; the half press is 60 ms here, 350 ms in Fine Focus and Stack
+
+### Pre-record (`prerec_s` in MJPEG.INI, docs/mjpeg-video.md)
+- [x] RAW arms a loop in RAM, the next RAW (or a half press, or leaving live view) writes the last N seconds, every preset
+- [ ] KP (owner): `prerec_s=5`, presets 12 and 6: arm, wait 20 s, RAW; the clip holds the last 5 s, `miss=` stays as in a normal clip
+- [x] Set `prerec_s` in the app's own list (GREEN, then INFO: off, 3, 5, 10 s)
+
+### Autostart (`auto=1` in APPS.INI, docs/launcher-menu-plan.md)
+- [x] The launcher starts one background app at power-on, not in safe mode (test_qemu_safe_mode)
+- [ ] KP (owner): add `auto=1` under an app with `bg=1` (for example MJPEG Video), restart: it runs without a visit to the menu; hold GREEN while switching on: it does not
+- [x] One search for the PATCHER record (`kphb_modrec` in kphb_mods.h) for the menu and the agent
 
 ### Mod daemon (plan 2026-11-27, owner's idea; RAM and card files only, no NAND)
 One small resident task that alone writes firmware RAM for the mods, so mods turn on and off without a restart and a

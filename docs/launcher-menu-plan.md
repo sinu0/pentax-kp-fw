@@ -56,6 +56,10 @@ C:\
         └── ...                 # Future apps (emulators, photo tools, etc.)
 ```
 
+`bg=1` = the app runs beside the camera. With `auto=1` as well, the first such app starts by itself 1.5 s after the camera is
+up (one background app runs at a time). It is left out in safe mode, after a fault in this start, and while GREEN is held.
+Without a `MODS.INI` there is no safe mode, so GREEN (or the card on a computer) is the way out of an app that hangs the start.
+
 Example `C:\KPHB\APPS.INI`:
 ```ini
 [Doom]

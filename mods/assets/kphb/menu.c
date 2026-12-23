@@ -22,7 +22,7 @@
 
 #define W        KPHB_LCD_W
 #define H        KPHB_LCD_H
-#define MAX_APPS 20
+#define MAX_APPS 32
 #define VIS_ROWS 9
 #define N_TABS   5
 #define HOLD_MS  300u
@@ -45,6 +45,7 @@ typedef struct {
     char bin[64];
     char desc[64];
     int bg;   /* bg=1: runs in the background beside the camera (overlays) */
+    int autorun;   /* auto=1: the first such background app starts by itself after power-on */
 } app_t;
 
 static app_t apps[MAX_APPS];
@@ -174,12 +175,14 @@ static void load_apps(void) {
             if (cur) {
                 copy_str(cur->name, line + 1, len - 2, sizeof(cur->name));
                 cur->bin[0] = cur->desc[0] = 0;
-                cur->bg = 0;
+                cur->bg = cur->autorun = 0;
             }
         } else if (cur && len > 4 && line[0] == 'b' && line[1] == 'i' && line[2] == 'n' && line[3] == '=') {
             copy_str(cur->bin, line + 4, len - 4, sizeof(cur->bin));
         } else if (cur && len >= 4 && line[0] == 'b' && line[1] == 'g' && line[2] == '=') {
             cur->bg = line[3] == '1';
+        } else if (cur && len >= 6 && starts_with_ci(line, "auto=")) {
+            cur->autorun = line[5] == '1';
         } else if (cur && len > 5 && line[0] == 'd' && line[1] == 'e' && line[2] == 's' && line[3] == 'c' && line[4] == '=') {
             copy_str(cur->desc, line + 5, len - 5, sizeof(cur->desc));
         }
@@ -667,15 +670,43 @@ static void menu_session(int tab) {
 #define FW_GUI_FACTORY      0x4101FDE0u   /* *(+4) = GuiApp*, *(GuiApp+0xac) = GuiModeManager* */
 #define FW_GUI_ACTIVE_MODE  0x406ED14Cu   /* uint GuiModeManager::GetActiveModeId(mgr) */
 
+/* GuiModeManager* with the active mode in *mode, or 0 while there is no GUI mode yet */
+static uint32_t gui_mode(uint32_t *mode) {
+    uint32_t gui = *(const volatile uint32_t *)(FW_GUI_FACTORY + 4u);
+    if (gui < 0x40000000u || gui >= 0x80000000u) return 0;   /* no GuiApp in DRAM yet */
+    uint32_t mgr = *(const volatile uint32_t *)(gui + 0xACu);
+    if (mgr < 0x40000000u || mgr >= 0x80000000u) return 0;
+    *mode = ((uint32_t (*)(uint32_t))FW_GUI_ACTIVE_MODE)(mgr);
+    return *mode && *mode != 0xFFFFFFFFu ? mgr : 0;
+}
+
+/* The `auto=1` app, 1.5 s after the first GUI mode: early enough that a start it hangs keeps the BOOTING mark, so the
+ * next one is in safe mode and leaves it out. GREEN held then, or a crash record of this start, leaves it out too. */
+static void autostart_tick(void) {
+    static uint32_t t0, done;
+    uint32_t mode;
+    if (done || !gui_mode(&mode)) return;
+    uint32_t now = api->ticks_ms() | 1u;   /* odd, as in boot_mark_tick */
+    if (!t0) t0 = now;
+    if (now - t0 < 1500u) return;
+    done = 1;
+    const app_t *app = 0;
+    for (int i = 0; i < n_apps && !app; i++)
+        if (apps[i].bg && apps[i].autorun) app = &apps[i];
+    if (!app || !KPHB_HAS(api, spawn_kphb)) return;
+    const volatile uint32_t *sh = KPHB_HAS(api, shared) ? api->shared : 0;
+    const kphb_modrec_t *rec = kphb_modrec(api, 0);
+    if ((rec && rec->safe) || (sh && sh[KPHB_SH_CRASH_SEQ]) || api->key_is_down(KPHB_KEY_GREEN)) {
+        api->printf("[MENU] autostart left out: %s\n", app->bin);
+        return;
+    }
+    api->printf("[MENU] autostart %s rc=%d\n", app->bin, api->spawn_kphb(app->bin));
+}
+
 static void boot_mark_tick(void) {
     static uint32_t t0, done;
-    if (done) return;
-    uint32_t gui = *(const volatile uint32_t *)(FW_GUI_FACTORY + 4u);
-    if (gui < 0x40000000u || gui >= 0x80000000u) return;   /* no GuiApp in DRAM yet */
-    uint32_t mgr = *(const volatile uint32_t *)(gui + 0xACu);
-    if (mgr < 0x40000000u || mgr >= 0x80000000u) return;
-    uint32_t mode = ((uint32_t (*)(uint32_t))FW_GUI_ACTIVE_MODE)(mgr);
-    if (mode == 0u || mode == 0xFFFFFFFFu) return;   /* no GUI mode yet */
+    uint32_t mode;
+    if (done || !gui_mode(&mode)) return;
     uint32_t now = api->ticks_ms() | 1u;   /* odd, so t0 is never 0 and never ahead of now */
     if (!t0) t0 = now;
     if (now - t0 < 6000u) return;   /* 1 s after the agent's 5 s: not two deletes of one file at once */
@@ -713,6 +744,7 @@ void app_main(const kphb_api_t *a) {
             api->printf("[MENU] showing a caught crash\n");
             menu_session(3);
         }
+        autostart_tick();
         boot_mark_tick();
     }
 }
