@@ -42,6 +42,7 @@
  *                           too, and the next one is armed; 1..9 = sensitivity as in MOTION.INI, 0 = off, default)
  *   ring_mb=8..256         (RAM between the capture and the card writer task, 4 blocks; default 32)
  *   lv_cap=0|1             (LV AE exposure of at most one frame, so dim light does not divide the rate; default 1)
+ *   sound=0|1              (48 kHz stereo sound from the camera's microphone, except in slow motion; default 1)
  *   3k_mode=0|stock|15|22|24|30 (3K sync 0x19 tier: 0=preset default, stock=untouched, 15=AE-fixed 758x6348,
  *                                22=stock XHS 758x4240, 24=708x4248 Cinema, 30=540x4456 HS)
  *   3k_hd=450..1620        (optional custom XHS clocks for 3K sync 0x19; 0=from 3k_mode)
@@ -81,6 +82,19 @@
 #define FW_GUI_FACTORY       0x4101FDE0u  /* *(+4) = GuiApp*, *(GuiApp+0xAC) = GuiModeManager* */
 #define FW_GUI_ACTIVE_MODE   0x406ED14Cu  /* uint32_t GuiModeManager::GetActiveModeId(mgr) */
 
+/* AudioService record side (docs/mjpeg-video.md "Sound") */
+#define FW_AUDIO_GET         0x408D63D8u  /* holder; AudioService* at +4 */
+#define FW_AU_REC_CLEAR      0x406E4708u  /* (svc): empty the record queue */
+#define FW_AU_REC_QUEUE      0x406E4700u  /* (svc, desc *): append a buffer to it */
+#define FW_AU_REC_START      0x406E4720u  /* (svc): only from idle (svc+0x3E == 1) */
+#define FW_AU_REC_STOP       0x406E4750u  /* (svc): idle once the buffer being filled is full */
+#define FW_AU_REC_IDLE       0x406E5434u  /* (svc): what the service itself does last: input off, state 1 */
+#define FW_AU_MON_START      0x406E478Cu  /* (svc): the movie standby's level meter; only from idle */
+#define FW_AU_MON_STOP       0x406E47BCu  /* (svc) */
+#define FW_AU_REC_LEVEL      0x406E3C04u  /* (svc, level) */
+#define FW_SETTINGS          0x4070A264u  /* settings object */
+#define FW_SET_REC_LEVEL     0x40712D30u  /* (settings): the movie menu's sound level, 0 = off */
+
 #define FW_PL310_BASE        0xF8102000u
 #define FW_PL310_CLEAN_INV   0x403124A0u  /* bare way-by-way clean+inv (no spinlock) */
 #define FW_L2_CLEAN_INV_ALL  0x40982A88u  /* thread-safe per-way PL310 clean+inv all 8 ways (svc #7 + HW spinlock) */
@@ -118,6 +132,7 @@
 #define JPG_MAX_BYTES   (2u * 1024u * 1024u)  /* 2 MiB DMA buffer for single JPEG frame (headroom for 6 MP 3K) */
 #define WRITE_BUF_SIZE  (2u * 1024u * 1024u)  /* 2 MiB sequential SD staging buffer */
 #define AVI_HDR_SIZE    4096u                 /* sector-aligned RIFF/AVI header */
+#define AUD_CHUNK_MAX   0x7000u               /* PCM bytes per frame at most: 149 ms, under cache_inv_dma's 32 KB step */
 #define MAX_FRAMES      36000u                /* up to 36k frames per AVI clip */
 #define MAX_AVI_BYTES   0xEC000000u           /* ~3.68 GiB safe ceiling under FAT32 4 GiB */
 
@@ -187,6 +202,7 @@ static uint8_t  *g_jpg_buf[2];          /* codec output, ping-pong: one is encod
 static uint8_t  *g_wbuf    = (uint8_t *)0;
 static uint32_t *g_idx_off = (uint32_t *)0;
 static uint32_t *g_idx_len = (uint32_t *)0;
+static uint16_t *g_idx_aud = (uint16_t *)0;  /* PCM bytes of the 01wb chunk right before frame i (one more: after the last) */
 static uint32_t *g_osd_fb  = (uint32_t *)0;
 static uint8_t   g_avi_hdr[AVI_HDR_SIZE];
 static uint32_t  g_blk_size;            /* active ring block size (0 outside recording) */
@@ -200,6 +216,7 @@ static uint32_t g_override_sens = 1u;
 static uint32_t g_ring_mb       = 32u;
 static uint32_t g_prerec_s      = 0u;     /* > 0: loop in RAM, the stop writes the last N s */
 static uint32_t g_motion        = 0u;     /* pre-record: sensitivity 1..9, a movement triggers the clip */
+static uint32_t g_sound         = 1u;     /* 48 kHz stereo sound track, not in slow motion */
 static uint32_t g_burst_s       = 3u;     /* slow-mo presets: seconds into RAM, then to the card; 0 = stream */
 static uint32_t g_3k_mode       = 0u;     /* 0=preset default, 1=stock(untouched), 15/22/24/30=tuned sync 0x19 */
 static uint32_t g_3k_hd         = 0u;     /* optional custom XHS clocks for 3K sync 0x19 (450..1620) */
@@ -927,6 +944,7 @@ static uint32_t g_enc_to, g_enc_ovf, g_enc_bad;  /* failed encodes: no answer in
 static uint32_t g_pink;  /* frames whose Y samples are all 0xFF: a buffer the ISP never wrote (KP self-check) */
 static uint32_t g_cpw_n, g_cpw_sum, g_cpw_max, g_cpw_to;  /* waits for a finished slot (ms), timeouts */
 static uint32_t g_k3_seen, g_k3_chk, g_k3_unk, g_k3_late, g_k3_lag_sum, g_k3_lag_max;  /* timed start: VD timed while the codec ran / by a recent read, skipped (time unknown, VD went by), detection lag ms */
+static uint32_t g_aud_on;  /* the clip being recorded has a sound track */
 static uint32_t g_vd_rst;  /* LV frame drops: the LV task missed a VSYNC and restarted the counter */
 static uint32_t hw_jpeg_submit(const lv_frame_src_t *src, uint32_t out_w, uint32_t out_h, uint8_t *dst) {
     if (!dst || !g_eflg_ok || out_w < 64u || out_h < 64u) return 0u;
@@ -958,7 +976,7 @@ static uint32_t hw_jpeg_submit(const lv_frame_src_t *src, uint32_t out_w, uint32
     *(uint16_t *)(cfg + 0x12u) = (uint16_t)out_w;
     *(uint16_t *)(cfg + 0x14u) = (uint16_t)out_h;
     *(uint16_t *)(cfg + 0x16u) = 4u;
-    uint32_t max_jpg = (g_blk_size && g_blk_size < JPG_MAX_BYTES) ? (g_blk_size - 4096u) : JPG_MAX_BYTES;  /* + chunk header, MAX_GAP */
+    uint32_t max_jpg = (g_blk_size && g_blk_size < JPG_MAX_BYTES) ? (g_blk_size - 4096u - (g_aud_on ? AUD_CHUNK_MAX : 0u)) : JPG_MAX_BYTES;  /* + chunk headers, MAX_GAP, sound */
     g_jcs_cfg[6] = max_jpg;
     g_jcs_cfg[8] = g_jpg_q;
     cfg[0x24u] = 0u;    /* full resolution (no 1/2 downscale) */
@@ -1176,17 +1194,17 @@ static void set_clip_aspect(const lv_frame_src_t *src, uint32_t w, uint32_t h) {
 /* fps_x1000: playback rate (dwRate / dwScale = fps_x1000 / 1000) */
 static void build_avi_header(uint8_t *hdr, uint32_t w, uint32_t h, uint32_t fps_x1000,
                              uint32_t total_frames, uint32_t max_frame_bytes,
-                             uint32_t movi_data_bytes, uint32_t idx1_bytes) {
+                             uint32_t movi_data_bytes, uint32_t idx1_bytes, int sound, uint32_t snd_bytes) {
     mem_zero(hdr, AVI_HDR_SIZE);
     if (fps_x1000 < 1000u) fps_x1000 = 24000u;
     uint32_t us_per_frame = udiv32(1000000000u, fps_x1000);
-    uint32_t max_bps = udiv32(max_frame_bytes, 1000u) * fps_x1000;
+    uint32_t max_bps = udiv32(max_frame_bytes, 1000u) * fps_x1000 + (sound ? 192000u : 0u);
     /* File layout:
      *   [0x000..0x00B] RIFF <riff_sz> "AVI "
-     *   [0x00C..0x0FF] LIST <hdrl_sz> "hdrl" (avih + strl[strh + strf])
-     *   [0x100..0xFF3] JUNK <junk_sz> ...
+     *   [0x00C..0x11F] LIST <hdrl_sz> "hdrl" (avih + strl[strh + strf + vprp]), with sound to 0x183 (+ strl[strh + strf])
+     *   [       0xFF3] JUNK <junk_sz> ...
      *   [0xFF4..0xFFF] LIST <movi_sz> "movi"  -> frame chunks start at 0x1000!
-     *   [0x1000..    ] "00dc" chunks (movi_data_bytes)
+     *   [0x1000..    ] "00dc" and "01wb" chunks (movi_data_bytes)
      *   [end         ] "idx1" <idx1_bytes> ...
      */
     uint32_t movi_list_sz = 4u + movi_data_bytes;
@@ -1202,7 +1220,7 @@ static void build_avi_header(uint8_t *hdr, uint32_t w, uint32_t h, uint32_t fps_
      * LIST strl: 12 + strh(64) + strf(48) + vprp(76) = 200 B (0x58..0x11F)
      * hdrl total after LIST+size: 4 + 64 + 200 = 268 B (0x14..0x11F) */
     put_4cc(hdr + 0x0Cu, 'L', 'I', 'S', 'T');
-    put_le32(hdr + 0x10u, 268u);
+    put_le32(hdr + 0x10u, sound ? 368u : 268u);
     put_4cc(hdr + 0x14u, 'h', 'd', 'r', 'l');
 
     /* avih (0x18, 56 bytes payload) */
@@ -1211,10 +1229,10 @@ static void build_avi_header(uint8_t *hdr, uint32_t w, uint32_t h, uint32_t fps_
     put_le32(hdr + 0x20u, us_per_frame);
     put_le32(hdr + 0x24u, max_bps);
     put_le32(hdr + 0x28u, 0u);
-    put_le32(hdr + 0x2Cu, 0x00000010u); /* AVIF_HASINDEX */
+    put_le32(hdr + 0x2Cu, sound ? 0x00000110u : 0x00000010u); /* AVIF_HASINDEX (| AVIF_ISINTERLEAVED) */
     put_le32(hdr + 0x30u, total_frames);
     put_le32(hdr + 0x34u, 0u);
-    put_le32(hdr + 0x38u, 1u);          /* dwStreams = 1 (video) */
+    put_le32(hdr + 0x38u, sound ? 2u : 1u); /* dwStreams */
     put_le32(hdr + 0x3Cu, max_frame_bytes);
     put_le32(hdr + 0x40u, w);
     put_le32(hdr + 0x44u, h);
@@ -1275,9 +1293,34 @@ static void build_avi_header(uint8_t *hdr, uint32_t w, uint32_t h, uint32_t fps_
         put_le32(hdr + 0x10Cu, w);                              /* offsets 0x110..0x11F stay 0 */
     }
 
-    /* JUNK chunk from 0x120 to 0xFF3 -> payload = 0xFF4 - 0x128 */
-    put_4cc(hdr + 0x120u, 'J', 'U', 'N', 'K');
-    put_le32(hdr + 0x124u, 0x0FF4u - 0x0128u);
+    uint8_t *j = hdr + 0x120u;
+    if (sound) {  /* LIST strl: strh (56 B) + strf (PCMWAVEFORMAT, 16 B) */
+        put_4cc(j, 'L', 'I', 'S', 'T');
+        put_le32(j + 0x04u, 92u);
+        put_4cc(j + 0x08u, 's', 't', 'r', 'l');
+        put_4cc(j + 0x0Cu, 's', 't', 'r', 'h');
+        put_le32(j + 0x10u, 56u);
+        put_4cc(j + 0x14u, 'a', 'u', 'd', 's');
+        put_le32(j + 0x28u, 1u);                 /* dwScale */
+        put_le32(j + 0x2Cu, 48000u);             /* dwRate */
+        put_le32(j + 0x34u, snd_bytes >> 2);     /* dwLength */
+        put_le32(j + 0x38u, AUD_CHUNK_MAX);      /* dwSuggestedBufferSize */
+        put_le32(j + 0x3Cu, 0xFFFFFFFFu);
+        put_le32(j + 0x40u, 4u);                 /* dwSampleSize */
+        put_4cc(j + 0x4Cu, 's', 't', 'r', 'f');
+        put_le32(j + 0x50u, 16u);
+        put_le16(j + 0x54u, 1u);                 /* WAVE_FORMAT_PCM */
+        put_le16(j + 0x56u, 2u);
+        put_le32(j + 0x58u, 48000u);
+        put_le32(j + 0x5Cu, 192000u);
+        put_le16(j + 0x60u, 4u);
+        put_le16(j + 0x62u, 16u);
+        j += 0x64u;
+    }
+
+    /* JUNK chunk up to 0xFF3 */
+    put_4cc(j, 'J', 'U', 'N', 'K');
+    put_le32(j + 4u, (uint32_t)(hdr + 0x0FF4u - (j + 8u)));
 
     /* LIST movi header at 0xFF4..0xFFF */
     put_4cc(hdr + 0xFF4u, 'L', 'I', 'S', 'T');
@@ -1484,6 +1527,147 @@ static void ring_submit(uint32_t len) {
     g_ring_head++;
 }
 
+/* --- Sound: the firmware's AudioService records into a ring of ours (docs/mjpeg-video.md "Sound") ---
+ * The calls the stock movie (MovieService) and the firmware's own WAV test recorder (AudioDebug 0x409484B8) use: a queue
+ * of buffers, a listener told of each full one. The listener only puts the buffer back at the end of the queue, so the
+ * DMA goes round the ring on its own and the recording loop never waits for it: it reads how far the driver is
+ * (drv+0x68, moved by the DMA interrupt every 30 ms chunk) and copies what is there. */
+#define AUD_STEP     0x1680u               /* one DMA chunk: 30 ms */
+#define AUD_STEP_FR  1440u
+#define AUD_BUF      0xB400u               /* 8 chunks: the service has 240 ms to queue the next buffer */
+#define AUD_BUFS     8u
+#define AUD_RING     (AUD_BUFS * AUD_BUF)  /* 1.92 s */
+#define AUD_RING_FR  (AUD_RING / 4u)
+typedef struct { uint32_t addr, bytes, r8, swap, tag, samples, r18; } au_desc_t;
+static au_desc_t g_aud_desc[AUD_BUFS];
+static uint32_t  g_aud_svc, g_aud_drv, g_aud_old_listener;
+static uint8_t  *g_aud_raw;                /* pool block, 0 = the input is not ours */
+static uint8_t  *g_aud_ring;
+static volatile uint32_t g_aud_requeue, g_aud_full;  /* listener: put buffers back / buffers filled so far */
+static uint32_t g_aud_dead;                /* no chunk for 200 ms: silence for the rest of the clip */
+static uint32_t g_aud_at, g_aud_got, g_aud_tgot;  /* chunk being filled, chunks complete, ms of the last one */
+static uint32_t g_aud_t0, g_aud_win, g_aud_win_n; /* ms of sample 0; its next estimate */
+static uint32_t g_aud_pos, g_aud_rp;       /* next sample (stereo frame) for the clip, its place in the ring */
+static uint32_t g_aud_quiet, g_aud_sil;    /* aud_due: write zeros; zeros written so far (samples) */
+static uint32_t g_aud_mon_ms;              /* ms | 1 when the clip's stop left the movie standby's meter to be started again */
+
+#define AU_REC_STATE 0x3Eu  /* AudioService: 1 idle, 8/9 recording, 10 stopping, 11..13 level meter */
+#define AU_DRV_REC   0x5Du  /* AudioDriver: 2 from the start of the first DMA chunk to the stop */
+
+static uint32_t aud_listener(void *self, uint32_t event, uint32_t tag) {  /* in the AudioService task */
+    (void)self; (void)tag;
+    if (event == 1u && g_aud_requeue)
+        ((void (*)(uint32_t, au_desc_t *))FW_AU_REC_QUEUE)(g_aud_svc, &g_aud_desc[g_aud_full++ & (AUD_BUFS - 1u)]);
+    return 0u;
+}
+static const uint32_t g_aud_listener_vt[4] = { 0u, 0u, (uint32_t)aud_listener, 0u };
+static const uint32_t *g_aud_listener = g_aud_listener_vt;
+
+static int aud_wait(uint32_t at, uint32_t val, uint32_t ms) {
+    for (uint32_t t0 = api->ticks_ms(); *(volatile uint8_t *)at != val; api->sleep_ms(1))
+        if (api->ticks_ms() - t0 > ms) return 0;
+    return 1;
+}
+
+static int movie_lv(void) {
+    uint32_t lv = lv_service();
+    return ram_ptr(lv) && *(const volatile uint8_t *)(lv + 0x959Cu);
+}
+
+/* Give the input back: idle, the old listener, the queue empty. At most 240 ms (the buffer being filled) */
+static void aud_stop(void) {
+    if (!g_aud_raw) return;
+    g_aud_requeue = 0u;
+    __asm__ volatile("dmb" : : : "memory");
+    ((int (*)(uint32_t))FW_AU_REC_STOP)(g_aud_svc);
+    if (!aud_wait(g_aud_svc + AU_REC_STATE, 1u, 400u)) {  /* the DMA had stopped, so no interrupt ends the recording: do it here */
+        ((void (*)(uint32_t))FW_AU_REC_CLEAR)(g_aud_svc);
+        ((void (*)(uint32_t))FW_AU_REC_IDLE)(g_aud_svc);
+    }
+    *(volatile uint32_t *)(g_aud_svc + 0xC8u) = g_aud_old_listener;
+    if (*(volatile uint32_t *)(g_aud_drv + 0x68u)) api->sleep_ms(35);  /* a chunk may still be on its way into the ring */
+    api->free(g_aud_raw);
+    g_aud_raw = (uint8_t *)0;
+    if (movie_lv()) g_aud_mon_ms = api->ticks_ms() | 1u;
+}
+
+/* The stock level meter runs in movie standby. Started again 2 s after the clip with the shutter button up, so that it
+ * never comes between a press and the stock movie (which needs the input idle); at once when the app ends. */
+static void aud_meter_back(int now) {
+    if (!g_aud_mon_ms) return;
+    if (!now && (api->ticks_ms() - g_aud_mon_ms < 2000u || api->key_is_down(KPHB_KEY_SWS) || api->key_is_down(KPHB_KEY_SWR))) return;
+    if (in_liveview() && movie_lv()) ((int (*)(uint32_t))FW_AU_MON_START)(g_aud_svc);  /* does nothing unless idle */
+    g_aud_mon_ms = 0u;
+}
+
+/* Record from now on; 0 = this clip has no sound (why is in the log), the picture does not care */
+static int aud_start(void) {
+    const char *why = "no RAM";
+    uint32_t holder = ((uint32_t (*)(void))FW_AUDIO_GET)();
+    g_aud_on = g_aud_sil = 0u;
+    g_aud_svc = holder ? *(const volatile uint32_t *)(holder + 4u) : 0u;
+    g_aud_drv = ram_ptr(g_aud_svc) ? *(const volatile uint32_t *)(g_aud_svc + 0xC0u) : 0u;
+    if (!ram_ptr(g_aud_drv)) { why = "no AudioService"; g_aud_svc = 0u; goto none; }
+    uint32_t level = ((uint32_t (*)(uint32_t))FW_SET_REC_LEVEL)(((uint32_t (*)(void))FW_SETTINGS)());
+    if (!level) { why = "off in the camera's movie menu"; goto none; }
+    ((int (*)(uint32_t))FW_AU_MON_STOP)(g_aud_svc);  /* does nothing unless the meter runs */
+    if (!aud_wait(g_aud_svc + AU_REC_STATE, 1u, 300u) || *(const volatile uint8_t *)(g_aud_svc + 0xAEu) != 1u) { why = "input busy or mono"; goto none; }
+    g_aud_raw = (uint8_t *)api->alloc(AUD_RING + 32u);
+    if (!g_aud_raw) goto none;
+    g_aud_ring = (uint8_t *)(((uint32_t)g_aud_raw + 31u) & ~31u);
+    cache_sync_range((uint32_t)g_aud_ring, AUD_RING);  /* no dirty line may land on what the DMA writes */
+    ((void (*)(uint32_t))FW_AU_REC_CLEAR)(g_aud_svc);
+    g_aud_old_listener = *(volatile uint32_t *)(g_aud_svc + 0xC8u);
+    *(volatile uint32_t *)(g_aud_svc + 0xC8u) = (uint32_t)&g_aud_listener;
+    ((int (*)(uint32_t, uint32_t))FW_AU_REC_LEVEL)(g_aud_svc, level);
+    for (uint32_t i = 0u; i < AUD_BUFS; i++) {
+        mem_zero(&g_aud_desc[i], sizeof(g_aud_desc[i]));
+        g_aud_desc[i].addr = (uint32_t)g_aud_ring + i * AUD_BUF;
+        g_aud_desc[i].bytes = AUD_BUF;
+        g_aud_desc[i].tag = 0xFFu;
+        g_aud_desc[i].samples = AUD_BUF / 4u;
+        ((void (*)(uint32_t, au_desc_t *))FW_AU_REC_QUEUE)(g_aud_svc, &g_aud_desc[i]);
+    }
+    g_aud_full = 0u;
+    g_aud_requeue = 1u;
+    ((int (*)(uint32_t))FW_AU_REC_START)(g_aud_svc);
+    if (!aud_wait(g_aud_drv + AU_DRV_REC, 2u, 200u)) { aud_stop(); why = "the input did not start"; goto none; }
+    g_aud_t0 = g_aud_tgot = api->ticks_ms();
+    g_aud_at = (uint32_t)g_aud_ring;
+    g_aud_got = g_aud_dead = g_aud_win_n = 0u;
+    g_aud_on = 1u;
+    return 1;
+none:
+    {
+        char line[96], *p = put_s(line, "[MJPEG] no sound: ");
+        p = put_s(p, why); put_s(p, "\r\n");
+        log_append(line);
+    }
+    if (g_aud_svc && movie_lv()) g_aud_mon_ms = api->ticks_ms() | 1u;
+    return 0;
+}
+
+/* Chunks the DMA has finished. The ms clock and the audio clock differ a little, and a pre-record loop can run for hours:
+ * the time of sample 0 is the smallest (now - sound recorded) of the last 64 looks that found a new chunk. */
+static void aud_poll(void) {
+    uint32_t at = *(const volatile uint32_t *)(g_aud_drv + 0x68u), now = api->ticks_ms(), old = g_aud_got;
+    if (g_aud_dead) return;
+    /* 0: the DMA ran out of buffers; nobody looked for almost a whole ring: how far it is cannot be told any more */
+    if (at - (uint32_t)g_aud_ring >= AUD_RING || now - g_aud_tgot > 1800u) { g_aud_dead = 1u; return; }
+    for (uint32_t i = 0u; g_aud_at != at && i < AUD_RING / AUD_STEP; i++, g_aud_got++) {
+        g_aud_at += AUD_STEP;
+        if (g_aud_at == (uint32_t)g_aud_ring + AUD_RING) g_aud_at = (uint32_t)g_aud_ring;
+    }
+    if (g_aud_got == old) {
+        if (now - g_aud_tgot > 200u) g_aud_dead = 1u;
+        return;
+    }
+    g_aud_tgot = now;
+    uint32_t est = now - g_aud_got * 30u;
+    if (!g_aud_win_n || (int32_t)(est - g_aud_win) < 0) g_aud_win = est;
+    if (++g_aud_win_n == 64u) { g_aud_t0 = g_aud_win; g_aud_win_n = 0u; }
+}
+
 /* Clip being recorded: movi chunks go into the ring block at cur (0 = all blocks with the writer) */
 typedef struct {
     uint8_t *cur;
@@ -1494,6 +1678,56 @@ typedef struct {
     uint32_t first, wrap_end, base;  /* oldest frame kept, end of the previous lap, first frame of the rate measurement */
 } rec_t;
 static rec_t g_rec;
+
+/* The clip's sound starts at the picture taken at ms t */
+static void aud_begin(uint32_t t) {
+    g_aud_pos = g_aud_rp = (t - g_aud_t0) * 48u;
+    if ((int32_t)g_aud_pos < 0) g_aud_rp = 0u;
+    while (g_aud_rp >= AUD_RING_FR) g_aud_rp -= AUD_RING_FR;
+}
+
+/* PCM bytes (at most max) to add now so that the sound reaches ms t, as far as it is recorded. What was never recorded
+ * (before the input ran, after it died, overwritten in the ring) becomes silence, so the rest stays in step.
+ * shortcut: 32-bit sample numbers, a pre-record loop that waits over 12 h goes silent; widen them if anyone does that */
+static uint32_t aud_due(uint32_t t, uint32_t max) {
+    if (!g_aud_on) return 0u;
+    aud_poll();
+    int32_t n = (int32_t)((t - g_aud_t0) * 48u - g_aud_pos), have = (int32_t)(g_aud_got * AUD_STEP_FR - g_aud_pos);
+    g_aud_quiet = 1u;
+    if ((int32_t)g_aud_pos < 0) { if (n > -(int32_t)g_aud_pos) n = -(int32_t)g_aud_pos; }
+    else if (!(g_aud_dead && have <= 0) && have <= (int32_t)(AUD_RING_FR - 2u * AUD_STEP_FR)) {
+        g_aud_quiet = 0u;
+        if (n > have) n = have;
+    }
+    if (n <= 0) return 0u;
+    return (uint32_t)n > max >> 2 ? max : (uint32_t)n << 2;
+}
+
+/* The 01wb chunk of n bytes aud_due asked for, at cur; it belongs to the next frame's index entry */
+static void put_audio(rec_t *r, uint32_t n) {
+    g_idx_aud[r->frames] = (uint16_t)n;
+    if (!n) return;
+    uint8_t *d = r->cur + r->pos;
+    put_4cc(d, '0', '1', 'w', 'b');
+    put_le32(d + 4u, n);
+    if (g_aud_quiet) {
+        mem_zero(d + 8u, n);
+        g_aud_sil += n >> 2;
+    } else {
+        uint32_t off = g_aud_rp * 4u, a = AUD_RING - off < n ? AUD_RING - off : n;
+        cache_inv_dma((uint32_t)g_aud_ring + off, a);
+        mem_copy(d + 8u, g_aud_ring + off, a);
+        if (n > a) {
+            cache_inv_dma((uint32_t)g_aud_ring, n - a);
+            mem_copy(d + 8u + a, g_aud_ring, n - a);
+        }
+    }
+    g_aud_pos += n >> 2;
+    g_aud_rp = (int32_t)g_aud_pos <= 0 ? 0u : g_aud_rp + (n >> 2);
+    if (g_aud_rp >= AUD_RING_FR) g_aud_rp -= AUD_RING_FR;
+    r->pos        += 8u + n;
+    r->movi_bytes += 8u + n;
+}
 
 /* One 00dc chunk at cur. idx1 offsets count from the "movi" FourCC at 0xFFC, so the first chunk is at +4 */
 static void put_chunk(rec_t *r, const uint8_t *jpg, uint32_t n) {
@@ -1507,13 +1741,14 @@ static void put_chunk(rec_t *r, const uint8_t *jpg, uint32_t n) {
     if (pad) d[8u + n] = 0u;
     r->pos        += chunk;
     r->movi_bytes += chunk;
-    r->frames++;
+    g_idx_aud[++r->frames] = 0u;
 }
 
 /* Append one JPEG (sensor frame vd, captured at t_cap ms). Sensor frames since the last chunk that were not encoded or
  * not stored get an empty 00dc chunk each (AVI's "repeat the last frame"), so the clip keeps the sensor's constant
  * rate; full copies flooded the card writer (KP 9e65c5b: 474 copies, 323 frames dropped). 0 = the clip is full, stop. */
 #define MAX_GAP 240u
+#define AUD_TAIL_MAX 0x10000u  /* store_tail's chunk, 341 ms; a burst block keeps this much room for it */
 
 /* Pre-record: room for n frames (chunk bytes together) at r->pos, at the cost of the oldest ones */
 static void loop_room(rec_t *r, uint32_t n, uint32_t chunk, uint32_t t_cap) {
@@ -1521,6 +1756,7 @@ static void loop_room(rec_t *r, uint32_t n, uint32_t chunk, uint32_t t_cap) {
         for (uint32_t i = r->first; i < r->frames; i++) {
             g_idx_off[i - r->first] = g_idx_off[i];
             g_idx_len[i - r->first] = g_idx_len[i];
+            g_idx_aud[i - r->first] = g_idx_aud[i];
         }
         r->frames -= r->first;
         r->first = 0u;
@@ -1537,7 +1773,7 @@ static void loop_room(rec_t *r, uint32_t n, uint32_t chunk, uint32_t t_cap) {
 }
 
 /* Pre-record stopped: index and times of the kept frames alone, as if the clip had started there. Their bytes are
- * seg[0..1] = {offset, length} in the block. */
+ * seg[0..1] = {offset, length} in the block. The first one's 01wb chunk (the sound up to it) is left out. */
 static void loop_close(rec_t *r, uint32_t per_us, uint32_t seg[2][2]) {
     uint32_t span = r->t_last - r->t_first, cnt = r->frames - r->base, n = 0u, at = 4u;
     if (cnt > 24u && span >= 1000u && span < 4000000u) per_us = udiv32(span * 1000u, cnt - 1u);
@@ -1550,13 +1786,17 @@ static void loop_close(rec_t *r, uint32_t per_us, uint32_t seg[2][2]) {
     r->max_frame = 0u;
     r->dups = 0u;
     for (uint32_t i = r->first; i < r->frames; i++, n++) {
-        uint32_t len = g_idx_len[i];
+        uint32_t len = g_idx_len[i], aud = n ? g_idx_aud[i] : 0u;
+        if (aud) at += 8u + aud;
         g_idx_off[n] = at;
         g_idx_len[n] = len;
+        g_idx_aud[n] = (uint16_t)aud;
         at += 8u + len + (len & 1u);
         if (len > r->max_frame) r->max_frame = len;
         if (!len) r->dups++;
     }
+    g_idx_aud[n] = n ? g_idx_aud[r->frames] : 0u;  /* the sound after the last frame */
+    if (g_idx_aud[n]) at += 8u + g_idx_aud[n];
     r->frames = n;
     r->movi_bytes = at - 4u;
     r->t_first = r->t_last - (n ? udiv32((n - 1u) * per_us, 1000u) : 0u);
@@ -1566,13 +1806,14 @@ static int store_frame(const uint8_t *jpg, uint32_t n, uint32_t t_cap, uint32_t 
     rec_t *r = &g_rec;
     uint32_t gap = r->frames ? vd - r->vd - 1u : 0u;
     if (gap > MAX_GAP) gap = MAX_GAP;
-    uint32_t chunk = 8u * gap + 8u + n + (n & 1u);
+    uint32_t aud = r->frames ? aud_due(t_cap, AUD_CHUNK_MAX) : 0u;
+    uint32_t chunk = (aud ? 8u + aud : 0u) + 8u * gap + 8u + n + (n & 1u);
     if (r->keep) {
         if (chunk > g_blk_size) return 0;
         loop_room(r, gap + 1u, chunk, t_cap);
     } else if (r->frames + gap >= MAX_FRAMES ||
-        AVI_HDR_SIZE + r->movi_bytes + chunk + (r->frames + gap + 1u) * 16u + 8u >= MAX_AVI_BYTES) return 0;
-    if (r->cur && r->pos + chunk > g_blk_size) {  /* hand the full block to the writer */
+        AVI_HDR_SIZE + r->movi_bytes + chunk + (r->frames + gap + 1u) * 32u + 8u >= MAX_AVI_BYTES) return 0;
+    if (r->cur && r->pos + chunk + (r->burst && !r->keep && g_aud_on ? AUD_TAIL_MAX : 0u) > g_blk_size) {  /* hand the full block to the writer */
         if (r->burst) return 0;
         ring_submit(r->pos);
         r->cur = (uint8_t *)0;
@@ -1582,7 +1823,8 @@ static int store_frame(const uint8_t *jpg, uint32_t n, uint32_t t_cap, uint32_t 
         r->cur = g_ring + (g_ring_head & (RING_BLKS - 1u)) * g_blk_size;
         r->pos = 0u;
     }
-    if (!r->frames) r->t_first = t_cap;
+    if (!r->frames) { r->t_first = t_cap; aud_begin(t_cap); }
+    put_audio(r, aud);
     for (uint32_t i = 0u; i < gap; i++) put_chunk(r, jpg, 0u);
     put_chunk(r, jpg, n);
     r->dups += gap;
@@ -1590,6 +1832,28 @@ static int store_frame(const uint8_t *jpg, uint32_t n, uint32_t t_cap, uint32_t 
     r->t_last = t_cap;
     if (n > r->max_frame) r->max_frame = n;
     return 1;
+}
+
+/* The clip has ended: sound to the end of the last frame's time (per_us long), into one last 01wb chunk */
+static void store_tail(rec_t *r, uint32_t per_us) {
+    uint32_t end = r->t_last + udiv32(per_us + 999u, 1000u), t0 = api->ticks_ms();
+    if (!g_aud_on || !r->frames) return;
+    for (aud_poll(); !g_aud_dead && (int32_t)(g_aud_t0 + g_aud_got * 30u - end) < 0 && api->ticks_ms() - t0 < 200u; aud_poll())
+        api->sleep_ms(2);
+    uint32_t n = aud_due(end, AUD_TAIL_MAX - 8u);
+    if (!n) return;
+    if (r->keep) loop_room(r, 0u, 8u + n, r->t_last);
+    else if (r->cur && r->pos + 8u + n > g_blk_size) {
+        ring_submit(r->pos);
+        r->cur = (uint8_t *)0;
+    }
+    if (!r->cur) {
+        while (g_ring_head - g_ring_tail >= RING_BLKS && !g_wr_err) api->sleep_ms(2);
+        if (g_wr_err) return;
+        r->cur = g_ring + (g_ring_head & (RING_BLKS - 1u)) * g_blk_size;
+        r->pos = 0u;
+    }
+    put_audio(r, n);
 }
 
 /* Five Y words (centre, quadrant centres) all 0xFFFFFFFF = an unwritten LV buffer; lines invalidated first */
@@ -1692,7 +1956,8 @@ static void record_avi_session(void) {
 
     /* Write placeholder 4096-byte RIFF/AVI header */
     set_clip_aspect(&src, out_w, out_h);
-    build_avi_header(g_avi_hdr, out_w, out_h, play_x1000, 0u, target_bytes, 0u, 0u);
+    int sound = g_sound && !(pr->is_slowmo && g_slowmo_fps);  /* no sound that would play slower than it was */
+    build_avi_header(g_avi_hdr, out_w, out_h, play_x1000, 0u, target_bytes, 0u, 0u, sound, 0u);
     g_ring_head = g_ring_tail = 0u;
     g_wr_err = g_wr_done = 0u;
     g_wr_max_ms = 0u;
@@ -1742,14 +2007,17 @@ static void record_avi_session(void) {
         q = put_s(q, ", hd "); q = put_u(q, hd); put_s(q, ")\r\n");
         log_append(line);
     }
+    short pri0 = 20;
+    ((int (*)(int, short *))FW_GET_PRI)(0, &pri0);
+    ((int (*)(int, int))FW_CHG_PRI)(0, CAP_PRI);
+    g_idx_aud[0] = 0u;
+    g_aud_on = 0u;
+    if (sound) sound = aud_start();
     uint32_t t_start = api->ticks_ms();
     t_chk = t_start;
     uint32_t t_hud = t_start;
     uint32_t t_lv = t_start;
     uint32_t raw_was_down = 1u; /* wait for RAW release before allowing RAW stop */
-    short pri0 = 20;
-    ((int (*)(int, short *))FW_GET_PRI)(0, &pri0);
-    ((int (*)(int, int))FW_CHG_PRI)(0, CAP_PRI);
 
     {
         uint32_t fac = ((uint32_t (*)(void))FW_LV_FACTORY)(), lvbm = fac ? *(const volatile uint32_t *)(fac + 0x1Cu) : 0u;
@@ -1913,6 +2181,11 @@ static void record_avi_session(void) {
         if (!store_frame(g_jpg_buf[pend_k], pend_n, pend_t, pend_vd)) why = "full";
     }
     g_motion_clips = str_eq(why, "motion") && g_motion_clips + 1u < MOTION_CLIPS ? g_motion_clips + 1u : 0u;
+    if (sound) {
+        uint32_t cnt = r->frames - r->base, span = r->t_last - r->t_first;  /* the rate the header gets */
+        store_tail(r, cnt > 24u && span < 4000000u ? udiv32(span * 1000u, cnt - 1u) : per_us);
+        aud_stop();
+    }
     uint32_t seg[2][2] = { { 0u, r->pos }, { 0u, 0u } };
     if (r->keep) loop_close(r, per_us, seg);
     uint32_t frames = r->frames, movi_bytes = r->movi_bytes, max_frame_sz = r->max_frame;
@@ -1959,23 +2232,36 @@ static void record_avi_session(void) {
     if (g_wr_err) {
         while (frames && g_idx_off[frames - 1u] + 4u + g_idx_len[frames - 1u] + (g_idx_len[frames - 1u] & 1u) > g_wr_done) frames--;
         movi_bytes = frames ? g_idx_off[frames - 1u] + 4u + g_idx_len[frames - 1u] + (g_idx_len[frames - 1u] & 1u) : 0u;
+        g_idx_aud[frames] = 0u;
         api->file_seek(fh, (int32_t)(AVI_HDR_SIZE + movi_bytes), KPHB_SEEK_SET);
     }
 
-    /* Append idx1 chunk (16 bytes per frame) */
+    uint32_t snd_bytes = 0u, snd_n = 0u;
+    for (uint32_t i = 0u; i <= frames; i++) if (g_idx_aud[i]) { snd_bytes += g_idx_aud[i]; snd_n++; }
+
+    /* Append idx1 chunk (16 bytes per frame or sound chunk) */
     /* (a signed 32-bit seek cannot reach a torn end past 2 GiB: no index then, players rebuild it) */
-    uint32_t idx1_bytes = (g_wr_err && movi_bytes >= 0x7FFF0000u) ? 0u : frames * 16u, idx_ok = 1u;
+    uint32_t idx1_bytes = (g_wr_err && movi_bytes >= 0x7FFF0000u) ? 0u : (frames + snd_n) * 16u, idx_ok = 1u;
     if (idx1_bytes) {
         uint8_t idx_hdr[8];
         put_4cc(idx_hdr, 'i', 'd', 'x', '1');
         put_le32(idx_hdr + 4u, idx1_bytes);
         idx_ok &= api->file_write(fh, idx_hdr, 8u) != 0;
         uint32_t ipos = 0u;
-        for (uint32_t i = 0u; i < frames; i++) {
-            if (ipos + 16u > WRITE_BUF_SIZE) {
+        for (uint32_t i = 0u; i <= frames; i++) {
+            if (ipos + 32u > WRITE_BUF_SIZE) {
                 idx_ok &= api->file_write(fh, g_wbuf, ipos) != 0;
                 ipos = 0u;
             }
+            uint32_t aud = g_idx_aud[i];
+            if (aud) {  /* right before frame i, or after the last one */
+                put_4cc(g_wbuf + ipos, '0', '1', 'w', 'b');
+                put_le32(g_wbuf + ipos + 4u, 0x00000010u);
+                put_le32(g_wbuf + ipos + 8u, (i < frames ? g_idx_off[i] : 4u + movi_bytes) - 8u - aud);
+                put_le32(g_wbuf + ipos + 12u, aud);
+                ipos += 16u;
+            }
+            if (i == frames) break;
             put_4cc(g_wbuf + ipos + 0u, '0', '0', 'd', 'c');
             put_le32(g_wbuf + ipos + 4u, 0x00000010u); /* AVIIF_KEYFRAME */
             put_le32(g_wbuf + ipos + 8u, g_idx_off[i]);
@@ -1992,7 +2278,7 @@ static void record_avi_session(void) {
     uint32_t cap_x1000 = (r->frames >= 2u) ? fps_x1000(r->frames - 1u, t_last - t_first) : 0u;
     if (cap_x1000 >= 1000u && !(pr->is_slowmo && g_slowmo_fps)) play_x1000 = cap_x1000;
     else if (pr->is_slowmo && g_slowmo_fps) play_x1000 = g_slowmo_fps * 1000u;
-    build_avi_header(g_avi_hdr, out_w, out_h, play_x1000, frames, max_frame_sz, movi_bytes, idx1_bytes);
+    build_avi_header(g_avi_hdr, out_w, out_h, play_x1000, frames, max_frame_sz, movi_bytes, idx1_bytes, sound, snd_bytes);
     api->file_seek(fh, 0, KPHB_SEEK_SET);
     if (!api->file_write(fh, g_avi_hdr, AVI_HDR_SIZE)) g_wr_err = 1u;
     api->file_close(fh);
@@ -2001,7 +2287,7 @@ static void record_avi_session(void) {
     uint32_t mbps_x10 = udiv32(udiv32(r->movi_bytes, 1024u) * 10u, cap_ms);
     uint32_t avg_enc = enc_n ? udiv32(enc_ms_sum, enc_n) : 0u;
 
-    char line[384];  /* the SAVED line reaches ~330 with every field */
+    char line[448];  /* the SAVED line reaches ~370 with every field */
     char *p = put_s(line, "[MJPEG] SAVED ");
     p = put_s(p, path);
     p = put_s(p, " "); p = put_u(p, out_w); p = put_s(p, "x"); p = put_u(p, out_h);
@@ -2032,7 +2318,11 @@ static void record_avi_session(void) {
     p = put_s(p, " miss="); p = put_u(p, missed);
     p = put_s(p, burst ? " burst" : " blk="); if (!burst) p = put_u(p, g_ring_head);
     p = put_s(p, " wmax="); p = put_u(p, g_wr_max_ms);
-    p = put_s(p, "ms stop="); p = put_s(p, why);
+    p = put_s(p, "ms");
+    if (sound) {  /* ms of sound, ms of it that is silence for want of sound */
+        p = put_s(p, " snd="); p = put_u(p, udiv32(snd_bytes, 192u)); p = put_s(p, "/"); p = put_u(p, udiv32(g_aud_sil, 48u));
+    }
+    p = put_s(p, " stop="); p = put_s(p, why);
     p = put_s(p, g_wr_err ? " WRITE ERROR\r\n" : "\r\n");
     log_append(line);
 
@@ -2093,6 +2383,8 @@ static void load_config(void) {
                 } else if (str_eq(p, "motion")) {
                     uint32_t v = parse_u32(val);
                     if (v <= 9u) g_motion = v;
+                } else if (str_eq(p, "sound")) {
+                    g_sound = parse_u32(val) ? 1u : 0u;
                 } else if (str_eq(p, "lv_cap")) {
                     uint32_t v = parse_u32(val);
                     if (v <= 1u) g_lv_cap = v;
@@ -2257,8 +2549,9 @@ void app_main(const kphb_api_t *a) {
     g_wbuf    = (uint8_t *)api->alloc(WRITE_BUF_SIZE);
     g_idx_off = (uint32_t *)api->alloc(MAX_FRAMES * 4u);
     g_idx_len = (uint32_t *)api->alloc(MAX_FRAMES * 4u);
+    g_idx_aud = (uint16_t *)api->alloc((MAX_FRAMES + 1u) * 2u);
     g_osd_fb  = (uint32_t *)api->alloc(OSD_W * OSD_H * 4u);
-    if (!g_jpg_raw || !g_wbuf || !g_idx_off || !g_idx_len || !g_osd_fb) {
+    if (!g_jpg_raw || !g_wbuf || !g_idx_off || !g_idx_len || !g_idx_aud || !g_osd_fb) {
         api->printf("[MJPEG] Pool 0 alloc failed\n");
         goto cleanup;
     }
@@ -2284,6 +2577,7 @@ void app_main(const kphb_api_t *a) {
     while (!api->stop_requested()) {
         int lv = in_liveview();
         debug_lv_keep();
+        aud_meter_back(0);
         if (!lv) {
             lv_since = 0u;
             g_cap_lva = 0u;  /* SetupAeConfig rewrites the limit at the next LV entry */
@@ -2356,10 +2650,12 @@ void app_main(const kphb_api_t *a) {
     }
 
 cleanup:
+    aud_meter_back(1);
     osd0_hide();
     lv_cap_restore();
     restore_sensor_mode();
     if (g_osd_fb)  api->free(g_osd_fb);
+    if (g_idx_aud) api->free(g_idx_aud);
     if (g_idx_len) api->free(g_idx_len);
     if (g_idx_off) api->free(g_idx_off);
     if (g_wbuf)    api->free(g_wbuf);
