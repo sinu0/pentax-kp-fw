@@ -197,7 +197,9 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [x] Owner: decide whether to build movie recording in QEMU (`docs/movie-qemu-plan.md`: a `kp-h264` device at 0xD0010000 plus an x264 stream source; stages S0..S7, about 10–14 agent-days; the MOV muxer and file writes already run as firmware code); S0 and S1a done on 2026-11-27 (REC reaches BootH264Codec), the next step is the codec model — built 2026-12-23 on the owner's request to port missing functions (decision #43)
 - [x] Movie recording in QEMU: H.264 codec model, playable 1080p30 MOV with sound, stop and a second clip (`docs/movie-qemu-plan.md` "Codec protocol", `tests/test_qemu_movie.py`)
 - [ ] Movie recording in QEMU: 1080i (x264 has no field pictures), 24/25/50/60 fps and 720p runs, card capacity as a machine property for the 4 GB / 25 min limits, playback of a MOV in the camera
-- [ ] AHIP model (`kp-stub-ahip.c`): report a face from the picture source, so face AF can be tested in QEMU
+- [x] QEMU: faces of the source picture for face AF (`kp-stub-face.c`, QOM `faces`, `tests/test_qemu_face.py`; `docs/features.md` 6)
+- [ ] QEMU: use `faces` instead of the gdb pokes in `tests/test_qemu_mods_behaviour.py`; run a face in movie standby
+- [ ] KP (owner): does the live-view exposure follow a face when the AF area is not face detection, as in QEMU?
 - [ ] KP (owner): does holding the shutter through the end of a movie start a second clip? QEMU does
 - [x] QEMU: find which movie-standby blocks the emulator never frees, so LV after movie allocates over the KPHB slots 0x48000000..0x49C00000 and hangs (`docs/stage4-stage6.md`; the real KP is fine, 4 cycles checked). None: Pool 0 free total is constant over LV/movie cycles; the walk down is the firmware's first-fit pool (seen with agent lever holds, matches the KP overwrite), `tests/test_qemu_pool_cycles.py`
 - [ ] Reserve the KPHB slots in Pool 0 at boot (hardening: nothing keeps the firmware from handing them out under heavy pool use)
