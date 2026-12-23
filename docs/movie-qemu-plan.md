@@ -1,5 +1,7 @@
 # Movie recording in QEMU: plan
 
+**Status 2026-12-23: recording works.** The lever on movie and a full press leave a playable 1080p30 `.MOV` made by the firmware's own pipeline (`qemu/hw/misc/kp-stub-h264.c`, libx264; test `tests/test_qemu_movie.py`). The protocol as built is in "Codec protocol" at the end; sections 1 to 6 are the older plan. Open: the tasks in `docs/handoff.md` ("Movie recording in QEMU").
+
 Goal: in QEMU, put the lever on movie, start REC, let the firmware run its own movie pipeline, get a playable `.MOV` on the emulated card, stop. Then test on it: bitrate mods (`docs/bitrate.md`), the 25 min / 4 GB limits, movie AF (`docs/af.md`), the overheat path (`docs/temperature.md`) and RAM use while recording.
 
 Tags: [F] read in the code (Ghidra pseudo-C in `unpacked/decomp/`, or `main.bin` bytes), [G] guess. Nothing here was run: this is a read-only study. Addresses are fw 1.31 DC image.
@@ -245,3 +247,49 @@ Result in one line: **REC starts.** A full press (`swr`) in movie standby now ru
 - [ ] Add `kp-h264` (0xD0010000 status +0x34 / enable +0x44, GIC 194): raise bit 0x800 after the firmware load so `BootH264Codec` passes, then bit 0x100 after `StartH264Encode`
 - [ ] Model the HDMAC0 registers (stop status, enable bit) instead of the record-DMA timer once real audio data is wanted
 - [x] Find the play DMA channel behind GIC 145 (id 0x91) the same way and drain the Doom sound queue (stop status 0x50000 tap, see Blocker 1)
+
+## Codec protocol (2026-12-23, as built in `kp-stub-h264.c`)
+
+Read in the DC code and confirmed by a recording in QEMU, unless marked [G]. n = 16-bit register at 0xD0010000 + 0x8000 + 2n. "base" = the codec work area, register +0x188 of block 0xD0014000 plus 0x40000000.
+
+**Interrupt and doorbell.** GIC 194. Status +0x34 (write 1 to clear), enable +0x44; errors +0x38 / +0x48. The DC writes a bit to register 0x28 (doorbell) and waits for the same bit in the status:
+
+| Bit | Doorbell: the DC says | Codec answers |
+|---|---|---|
+| 0x1, 0x2 | 1: took the raw banks (queue 0x25E9/EB/ED); 2: gave back raw banks (0x25EF/F1/F3) | same bit |
+| 0x4, 0x8 | 4: read the done streams (0x25F5/F7/F9); 8: gave back stream banks (0x25FB/FD/FF) | same bit |
+| 0x100, 0x200, 0x400 | encode start, stop, end | same bit |
+| 0x1000, 0x2000 | acknowledge of the two events below | none |
+
+Unasked events: 0x800 = the codec CPU booted (after register 2 = 0x1F); 0x1000 = streams wait (message 0x4040005, `UpdateStream`); 0x2000 = a raw bank is free (0x4040006, `FreeVramInfo`). A queue is 6 bytes ended by 0xFF.
+
+**Tables** (big-endian words):
+
+| Where | What |
+|---|---|
+| base + 0, 0x40 per bank | raw frames: +4 valid 0x1000000, last << 16, type << 8; +8/+0xC time stamp; +0x28 bank |
+| base + 0xC00, 0x60 per entry | streams: +0x24 size, +0x28 address, +0x58 NAL count; second field +0x34 / +0x38 / +0x5C. The address is a plain offset from the base |
+| base + 0xAE0800, 0x40 per entry | NAL sizes without the 4-byte start code; second field at +0x20 |
+| base + 0x2000 (u16) | parameters: +4 rate mode, +6 max and +8 target kbit/s, +0xA frame rate, +0x38C bit 15 interlaced |
+| base + 0xC00000 .. +0x13FFFF8 | stream ring |
+| registers +0x1A0, +0x1A4, +0x1A8, +0x1AC of 0xD0014000 | raw bank base, luma size, frame size, pitch (12 bits) |
+
+Time stamps count 360000 per second. Frame rate codes: 0x200 = 29.97, 0x201 = 59.94, 0x400 = 23.98, 0x500 = 25, 0x501 = 50.
+
+**Stream.** Every frame starts with an access unit delimiter (NAL type 9): `EditEncodeStream` counts on it, and without it the first MOV sample is broken. The parameters copy the camera's own files: High, level 4.0, no B frames, a key frame every 15 frames, full range.
+
+**Frames in.** The movie task sends 0x708004 / 0x708007 to two small services that hand the config to `ResolutionConvertService::ConvertResolution` (0x403B0900 scaler 0, 0x403A8150 scaler 1), not to `ConvertH264FormatResolution` as section 2.3 says. `kp-stub-capture.c` scales there: the live-view window to 1920x1088, and 1920x1080 to 640x360 for the thumbnail.
+
+**Stop.** Three things have to answer before the camera leaves the recording; without them the first clip was fine but no second one started:
+
+- Image macros 0x2002A100 and 0x20024104 (run bits, +0x100 enable, +0x200 status; GIC 72, factors 0x80000042 and 0x8000003A): bit 0 started, bit 16 stopped (`FUN_408E3884`, `FUN_408E477C`).
+- AHIP at 0x24140000 (GIC 80, factor 0x80000049, version register +0x40C = 0x221; `kp-stub-ahip.c`): frame motion for `MovieShakeReductionService`. If the engine does not initialise, that task ends at once and `LiveViewService` waits for its stop answer for ever (`FUN_4095B02C`). The same engine finds faces; the model reports no motion and no face.
+- The clip ends at a whole GOP: every length is a multiple of 15 frames, as in eight clips from the KP. A stop press still held when the file is done starts the next recording in QEMU (not checked on the KP).
+
+**Power cycle.** The codec, the image macros and AHIP go idle on a machine reset (`tests/test_qemu_movie_reset.py`); until 2026-12-23 an engine that ran at power-off kept its enables and its pending interrupt through the next boot.
+
+**Live view with AHIP.** [QEMU] The firmware's face detection now runs in live view, as on the KP: one interrupt and about 36 register accesses per frame (scaled picture, detector; before, the engine did not initialise). In guest time that costs nothing: under `-icount` the LiveView task takes every frame within 0.1 ms and drops none, with AHIP, without it, and after a power-off and wake-up. Under MTTCG `Frame Drop by Process` follows the host load on every build (runs of 40 s side by side, stock against this branch: 97/102, 23/36, 5/12, 3/15, 14/14, 8/17). Three copies side by side, 6 runs of 40 s: 21.5 drops a run without AHIP, 23.3 with it; during four screendumps 2.2 against 4.5, because face detection also meets the ~140 ms lock of a screendump (decision #41). A tick locked to the live-view VSYNC instead of the free 60 Hz did not help (29.3 and 3.0). So `test_qemu_wake_liveview`, whose limit is four drops, can fail on a loaded host with any build.
+
+**Sound.** `kp-stub-audio.c` writes a 1 kHz tone into the record buffer.
+
+shortcut: progressive only (x264 has no field pictures, so 1080i is not modelled), and the encoder never runs late, so QEMU shows no dropped frames.

@@ -273,7 +273,7 @@ static bool op_rw(ARMCPU *cpu, void *write)
     }
     if (write) {
         kp_read(cpu, kp_arg(cpu, 2), buf, size);
-        n = qemu_write_full(fd, buf, size) == size ? size : -1;
+        n = qemu_write_full(fd, buf, size) == size ? (ssize_t)size : -1;   /* unsigned: -1 would read as success */
     } else {
         n = read(fd, buf, size);
         if (n > 0) {

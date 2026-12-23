@@ -570,12 +570,8 @@ def run_error_steps(q: Session, sd: Path, clip: Path) -> None:
 
     # 2. The card refuses data past 9 MB (EFBIG here, a full card on the KP): the third 4 MB block fails
     seq = 2
-    if "== size ? size : -1" in (ROOT / "qemu/hw/misc/kp-stub-files.c").read_text() and "KP_QEMU" not in os.environ:
-        # op_rw: `size ? size : -1` is unsigned, so the stub tells the firmware that a failed write worked
-        print("  skip: card write error (kp-stub-files.c op_rw reports failed writes as ok)")
-    else:
-        card_full(q, sd, record, seq)
-        seq += 1
+    card_full(q, sd, record, seq)
+    seq += 1
 
     q.run(500)
     line = record(seq, lambda: (q.run(1000), q.press("raw", 150)), "raw")

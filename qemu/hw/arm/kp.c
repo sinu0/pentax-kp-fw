@@ -396,6 +396,7 @@ static void kp_init(MachineState *machine)
     kp_stub_dma_init();
     kp_stub_audio_init();
     kp_stub_h264_init();
+    kp_stub_ahip_init();
     kp_stub_jpeg_init();
     kp_stub_rawcodec_init();
     kp_stub_mech_init();

@@ -28,6 +28,8 @@
 #define RESIZER_BUSY 0x406C5D90
 #define DEVELOPED 0x403AFFFC              /* the development wait: r4 = develop config */
 #define RESIZE 0x403BCD04                 /* ConvertYCbCrResolution(this, {source, destination descriptor}, ...) */
+#define PIPE_CONVERT_0 0x403B0900         /* f(service, config): ConvertResolution on scaler 0; the movie frames (0x708004, 0x708007) */
+#define PIPE_CONVERT_1 0x403A8150         /* the same on scaler 1 */
 #define ZOOM_CONVERT 0x403B5428           /* the `bl ConvertResolution` in the rectangle op of ResizePipeService (0x708003) */
 #define SRIC_DATE_WANTED 0x405EE970       /* DebugService: format the SR IC's build date (this, &version, char *text) */
 #define SRIC_INFO 0x44                    /* this+0x44: SricInformationService, block buffers at [+0x40]+4, [+0x44]+4 */
@@ -438,16 +440,18 @@ static bool resize(ARMCPU *cpu, void *opaque)
 }
 
 /*
- * ResolutionConvertService::ConvertResolution as the rectangle op of ResizePipeService (message 0x708003, the playback
- * zoom: the source window centred on the zoom point, stretched to the display layer) calls it. The call is skipped;
+ * ResolutionConvertService::ConvertResolution: a source window stretched to a destination layer (the playback zoom, a
+ * movie frame on its way to the codec). The callers' calls are skipped;
  * config (r1) offsets: +1 source sampling (2 = 4:2:0), +4/+8 source luma/chroma, +0x10 pitch, +0x14/+0x16 size;
  * +0x18 destination sampling, +0x1c/+0x20 luma/chroma, +0x28 pitch, +0x2c/+0x2e size, +0x34/+0x36 position;
  * +0x30/+0x32 window origin in pixels, +0x44/+0x48 source pixels per destination pixel (16.16).
  * shortcut: the window origin is rounded down to even pixels and its sub-pixel part dropped; 4:4:4 sources are not drawn.
  */
-static bool zoom_convert(ARMCPU *cpu, void *opaque)
+static void convert_resolution(ARMCPU *cpu, uint32_t cfg)
 {
-    uint32_t cfg = kp_arg(cpu, 1), luma = kp_r32(cpu, cfg + 4), chroma = kp_r32(cpu, cfg + 8);
+    static char logged[128];
+    g_autofree char *what = NULL;
+    uint32_t luma = kp_r32(cpu, cfg + 4), chroma = kp_r32(cpu, cfg + 8);
     uint32_t dluma = kp_r32(cpu, cfg + 0x1C), dchroma = kp_r32(cpu, cfg + 0x20);
     uint32_t sx = kp_r32(cpu, cfg + 0x44), sy = kp_r32(cpu, cfg + 0x48);
     uint16_t v[8], dpos[2];
@@ -489,11 +493,26 @@ static bool zoom_convert(ARMCPU *cpu, void *opaque)
         kp_planes(scaled, dw, dh, dpitch, drows, dl, dcr);
         kp_write(cpu, dluma + dpitch * dpos[1] + dpos[0], dl, (size_t)dpitch * dh);
         kp_write(cpu, dchroma + dpitch * (dpos[1] / drows) + dpos[0], dcr, (size_t)dpitch * (dh / drows));
-        kp_log("capture: zoom window %ux%u at (%u,%u) of %ux%u -> %ux%u, %ld ms\n", ww, wh, ox, oy, sw, sh, dw, dh,
-               (long)((g_get_monotonic_time() - t0) / 1000));
+        what = g_strdup_printf("capture: zoom window %ux%u at (%u,%u) of %ux%u -> %ux%u", ww, wh, ox, oy, sw, sh, dw, dh);
+        if (strcmp(what, logged)) {        /* a recording converts the same window for every frame */
+            g_strlcpy(logged, what, sizeof(logged));
+            kp_log("%s, %ld ms\n", what, (long)((g_get_monotonic_time() - t0) / 1000));
+        }
         kp_time_start();
     }
+}
+
+static bool zoom_convert(ARMCPU *cpu, void *opaque)
+{
+    convert_resolution(cpu, kp_arg(cpu, 1));
     return kp_jump(cpu, kp_hook_pc() + 4);
+}
+
+/* The two small services that pass a message's config on to ConvertResolution (movie frames for the codec and others) */
+static bool pipe_convert(ARMCPU *cpu, void *opaque)
+{
+    convert_resolution(cpu, kp_arg(cpu, 1));
+    return kp_return(cpu, 0);
 }
 
 void kp_stub_capture_init(const char *photo_spec)
@@ -516,6 +535,8 @@ void kp_stub_capture_init(const char *photo_spec)
     }
     kp_hook(DEVELOPED, KP_DC, develop, NULL);
     kp_hook(RESIZE, KP_DC, resize, NULL);
+    kp_hook(PIPE_CONVERT_0, KP_DC, pipe_convert, NULL);
+    kp_hook(PIPE_CONVERT_1, KP_DC, pipe_convert, NULL);
     kp_hook(ZOOM_CONVERT, KP_DC, zoom_convert, NULL);
     kp_hook(RESIZER_STARTED, KP_DC, ret, (void *)1);
     kp_hook(RESIZER_BUSY, KP_DC, ret, (void *)0);
