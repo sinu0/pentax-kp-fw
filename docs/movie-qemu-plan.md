@@ -286,6 +286,8 @@ Time stamps count 360000 per second. Frame rate codes: 0x200 = 29.97, 0x201 = 59
 - AHIP at 0x24140000 (GIC 80, factor 0x80000049, version register +0x40C = 0x221; `kp-stub-ahip.c`): frame motion for `MovieShakeReductionService`. If the engine does not initialise, that task ends at once and `LiveViewService` waits for its stop answer for ever (`FUN_4095B02C`). The same engine finds faces; the model reports no motion and no face.
 - The clip ends at a whole GOP: every length is a multiple of 15 frames, as in eight clips from the KP. A stop press still held when the file is done starts the next recording in QEMU (not checked on the KP).
 
+**Power cycle.** The codec, the image macros and AHIP go idle on a machine reset (`tests/test_qemu_movie_reset.py`); until 2026-12-23 an engine that ran at power-off kept its enables and its pending interrupt through the next boot.
+
 **Sound.** `kp-stub-audio.c` writes a 1 kHz tone into the record buffer.
 
 shortcut: progressive only (x264 has no field pictures, so 1080i is not modelled), and the encoder never runs late, so QEMU shows no dropped frames.

@@ -23,6 +23,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/sysbus.h"
 #include "system/address-spaces.h"
+#include "system/reset.h"
 #include "qom/object.h"
 #include "kp-hook.h"
 #include <x264.h>
@@ -494,6 +495,23 @@ static const MemoryRegionOps macro_ops = {
     .valid = { .min_access_size = 4, .max_access_size = 4 },
 };
 
+static void h264_reset(void *opaque)   /* a power cycle, also in the middle of a recording */
+{
+    KpH264State *s = opaque;
+
+    timer_del(s->timer);
+    encoder_close(s);
+    memset(s->r, 0, sizeof(s->r));
+    s->raw.n = s->raw_free.n = s->done.n = s->slot = 0;
+    s->control = s->status = s->error = 0;
+    s->stopping = false;
+    for (int i = 0; i < 2; i++) {
+        s->macro[i].run = s->macro[i].en = s->macro[i].st = 0;
+    }
+    update_irq(s);
+    qemu_set_irq(s->macro_irq, 0);
+}
+
 static void kp_h264_realize(DeviceState *dev, Error **errp)
 {
     KpH264State *s = KP_H264(dev);
@@ -510,6 +528,7 @@ static void kp_h264_realize(DeviceState *dev, Error **errp)
     sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq);
     sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->macro_irq);
     s->timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, frame_done, s);
+    qemu_register_reset(h264_reset, s);
 }
 
 static void kp_h264_class_init(ObjectClass *oc, const void *data)

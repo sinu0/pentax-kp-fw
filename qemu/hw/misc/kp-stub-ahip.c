@@ -12,6 +12,7 @@
 #include "hw/core/sysbus.h"
 #include "hw/core/irq.h"
 #include "qemu/timer.h"
+#include "system/reset.h"
 #include "kp-hook.h"
 
 #define TYPE_KP_AHIP "kp-ahip"
@@ -86,15 +87,25 @@ static const MemoryRegionOps ahip_ops = {
     .valid = { .min_access_size = 4, .max_access_size = 4 },
 };
 
+static void ahip_reset(void *opaque)   /* a power cycle: a running engine must not interrupt the next boot */
+{
+    KpAhipState *s = opaque;
+
+    memset(s->r, 0, sizeof(s->r));
+    s->r[VERSION / 4] = 0x221;
+    timer_del(s->timer);
+    update(s);
+}
+
 static void kp_ahip_realize(DeviceState *dev, Error **errp)
 {
     KpAhipState *s = KP_AHIP(dev);
 
-    s->r[VERSION / 4] = 0x221;
     memory_region_init_io(&s->mr, OBJECT(s), &ahip_ops, s, "kp-ahip", sizeof(s->r));
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->mr);
     sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq);
     s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, frame, s);
+    qemu_register_reset(ahip_reset, s);
 }
 
 static void kp_ahip_class_init(ObjectClass *oc, const void *data)
