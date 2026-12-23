@@ -10,6 +10,7 @@
 #define KAF_ROM_BYTES 0x400BA864 /* (this, first, count): count serial bytes into this + 0xe4 + first */
 #define KAF_ROM_READ 0x400BAB20  /* reads 19 bytes of lens ROM into this + 0xe4 */
 #define KAF_PAGE_BYTE 0x400BDAB4 /* FUN_400bda14 (lens command 0xc0, page read), just after a byte arrived: r0 = byte, r5 = index */
+#define LENS_POWER_ON 0x400BBF6C /* (lens): power on, then ask the port chip up to 5536 times whether it is good, else off again */
 
 static bool edial_read(ARMCPU *cpu, void *opaque)
 {
@@ -49,8 +50,16 @@ static bool kaf_page_byte(ARMCPU *cpu, void *opaque)
     return false;
 }
 
+/* No lens power is modelled (docs/soc.md "Lens-motor path"), so every try would end with it off, after some 100 ms of
+ * port-chip traffic that starves the DC's own use of the chip ("DPU Com Timeout") and is repeated at once. Off right away. */
+static bool lens_power_on(ARMCPU *cpu, void *opaque)
+{
+    return kp_return(cpu, 0);
+}
+
 void kp_stub_keys_init(void)
 {
+    kp_hook(LENS_POWER_ON, KP_CC, lens_power_on, NULL);
     kp_hook(EDIAL_READ, KP_CC, edial_read, NULL);
     kp_hook(KAF_ROM_BYTES, KP_CC, kaf_rom_bytes, NULL);
     kp_hook(KAF_ROM_READ, KP_CC, kaf_rom_read, NULL);
