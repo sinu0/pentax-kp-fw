@@ -19,8 +19,8 @@
  *   delay_ms=500   wait after each lens move, 100..10000 (vibration, flash recycling)
  *   return_zero=1  0 = leave the lens at the last frame
  *
- * The half press before each shot would focus again, so for the stack the AF button setting (0xbd) is "AF2" (half
- * press does not focus); the user's value comes back at the end, whatever ended it.
+ * The half press before each shot would focus again, so for that press the AF button setting (0xbd) is "AF2" (half
+ * press does not focus); see shoot() in kphb_shoot.h.
  */
 #include <stdint.h>
 #include "kphb_api.h"
@@ -184,9 +184,6 @@ static int32_t run_stack(const char **why_out) {
     } else if (setting_read(SET_DRIVE) != 0u) {
         why = "set the drive mode to Single";
     } else {
-        uint32_t um = *(const volatile uint32_t *)FW_USER_MODE;   /* restored there, even if the mode dial turns meanwhile */
-        uint32_t af_button = setting_read(SET_AF_BUTTON);
-        setting_set(SET_AF_BUTTON, AF_BUTTON_AF2, um);
         for (uint32_t i = 0; i < c.shots; i++) {
             if (i) {
                 if ((rc = lens_drive(c.step)) != LENS_OK) { why = lens_text(rc); break; }
@@ -200,12 +197,10 @@ static int32_t run_stack(const char **why_out) {
             put_s(line[2], "RAW: stop");
             if (!pause_ms(c.delay_ms)) { why = "stopped"; break; }
             api->printf("[FOCSTACK] shot %u/%u pos=%d\n", i + 1u, c.shots, pos);
-            if (!shoot(350u, nap)) { why = "no shot (card full?)"; break; }
+            if (!shoot(200u, nap, 1)) { why = "no shot (card full?)"; break; }
             taken++;
             if ((rc = wait_lv(SHOT_MS, 1)) != LENS_OK) { why = quit ? "stopped" : lens_text(rc); break; }
         }
-        setting_set(SET_AF_BUTTON, af_button, um);
-        api->printf("[FOCSTACK] AF button setting back to %u\n", af_button);
     }
     if (c.ret_zero && pos) {   /* also after a stop: the last shot may still be on its way to the card */
         put_s(line[2], "lens going back");

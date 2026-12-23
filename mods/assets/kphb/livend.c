@@ -153,7 +153,7 @@ static int save(void) {
         api->file_close(fh);
         if (!ok) api->file_delete(path);
     }
-    if (ok && tiff && !lighten) {
+    if (ok && tiff && !lighten && api->key_is_down(KPHB_KEY_MAIN)) {   /* the camera goes off in about a second: no time for 36 MB */
         put_s(path + 24, "TIF");
         ok = save_tiff(path);
         put_s(path + 24, "JPG");
@@ -217,6 +217,7 @@ static void expose(void) {
     for (;;) {
         /* A pass that has begun is finished, or the lower rows would lack the last frame: a light trail cut off at one
          * height. Only the end of live view does not wait. */
+        stay_on();
         const char *const stop = stop_why(&raw_up);
         if (stop && (!why || stop[0] == 'l')) why = stop;
         if (why && (!r || why[0] == 'l')) break;

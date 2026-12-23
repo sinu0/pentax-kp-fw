@@ -261,7 +261,7 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [x] Fix the NAND geometry stub (+0x48 = sectors per page) so `SAVE_NANDFS` runs in the emulator (`tests/test_soc_save_nandfs.py`: no NAND write before the power-off, the power-off writes as a normal one; developers-mode.md)
 - [x] Add a `door-open` property to `kp-keys.c` and port `test_soc_save_nandfs.py` to QEMU (`tests/test_qemu_save_nandfs.py`; `-machine kp,flash=FILE` added; developers-mode.md)
 - [x] Plan the QEMU + Rust level-2 emulator (decision #27) from a recon of qemu-expeed and QEMU's Rust device support
-- [ ] Drop `emu/soc/kp_rear.jpg` from history (commit 83a45d5) before any public push
+- [ ] Owner: drop Ricoh's product photo `emu/soc/kp_rear.jpg` from history (commit 83a45d5, public since the first push)? Needs a history rewrite and a force push. Not private; a freely licensed photo that fits the hotspots is in commit 648dd94, reverted because the owner prefers the present one
 - [x] Move the local, git-ignored `emu/soc/kp_rear.jpg` to `emu/kp/kp_rear.jpg` in the main checkout (Studio's KP Body tab and `qemu view` look there now)
 - [x] QEMU test for the CC AF-sensor start-up: M100 found, no AF errors for 300 ms, no lens and KAF (was test_soc_afsensor; needs the CC's cc_Log lines on QEMU) (done: `tests/test_qemu_afsensor.py`)
   - partly done: `tests/test_qemu_afsensor.py` (3 s): M100 start-up OK on both lens settings, no errors for 300 ms without a lens; with `kaf` QEMU logs AF_SENSOR_READ_ERROR + INT1 dump (~237 ms after M100 OK) and VMS_CHANGE_TIME_OVER_ERROR, which the Python model did not, so the strict check stays open until that is understood
@@ -503,6 +503,10 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [x] Motion Shot, Star AF, Fine Focus and Stack: a picture by hand could be lost: `gui_paused()` asks by pausing the camera's tasks, and with the shutter button down the resume waits for its release; it no longer asks then (`kphb_lens.h`)
 - [x] Loader: `camera_pause(1)` could stop a camera task that held a lock, and the app hung on its next lens move (`docs/launcher-menu-plan.md`)
 - [ ] KP (owner): open and close the launcher ten times from live view and from the status screen, then read `camera paused (10 tasks, try N)` in the log: N is usually 1 to 5; 101 = a task held a lock for half a second
+- [x] Review of the apps and the loader for faults QEMU cannot show (2026-12-23, by reading and one QEMU proof). Fixed: Motion Shot could leave AF Button = AF2 for good when the camera switched itself off while armed (also possible in Fine Focus and Stack): now it is AF2 only for about half a second around each picture; Motion Shot and Live ND hold off the auto power-off; no 36 MB TIFF while the camera is going off; `camera_pause` also refuses a task that waits for a mutex
+- [ ] KP (owner): before Motion Shot, and after its first run and a power cycle, look at the AF Button entry of the menu: the same value
+- [ ] KP (owner): leave live view on without any app and see after how long it switches off (QEMU: the menu's Auto Power Off time)
+- [ ] Review `afhv`, `fxhold`, `userbox` and `agent` for settings that a power-off in the middle would keep
 - [ ] QEMU: why the M shutter stops at 1/180 (flash-up switch or lens?)
 
 ### Live ND (`livend.kphb`, idea 6)

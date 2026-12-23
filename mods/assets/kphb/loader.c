@@ -41,7 +41,7 @@ extern uint8_t __kphb_start[], __kphb_end[];   /* build.py: the image, then its 
 #define FW_GET_TSK_NAME    0x407402C8u  /* const char *FUN_407402c8(int tid), tid=1..0x96 (real KP, Doom) */
 #define FW_SUS_TSK         0x403C348Cu  /* int FUN_403c348c(int tid) -> 0 ok (real KP, Doom) */
 #define FW_RSM_TSK         0x403E4690u  /* int rsm_tsk(int tid) -> 0 ok (real KP, Doom) */
-#define FW_REF_TSK         0x403E4934u  /* int ref_tsk(int tid, u16 *): [0] state, 8 = ready but suspended, 0xC = waiting and suspended */
+#define FW_REF_TSK         0x403E4934u  /* int ref_tsk(int tid, u16 *): [0] state, 8 = ready but suspended, 0xC = waiting and suspended; [3] waits for */
 #define FW_REF_MTX         0x404903B4u  /* int ref_mtx(int id, u16 *): [0] the task that holds it, 0 = none */
 #define FW_MTX_MAX         0xB4
 
@@ -873,7 +873,7 @@ static int str_eq(const char *a, const char *b) {
 static int susp_clean(void) {
     uint16_t r[32];   /* longer than T_RTSK */
     for (uint32_t i = 0; i < g_susp_n; i++)
-        if (((int (*)(int, uint16_t *))FW_REF_TSK)(g_susp_tids[i], r) == 0 && r[0] == 8u) return 0;
+        if (((int (*)(int, uint16_t *))FW_REF_TSK)(g_susp_tids[i], r) == 0 && (r[0] == 8u || (r[0] == 0xCu && r[3] & 0x80u))) return 0;   /* 0x80: next in line for a mutex */
     for (int m = 1; m <= FW_MTX_MAX; m++) {
         if (((int (*)(int, uint16_t *))FW_REF_MTX)(m, r) != 0 || !r[0]) continue;
         for (uint32_t i = 0; i < g_susp_n; i++) if (g_susp_tids[i] == (int)r[0]) return 0;

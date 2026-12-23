@@ -95,6 +95,7 @@ def main():
             at = len(q.log)
             raw(r"armed limit=20 cells=4 shots=2")
             q.run(4500)
+            assert af_button() == before, "the setting may change only while the shutter is pressed: a power-off would keep it"
             show(bright)
             q.run(1000)
             assert "moved=" not in log(at) and not photos(), log(at)

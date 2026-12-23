@@ -27,9 +27,6 @@ static const kphb_api_t *api;
 
 #define FW_REL_SERVICE   0x410543B0u   /* ReleaseService *, vtable below: what blocks the shutter (docs/kp-shots.md) */
 #define FW_VT_RELEASE    0x40E07D40u
-#define FW_APO_SERVICE   0x4105B8B0u   /* AutoPowerOffTimerService * */
-#define FW_VT_APO        0x40E2069Cu
-#define FW_APO_RESTART   0x4045C11Cu   /* (svc): the scheduler calls it for every key and dial event */
 
 #define SET_ISO          0x6Au         /* Sv code */
 #define SET_EV_STEPS     0x173u        /* 0 = 1/2, 1 = 1/3 */
@@ -98,14 +95,6 @@ static int raw_pressed(void) {
     int raw = api->key_is_down(KPHB_KEY_RAW) && !api->key_is_down(KPHB_KEY_GREEN), hit = raw && !raw_prev;
     raw_prev = raw;
     return hit;
-}
-
-static void stay_on(void) {
-    static uint32_t last;
-    uint32_t now = api->ticks_ms(), svc = *(const volatile uint32_t *)FW_APO_SERVICE;
-    if (now - last < 5000u || !ram_ptr_ok(svc) || *(const volatile uint32_t *)svc != FW_VT_APO) return;
-    last = now;
-    ((void (*)(uint32_t))FW_APO_RESTART)(svc);
 }
 
 /* A press or the power switch is remembered: a key sequence or an exposure step ends first. */
@@ -227,7 +216,7 @@ static int take(void) {
         half_press(50);   /* only to let the key go */
         return 0;
     }
-    shoot(50u, nap);
+    shoot(50u, nap, 0);
     for (uint32_t t = 0; t < 1500u && !exposing; t += 50u) nap(50);
     return exposing;
 }

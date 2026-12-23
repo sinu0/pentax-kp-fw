@@ -113,8 +113,6 @@ static const char *watch(void) {
     was_on = api->key_is_down(KPHB_KEY_MAIN) != 0u;
     if (!ready()) return "needs still live view";
     if (setting_read(SET_DRIVE) != 0u) return "set the drive mode to Single";
-    uint32_t um = *(const volatile uint32_t *)FW_USER_MODE, af_button = setting_read(SET_AF_BUTTON);
-    setting_set(SET_AF_BUTTON, AF_BUTTON_AF2, um);   /* the half press must not search focus: slow, and it moves the picture */
     api->printf("[MOTION] armed limit=%u cells=%u shots=%u gap=%u dry=%u\n", c.limit / 16u, c.cells, c.shots, c.gap_ms, c.dry);
     for (uint32_t s = 3; s && !quit; s--) {
         say("starts in", s, 3, 0);
@@ -122,6 +120,7 @@ static const char *watch(void) {
         nap(1000);
     }
     while (!quit) {
+        stay_on();
         if (!ready()) {   /* the menu, a hand-made picture: go on when live view is back */
             settle = 0;
             if (!wait_ready(SHOT_MS)) { if (!quit) why = "live view is gone"; break; }
@@ -134,7 +133,7 @@ static const char *watch(void) {
             api->printf("[MOTION] moved=%u picture %u/%u\n", moved, taken + 1u, c.shots);
             say(c.dry ? "seen" : "picture", taken + 1u, c.shots, moved);
             hud();
-            if (!c.dry && !shoot(60u, nap)) { why = "no picture (card full?)"; break; }
+            if (!c.dry && !shoot(60u, nap, 1)) { why = "no picture (card full?)"; break; }
             api->printf("[MOTION] key sequence %u ms\n", api->ticks_ms() - t0);
             if (++taken >= c.shots) { why = "done"; break; }
             if (!c.dry && !wait_ready(SHOT_MS)) { if (!quit) why = "live view is gone"; break; }
@@ -150,8 +149,7 @@ static const char *watch(void) {
         hud();
         nap(LOOK_MS);
     }
-    setting_set(SET_AF_BUTTON, af_button, um);
-    api->printf("[MOTION] %s: %u pictures, AF button setting back to %u\n", why, taken, af_button);
+    api->printf("[MOTION] %s: %u pictures\n", why, taken);
     return why;
 }
 
