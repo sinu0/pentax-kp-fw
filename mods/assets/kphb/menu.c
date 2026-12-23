@@ -22,7 +22,7 @@
 
 #define W        KPHB_LCD_W
 #define H        KPHB_LCD_H
-#define MAX_APPS 20
+#define MAX_APPS 32
 #define VIS_ROWS 9
 #define N_TABS   5
 #define HOLD_MS  300u

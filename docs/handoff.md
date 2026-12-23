@@ -446,6 +446,11 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] Owner: pick from the list (suggested first: pre-record in MJPEG, trigger on movement)
 - [ ] KP (owner), read only: does the chip have NEON (MVFR0/MVFR1 from an app with VFP on)
 
+### Motion Shot (`motion.kphb`)
+- [x] App and test: takes a picture when something moves in live view, seen after about 50 ms in QEMU
+- [ ] KP (owner), tripod, live view, drive Single, lens on MF or focused first: start "Motion Shot" in the launcher, RAW, step back, wave a hand in the picture (expect a picture, at most 20, `[MOTION]` lines in the log); then `dry=1` in `KPHB/MOTION.INI` and a still scene for a minute: does noise in dim light count as movement? Afterwards the half press focuses again
+- [ ] Measure on the KP how long the picture comes after the movement; the half press is 60 ms here, 350 ms in Fine Focus and Stack
+
 ### Mod daemon (plan 2026-11-27, owner's idea; RAM and card files only, no NAND)
 One small resident task that alone writes firmware RAM for the mods, so mods turn on and off without a restart and a
 failure is traced to a mod. A low-priority µITRON task blocked on a mailbox / event flag (no polling; one wake a second
