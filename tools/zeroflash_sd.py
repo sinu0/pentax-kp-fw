@@ -62,6 +62,8 @@ DEFAULT_MODS_INI = (
 APPS = (
     ("MJPEG Video", "MJPEG", "Video", 1, None,
      "Clips the camera cannot make itself: 2K to 3K, 1080p50, slow motion to 200 fps, the seconds before the press. RAW records, GREEN opens the list"),
+    ("Live ND", "LIVEND", "Video", 1, None,
+     "Tripod, live view: RAW starts and ends one long exposure without a filter or shutter wear. GREEN: average or lighten. Result in KPHB/LIVEND"),
     ("LV waveform", "LVHIST", "Video", 1, "screen",
      "Brightness for every place across the picture, in live view and before a movie; red at the top = burnt out"),
     ("Tone Curve", "TONECURV", "Video", 1, "screen",
@@ -168,6 +170,7 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
         shutil.copy2(KPHB_DIR / "lvtrack.kphb", sd / "KPHB/APPS/LVTRACK.KPHB")
         shutil.copy2(KPHB_DIR / "focstack.kphb", sd / "KPHB/APPS/FOCSTACK.KPHB")
         shutil.copy2(KPHB_DIR / "mjpeg.kphb", sd / "KPHB/APPS/MJPEG.KPHB")
+        shutil.copy2(KPHB_DIR / "livend.kphb", sd / "KPHB/APPS/LIVEND.KPHB")
         shutil.copy2(KPHB_DIR / "fwlog.kphb", sd / "KPHB/APPS/FWLOG.KPHB")
         shutil.copy2(KPHB_DIR / "snap.kphb", sd / "KPHB/APPS/SNAP.KPHB")
         shutil.copy2(KPHB_DIR / "motion.kphb", sd / "KPHB/APPS/MOTION.KPHB")
