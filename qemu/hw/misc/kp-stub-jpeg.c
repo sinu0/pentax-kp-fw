@@ -39,12 +39,13 @@ static QEMUTimer *timer;
  * the flag; the interrupt is timed from the hooks at the function's return sites (`bl` sites found in main.bin), as a
  * timer from the entry could fire before the function body has set up what its interrupt handler looks for (the body
  * runs in real time, and its first run is translated first). ENCODE is hooked at its own `pop pc` instead: the agent
- * and apps call it from outside main.bin, and the 50 ms fallback held their HW JPEG live view at ~12 FPS.
+ * and apps call it from outside main.bin, and the fallback held their HW JPEG live view at ~12 FPS. The fallback is long: at
+ * 50 ms a vCPU thread that got no host CPU in time lost the interrupt, and the shot hung (no file, no keys).
  */
 static void finish(uint32_t flag)
 {
     pending |= flag;
-    timer_mod(timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 50000000);   /* only if a call site is unknown */
+    timer_mod(timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 2000000000);   /* only if a call site is unknown */
 }
 
 static bool started(ARMCPU *cpu, void *opaque)
