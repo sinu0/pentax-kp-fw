@@ -19,7 +19,7 @@ One line per file in `docs/`. Each file's own header says what it covers and how
 
 - [qemu-plan](qemu-plan.md): Level-2 QEMU emulator milestones, risks and agent plan.
 - [qemu-plan-recon](qemu-plan-recon.md): Early reconnaissance behind the decision to move to QEMU.
-- [qemu-raw](qemu-raw.md): RAW shots in QEMU: the bayer frame, the RAW codec's registers, how DNG and PEF are coded, and how a QEMU file differs from a real one.
+- [qemu-raw](qemu-raw.md): RAW shots in QEMU: the bayer frame, the RAW codec's registers, how DNG and PEF are coded, how a QEMU file differs from a real one, and exposure and sensor noise (`sensor-seed`).
 - [soc](soc.md): The retired Python level-2 emulator (decision #38): device models and boot notes, still the firmware reference.
 - [soc-plan](soc-plan.md): Original Unicorn-based level-2 emulator plan (historical) and platform facts.
 - [emu-plan](emu-plan.md): Level-1 function emulator plan, prototype results and work packages.

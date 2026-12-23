@@ -38,8 +38,27 @@ Compared tag by tag with five real DNGs (ISO 400 and 3200): the same tags with t
 
 - BlackLevel and WhiteLevel: 64 / 16318 at ISO 100, 1024 / 15358 at ISO 3200, 2048 / 12285 at ISO 25600; the real files have 128 / 16254 at ISO 400 and 512 / 15871 at ISO 3200. BaselineExposure -0.51 against +0.49. Both are one EV apart, and MakerNote DynamicRangeExpansion is On in the real files and Off in QEMU: probably the highlight correction setting, not a gap [G] (not tried with it on).
 - ColorMatrix1/2 rows 1 and 3 and AsShotNeutral (0.463 1 0.612): no factory calibration in QEMU (`--adjust`), and white balance is not measured.
-- The picture has 256 levels, no noise, no lens shading, and the same brightness whatever Tv, Av and ISO are. Its colours are the inverse of the DNG's own ColorMatrix2; very pure blues and reds lie outside what the sensor can give and come out less pure. At ISO 25600 the lightest parts are over WhiteLevel.
+- The picture has 256 levels and no lens shading; noise and exposure only with a sensor seed (below). Its colours are the inverse of the DNG's own ColorMatrix2; very pure blues and reds lie outside what the sensor can give and come out less pure. At ISO 25600 the lightest parts are over WhiteLevel.
 - Date, exposure, lens, flash and battery are the emulator's (Exif says that the flash fired).
+
+## Exposure and noise: `sensor-seed`
+
+QOM `/machine sensor-seed` (uint32, set at run time like `scene-ev`; `q.qom_set("/machine", "sensor-seed", 7)`). 0, the default, leaves every shot as bright as the picture, without noise. Off by default because M starts at 1/125 F8, 3 EV under `scene-ev` 10, and the tests and Studio's `--emu` count on a normal picture there; also, `test_qemu_raw.py` compares samples.
+
+With a seed, stills only (live view and movies stay as they are; `tests/test_qemu_exposure.py`):
+- **Light** = 2^(`scene-ev` - EV of the shot at ISO 100). The shot's values come from its own recipe, for RAW and JPEG alike [F, checked against the Exif in P, M, B and live view]: exposure time in us +0x27ac, Av code +0x429 (0 = the lens does not tell, taken as F2.8), Sv code +0x42a. Within 1 % of the metered light the picture stays as it is. RAW and JPEG get it in linear light, clipped at white; they agree to about 50 dB PSNR.
+- **Live view** had a Bv of its own (about 2.6, from frames without statistics), so its shots came out as 1/100 F2.8 ISO 400 whatever the scene. With a seed, `ae_lv_bv` (0x4090f330, [[r4+0x8c]+0x10] = 1 in live view) gives the AE program `scene-ev` there too.
+- **Noise**, in raw units: read noise 2.0 x (ISO/100)^0.7, shot noise variance 0.40 x (ISO/100)^0.78 per unit of signal. Fitted to the black borders and smooth areas of five real DNGs (ISO 400 and 3200, D-Range on, counted as the gain of ISO 200 and 1600 because their levels are one EV apart from D-Range off [G]). ISO 100 and everything over 1600 is extrapolated; the exponents below 1 may hide some smoothing by the camera at high ISO [G].
+- **Hot pixels**: one in 1024 gives 27 units a second or more at ISO 100, one in 2048 twice that, and so on; 0.03 s are added to the exposure time. From the dozen or so strongest ones that stay in place in the black borders of four real shots, 1/15 to 1/500 s; long exposures are extrapolated [G], and temperature is not in it.
+- The seed fixes the hot pixels. The rest differs from RAW to RAW, counted from the moment the seed was set: the same seed set again gives the same RAWs again.
+- No time added that can be measured: a RAW+ shot took 4.6 s with and without it.
+
+**Limits to know:** the emulated flash counts as raised and fired, but gives no light. So P keeps to 1/100..1/180 and ISO 400, and scenes under EV 7.6 or a plus correction in bright light do not come out as metered. In B the firmware measures 1/25 s, however long the shutter is held.
+
+**What the Trails app does with such shots** (1 s F8 ISO 100, six grey squares):
+- Average of five: noise 6.07 -> 2.72 in the darkest square, 69.4 -> 31.1 in a light one (square root of 5 = 2.24). Of the hot pixels over 250 in the dark squares none is left. Weaker ones stay, by design (`HOT_MIN` 200): up to 213 units was seen in the mean, about 1.3 % of white. In light, noisy areas two stronger ones (260 and 368) stayed as well, probably because the check for stars takes the noise beside them for a star's edge.
+- HDR of 0, -2, +2 EV: exposures measured as 256 and 4097 of 1024; greys within 1 % from white (clipped in two of the shots) to #101010; noise in the shadows 0.90 against 4.52 in the short shot.
+- A picture whose halves above and below the median meet in one horizontal edge only was moved 32 pixels sideways by HDR, and the exposure came out 2.5 % low: nothing in it told the app the sideways shift.
 
 ## Not modelled
 
