@@ -57,6 +57,9 @@ SYNC = {
     "doom.kphb":      "C:\\KPHB\\APPS\\DOOM.KPH",
     "usbconn.kphb":   "C:\\KPHB\\APPS\\USBCONN.KPH",
     "mjpeg.kphb":     "C:\\KPHB\\APPS\\MJPEG.KPH",
+    "focstack.kphb":  "C:\\KPHB\\APPS\\FOCSTACK.KPH",
+    "staraf.kphb":    "C:\\KPHB\\APPS\\STARAF.KPH",
+    "fwlog.kphb":     "C:\\KPHB\\APPS\\FWLOG.KPH",
 }
 
 CMD, DATA, RESP, EVENT = 1, 2, 3, 4

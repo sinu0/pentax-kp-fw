@@ -98,7 +98,7 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
 
     # Clean stale triggers from other modes
     (sd / "DUMP.REQ").unlink(missing_ok=True)
-    for stale in ("AUTOEXEC.BIN", "MENU.KPHB", "PATCHER.KPHB", "AGENT.KPHB"):   # MENU.KPHB wins over AUTOEXEC.BIN at boot
+    for stale in ("AUTOEXEC.BIN", "MENU.KPHB", "PATCHER.KPHB", "AGENT.KPHB", "APPS/FINEFOC.KPHB"):   # MENU.KPHB wins over AUTOEXEC.BIN at boot; FINEFOC drove the lens outside live view
         (sd / "KPHB" / stale).unlink(missing_ok=True)
         (sd / "KPHB" / stale).with_suffix(".KPH").unlink(missing_ok=True)
 
