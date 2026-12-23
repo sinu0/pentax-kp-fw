@@ -24,6 +24,16 @@ These take DNG shots from the newest DCIM folder and only read them. The new DNG
 | Grad ND | The last two shots, one for the sky and one for the ground, joined along a tilted horizon | UP/DOWN line, LEFT/RIGHT value, OK start | `KPHB\GRADND\OUT.DNG` (written over each time) |
 | Astro Process | Astro look for the last shot: darker sky, clarity, stars, colour cast, fringes, corners | UP/DOWN line, LEFT/RIGHT 0..5, OK start | `KPHB\ASTRO\ASnnnn.JPG`, half size |
 
+## Time-lapse from day to night
+
+**Time-lapse** (background): a picture every few seconds, and the exposure follows the light, without a computer. The same rule as "Follow the light" in KP Studio.
+- Set up: tripod, mode dial on **M**, lens on A, focus on **MF**, drive mode Single, Sensitivity Steps (Custom 1 menu) on *As EV Steps*, the first exposure as you like it. Stay on the status screen, not in live view. Cover the eyepiece: the camera meters through the viewfinder.
+- RAW: start and stop. The box on the status screen has the number of pictures, the change of the light since the first one and the seconds to the next. The camera turns the screen off a few seconds after each picture; a half press shows it again. If something is not set up right it says what, and takes no picture.
+- The first picture sets how bright they all are. After each picture the exposure changes by one EV step at most: when it gets dark the shutter first, up to the longest you allow, then ISO; when it gets light the other way round. The aperture stays.
+- At the end the exposure stays where the light took it. The camera does not switch itself off during a series; your Auto Power Off setting is not changed and works again after it.
+- If RAW (Fx1) also switches the file format on your camera, the start press does that too: give Fx1 another function first, or none.
+- Settings, all optional: `KPHB\TIMELAPS.INI` with `every_s` (5..3600, normally 10), `frames` (1..9999, normally 300), `shutter_max_ms` (17 = 1/60 s, 500 = 0.5 s, 30000 = 30 s; at least 4 s shorter than `every_s`; without it, as long as `every_s` allows) and `iso_max` (normally 3200; 100 = change only the shutter).
+
 ## Live view helpers (background)
 
 | App | What it does | RAW key |

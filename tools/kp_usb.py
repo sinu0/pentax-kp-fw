@@ -62,6 +62,7 @@ SYNC = {
     "fwlog.kphb":     "C:\\KPHB\\APPS\\FWLOG.KPH",
     "snap.kphb":      "C:\\KPHB\\APPS\\SNAP.KPH",
     "motion.kphb":    "C:\\KPHB\\APPS\\MOTION.KPH",
+    "timelaps.kphb":  "C:\\KPHB\\APPS\\TIMELAPS.KPH",
     "startrail.kphb": "C:\\KPHB\\APPS\\STARTRL.KPH",
 }
 

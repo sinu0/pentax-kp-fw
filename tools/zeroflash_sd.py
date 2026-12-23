@@ -77,6 +77,7 @@ APPS_INI = (
     "[Firmware log]\r\nbin=C:\\KPHB\\APPS\\FWLOG.KPHB\r\nbg=1\r\nuses=none\r\ndesc=Appends the camera's own log to KPHB/FW.LOG (hangs, resets); OK again stops\r\n\r\n"
     "[State snapshot]\r\nbin=C:\\KPHB\\APPS\\SNAP.KPHB\r\nbg=1\r\nuses=raw\r\ndesc=RAW appends tasks, LCD, audio and interrupt state to KPHB/SNAP.TXT; OK stops\r\n\r\n"
     "[Motion Shot]\r\nbin=C:\\KPHB\\APPS\\MOTION.KPHB\r\nbg=1\r\ndesc=Live view: a picture when something moves. RAW arms it; KPHB/MOTION.INI; OK stops\r\n\r\n"
+    "[Time-lapse]\r\nbin=C:\\KPHB\\APPS\\TIMELAPS.KPHB\r\nbg=1\r\nuses=screen,raw\r\ndesc=M, MF, status screen: RAW starts a series that follows the light; KPHB/TIMELAPS.INI; OK stops\r\n\r\n"
     "[Trails ND HDR Focus]\r\nbin=C:\\KPHB\\APPS\\STARTRL.KPHB\r\ndesc=Last N DNG shots into one: trails, comet, ND filter, HDR / low noise, focus stack (KPHB/TRAILS)\r\n"
 )
 
@@ -144,6 +145,7 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
         shutil.copy2(KPHB_DIR / "fwlog.kphb", sd / "KPHB/APPS/FWLOG.KPHB")
         shutil.copy2(KPHB_DIR / "snap.kphb", sd / "KPHB/APPS/SNAP.KPHB")
         shutil.copy2(KPHB_DIR / "motion.kphb", sd / "KPHB/APPS/MOTION.KPHB")
+        shutil.copy2(KPHB_DIR / "timelaps.kphb", sd / "KPHB/APPS/TIMELAPS.KPHB")
         shutil.copy2(KPHB_DIR / "startrail.kphb", sd / "KPHB/APPS/STARTRL.KPHB")
         ini = APPS_INI
         if DOOM_WAD.exists() and (KPHB_DIR / "doom.kphb").exists():   # doom.kphb: built locally (GPL doomgeneric)
