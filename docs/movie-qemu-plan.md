@@ -288,6 +288,8 @@ Time stamps count 360000 per second. Frame rate codes: 0x200 = 29.97, 0x201 = 59
 
 **Power cycle.** The codec, the image macros and AHIP go idle on a machine reset (`tests/test_qemu_movie_reset.py`); until 2026-12-23 an engine that ran at power-off kept its enables and its pending interrupt through the next boot.
 
+**Live view with AHIP.** [QEMU] The firmware's face detection now runs in live view, as on the KP: one interrupt and about 36 register accesses per frame (scaled picture, detector; before, the engine did not initialise). In guest time that costs nothing: under `-icount` the LiveView task takes every frame within 0.1 ms and drops none, with AHIP, without it, and after a power-off and wake-up. Under MTTCG `Frame Drop by Process` follows the host load on every build (runs of 40 s side by side, stock against this branch: 97/102, 23/36, 5/12, 3/15, 14/14, 8/17). Three copies side by side, 6 runs of 40 s: 21.5 drops a run without AHIP, 23.3 with it; during four screendumps 2.2 against 4.5, because face detection also meets the ~140 ms lock of a screendump (decision #41). A tick locked to the live-view VSYNC instead of the free 60 Hz did not help (29.3 and 3.0). So `test_qemu_wake_liveview`, whose limit is four drops, can fail on a loaded host with any build.
+
 **Sound.** `kp-stub-audio.c` writes a 1 kHz tone into the record buffer.
 
 shortcut: progressive only (x264 has no field pictures, so 1080i is not modelled), and the encoder never runs late, so QEMU shows no dropped frames.
