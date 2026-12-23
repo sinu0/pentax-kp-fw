@@ -40,8 +40,10 @@ function press(label, b, keys) {
   if (held.has(label)) return;
   held.set(label, { keys, b });
   b.setAttribute("aria-pressed", "true");
-  for (const k of keys) send(k, "down");
+  let sent;
+  for (const k of keys) sent = send(k, "down");
   showHeld();
+  return sent;
 }
 function release(label) {
   const h = held.get(label);
@@ -59,6 +61,11 @@ addEventListener("pagehide", () => { // queued fetches die with the page: send e
   for (const [, h] of held) for (const k of [...h.keys].reverse()) beacon("/api/key", { key: k, action: "up" });
   held.clear();
 });
+
+$("#open-launcher").onclick = async () => { // the launcher's hotkey needs two buttons at once, a mouse has one
+  await press("Launcher", $("#open-launcher"), ["green", "info"]);
+  setTimeout(() => release("Launcher"), 900); // from when the camera has both down; the launcher wants 0.3 s
+};
 
 function keyHotspot(b, label) {
   const keysFor = (shift) => (label === "Release" && shift ? ["sws"] : KEYS[label]);
