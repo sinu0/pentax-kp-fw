@@ -26,12 +26,7 @@
 #include "kphb_api.h"
 #include "kphb_lens.h"
 #include "kphb_lvosd.h"
-#include "kphb_setting.h"
 
-#define FW_KEY_EMULATE     0x40A57538u  /* int KeyEmulate(uint32_t id, uint32_t val): 0 down, 1 up, 0xFF hardware */
-#define SET_DRIVE          0x00u        /* 0 = Single */
-#define SET_AF_BUTTON      0xBDu        /* still "AF Button": 1 = AF2 (FUN_4070e564) */
-#define AF_BUTTON_AF2      1u
 #define FW_CAM_INFO_REG    0x41049D84u  /* +0x14 = AeInformationService* */
 #define FW_VT_AE           0x40E167B4u
 
@@ -50,53 +45,13 @@ typedef struct {
 } cfg_t;
 
 static const kphb_api_t *api;
+#include "kphb_shoot.h"
 static uint32_t *fb, *work;   /* work: the box is composed here, so the screen never shows half of it */
 static int mine, was_on, raw_up, quit;
 static char line[3][64];
 static int32_t range;   /* set with INFO; kept until the app stops */
 
-static void key_emu(uint32_t id, uint32_t val) {
-    ((int (*)(uint32_t, uint32_t))FW_KEY_EMULATE)(id, val);
-}
-
-static uint32_t setting_svc(void) { return *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u); }
-static void setting_set(uint32_t id, uint32_t v, uint32_t um) {
-    ((void (*)(uint32_t, uint32_t, uint32_t, uint32_t))FW_SETTING_SET)(setting_svc(), id, v, um);
-}
-
 /* --- configuration --- */
-
-static uint32_t read_file(const char *path, char *buf, uint32_t max) {
-    uint32_t h = 0, sz = 0;
-    buf[0] = 0;
-    if (!api->file_open(path, KPHB_O_RDONLY, &h)) return 0u;
-    if (!api->file_size(h, &sz) || sz >= max || !api->file_read(h, buf, sz)) sz = 0u;
-    api->file_close(h);
-    buf[sz] = 0;
-    return sz;
-}
-
-static int32_t parse_num(const char *s) {
-    int neg = *s == '-';
-    uint32_t v = 0u;
-    for (s += neg; *s >= '0' && *s <= '9' && v < 1000000u; s++) v = v * 10u + (uint32_t)(*s - '0');
-    return neg ? -(int32_t)v : (int32_t)v;
-}
-
-/* the number after `key=` at a line start, `def` when it is absent or outside min..max */
-static int32_t ini(const char *buf, const char *key, int32_t min, int32_t max, int32_t def) {
-    for (const char *p = buf; *p;) {
-        const char *q = p, *k = key;
-        while (*k && *q == *k) q++, k++;
-        if (!*k && *q == '=') {
-            int32_t v = parse_num(q + 1);
-            return v < min || v > max ? def : v;
-        }
-        while (*p && *p != '\n') p++;
-        if (*p) p++;
-    }
-    return def;
-}
 
 /* 28 x f-number from the metered Av code (68 = f/1.0, 16 codes per doubling); f/8 when unknown */
 static int32_t auto_step(void) {
@@ -203,29 +158,6 @@ static int wait_lv(uint32_t ms, int may_quit) {
     return rc;
 }
 
-/* Half press, full press; 1 when the camera left live view for the capture. */
-static int shoot(void) {
-    int taken = 0;
-    key_emu(KPHB_KEY_SWS, 0u);
-    nap(350);
-    key_emu(KPHB_KEY_SWR, 0u);
-    for (uint32_t t = 0; t < 200u; t += 10u) {
-        nap(10);
-        taken |= gui_mode_id() != 3u;
-    }
-    key_emu(KPHB_KEY_SWR, 1u);
-    nap(50);
-    key_emu(KPHB_KEY_SWS, 1u);
-    nap(50);
-    key_emu(KPHB_KEY_SWR, 0xFFu);
-    key_emu(KPHB_KEY_SWS, 0xFFu);
-    for (uint32_t t = 0; t < 1500u && !taken; t += 10u) {
-        nap(10);
-        taken = gui_mode_id() != 3u;
-    }
-    return taken;
-}
-
 /* Returns the lens position left (0 = back at the start). */
 static int32_t run_stack(const char **why_out) {
     static cfg_t c;
@@ -258,7 +190,7 @@ static int32_t run_stack(const char **why_out) {
             put_s(line[2], "RAW: stop");
             if (!pause_ms(c.delay_ms)) { why = "stopped"; break; }
             api->printf("[FOCSTACK] shot %u/%u pos=%d\n", i + 1u, c.shots, pos);
-            if (!shoot()) { why = "no shot (card full?)"; break; }
+            if (!shoot(350u, nap)) { why = "no shot (card full?)"; break; }
             taken++;
             if ((rc = wait_lv(SHOT_MS, 1)) != LENS_OK) { why = quit ? "stopped" : lens_text(rc); break; }
         }

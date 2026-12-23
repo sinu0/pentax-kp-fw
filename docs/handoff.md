@@ -214,7 +214,7 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [x] Scripts tab in the launcher (`camctl_drivefocus`, `rlsdrv_rls` and other shell commands from `C:\script\*.TTL`; reuse the agent's safe command filter): `docs/launcher-menu-plan.md` "Scripts tab", `tests/test_qemu_scripts.py`; `rlsdrv_rls` refused (decision #43)
 - [ ] KP test, Scripts tab (live view, AF lens): the two-step focus script of `docs/launcher-menu-plan.md`: does the control panel close, the lens move twice, and the tab then say `done, commands 5`? Then the picture script from the status screen: one picture, shutter not held after it
 - [ ] Owner: decide on `rlsdrv_rls` in scripts (decision #43)
-- [ ] Close the gaps in the `shell` deny list for USB (`kphb_shell.h`, `tools/kp_usb.py`, `studio/server/src/ptp.rs`): `SYS_rcf` (registers any address as a command), `SYS_script`, `SYS_reg set`, `SYS_dmafill`/`SYS_dmacopy`, `MED_mkdir A:\...`, `MED_fopen` pass it (scripts have an allow list, so not these); the two host copies also miss the quoted-name case that `kphb_shell.h` now refuses
+- [x] Close the gaps in the `shell` deny list for USB (`kphb_shell.h`, `tools/kp_usb.py`, `studio/server/src/ptp.rs`): `SYS_rcf` (registers any address as a command), `SYS_script`, `SYS_reg set`, `SYS_dmafill`/`SYS_dmacopy`, `MED_mkdir A:\...`, `MED_fopen` pass it (scripts have an allow list, so not these); the two host copies also miss the quoted-name case that `kphb_shell.h` now refuses — done 2026-12-23, with `SYS_gpio`, `SYS_chipsel` and `SYS_copyinfo`; test_shell_filter keeps the three lists equal
 - [ ] KP test, Fine Focus and Stack (tripod, live view, AF lens, lever on AF, drive Single): start it in the launcher, RAW, RIGHT/LEFT: does the picture change focus, and which way is nearer? INFO, RAW: a stack of 3-5 frames, sharp in different places, no refocus between them, lens back at the start
 - [ ] KP test, same app: a short RAW press during a stack stops it; afterwards the half press focuses again and the menu's AF button setting is as before; power switch off during a stack, then on: the same
 - [ ] KP test, power switch off inside USER Mode BOX, Grad ND, Astro Process, and while Fx While Pressed is held: the app closes, the held setting is back
@@ -442,6 +442,19 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [x] Studio optional pro add-ons (2026-11-28): backdrop-evenness EV grid (key J), Scan SKU (key Q, USB scanner or BarcodeDetector), self-timer 2/5/10 s, `POST /api/trigger`, `--v4l2 /dev/videoN` (docs/kp-studio-api.md)
   - [ ] Check `--v4l2` live: no v4l2loopback device here (video0-3 are a real webcam); owner runs `sudo modprobe v4l2loopback devices=1 video_nr=10 exclusive_caps=1`, then `./kp studio --demo --v4l2 /dev/video10` and opens it in OBS
   - [ ] Try Scan SKU with a real USB barcode scanner and a printed QR in the live view (BarcodeDetector is untested outside the keystroke path)
+
+### App speed
+- [x] Grad ND and Astro Process: no division per pixel (the Cortex-A9 has no divide instruction); same bytes out, 1504x1000 in QEMU icount: 2236 -> 101 ms and 2488 -> 572 ms, card reads and writes included. `-O2` instead of `-Os` changed nothing
+- [ ] KP (owner): time Grad ND on a pair of 24 MP DNGs (icount counts instructions, not memory waits)
+
+### Ideas ([ideas.md](ideas.md))
+- [ ] Owner: pick from the list (suggested first: pre-record in MJPEG, trigger on movement)
+- [ ] KP (owner), read only: does the chip have NEON (MVFR0/MVFR1 from an app with VFP on)
+
+### Motion Shot (`motion.kphb`)
+- [x] App and test: takes a picture when something moves in live view, seen after about 50 ms in QEMU
+- [ ] KP (owner), tripod, live view, drive Single, lens on MF or focused first: start "Motion Shot" in the launcher, RAW, step back, wave a hand in the picture (expect a picture, at most 20, `[MOTION]` lines in the log); then `dry=1` in `KPHB/MOTION.INI` and a still scene for a minute: does noise in dim light count as movement? Afterwards the half press focuses again
+- [ ] Measure on the KP how long the picture comes after the movement; the half press is 60 ms here, 350 ms in Fine Focus and Stack
 
 ### Mod daemon (plan 2026-11-27, owner's idea; RAM and card files only, no NAND)
 One small resident task that alone writes firmware RAM for the mods, so mods turn on and off without a restart and a

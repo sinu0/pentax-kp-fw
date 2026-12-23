@@ -91,32 +91,41 @@ static char *put_i(char *p, int32_t v) {
     return put_u(p, (uint32_t)v);
 }
 
-/* Compute smoothstep alpha in [0..256]: 0 = 100% Shot1 (sky), 256 = 100% Shot2 (ground) */
-static uint32_t grad_alpha(int32_t x, int32_t y, int32_t img_w, int32_t img_h,
-                           uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_deg, int reverse) {
+/* The graduated filter's weight of shot 2 (0..256) from a pixel's signed distance to the tilted horizon (Q8 pixels).
+ * The divisions are done once per image: the Cortex-A9 has no divide instruction, and a photo has 24 million pixels. */
+typedef struct { int32_t sin_a, cos_a, hy, hw_q8; uint32_t recip; int reverse; } grad_t;
+
+static void grad_init(grad_t *g, uint32_t img_h, uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_deg, int reverse) {
     int idx = (tilt_deg < 0 ? -tilt_deg : tilt_deg) / 5;
     if (idx > 6) idx = 6;
-    int32_t sin_a = tilt_deg < 0 ? -SIN_Q8[idx] : SIN_Q8[idx];
-    int32_t cos_a = COS_Q8[idx];
-    int32_t hy = sdiv(img_h * (int32_t)horiz_pct, 100);
-    int32_t half_w = sdiv(img_h * (int32_t)TRANS_PCT[trans_idx], 200);
+    g->sin_a = tilt_deg < 0 ? -SIN_Q8[idx] : SIN_Q8[idx];
+    g->cos_a = COS_Q8[idx];
+    g->hy = (int32_t)(img_h * horiz_pct / 100u);
+    int32_t half_w = (int32_t)(img_h * TRANS_PCT[trans_idx] / 200u);
     if (half_w < 1) half_w = 1;
+    g->hw_q8 = half_w << 8;
+    g->recip = udiv(0xFFFFFFFFu, (uint32_t)half_w << 1) + 1u;   /* 2^32 / (2 * half_w), rounded up */
+    g->reverse = reverse;
+}
 
-    /* Signed perpendicular distance to tilted horizon in Q8 pixels */
-    int32_t d_q8 = (x - (img_w >> 1)) * sin_a + (y - hy) * cos_a;
-    int32_t hw_q8 = half_w << 8;
+/* Distance at the left end of row y; it grows by sin_a per pixel */
+static int32_t grad_row(const grad_t *g, uint32_t y, uint32_t img_w) {
+    return -(int32_t)(img_w >> 1) * g->sin_a + ((int32_t)y - g->hy) * g->cos_a;
+}
+
+static inline uint32_t grad_alpha(const grad_t *g, int32_t d_q8) {
     uint32_t a;
-    if (d_q8 <= -hw_q8) {
+    if (d_q8 <= -g->hw_q8) {
         a = 0u;
-    } else if (d_q8 >= hw_q8) {
+    } else if (d_q8 >= g->hw_q8) {
         a = 256u;
     } else {
-        uint32_t t = udiv((uint32_t)(d_q8 + hw_q8) * 256u, (uint32_t)(hw_q8 << 1));
+        uint32_t t = (uint32_t)(((uint64_t)(uint32_t)(d_q8 + g->hw_q8) * g->recip) >> 32);   /* 0..255 across the band */
         /* Hermite smoothstep: t*t*(3 - 2*t) in Q8 */
         a = (t * t * (768u - (t << 1))) >> 16;
         if (a > 256u) a = 256u;
     }
-    return reverse ? (256u - a) : a;
+    return g->reverse ? (256u - a) : a;
 }
 
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
@@ -223,6 +232,7 @@ static int run_blend(uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_deg, i
     }
 
     uint32_t img_w = 0, img_h = 0;
+    grad_t g;
     int ok = 0;
     const char *out_path = is_dng ? "C:\\KPHB\\GRADND\\OUT.DNG" : "C:\\KPHB\\GRADND\\OUT.PPM";
     if (is_dng) {
@@ -231,12 +241,12 @@ static int run_blend(uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_deg, i
             img_w = i1.w; img_h = i1.h;
             uint16_t *p1 = (uint16_t *)(b1 + i1.strip_off);
             const uint16_t *p2 = (const uint16_t *)(b2 + i2.strip_off);
+            grad_init(&g, img_h, horiz_pct, trans_idx, tilt_deg, reverse);
             for (uint32_t y = 0; y < img_h; y++) {
-                for (uint32_t x = 0; x < img_w; x++) {
-                    uint32_t a = grad_alpha((int32_t)x, (int32_t)y, (int32_t)img_w, (int32_t)img_h,
-                                            horiz_pct, trans_idx, tilt_deg, reverse);
-                    uint32_t idx = y * img_w + x;
-                    p1[idx] = (uint16_t)(((uint32_t)p1[idx] * (256u - a) + (uint32_t)p2[idx] * a + 128u) >> 8);
+                int32_t d = grad_row(&g, y, img_w);
+                for (uint32_t x = 0; x < img_w; x++, p1++, p2++, d += g.sin_a) {
+                    uint32_t a = grad_alpha(&g, d);
+                    if (a) *p1 = (uint16_t)(((uint32_t)*p1 * (256u - a) + (uint32_t)*p2 * a + 128u) >> 8);
                 }
             }
             ok = 1;
@@ -247,15 +257,15 @@ static int run_blend(uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_deg, i
             img_w = w1; img_h = h1;
             uint8_t *p1 = b1 + o1;
             const uint8_t *p2 = b2 + o2;
+            grad_init(&g, img_h, horiz_pct, trans_idx, tilt_deg, reverse);
             for (uint32_t y = 0; y < img_h; y++) {
-                for (uint32_t x = 0; x < img_w; x++) {
-                    uint32_t a = grad_alpha((int32_t)x, (int32_t)y, (int32_t)img_w, (int32_t)img_h,
-                                            horiz_pct, trans_idx, tilt_deg, reverse);
-                    uint32_t ia = 256u - a;
-                    uint32_t off = (y * img_w + x) * 3u;
-                    p1[off + 0u] = (uint8_t)((p1[off + 0u] * ia + p2[off + 0u] * a + 128u) >> 8);
-                    p1[off + 1u] = (uint8_t)((p1[off + 1u] * ia + p2[off + 1u] * a + 128u) >> 8);
-                    p1[off + 2u] = (uint8_t)((p1[off + 2u] * ia + p2[off + 2u] * a + 128u) >> 8);
+                int32_t d = grad_row(&g, y, img_w);
+                for (uint32_t x = 0; x < img_w; x++, p1 += 3, p2 += 3, d += g.sin_a) {
+                    uint32_t a = grad_alpha(&g, d), ia = 256u - a;
+                    if (!a) continue;
+                    p1[0] = (uint8_t)((p1[0] * ia + p2[0] * a + 128u) >> 8);
+                    p1[1] = (uint8_t)((p1[1] * ia + p2[1] * a + 128u) >> 8);
+                    p1[2] = (uint8_t)((p1[2] * ia + p2[2] * a + 128u) >> 8);
                 }
             }
             ok = 1;
@@ -294,9 +304,12 @@ static void draw(int sel, uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_d
 
     /* Right-side live gradient mask preview (240x160) */
     int px = 452, py = 72, pw = 240, ph = 160;
+    grad_t g;
+    grad_init(&g, (uint32_t)ph, horiz_pct, trans_idx, tilt_deg, reverse);
     for (int j = 0; j < ph; j++) {
-        for (int i = 0; i < pw; i++) {
-            uint32_t a = grad_alpha(i, j, pw, ph, horiz_pct, trans_idx, tilt_deg, reverse);
+        int32_t d = grad_row(&g, (uint32_t)j, (uint32_t)pw);
+        for (int i = 0; i < pw; i++, d += g.sin_a) {
+            uint32_t a = grad_alpha(&g, d);
             uint32_t v = 24u + ((a * 190u) >> 8);
             uint32_t c = 0xFF000000u | (v << 16) | ((v * 3u >> 2) << 8) | (v >> 1);
             if (a >= 120u && a <= 136u) c = 0xFF40D8FFu; /* horizon centerline */

@@ -687,17 +687,20 @@ pub fn check_write_path(p: &str) -> Result<String> {
     Ok(cp)
 }
 
-pub const BLOCKED_SHELL_PREFIXES: [&str; 15] = [
+pub const BLOCKED_SHELL_PREFIXES: [&str; 25] = [
     "MED_NF", "MED_MW", "MED_MRW", "MED_MINIT", "MED_DEL", "MED_FW", "MED_FP",
     "MED_RM", "MED_COPY", "MED_UTEST", "MED_DMTEST",
     "SYS_WRITE", "SYS_VENDOR", "SYS_CC", "SYS_CRASH",
+    "SYS_RCF", "SYS_SCRIPT", "SYS_REG", "SYS_DMACOPY", "SYS_DMAFILL", "SYS_GPIO", "SYS_CHIPSEL",
+    "SYS_COPYINFO", "MED_MKDIR", "MED_FOPEN",
 ];
 pub const BLOCKED_SHELL_SUBSTRS: [&str; 5] = ["FORMAT", "FWUP", "NAND", "EEPROM", "FLASH"];
 
 pub fn check_shell_cmd(cmdline: &str) -> Result<()> {
     let tok = cmdline.split_whitespace().next().ok_or_else(|| Error::Refused("empty shell command".into()))?;
     let tok = tok.to_uppercase();
-    if BLOCKED_SHELL_PREFIXES.iter().any(|p| tok.starts_with(p)) || BLOCKED_SHELL_SUBSTRS.iter().any(|k| tok.contains(k)) {
+    // The firmware's shell unquotes a word: "MED_mwrite" with the quotes would pass as a name below
+    if tok.starts_with(['"', '\'']) || BLOCKED_SHELL_PREFIXES.iter().any(|p| tok.starts_with(p)) || BLOCKED_SHELL_SUBSTRS.iter().any(|k| tok.contains(k)) {
         return Err(Error::Refused(format!("refusing potentially persistent/destructive shell command: {tok}")));
     }
     Ok(())
@@ -810,7 +813,7 @@ mod tests {
 
     #[test]
     fn shell_and_cmd_guard() {
-        for bad in ["MED_nfformat", "med_nfdriveformat", "SYS_WriteHwDefectMem", "SYS_vendor 0", "foo_fwup", "  "] {
+        for bad in ["MED_nfformat", "med_nfdriveformat", "SYS_WriteHwDefectMem", "SYS_vendor 0", "foo_fwup", "  ", "\"MED_mwrite\" 0", "SYS_rcftb x", "SYS_reg get 0"] {
             assert!(check_shell_cmd(bad).is_err(), "{bad}");
         }
         check_shell_cmd("USB_status").unwrap();
