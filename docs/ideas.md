@@ -16,7 +16,7 @@ them are in [features.md](features.md); native-menu ideas in [native-menu.md](na
 | 6 | **ND filter without a filter** (from normal DNG shots: built, Star Trails in average mode; without shutter wear: open): average 16..256 live-view frames into one picture | smooth water in daylight, less noise, no shutter wear | full-size slots of the MJPEG 3K preset (3000x2000), 16-bit sums | M | about 6 million pixels per frame: see "Processor" below for whether it keeps up | average in QEMU, count instructions |
 
 ## More to try later
-- **Sound in MJPEG clips**: a second AVI stream from the movie audio driver. QEMU now makes a 1 kHz tone, so sync can be tested. M.
+- **Sound in MJPEG clips**: built 2026-12-23 (`sound=` in MJPEG.INI, on by default; `docs/mjpeg-video.md` "Sound").
 - **Waveform and false colour** on the camera, as Studio has them: waveform built 2026-12-23 (`lvhist.kphb`); false colour needs per-pixel work
   on the display layer, so only for a frozen frame. M.
 - **Blend the shots in the camera**: built 2026-12-23 in `startrail.kphb`: HDR / low noise (hand-held too) and focus stack. Open: panorama

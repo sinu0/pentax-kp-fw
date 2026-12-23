@@ -296,6 +296,12 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [ ] KP (owner), MJPEG `mjpeg-next` 1: status screen, app on, GREEN: the list opens; pick "3K 16:9 24p", OK; GREEN+INFO must not change the preset; the status screen comes back clean
 - [ ] KP (owner), MJPEG `mjpeg-next` 2: 3K 24p, 20 s pan: expect `cap=` ~23.97, `enc` max under 30, `dup=` = `miss=` (+ `late`) small, `drop=0`, no seam; note `rst=` and how the screen behaves (the recorder now runs above the LV task)
 - [ ] KP (owner), MJPEG `mjpeg-next` 3: dim room, 720p100 and 540p150, then the same with `lv_cap=0`: with the cap expect `svr=0`, `lva=...,1 lvcap=1`, `cap=` ~100 / ~150, a noisier or darker picture; tell whether the default should stay
+- [x] MJPEG: sound track in the clips (branch `mjpeg-sound`, docs/mjpeg-video.md "Sound"; `sound=0|1`, default 1; QEMU only)
+- [ ] KP (owner), MJPEG `mjpeg-sound` 1: 1080p60 for 20 s, clap in front of the lens at the start and the end: the clap is heard with the picture both times (within a frame), no gaps or clicks, `snd=` = the clip's length `/0`, `drop=0` as with `sound=0`; note `play=` against `cap=` (the audio and ms clocks, docs "Sound", Length)
+- [ ] KP (owner), MJPEG `mjpeg-sound` 2: speak from the camera's left, then its right: the channels are not swapped
+- [ ] KP (owner), MJPEG `mjpeg-sound` 3: 3K 24p with sound, then `sound=0`: `cap=`, `enc=`, `dup=`, `rst=` the same; pre-record 5 s and a motion clip: the sound fits the picture
+- [ ] KP (owner), MJPEG `mjpeg-sound` 4: a stock movie after an MJPEG clip (app on and off), and one started by a full press while a clip runs in movie live view: normal sound, the level meter moves again
+- [x] Studio: play the sound of the MJPEG clips (`studio/web/avi.js` shows the pictures and skips `01wb`)
 - [ ] KP (owner), MJPEG `mjpeg-next` 4: 480p200 and 1080p50: `cap=` ~200 / ~50, `pink=0`, `cpw=` small with `to0`, no repeated frames on a pan; 1080p60 once for the seam
 - [x] QEMU: `kp-stub-files.c` `op_rw`: `n = ... == size ? size : -1` is unsigned, so a failed card write reports success to the firmware; cast to `ssize_t` (then the card-full step of test_qemu_mjpeg runs)
 - [ ] MJPEG (idea, owner's word first): eDebugLV index 0 = drive mode 0x21, 6000x4000 at 5 Hz, for a 3840x2160 1:1 crop preset (frames over the 1 MiB JPEG buffer need a bigger one)

@@ -37,7 +37,7 @@ ALONE = {"test_qemu_liveview", "test_qemu_wake_liveview", "test_qemu_viewer_kp"}
 TURBO = {"test_qemu_wake": 8, "test_qemu_af_wake": 8, "test_qemu_wake_liveview": 8,
          **{f"test_qemu_{n}": 10 for n in ("af", "afhv", "agent", "cc_tick", "astroproc", "capture", "fxhold", "gradnd",
                                            "homebrew", "launcher", "playback", "playback_zoom", "sdwriter", "shutter", "userbox")}}
-TIMEOUT_S = 900   # a hung test fails instead of stopping the run (the slowest, test_qemu_wake at --no-turbo, takes ~130 s)
+TIMEOUT_S = 1500   # a hung test fails instead of stopping the run (the slowest, test_qemu_mjpeg_sound, takes 600 s on a busy host)
 
 
 def last_seconds():

@@ -12,8 +12,11 @@ Verifies:
 4. The preset list (GREEN alone; GREEN+INFO is the launcher's), its choice kept in MJPEG.INI.
 5. A restart of the LV task's VSYNC counter mid-clip (a "Frame Drop by Process") adds no spurious frames.
 6. A card write that fails mid-clip: the clip keeps what reached the card, with a matching index, and says so.
-7. Clean shutdown: restores SelectSensorDriveMode (0x406795CC) to stock 0xE3A04006.
+7. Sound: every clip with a sound track has the microphone model's unbroken 1 kHz tone, as long as the picture; also a
+   pre-recorded one, in movie live view, after the audio DMA died, and in a stock movie recorded afterwards.
+8. Clean shutdown: restores SelectSensorDriveMode (0x406795CC) to stock 0xE3A04006.
 """
+import array
 import json
 import os
 import re
@@ -30,6 +33,7 @@ sys.path.insert(0, str(ROOT))
 
 from emu.targets import qemu  # noqa: E402
 from emu.targets.qemu import QEMU, Session  # noqa: E402
+from tests import test_qemu_movie as movie  # noqa: E402
 from tests.test_qemu_motion import picture  # noqa: E402
 from tools import kp_app  # noqa: E402
 
@@ -66,6 +70,45 @@ def saved_fps(log: str, name: str) -> tuple[float, float]:
     return float(m.group(1)), float(m.group(2))
 
 
+def check_sound(path: Path, line: str, frames: int, fps: float) -> None:
+    """Index, headers and sound of a finished clip; `snd=ms/silent ms` in its log line says that it has a sound track."""
+    data = path.read_bytes()
+    idx = 0xFFC + int.from_bytes(data[0xFF8:0xFFC], "little")
+    end = idx + 8 + int.from_bytes(data[idx + 4:idx + 8], "little")
+    torn = "WRITE ERROR" in line  # what a failed write left stays behind the index
+    assert data[idx:idx + 4] == b"idx1" and (end <= len(data) if torn else end == len(data)), (idx, end, len(data))
+    at, sizes = 4, {b"00dc": [], b"01wb": []}
+    ahead = 0.0
+    for o in range(idx + 8, end, 16):  # the index lists every chunk, in order, nothing between them
+        cc, off, n = data[o:o + 4], int.from_bytes(data[o + 8:o + 12], "little"), int.from_bytes(data[o + 12:o + 16], "little")
+        assert off == at and data[0xFFC + off:0xFFC + off + 8] == cc + n.to_bytes(4, "little"), (cc, off, at, n)
+        sizes[cc].append(n)
+        at += 8 + n + (n & 1)
+        ahead = max(ahead, abs(sum(sizes[b"01wb"]) / 192000 - len(sizes[b"00dc"]) / fps)) if cc == b"01wb" else ahead
+    assert at == idx - 0xFFC and len(sizes[b"00dc"]) == frames, (at, idx - 0xFFC, frames)
+    snd = re.search(r" snd=(\d+)/(\d+)", line)
+    st = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(path)],
+                                   capture_output=True, text=True, check=True).stdout)["streams"]
+    assert len(st) == (2 if snd else 1), st
+    if not snd:
+        assert not sizes[b"01wb"]
+        return
+    assert (st[1]["codec_name"], st[1]["sample_rate"], st[1]["channels"]) == ("pcm_s16le", "48000", 2), st[1]
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a", "-f", "s16le", "-"], capture_output=True, check=True)
+    pcm = array.array("h", raw.stdout)
+    assert not raw.stderr and len(pcm) * 2 == sum(sizes[b"01wb"]) == int.from_bytes(data[0x154:0x158], "little") * 4, raw.stderr
+    off = len(pcm) / 96000 - frames / fps
+    assert (-1 / fps - 0.03 if torn else -1 / fps) < off < 1 / fps, f"{path.name}: sound {off * 1000:.1f} ms longer than the picture ({frames} frames at {fps})"
+    left, silent = pcm[::2], int(snd[2]) * 48
+    tone = [i for i in range(48, len(left)) if left[i] != left[i - 48]]  # 1 kHz at 48 kHz: the same every 48 samples
+    if silent:
+        assert not any(pcm[-2 * silent + 96:]), f"{path.name}: {silent} silent samples not at the end"
+    else:
+        assert max(left) > 4000 and not tone and pcm[::2] == pcm[1::2], f"{path.name}: peak {max(left)}, {len(tone)} breaks, first {tone[:3]}"
+    print(f"      sound of {path.name}: {len(pcm) // 96} ms ({silent // 48} silent), {off * 1000:+.1f} ms against the picture, "
+          f"{len(sizes[b'01wb'])} chunks, at most {ahead * 1000:.0f} ms from their frame")
+
+
 def verify_avi(path: Path, exp_w: int, exp_h: int, exp_frames: int | None, exp_fps: float | None, log: str) -> dict:
     """exp_fps None: a normal preset, whose AVI rate must be the measured capture rate (cap= in the log)."""
     assert path.exists(), f"missing AVI: {path}"
@@ -97,13 +140,16 @@ def verify_avi(path: Path, exp_w: int, exp_h: int, exp_frames: int | None, exp_f
     assert " drop=0 " in line and "ERROR" not in line, f"{path.name}: frames dropped in an unloaded run: {line}"
     hdr = path.read_bytes()[:0x100]
     mpf, scale, rate = (int.from_bytes(hdr[o:o + 4], "little") for o in (0x20, 0x80, 0x84))
-    want = cap if exp_fps is None else exp_fps
+    # with sound the picture may take the sound's length (its own clock; the emulator's ms clock is up to 2 % off it)
+    want = exp_fps or (play if " snd=" in line and abs(play - cap) < cap / 32 else cap)
     assert cap > 0, f"{path.name}: no measured capture fps in the log"
     assert abs(play - want) < 0.011, f"{path.name}: play {play} != {want} (cap {cap})"
     assert abs(rate / scale - want) < 0.011, f"{path.name}: strh rate/scale {rate}/{scale} != {want}"
     assert abs(1e6 / mpf - want) < 0.05 * want, f"{path.name}: avih {mpf} us/frame != {want} fps"
     num, den = (int(x) for x in st["r_frame_rate"].split("/"))
     assert abs(num / den - want) < 0.011, f"ffprobe fps {st['r_frame_rate']} != {want}"
+
+    check_sound(path, line, exp_frames + dup, rate / scale)
 
     # Full frame-by-frame decode check (zero errors/warnings)
     dec = subprocess.run(
@@ -147,9 +193,9 @@ def main(*groups):
 
         # icount where frame timing matters: in real time a busy host starves 100/200 Hz live view (the GUI and RAW presses
         # with it) and loses guest ms ticks, so cap= reads high. name a group to run only that one;
-        # test_qemu_mjpeg_clips.py runs the last two, so that each file ends well inside run.py's time limit.
+        # test_qemu_mjpeg_clips.py and test_qemu_mjpeg_sound.py run the last three, so that each file ends well inside run.py's time limit.
         for steps, mode in ((run_steps, "icount"), (run_ring_burst_steps, "mttcg"), (run_error_steps, "icount"),
-                            (run_prerec_steps, "icount"), (run_motion_steps, "icount")):
+                            (run_prerec_steps, "icount"), (run_motion_steps, "icount"), (run_sound_steps, "icount")):
             if steps.__name__ not in (sys.argv[1:] or groups):
                 continue
             with Session(sdcard=sd, root=root, lens="kaf", mode=mode) as q:
@@ -165,7 +211,7 @@ def main(*groups):
                 finally:
                     dump.write_text(q.text())
 
-    print("qemu mjpeg ok: presets and list, slow-mo, HW bench, clean restore, writer ring, RAM burst, counter restart, card error")
+    print("qemu mjpeg ok: presets and list, slow-mo, HW bench, clean restore, writer ring, RAM burst, counter restart, card error, sound")
 
 
 def toggle_app(q: Session) -> None:
@@ -276,6 +322,7 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
         assert q.wait(rf"\[MJPEG\] SAVED C:\\KPHB\\MJPEG\\{name}", 35_000, at_rec), q.text()[-2500:]
         avi = sd / "KPHB/MJPEG" / name
         st = verify_avi(avi, w, h, 3, fps, q.text())
+        assert q.wait(r"\[MJPEG\] yw ctl=", 10_000, at_lv), q.text()[-2000:]  # every entry's diag lines, for the checks at the end
         print(f"  ok  {name} ({label}): {w}x{h} @ {st['r_frame_rate']}, 3 frames, {avi.stat().st_size} B")
 
     # 3. Preset 2: 2.5K Scope 1:1 unbinned (mode 0x09 -> 6000x1200 -> 2560x1088 @ 30p)
@@ -512,13 +559,13 @@ def card_full(q: Session, sd: Path, record, seq: int) -> None:
     avi = sd / f"KPHB/MJPEG/MJP_{seq:04d}.AVI"
     frames = int(re.search(r" f=(\d+)", line)[1])
     data = avi.read_bytes()
-    movi = int.from_bytes(data[0xFF8:0xFFC], "little")
-    idx = 0xFFC + movi
-    assert frames > 3 and len(data) <= limit and data[idx:idx + 4] == b"idx1", (line, len(data), data[idx:idx + 4])
-    off, n = (int.from_bytes(data[idx + 8 + 16 * (frames - 1) + o:][:4], "little") for o in (8, 12))
-    assert data[0xFFC + off:0xFFC + off + 4] == b"00dc" and off + 8 + n + (n & 1) == movi, "last index entry"
+    assert frames > 3 and len(data) <= limit, (line, len(data))
+    check_sound(avi, line, frames, int.from_bytes(data[0x84:0x88], "little") / 1000)
     dec = subprocess.run(["ffmpeg", "-v", "error", "-i", str(avi), "-f", "null", "-"], capture_output=True, text=True)
     assert dec.returncode == 0 and not dec.stderr.strip(), dec.stderr
+    n = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-count_packets", "-show_entries", "stream=nb_read_packets",
+                        "-of", "csv=p=0", str(avi)], capture_output=True, text=True, check=True).stdout.strip()
+    assert int(n) == frames, f"{n} pictures played, {frames} in the index: torn data behind the index"
     print(f"  ok  card write failed mid-clip: {frames} frames kept, index matches, decodes; {line.split(' stop=')[1]}")
 
 
@@ -702,6 +749,129 @@ def run_motion_steps(q: Session, sd: Path, clip: Path) -> None:
     q.run(1500)
     assert not q.wait(r"REC START", 100, at), "RAW must end it"
     print("  ok  armed again after each clip, RAW ends it")
+    no_firmware_errors(q)
+
+
+def run_sound_steps(q: Session, sd: Path, clip: Path) -> None:
+    """The sound track (verify_avi checks it in every clip) and the state of the audio input afterwards."""
+    assert q.wait(r"New Mode Id 1$", 15_000), q.text()[-1500:]
+    q.run(1800)
+    q.qom_set("/machine/kp-framesrc", "source", str(clip))
+    svc = read_u32(q, read_u32(q, 0x408D6598) + 4)
+    drv, listener = read_u32(q, svc + 0xC0), read_u32(q, svc + 0xC8)
+    seq = 0
+
+    def state() -> int:
+        return read_u32(q, svc + 0x3C) >> 16 & 0xFF
+
+    def poke(cmd: str) -> None:
+        at = len(q.log)
+        (sd / "KPHB/AGENT.IN").write_bytes(cmd.encode() + b"\r\n")
+        assert q.wait(r"\[AGENT\] done", 8000, at), q.text()[-1500:]
+        assert "ok" in (sd / "KPHB/AGENT.OUT").read_text()
+
+    def app(ini: str, lever: str) -> None:
+        """Start the app with this INI, then live view."""
+        q.hold(lever, False)
+        q.run(1500)
+        if seq:
+            toggle_app(q)
+            q.run(1000)
+        at = len(q.log)
+        (sd / "KPHB/MJPEG.INI").write_text(ini, newline="")
+        toggle_app(q)
+        assert q.wait(r"\[MJPEG\] started preset", 5000, at), q.text()[-1500:]
+        q.press("menu", 150)
+        q.run(500)
+        at = len(q.log)
+        q.hold(lever)
+        assert q.wait(r"New Mode Id 3$", 20_000, at), q.text()[-2000:]
+        q.run(1500)
+
+    def record(w: int, h: int, what: str, during, snd: str = r" snd=\d+/0 ") -> str:
+        nonlocal seq
+        seq += 1
+        at = len(q.log)
+        press_raw(q)
+        assert q.wait(r"REC START", 10_000, at), q.text()[-1500:]
+        during()
+        name = f"MJP_{seq:04d}.AVI"
+        assert q.wait(rf"\[MJPEG\] SAVED .*{name}", 60_000, at), q.text()[-2500:]
+        line = saved_line(q.text(), name)
+        assert re.search(snd, line), line
+        assert read_u32(q, svc + 0xC8) == listener and state() == 1, "audio input not given back"
+        freed = re.findall(r"buffer freed: pool free (\d+) -> (\d+)", q.text())[-1]
+        assert freed[0] == freed[1], freed
+        verify_avi(sd / "KPHB/MJPEG" / name, w, h, None, None, q.text())
+        print(f"  ok  {what}: {line.split(' f=')[1][:22]} {line.split('wmax=')[1]}")
+        return line
+
+    def for_ms(ms: int, key: str = "raw"):
+        return lambda: (q.run(ms), q.press(key, 150))
+
+    # 1080p60 to the card: a frame (16.7 ms) is shorter than a sound chunk (30 ms)
+    app("preset=5\r\n", "live")
+    assert state() == 1, state()
+    record(1920, 800, "1080p60 with sound", for_ms(3000))
+    # The record DMA dies (its interrupt finds the driver "not recording"): every frame is kept, silence follows, and the
+    # input still ends up idle
+    flags = read_u32(q, drv + 0x5C)
+    line = record(1920, 800, "audio DMA dead after 1 s", lambda: (
+        q.run(1000), poke(f"poke32 {drv + 0x5C:#x} {flags & 0xFFFF00FF:#x}"), q.run(1000), q.press("raw", 150)), r" snd=\d+/[1-9]\d+ ")
+    assert " drop=0 " in line, line
+    record(1920, 800, "sound again in the next clip", for_ms(1000))
+    app("preset=5\r\nprerec_s=1\r\n", "live")
+    record(1920, 800, "pre-record 1080p60, the last second of 3.4", for_ms(3400))
+    app("preset=6\r\nburst_s=1\r\nslowmo_out_fps=0\r\n", "live")
+    record(1280, 720, "100 fps burst played at 100 fps", lambda: None)
+    app("preset=5\r\nsound=0\r\n", "live")
+    record(1920, 800, "sound=0", for_ms(700), r"wmax=\d+ms stop=raw")
+
+    # Movie live view: the stock level meter runs there; the clip takes the input over and gives it back
+    app("preset=5\r\n", "movie")
+    assert state() == 12, state()
+    at = len(q.log)
+    press_raw(q)
+    assert q.wait(r"REC START", 10_000, at), q.text()[-1500:]
+    q.run(1500)
+    q.press("raw", 150)
+    seq += 1
+    assert q.wait(rf"\[MJPEG\] SAVED .*MJP_{seq:04d}\.AVI", 60_000, at), q.text()[-2500:]
+    line = saved_line(q.text(), f"MJP_{seq:04d}.AVI")
+    assert re.search(r" snd=\d+/0 ", line), line
+    q.run(3000)
+    assert state() == 12, f"level meter not running again after the clip: {state()}"
+    verify_avi(sd / f"KPHB/MJPEG/MJP_{seq:04d}.AVI", 1920, 800, None, None, q.text())
+    print(f"  ok  clip in movie live view, the level meter is back: {line.split('wmax=')[1]}")
+    movies = [movie.record(q, 1000)]            # the stock recorder, the app still on
+    # A full press while a clip runs: the clip ends and the stock movie starts, with sound
+    q.run(3000)
+    press_raw(q)
+    q.run(1000)
+    movies.append(movie.record(q, 1000))
+    seq += 1
+    line = saved_line(q.text(), f"MJP_{seq:04d}.AVI")
+    assert " stop=shutter" in line and re.search(r" snd=\d+/0 ", line), line
+    q.run(1000)
+    movs = sorted(sd.rglob("*.MOV"))
+    assert len(movs) == 2, movs
+    for mov, log in zip(movs, movies):
+        movie.check(mov, log, red=False)
+    print("  ok  stock movies after a clip, and out of a running one: sound unbroken")
+    assert read_u32(q, svc + 0xC8) == listener
+
+    # The power switch mid-clip: the clip is finished before the supply goes
+    q.run(3000)
+    press_raw(q)
+    q.run(1000)
+    at = len(q.log)
+    q.hold("main", False)
+    assert q.wait(r"PPU and DC/DC Shut Down", 15_000, at), q.text()[-1500:]
+    seq += 1
+    line = saved_line(q.text(), f"MJP_{seq:04d}.AVI")
+    assert re.search(r" snd=\d+/0 ", line), line
+    verify_avi(sd / f"KPHB/MJPEG/MJP_{seq:04d}.AVI", 1920, 800, None, None, q.text())
+    print(f"  ok  power switch mid-clip: {line.split('wmax=')[1]}")
     no_firmware_errors(q)
 
 
