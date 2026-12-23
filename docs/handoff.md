@@ -496,6 +496,17 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [x] Motion Shot, Star AF, Fine Focus and Stack: a picture by hand could be lost: `gui_paused()` asks by pausing the camera's tasks, and with the shutter button down the resume waits for its release; it no longer asks then (`kphb_lens.h`)
 - [ ] QEMU: why the M shutter stops at 1/180 (flash-up switch or lens?)
 
+### Live ND (`livend.kphb`, idea 6)
+- [x] App and tests: the mean or the maximum of full-size live-view frames as a JPEG, and a 16-bit TIFF of the mean (`test_livend.py`: arithmetic and the reading order against a simulated camera; `test_qemu_livend.py`)
+- [ ] KP (owner) 1, tripod, live view after starting the app, Average, RAW, 10 s, RAW: the JPEG opens; read the line in `KPHB/LIVEND.LOG`: `pass=` under 60 means every frame is used, `of=` minus `f=` are the frames skipped, `redo=` and `rst=` should be near 0
+- [ ] KP (owner) 2: `frames=2`, pan fast over something with upright edges: each edge shows twice, whole from top to bottom, never cut at one height (a torn frame; QEMU writes a frame at once, so it cannot show this)
+- [ ] KP (owner) 3: Lighten on moving lights in the dark: unbroken trails in the right colour, or gaps between the frames?
+- [ ] KP (owner) 4: running water in daylight for 10 s and for 60 s; `tiff=1` once; does the brightness of live view change while it runs?
+- [ ] KP (owner) 5: half press, live view off, the launcher and the power switch during an exposure: each saves a picture; afterwards live view and a normal shot are as always
+- [ ] QEMU: test the write row by row (its live-view stub writes a frame at once), so a torn frame could show there and not only in the simulated camera
+- [ ] Mean in linear light (now of the finished picture: highlights that come and go count less than behind a real ND filter)
+- [ ] Show the picture so far on the screen (now only the count)
+
 ### Motion Shot (`motion.kphb`)
 - [x] App and test: takes a picture when something moves in live view, seen after about 50 ms in QEMU
 - [ ] KP (owner), tripod, live view, drive Single, lens on MF or focused first: start "Motion Shot" in the launcher, RAW, step back, wave a hand in the picture (expect a picture, at most 20, `[MOTION]` lines in the log); then `dry=1` in `KPHB/MOTION.INI` and a still scene for a minute: does noise in dim light count as movement? Afterwards the half press focuses again
