@@ -21,11 +21,6 @@
 #define STAR_RAD 12
 
 /* HUD overlay box (top-left of OSD0) */
-#define BOX_X 16u
-#define BOX_Y 40u
-#define BOX_W 276u
-#define BOX_H 176u
-
 #define SWEEP_HALF 100
 #define SWEEP_STEP 50
 #define SWEEP_N    5
@@ -127,56 +122,23 @@ static void measure_star(star_res_t *res) {
     res->locked = 1;
 }
 
-static void draw_hud(uint32_t *fb, const star_res_t *live, const char *state,
-                     const sample_t *pts, int n_done, int best_idx, int32_t best_off) {
-    box(fb, BOX_X, BOX_Y, BOX_W, BOX_H, 0xB8101420u);
-    box(fb, BOX_X, BOX_Y, BOX_W, 2u, 0xFF40B8FFu);
-    text1(fb, BOX_X + 8u, BOX_Y + 6u, "STAR AF (Press RAW to sweep)", 0xFF40B8FFu);
-
-    char line[40], *p;
-    if (live->locked) {
-        uint32_t w = udiv(live->fwhm10, 10u), d = live->fwhm10 - w * 10u;
-        p = put_s(line, "LIVE FWHM: "); p = put_u(p, w); *p++ = '.'; p = put_u(p, d);
-        p = put_s(p, "px  PK:"); put_u(p, live->peak);
-        text1(fb, BOX_X + 8u, BOX_Y + 26u, line, 0xFF60E878u);
-    } else {
-        text1(fb, BOX_X + 8u, BOX_Y + 26u, "No star lock in ROI", 0xFFA0A8B0u);
-    }
-    text1(fb, BOX_X + 8u, BOX_Y + 46u, state, 0xFFF0D060u);
-
-    /* Mini V-curve bar plot */
-    uint32_t gx = BOX_X + 10u, gy = BOX_Y + 70u, gw = BOX_W - 20u, gh = 74u;
-    box(fb, gx, gy, gw, gh, 0xC0080A10u);
-    for (int i = 0; i < n_done; i++) {
-        uint32_t bw = 36u;
-        uint32_t bx = gx + 10u + (uint32_t)i * 50u;
-        uint32_t fv = pts[i].locked ? pts[i].fwhm10 : 120u;
-        if (fv > 130u) fv = 130u;
-        uint32_t bh = udiv(fv * (gh - 8u), 130u);
-        if (bh < 4u) bh = 4u;
-        uint32_t col = (i == best_idx) ? 0xFF60E878u : 0xFF40A8F0u;
-        box(fb, bx, gy + gh - bh - 2u, bw, bh, col);
-    }
-
-    if (best_idx >= 0) {
-        p = put_s(line, "LOCKED best=");
-        if (best_off > 0) *p++ = '+';
-        p = put_i(p, best_off);
-        put_s(p, " mK");
-        text1(fb, BOX_X + 8u, BOX_Y + 152u, line, 0xFF60E878u);
-    } else {
-        text1(fb, BOX_X + 8u, BOX_Y + 152u, "Sweep: 5pt +/-100mK step 50", 0xFF90A0B0u);
-    }
-    api->dcache_clean(fb + BOX_Y * W, BOX_H * W * 4u);
+/* head: 0 = the size of the star; b: 0 = the size of the star */
+static void draw_hud(uint32_t *fb, int *mine, uint32_t state, const star_res_t *live, const char *head, const char *b) {
+    char size[40];
+    if (live->locked) put_s(put_tenths(put_s(size, "Star size "), live->fwhm10), " px");
+    else put_s(size, "No bright star");
+    hud_show(api, fb, mine, state, head ? head : size, b ? b : size);
 }
 
-static void run_sweep(uint32_t *fb, sample_t *pts, int *out_done, int *out_best_idx, int32_t *out_best_off) {
+/* What the box says until the next one */
+static const char *run_sweep(uint32_t *fb, int *mine, sample_t *pts, int *out_done, int *out_best_idx, int32_t *out_best_off) {
+    char head[40];
     *out_done = 0;
     *out_best_idx = -1;
     *out_best_off = 0;
     star_res_t live;
     measure_star(&live);
-    draw_hud(fb, &live, "Sweeping to -100 mK...", pts, 0, -1, 0);
+    draw_hud(fb, mine, HUD_ON, &live, "Focusing", 0);
 
     int32_t cur_off = 0;   /* where the lens really is: only drives the firmware did count */
     int rc = LENS_OK;
@@ -211,7 +173,8 @@ static void run_sweep(uint32_t *fb, sample_t *pts, int *out_done, int *out_best_
         *out_done = i + 1;
         api->printf("[STARAF] pt=%d off=%d fwhm10=%u peak=%u locked=%d\n",
                     i, pts[i].off, pts[i].fwhm10, pts[i].peak, pts[i].locked);
-        draw_hud(fb, s2.locked ? &s2 : &s1, "Sweeping V-curve...", pts, i + 1, -1, 0);
+        put_u(put_s(put_u(put_s(head, "Focusing "), (uint32_t)i + 1u), " of "), SWEEP_N);
+        draw_hud(fb, mine, HUD_ON, s2.locked ? &s2 : &s1, head, 0);
     }
 
     int best_i = -1;
@@ -254,8 +217,7 @@ static void run_sweep(uint32_t *fb, sample_t *pts, int *out_done, int *out_best_
 
     api->printf("[STARAF] sweep done n=%d best_idx=%d best_off=%d best_fwhm10=%u ret=%d rc=%d sweep_rc=%d\n",
                 *out_done, best_i, best_off, best_f, ret_delta, ret_rc, rc);
-    measure_star(&live);
-    draw_hud(fb, &live, ret_rc != LENS_OK ? lens_text(ret_rc) : rc != LENS_OK ? lens_text(rc) : best_i >= 0 ? "Focus LOCKED!" : "No star lock", pts, *out_done, best_i, best_off);
+    return ret_rc != LENS_OK ? lens_text(ret_rc) : rc != LENS_OK ? lens_text(rc) : best_i >= 0 ? "Focused   RAW: again" : "No star: focus as before";
 }
 
 __attribute__((section(".text.entry")))
@@ -271,6 +233,7 @@ void app_main(const kphb_api_t *a) {
     int32_t best_off = 0;
     sample_t pts[SWEEP_N];
     uint8_t prev_raw = 0;
+    const char *said = 0;
     api->printf("[STARAF] running\n");
     while (!api->stop_requested()) {
         api->sleep_ms(80);
@@ -284,11 +247,11 @@ void app_main(const kphb_api_t *a) {
 
         uint8_t raw_now = (uint8_t)(api->key_is_down(KPHB_KEY_RAW) != 0u);
         if (raw_now && !prev_raw && !gui_paused(api)) {
-            run_sweep(fb, pts, &n_done, &best_idx, &best_off);
+            said = run_sweep(fb, &mine, pts, &n_done, &best_idx, &best_off);
         } else {
             star_res_t live;
             measure_star(&live);
-            draw_hud(fb, &live, best_idx >= 0 ? "Locked (RAW=re-sweep)" : "Ready (press RAW)", pts, n_done, best_idx, best_off);
+            draw_hud(fb, &mine, best_idx >= 0 ? HUD_ON : HUD_READY, &live, 0, said ? said : live.locked ? "RAW: focus on it" : "Put one in the middle");
         }
         prev_raw = raw_now;
     }

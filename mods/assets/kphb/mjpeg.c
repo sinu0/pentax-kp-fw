@@ -26,7 +26,7 @@
  *  12: 3K 16:9 24p        (2992x1680 @ 23.98p, eDebugLV=6 -> 0x24, line time 708 (-6.6%); 30p only via 3k_mode=30)
  *
  * Controls in Live View (Mode 3):
- *   - GREEN (alone, also on the status screen): list of presets and quality; the choice goes into MJPEG.INI
+ *   - AF mode button or GREEN (alone, also on the status screen): list of presets and quality; the choice goes into MJPEG.INI
  *     (re-enter LV for a new sensor drive mode)
  *   - RAW / Fx1:     start / stop MJPEG AVI recording (or run HW Bench)
  *
@@ -53,7 +53,7 @@
  */
 #include <stdint.h>
 #include "kphb_api.h"
-#include "font8x16.h"
+#include "kphb_hud.h"
 
 /* --- Firmware 1.31 verified addresses --- */
 #define FW_SELECT_SENSOR_MOV 0x406795CCu  /* SelectSensorDriveMode: mov r4, #6 (0xE3A04006) */
@@ -107,10 +107,6 @@
 
 #define OSD_W     720u
 #define OSD_H     480u
-#define HUD_X     12u
-#define HUD_Y     12u
-#define HUD_W     460u
-#define HUD_H     74u
 
 /* Memory budgets (allocated from 946 MB Pool 0) */
 #define JPG_MAX_BYTES   (2u * 1024u * 1024u)  /* 2 MiB DMA buffer for single JPEG frame (headroom for 6 MP 3K) */
@@ -404,7 +400,7 @@ static void icache_evict(uint32_t va) {
  * LiveViewDebugService (factory+0x14): +0xF on, +0x10 index (6 -> drive mode 0x24, 3000x2000). Only the shell command
  * `VIEW_Mode m` writes them in the firmware. SetupLiveView reads them once per LV session (drive mode, 6096x4144
  * buffers), so a write while an LV session is set up does nothing until LV is left and entered again. */
-#define DEBUG_LV_HINT "3K: leave LV, enter still LV again"
+#define DEBUG_LV_HINT "Leave and re-enter live view"
 static uint8_t  g_debug_lv_lost;  /* the flag was found cleared and written again (logged once) */
 
 /* In LV: 1 = the preset needs an eDebugLV drive mode and the sensor runs another one (the flag came after this LV
@@ -717,52 +713,22 @@ static void hud_text(uint32_t x, uint32_t y, const char *s, uint32_t c, uint32_t
 }
 
 static void hud_draw(int recording, const lv_frame_src_t *src, uint32_t frames, uint32_t fps_x10,
-                     uint32_t mbps_x10, uint32_t avg_enc_ms) {
+                     uint32_t mbps_x10) {
     if (!g_osd_fb) return;
     if (!in_liveview()) { osd0_hide(); return; }  /* lever left LV mid-clip: never draw over the status screen (KP) */
-    const mjpeg_preset_t *pr = &PRESETS[g_preset];
-    uint32_t bg  = recording ? 0xD0141450u : 0xB8101010u; /* AABBGGRR */
-    uint32_t bdr = recording ? 0xFF3030FFu : 0xFF60C0FFu;
-    hud_box(HUD_X, HUD_Y, HUD_W, HUD_H, bg);
-    hud_box(HUD_X, HUD_Y, HUD_W, 2u, bdr);
-    hud_box(HUD_X, HUD_Y + HUD_H - 2u, HUD_W, 2u, bdr);
-
-    char line[64];
-    char *p = put_s(line, recording ? "REC MJPEG [" : "MJPEG [");
-    p = put_u(p, g_preset);
-    p = put_s(p, "] ");
-    p = put_s(p, pr->name);
-    hud_text(HUD_X + 10u, HUD_Y + 8u, line, recording ? 0xFF5050FFu : 0xFFFFFFFFu, 1u);
-
-    p = line;
+    char a[64], b[64], *p;
     if (recording) {
-        p = put_s(p, "F:");
-        p = put_u(p, frames);
-        p = put_s(p, " ");
-        p = put_u(p, udiv32(fps_x10, 10u));
-        p = put_s(p, ".");
-        p = put_u(p, fps_x10 - udiv32(fps_x10, 10u) * 10u);
-        p = put_s(p, "fps ");
-        p = put_u(p, udiv32(mbps_x10, 10u));
-        p = put_s(p, ".");
-        p = put_u(p, mbps_x10 - udiv32(mbps_x10, 10u) * 10u);
-        p = put_s(p, "MB/s enc:");
-        p = put_u(p, avg_enc_ms);
-        p = put_s(p, "ms");
-    } else if (src && src->w) {
-        p = put_s(p, "SRC:");
-        p = put_u(p, src->w);
-        p = put_s(p, "x");
-        p = put_u(p, src->h);
-        p = put_s(p, src->is_fullres ? " RAW=REC GREEN=LIST" : " (LCD) RAW=REC");
+        const uint32_t fps = udiv32(fps_x10, 10u), mb = udiv32(mbps_x10, 10u);
+        p = put_u(put_s(a, "REC  "), fps_x10 ? udiv32(frames * 10u, fps_x10) : 0u);
+        p = put_u(put_s(p, " s  "), fps);
+        put_s(put_u(put_s(p, "."), fps_x10 - fps * 10u), " fps");
+        p = put_s(b, g_status);
+        if (mb && str_len(g_status) < 16u) put_s(put_u(put_s(put_u(put_s(p, "  "), mb), "."), mbps_x10 - mb * 10u), " MB/s");
     } else {
-        p = put_s(p, "RAW=REC  GREEN=PRESET LIST");
+        put_s(a, PRESETS[g_preset].name);
+        put_s(b, g_status[0] ? g_status : src && src->w && !src->is_fullres ? DEBUG_LV_HINT : "RAW: record  AF MODE: list");
     }
-    hud_text(HUD_X + 10u, HUD_Y + 28u, line, 0xFFE0E0E0u, 1u);
-
-    if (g_status[0]) {
-        hud_text(HUD_X + 10u, HUD_Y + 48u, g_status, 0xFF80FF80u, 1u);
-    }
+    hud_paint(g_osd_fb, HUD_X, HUD_Y, HUD_W, HUD_BG, recording ? HUD_REC : HUD_READY, a, b);
     api->dcache_clean(g_osd_fb + HUD_Y * OSD_W, HUD_H * OSD_W * 4u);
     osd0_show();
 }
@@ -1593,14 +1559,14 @@ static void record_avi_session(void) {
     const mjpeg_preset_t *pr = &PRESETS[g_preset];
     lv_frame_src_t src;
     if (!get_lv_frame_src(&src)) {
-        put_s(g_status, "ERR: no LV frame buffer");
+        put_s(g_status, "No live-view picture");
         return;
     }
 
     uint32_t out_w = (pr->out_w <= src.w ? pr->out_w : src.w) & ~15u;
     uint32_t out_h = (pr->out_h <= src.h ? pr->out_h : src.h) & ~15u;
     if (out_w < 64u || out_h < 64u) {
-        put_s(g_status, "ERR: invalid dimensions");
+        put_s(g_status, "This size does not work");
         return;
     }
     uint32_t target_bytes = udiv32((uint32_t)pr->target_kb * 1024u * g_quality_pct, 100u);
@@ -1635,7 +1601,7 @@ static void record_avi_session(void) {
             g_blk_size = bs;
         }
         if (!g_ring) {
-            put_s(g_status, "ERR: no RAM for the ring");
+            put_s(g_status, "Not enough memory");
             return;
         }
     }
@@ -1645,7 +1611,7 @@ static void record_avi_session(void) {
     if (!next_avi_path(path) || !api->file_open(path, KPHB_O_CREATE, &fh)) {
         api->free(g_ring);
         g_blk_size = 0u;
-        put_s(g_status, "ERR: cannot create AVI");
+        put_s(g_status, "Cannot write to the card");
         return;
     }
 
@@ -1664,7 +1630,7 @@ static void record_avi_session(void) {
         api->file_delete(path);
         api->free(g_ring);
         g_blk_size = 0u;
-        put_s(g_status, "ERR: card write (full?) / writer task");
+        put_s(g_status, "Card error: is it full?");
         return;
     }
 
@@ -1729,7 +1695,7 @@ static void record_avi_session(void) {
         st = put_s(st, g_motion ? " MOTION: waits, RAW ends, keeps " : " PRE-REC: RAW keeps last ");
         st = put_u(st, g_prerec_s); put_s(st, g_prerec_go && !g_motion ? " s, goes on" : " s");
     }
-    hud_draw(1, &src, 0u, 0u, 0u, 0u);
+    hud_draw(1, &src, 0u, 0u, 0u);
     api->printf("[MJPEG] REC START %s %ux%u (src %ux%u rot %u) preset=%u (%s) target=%uKB %s=%ux%uKB pool free=%u max=%u\n",
                 path, out_w, out_h, src.w, src.h, src.rot, g_preset, pr->name, target_bytes >> 10, burst ? "burst" : "ring",
                 burst ? 1u : RING_BLKS, g_blk_size >> 10, pool_free0, pool_big0);
@@ -1863,7 +1829,7 @@ static void record_avi_session(void) {
                 if (svr && svr < 10u) { q = put_s(q, "  AE "); q = put_u(q, svr + 1u); put_s(q, " frames: more light"); }
             }
             hud_draw(1, &src, r->frames, udiv32(r->frames * 10000u, dt),
-                     udiv32(udiv32(r->movi_bytes, 1024u) * 10u, dt), enc_n ? udiv32(enc_ms_sum, enc_n) : 0u);
+                     udiv32(udiv32(r->movi_bytes, 1024u) * 10u, dt));
             t_hud = now;
         }
 
@@ -1910,7 +1876,7 @@ static void record_avi_session(void) {
             char *p = put_s(g_status, "BURST -> card ");
             p = put_u(p, udiv32((g_wr_done >> 10) * 100u, (movi_bytes >> 10) + 1u));
             put_s(p, "%");
-            hud_draw(1, &src, frames, 0u, 0u, 0u);
+            hud_draw(1, &src, frames, 0u, 0u);
             uint32_t t0 = api->ticks_ms();
             if (!api->file_write(fh, g_ring + seg[s][0] + off, n)) g_wr_err = 1u;
             else g_wr_done += n;
@@ -1921,7 +1887,7 @@ static void record_avi_session(void) {
         /* Hand over the last block and wait for the card */
         if (r->cur && r->pos && !r->go) ring_submit(r->pos);
         put_s(g_status, "Writing...");
-        hud_draw(1, &src, frames, 0u, 0u, 0u);
+        hud_draw(1, &src, frames, 0u, 0u);
         writer_stop();
     }
     api->free(g_ring);
@@ -2175,14 +2141,13 @@ static void save_choice(void) {
     api->file_close(h);
 }
 
-/* --- Preset list: GREEN alone (released, INFO not touched: GREEN+INFO is the launcher's combo) --- */
+/* --- Preset list (settings_tap) --- */
 static void list_draw(uint32_t sel, uint32_t q, uint32_t pre, uint32_t go, uint32_t mot) {
     char line[64], *p;
     hud_box(0u, 0u, OSD_W, OSD_H, 0xFF101010u);
-    hud_text(16u, 8u, "MJPEG VIDEO: PRESET", 0xFF60C0FFu, 1u);
     for (uint32_t i = 0u; i < N_PRESETS; i++) {
         const mjpeg_preset_t *pr = &PRESETS[i];
-        uint32_t y = 28u + i * 30u;
+        uint32_t y = 8u + i * 30u;
         if (i == sel) hud_box(8u, y, OSD_W - 16u, 30u, 0xFF804010u);
         hud_text(16u, y, pr->name, i == sel ? 0xFFFFFFFFu : 0xFFC0C0C0u, 2u);
         if (i == PRESET_BENCH) continue;
@@ -2192,8 +2157,8 @@ static void list_draw(uint32_t sel, uint32_t q, uint32_t pre, uint32_t go, uint3
     }
     p = put_s(line, "< QUALITY "); p = put_u(p, q); p = put_s(p, "% >   PRE-RECORD ");
     if (pre) { p = put_u(p, pre); put_s(p, mot ? " s MOTION" : go ? " s + ON" : " s"); } else put_s(p, "OFF");
-    hud_text(16u, 422u, line, 0xFF80FF80u, 2u);
-    hud_text(16u, 458u, "UP/DOWN preset   LEFT/RIGHT quality   INFO pre-record   OK use it   MENU or GREEN cancel", 0xFF909090u, 1u);
+    hud_text(16u, 406u, line, 0xFF80FF80u, 2u);
+    hud_text(16u, 442u, "OK use it  INFO pre-record  MENU cancel", 0xFF2C9BE8u, 2u);
     api->dcache_clean(g_osd_fb, OSD_W * OSD_H * 4u);
     api->osd_set_fb((uint32_t)g_osd_fb, OSD_W, OSD_H, KPHB_LCD_PITCH);
 }
@@ -2304,7 +2269,7 @@ void app_main(const kphb_api_t *a) {
             lvbm_restore_if_idle();
             /* status screen (1) and the control panel the launcher's INFO opens (28); elsewhere GREEN is the camera's */
             uint32_t gm = get_gui_mode();
-            if (green_tap() && (gm == 1u || gm == 28u) && preset_list()) apply_preset_sensor_mode(g_preset);
+            if (settings_tap() && (gm == 1u || gm == 28u) && preset_list()) apply_preset_sensor_mode(g_preset);
             raw_was = api->key_is_down(KPHB_KEY_RAW);
             api->sleep_ms(50);
             continue;
@@ -2321,12 +2286,12 @@ void app_main(const kphb_api_t *a) {
         lv_frame_src_t src;
         int has_src = get_lv_frame_src(&src);
 
-        if (green_tap()) {
+        if (settings_tap()) {
             if (preset_list()) {
                 sensor_pending = 1u;   /* never retime the sensor under a running LV (it stalled the app in QEMU) */
-                put_s(g_status, "Re-enter LV for sensor mode");
+                put_s(g_status, DEBUG_LV_HINT);
             }
-            hud_draw(0, has_src ? &src : (lv_frame_src_t *)0, 0u, 0u, 0u, 0u);
+            hud_draw(0, has_src ? &src : (lv_frame_src_t *)0, 0u, 0u, 0u);
             osd_on = 1;
             last_hud = api->ticks_ms();
         }
@@ -2335,7 +2300,7 @@ void app_main(const kphb_api_t *a) {
         if (r_down && !raw_was) {
             if (g_preset == PRESET_BENCH) {
                 put_s(g_status, "Running HW Bench...");
-                hud_draw(1, has_src ? &src : (lv_frame_src_t *)0, 0u, 0u, 0u, 0u);
+                hud_draw(1, has_src ? &src : (lv_frame_src_t *)0, 0u, 0u, 0u);
                 run_hw_benchmark();
             } else if (debug_lv_not_active()) {  /* no clip that only crops the stock frame (KP: a "3K" of 2000x800) */
                 put_s(g_status, DEBUG_LV_HINT);
@@ -2347,7 +2312,7 @@ void app_main(const kphb_api_t *a) {
                 while (g_motion_clips && !g_wr_err && in_liveview() && !api->stop_requested());
             }
             get_lv_frame_src(&src);
-            hud_draw(0, &src, 0u, 0u, 0u, 0u);
+            hud_draw(0, &src, 0u, 0u, 0u);
             osd_on = 1;
             last_hud = api->ticks_ms();
         }
@@ -2357,7 +2322,7 @@ void app_main(const kphb_api_t *a) {
         if (!osd_on || (now - last_hud >= 500u)) {
             if (debug_lv_not_active()) put_s(g_status, DEBUG_LV_HINT);
             else if (str_eq(g_status, DEBUG_LV_HINT)) g_status[0] = 0;
-            hud_draw(0, has_src ? &src : (lv_frame_src_t *)0, 0u, 0u, 0u, 0u);
+            hud_draw(0, has_src ? &src : (lv_frame_src_t *)0, 0u, 0u, 0u);
             osd_on = 1;
             last_hud = now;
         }

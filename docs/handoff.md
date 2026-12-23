@@ -96,7 +96,7 @@ Open tasks only; tasks done up to 2026-12-23 are in [progress/done-2026-12-23.md
 - [ ] KP test, same app: a short RAW press during a stack stops it; afterwards the half press focuses again and the menu's AF button setting is as before; power switch off during a stack, then on: the same
 - [ ] KP test, power switch off inside USER Mode BOX, Grad ND, Astro Process, and while Fx While Pressed is held: the app closes, the held setting is back
 - [ ] Remove `FINEFOC.KPHB` and its `[Fine Focus]` entry from the owner's card at the next sync (the old build drives the lens outside live view)
-- [ ] Owner: pick a launcher hotkey the stock GUI ignores (GREEN+INFO opens the control panel; candidates AF/AE-L, AF, AF-mode button)
+- [x] Pick a launcher hotkey the stock GUI ignores: AF mode button + INFO, beside GREEN+INFO (decision #50)
 - [ ] Check on the KP: menu Info tab no longer flickers, `[MENU] close (OSD1 taken back N times)`, Mods tab save + restart
 - [ ] Owner: take one JPEG/PEF per lens on the KP (lens ROM is in MakerNote tag 0x207 from byte 16, 0x00..0x2d; soc.md "KAF lens ROM")
 - Warning: never press OK on Development Menu5 `LENS CPU FWUP` (flashes the lens CPU, no product check); DAT SD/CAMERA lines are empty in fw 1.31
@@ -194,7 +194,7 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] Trails app: hot pixels under 200 units, and stronger ones in light noisy areas, stay in the average (numbers in `docs/qemu-raw.md`); decide whether that is good enough
 - [ ] `tests/test_qemu_timelaps.py` fails in 2 of 3 runs on a busy host (2026-12-23): once the shot hang above ("the camera does not come back"), once the RAW press before the series was not answered within 6 s (cause not known); once before "no box on the status screen"
 - [ ] Trails ND HDR Focus: hot pixels under about 200 units stay in the average of five shots (`HOT_MIN`), seen on noisy QEMU DNGs
-- [ ] GREEN+INFO in M sets Tv and Av to the program line before the launcher opens (seen in QEMU: 1 s F8 -> 1/80 F2.8), so the next shot of a series is exposed differently: one more reason for another launcher hotkey
+- [x] GREEN+INFO in M sets Tv and Av to the program line before the launcher opens: AF mode button + INFO does not (seen in QEMU: 1 s F8 -> 1/80 F2.8), so the next shot of a series is exposed differently: one more reason for another launcher hotkey
 - [ ] Find the QEMU shot hang: the shutter timer's event never reaches `CaptureBayerService`. More frequent than thought: 2 of about 90 shots with three emulators side by side (M, Time-lapse app, `every_s=5`, turbo), always after "NOT ADJUST BLACK BASE OFFSET" and before "Cis Not Found". Read and ruled out: the order in the firmware (state +0x90 before the timer start, flag cleared before the callback). Next: the local branch `shot-hang` has the taps (0x403554f8 to 0x40934938) and the timer's register writes; run series on it until a shot hangs and compare with a good one
 - [ ] Try the `/client` viewer on a real iPad over the LAN (PIN form, Safari WebSocket, 1:1 scroll)
 - [x] Studio optional pro add-ons (2026-11-28): backdrop-evenness EV grid (key J), Scan SKU (key Q, USB scanner or BarcodeDetector), self-timer 2/5/10 s, `POST /api/trigger`, `--v4l2 /dev/videoN` (docs/kp-studio-api.md)
@@ -209,9 +209,19 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 ### Pictures for the guides (`tools/manual_shots.py`, 2026-12-23)
 
 - [x] Take the pictures of the apps and Studio in QEMU with one command and put them into `apps.md`, `studio.md` and the README
-- [ ] Move the boxes of MJPEG Video, Tone Curve, LV Tracker and the star apps out from under the camera's icons and level in live view: their first line is hidden (`docs/img/manual/mjpeg-rec.png`, `tone-curve.png`, `astrotracer.png`)
+- [x] Move the boxes of MJPEG Video, Tone Curve, LV Tracker and the star apps out from under the camera's icons and level in live view: their first line is hidden (`docs/img/manual/mjpeg-rec.png`, `tone-curve.png`, `astrotracer.png`)
 - [ ] Motion Shot: see things as bright as their background too (it compares the mean of each cell; a striped balloon in front of the sky is missed at `sens=5` and seen at 9)
 - [ ] KP (owner): follow "On a real Pentax KP" in the README and "The launcher" in `apps.md` step by step and note what differs on the camera
+
+### One look and one set of keys for the apps (2026-12-23, decision #50)
+
+- [x] One box for every background app (`kphb_hud.h`), large text, plain words; settings in the launcher (`kphb_prefs.h`); OK starts and closes; descriptions and keys in large text
+- [ ] KP (owner): AF mode button + INFO opens the launcher from the status screen and live view; in M shutter and aperture stay as they were; the AF mode button alone does nothing by itself, and its dial function still works
+- [ ] KP (owner): start Motion Shot, live view, AF mode button: the settings open, change the sensitivity, OK; `KPHB/MOTION.INI` has it. The box can be read outdoors and covers nothing of the camera's
+- [ ] KP (owner): Time-lapse settings in the launcher, then a series of 5: the box on the status screen can be read
+- [x] The camera's menu sometimes opened after the launcher: the GUI closes the control panel by itself once it goes on, and our MENU came on top; `close_panel()` now waits 250 ms and looks again
+- [ ] Find out what made the firmware assert in `AfCoreComAccessor::SetAfSelectZone()` over and over in one QEMU run of `test_qemu_settings.py` (1 of about 75 full runs, with AF sensor read errors; none in 63 more starts, with and without the AF mode button); on the KP watch the log when the AF mode button is first used
+- [ ] The list of shots beside the focus-stack map (Trails ND HDR Focus) still has small text
 
 ### App speed
 - [ ] KP (owner): time Grad ND on a pair of 24 MP DNGs (icount counts instructions, not memory waits)

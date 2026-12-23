@@ -7,7 +7,7 @@
  *   Average: the mean, as behind an ND filter: smooth water, no passers-by, less noise.
  *   Lighten: the brightest value of every pixel: light trails, light painting.
  * RAW/Fx1 starts, RAW again ends it and saves C:\KPHB\LIVEND\LND_nnnn.JPG. A half press, the end of live view, the power switch
- * and the launcher end it too, and what was added up so far is saved. GREEN changes between Average and Lighten.
+ * and the launcher end it too, and what was added up so far is saved. The AF mode button opens the settings: Average or Lighten.
  *
  * C:\KPHB\LIVEND.INI, all optional, read when the app starts:
  *   lighten=0    1 = start with Lighten
@@ -37,11 +37,7 @@ static const kphb_api_t *api;
 #define BAND     4u      /* rows at a time: with their chroma 18 KB, so the copy stays in the 32 KB data cache */
 #define JPG_ROOM (12u * 1024u * 1024u)
 #define PITCH(w) (((w) + 31u) & ~31u)   /* bytes per row of the copy and of the finished picture; the sums have twice that */
-#define BOX_X    16u
-#define BOX_Y    372u    /* clear of the camera's own icons, as in Motion Shot */
-#define BOX_W    460u
-#define BOX_H    56u
-#define HINT     "Leave live view and enter it again"
+#define HINT     "Leave and re-enter live view"
 
 static uint32_t *fb;
 static int mine;                 /* OSD0 shows fb */
@@ -58,13 +54,7 @@ static void log_line(const char *s) {
     api->printf("%s", s);
 }
 
-static void hud(const char *a, const char *b, int rec) {
-    if (!osd0_hold(fb, &mine)) return;
-    box(fb, BOX_X, BOX_Y, BOX_W, BOX_H, rec ? 0xD0141450u : 0xB8101010u);
-    text1(fb, BOX_X + 10u, BOX_Y + 8u, a, rec ? 0xFF7070FFu : 0xFFFFFFFFu);
-    text1(fb, BOX_X + 10u, BOX_Y + 30u, b, 0xFFE0E0E0u);
-    api->dcache_clean(fb + BOX_Y * W, BOX_H * W * 4u);
-}
+static void hud(const char *a, const char *b, int rec) { hud_show(api, fb, &mine, rec ? HUD_REC : HUD_READY, a, b); }
 
 static const char *way(void) { return lighten ? "Lighten" : "Average"; }
 
@@ -227,11 +217,10 @@ static void expose(void) {
         if (v != v_was) { v_was = v; t_new = m0; }
         if (m0 - t_new > 2000u || !*alloced || *slot0 != src.y_base || (m0 - t_hud > 500u && sensor_mode_now() != 0x24u)) { why = why ? why : "src"; break; }
         if (m0 - t_hud > 500u) {
-            char a[60], b[60], *p = put_s(put_s(a, "LIVE ND "), way());
-            put_s(p, "   RAW saves");
+            char a[60], b[60], *p = put_u(put_s(a, "Live ND  "), udiv(m0 - t0, 1000u));
+            put_s(p, " s  RAW: save");
             p = put_s(put_u(b, n), " frames, ");
-            p = put_s(put_u(p, n ? s.pf - f0 - n : 0u), " skipped, ");
-            put_s(put_u(p, udiv(m0 - t0, 1000u)), " s");
+            put_s(put_u(p, n ? s.pf - f0 - n : 0u), " skipped");
             hud(a, b, 1);
             t_hud = m0;
         }
@@ -294,7 +283,7 @@ static void expose(void) {
     const uint32_t t1 = api->ticks_ms(), of = n ? s.f - f0 + 1u : 0u;
     api->printf("[LIVEND] end: %s\n", why);
     if (n) {
-        if (get_gui_mode() == 3u) hud("LIVE ND", "Saving...", 1);
+        if (get_gui_mode() == 3u) hud("Live ND", "Saving...", 1);
         const int ok = save();
         if (ok) put_s(put_u(put_s(put_s(status, path + 15), "  frames "), n), "");
         char line[224], *p = put_s(line, ok ? "[LIVEND] SAVED " : "[LIVEND] NOT SAVED ");
@@ -315,24 +304,33 @@ static void expose(void) {
     while (api->key_is_down(KPHB_KEY_RAW) && !api->stop_requested()) api->sleep_ms(20);
 }
 
-__attribute__((section(".text.entry")))
-void app_main(const kphb_api_t *a) {
-    static char buf[256];
-    api = a;
-    if (!KPHB_HAS(api, stop_requested) || !(fb = api->alloc(W * H * 4u))) return;
-    for (uint32_t i = 0; i < W * H; i++) fb[i] = 0u;
-    api->dcache_clean(fb, W * H * 4u);
+static void load_config(void) {
+    static char buf[1024];
     read_file("C:\\KPHB\\LIVEND.INI", buf, sizeof(buf));
     lighten = (uint32_t)ini(buf, "lighten", 0, 1, 0);
     frames_max = (uint32_t)ini(buf, "frames", 2, 256, 0);
     tiff = (uint32_t)ini(buf, "tiff", 0, 1, 0);
+}
+
+__attribute__((section(".text.entry")))
+void app_main(const kphb_api_t *a) {
+    api = a;
+    if (!KPHB_HAS(api, stop_requested) || !(fb = api->alloc(W * H * 4u))) return;
+    for (uint32_t i = 0; i < W * H; i++) fb[i] = 0u;
+    api->dcache_clean(fb, W * H * 4u);
+    load_config();
     const uint32_t live = (uint32_t)lv_session_live();   /* then only the next live view has the big frames */
     const int armed = lv3k_arm(6u) && redirect_3k_sync(758u, 6348u);   /* 14.99 frames/s, the firmware's own sensor timing */
     api->printf("[LIVEND] started %s frames=%u tiff=%u armed=%u live=%u\n", way(), frames_max, tiff, (uint32_t)armed, live);
     uint32_t raw_was = 1u, t_hud = 0u;
     while (!api->stop_requested()) {
         const uint32_t raw = api->key_is_down(KPHB_KEY_RAW), now = api->ticks_ms();
-        const int green = green_tap();
+        const int again = kphb_menu_closed(api);
+        if (again) {   /* AF mode button: the launcher shows the settings (kphb_prefs.h) */
+            load_config();
+            status[0] = 0;
+            api->printf("[LIVEND] %s frames=%u tiff=%u\n", way(), frames_max, tiff);
+        }
         if (get_gui_mode() != 3u) {
             g_cap_lva = 0u;              /* the firmware sets the limit again at the next entry */
             osd0_hold(fb, &mine);        /* takes our box off the screen */
@@ -341,21 +339,16 @@ void app_main(const kphb_api_t *a) {
             continue;
         }
         lv_cap_set();                    /* one exposure per frame at most, so dim light does not lower the rate */
-        if (green) {
-            lighten ^= 1u;
-            status[0] = 0;
-            api->printf("[LIVEND] %s\n", way());
-        }
         if (raw && !raw_was) {
             if (sensor_mode_now() == 0x24u) expose();
             else api->printf("[LIVEND] refused: sensor mode %u\n", sensor_mode_now());
             t_hud = 0u;
         }
         raw_was = raw;
-        if (green || now - t_hud > 500u) {
+        if (again || now - t_hud > 500u) {
             char line[60];
-            put_s(put_s(put_s(line, "LIVE ND "), way()), "   RAW starts   GREEN changes");
-            hud(line, sensor_mode_now() == 0x24u ? status : HINT, 0);
+            put_s(put_s(line, "Live ND  "), way());
+            hud(line, sensor_mode_now() != 0x24u ? HINT : status[0] ? status : "RAW: start  AF MODE: settings", 0);
             t_hud = now;
         }
         api->sleep_ms(20);

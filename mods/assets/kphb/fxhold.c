@@ -59,7 +59,7 @@ static void load_config(uint8_t *key_id, uint32_t *set_id, uint32_t *hold_val) {
     *set_id = 0xDAu;          /* AE Metering Mode (0=Multi, 1=Center, 2=Spot) */
     *hold_val = 2u;           /* Spot metering while pressed */
 
-    static char buf[512];
+    static char buf[1024];
     uint32_t h = 0, sz = 0;
     if (!api->file_open("C:\\KPHB\\FXHOLD.INI", KPHB_O_RDONLY, &h)) return;
     if (!api->file_size(h, &sz) || sz == 0u || sz >= sizeof(buf)) { api->file_close(h); return; }
@@ -114,7 +114,11 @@ void app_main(const kphb_api_t *a) {
     int active = 0, was_on = api->key_is_down(KPHB_KEY_MAIN) != 0u;
     uint32_t saved_val = 0, um = 0;   /* um: the user mode it was saved from; the mode dial may turn while the button is held */
     while (!api->stop_requested()) {
-        int combo = api->key_is_down(KPHB_KEY_GREEN) && api->key_is_down(KPHB_KEY_INFO);
+        if (!active && kphb_menu_closed(api)) {
+            load_config(&key_id, &set_id, &hold_val);
+            api->printf("[FXHOLD] key=0x%02x setting=0x%x hold=%u\n", key_id, set_id, hold_val);
+        }
+        int combo = (api->key_is_down(KPHB_KEY_AFMODE) || api->key_is_down(KPHB_KEY_GREEN)) && api->key_is_down(KPHB_KEY_INFO);
         int down = !combo && (api->key_is_down(key_id) != 0u) && !(was_on && !api->key_is_down(KPHB_KEY_MAIN));   /* power off: restore first */
         if (down && !active) {
             um = *(const volatile uint32_t *)FW_USER_MODE;

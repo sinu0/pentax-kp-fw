@@ -6,7 +6,7 @@
  * The picture is a grid of 24 x 16 cells. A cell has moved when its brightness leaves its slowly following average by
  * more than a limit, after the change of the whole picture is taken out (exposure steps, clouds, a lamp).
  *
- * C:\KPHB\MOTION.INI, all optional, read each time RAW arms the app:
+ * AF mode button: the settings (the launcher shows them, kphb_prefs.h). C:\KPHB\MOTION.INI, all optional, read each time RAW arms the app:
  *   sens=5        1..9, the limit for one cell: 9 sees the least change
  *   cells=4       1..200 cells must move at once: more ignores small things
  *   shots=20      1..999 pictures, then it disarms itself (shutter wear)
@@ -22,39 +22,20 @@ static const kphb_api_t *api;
 #include "kphb_motion.h"
 
 #define LOOK_MS 40u
+#define HINT    "RAW: start  AF MODE: settings"
 #define SHOT_MS 60000u     /* longest wait for live view after a picture */
-
-#define BOX_X 16u
-#define BOX_Y 372u
-#define BOX_W 400u
-#define BOX_H 60u
 
 typedef struct { uint32_t limit, cells, shots, gap_ms, dry; } cfg_t;
 
-static uint32_t *fb, *work;
+static uint32_t *fb;
 static int mine, was_on, raw_prev = 1;
-static char line[2][56];
+static uint32_t state = HUD_READY;
+static char line[2][40];
 
-static void hud(void) {
-    static char seen[2][56];
-    int was = mine, same = 1;
-    if (!osd0_hold(fb, &mine)) return;
-    for (uint32_t i = 0; i < sizeof(line); i++) {
-        if (seen[0][i] != line[0][i]) same = 0;
-        seen[0][i] = line[0][i];
-    }
-    if (same && was) return;
-    box(work, 0, 0, BOX_W, BOX_H, 0xB8101420u);
-    box(work, 0, 0, BOX_W, 2u, 0xFFFF9040u);
-    text1(work, 8u, 8u, line[0], 0xFF60E878u);
-    text1(work, 8u, 34u, line[1], 0xFFF0F0F0u);
-    for (uint32_t y = 0; y < BOX_H; y++)
-        for (uint32_t x = 0; x < BOX_W; x++) fb[(BOX_Y + y) * W + BOX_X + x] = work[y * W + x];
-    api->dcache_clean(fb + BOX_Y * W, BOX_H * W * 4u);
-}
+static void hud(void) { hud_show(api, fb, &mine, state, line[0], line[1]); }
 
 static void load_config(cfg_t *c) {
-    static char buf[512];
+    static char buf[1024];
     read_file("C:\\KPHB\\MOTION.INI", buf, sizeof(buf));
     c->limit = MOTION_LIMIT[ini(buf, "sens", 1, 9, 5) - 1] * 16u;
     c->cells = (uint32_t)ini(buf, "cells", 1, 200, 4);
@@ -92,21 +73,24 @@ static int wait_ready(uint32_t ms) {
     return 0;
 }
 
-static void say(const char *head, uint32_t n, uint32_t of, uint32_t cells) {
-    char *p = put_s(put_s(line[0], "MOTION SHOT  "), head);
-    if (!of) return;
-    p = put_s(p, "  ");
-    p = put_u(p, n);
-    p = put_s(p, " of ");
-    put_u(p, of);
-    p = put_s(line[1], "moving cells ");
-    p = put_u(p, cells);
-    put_s(p, "   RAW: stop");
+/* n of `of` pictures; in the count-only mode the second line helps to find the size of the subject */
+static void say(uint32_t st, const char *head, uint32_t n, uint32_t of, const char *second) {
+    char *p = put_u(put_s(line[0], head), n);
+    if (of) put_u(put_s(p, " of "), of);
+    put_s(line[1], second);
+    state = st;
+}
+
+static void say_idle(const char *why) {
+    put_s(line[0], "Motion Shot");
+    put_s(line[1], why);
+    state = HUD_READY;
 }
 
 static const char *watch(void) {
     static cfg_t c;
     const char *why = "stopped";
+    char cells[40];
     uint32_t taken = 0, settle = 0, peak = 0, t_hud = 0;
     load_config(&c);
     quit = 0;
@@ -115,7 +99,7 @@ static const char *watch(void) {
     if (setting_read(SET_DRIVE) != 0u) return "set the drive mode to Single";
     api->printf("[MOTION] armed limit=%u cells=%u shots=%u gap=%u dry=%u\n", c.limit / 16u, c.cells, c.shots, c.gap_ms, c.dry);
     for (uint32_t s = 3; s && !quit; s--) {
-        say("starts in", s, 3, 0);
+        say(HUD_ON, "Motion Shot starts in ", s, 0, "RAW: stop");
         hud();
         nap(1000);
     }
@@ -131,7 +115,8 @@ static const char *watch(void) {
         if (moved >= c.cells) {
             uint32_t t0 = api->ticks_ms();
             api->printf("[MOTION] moved=%u picture %u/%u\n", moved, taken + 1u, c.shots);
-            say(c.dry ? "seen" : "picture", taken + 1u, c.shots, moved);
+            if (c.dry) put_s(put_u(put_s(cells, "fields that moved: "), moved), "");
+            say(c.dry ? HUD_ON : HUD_REC, c.dry ? "Seen " : "Picture ", taken + 1u, c.shots, c.dry ? cells : "RAW: stop");
             hud();
             if (!c.dry && !shoot(60u, nap, 1)) { why = "no picture (card full?)"; break; }
             api->printf("[MOTION] key sequence %u ms\n", api->ticks_ms() - t0);
@@ -143,7 +128,8 @@ static const char *watch(void) {
             continue;
         }
         if (++t_hud % 8u == 0u) {
-            say(c.dry ? "counting" : "armed", taken, c.shots, peak);
+            if (c.dry) put_s(put_u(put_s(cells, "fields that move: "), peak), "");
+            say(HUD_ON, c.dry ? "Counting  " : "Watching  ", taken, c.shots, c.dry ? cells : "RAW: stop");
             peak = 0;
         }
         hud();
@@ -158,22 +144,15 @@ void app_main(const kphb_api_t *a) {
     api = a;
     if (!KPHB_HAS(api, stop_requested)) return;
     fb = (uint32_t *)api->alloc(W * H * 4u);
-    work = (uint32_t *)api->alloc(W * BOX_H * 4u);
-    if (!fb || !work) {
-        if (fb) api->free(fb);
-        if (work) api->free(work);
-        return;
-    }
+    if (!fb) return;
     for (uint32_t i = 0; i < W * H; i++) fb[i] = 0u;
     api->dcache_clean(fb, W * H * 4u);
     api->printf("[MOTION] running\n");
-    say("ready", 0, 0, 0);
-    put_s(line[1], "RAW: arm (3 s to step back)");
+    say_idle(HINT);
     while (!api->stop_requested()) {
         if (raw_pressed() && !gui_paused(api)) {
             const char *why = watch();
-            say(why, 0, 0, 0);
-            put_s(line[1], "RAW: arm (3 s to step back)");
+            say_idle(why);
             api->printf("[MOTION] disarmed: %s\n", why);
         }
         hud();
@@ -181,6 +160,5 @@ void app_main(const kphb_api_t *a) {
     }
     osd0_release(fb);
     api->free(fb);
-    api->free(work);
     api->printf("[MOTION] stopped\n");
 }

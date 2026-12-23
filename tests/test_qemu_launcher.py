@@ -46,15 +46,15 @@ def main():
             menu = q.screendump(Path(td) / "menu.png")[2]
             assert menu != camera, "the menu is not on the LCD"
             # menu.c colours (0xAABBGGRR): title bar, background, the selected first app row
-            assert [pixel(menu, *xy) for xy in ((714, 24), (700, 300), (700, 80))] == [BAR, BG, SEL], \
-                [pixel(menu, *xy) for xy in ((714, 24), (700, 300), (700, 80))]
+            assert [pixel(menu, *xy) for xy in ((714, 24), (670, 300), (700, 80))] == [BAR, BG, SEL], \
+                [pixel(menu, *xy) for xy in ((714, 24), (670, 300), (700, 80))]
 
             # Mods tab: OK turns the first mod on, Save (below the mods) writes MODS.INI with the others commented out
             n = len(mods_ini.defaults())
             q.press("info", 150)
             q.run(300)
             mods_tab = q.screendump(Path(td) / "mods.png")[2]
-            assert [pixel(mods_tab, *xy) for xy in ((300, 6), (700, 70), (700, 300))] == [SEL, SEL, BG], "Mods tab"
+            assert [pixel(mods_tab, *xy) for xy in ((300, 6), (700, 70), (670, 300))] == [SEL, SEL, BG], "Mods tab"
             words = mods_ini.live()[0][3]   # the first mod's (tag, va, size, stock, new)
 
             def ram():

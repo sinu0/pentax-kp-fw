@@ -88,8 +88,8 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
 
 ## Controls & Configuration
 
-- **Launch:** Open KPHB Launcher (`GREEN+INFO`), select **MJPEG Video** (`bg=1`), close menu (`MENU`).
-- **`GREEN` (alone, on release, on the status screen, the control panel or in live view):** opens the preset list. UP/DOWN picks the preset, LEFT/RIGHT the quality (50..150 %), OK takes them, MENU or GREEN cancels. The choice is written into `MJPEG.INI` (other lines are kept). A preset picked inside live view needs leaving and re-entering it, so the sensor starts in the new drive mode. GREEN+INFO (the launcher) does not touch the preset.
+- **Launch:** open the launcher (AF mode button + `INFO`, or `GREEN+INFO`), OK on **MJPEG Video** (`bg=1`); the launcher closes by itself.
+- **AF mode button or `GREEN` (alone, on release, on the status screen, the control panel or in live view):** opens the preset list. UP/DOWN picks the preset, LEFT/RIGHT the quality (50..150 %), OK takes them, MENU or GREEN cancels. The choice is written into `MJPEG.INI` (other lines are kept). A preset picked inside live view needs leaving and re-entering it, so the sensor starts in the new drive mode. GREEN+INFO (the launcher) does not touch the preset.
 - **`RAW/Fx` (in Live View):** Start / stop recording (`MJP_NNNN.AVI`) or run `HW Bench`. A shutter half or full press or leaving live view also stops (and saves) the clip, a burst too.
 - **Stop app:** Toggle **MJPEG Video** off in Launcher — automatically restores `0x406795CC` to stock `0xE3A04006` and clears `eDebugLiveViewMode`.
 - **Optional config `C:\KPHB\MJPEG.INI`:**
@@ -272,7 +272,7 @@ Buffers and codec for the 3000x2000 frame:
 - [code] LV entry waits for the buffers: `FUN_4063B514` polls `LVS::fn_4067C7F4` every 100 ms and SetupLiveView retries `FUN_4054D118` every 100 ms, both without a limit. If the KP's pool cannot give 4 x 50.5 MB blocks, LV never starts (a hang, power off).
 
 App changes (`mjpeg.c`, sensor-mode part and three main-loop calls):
-- RAW in a 3K preset whose mode the sensor does not run (`FrontEndViewDriver+0x20` != 0x24) records nothing; the HUD says `3K: leave LV, enter still LV again` for as long as that holds.
+- RAW in a 3K preset whose mode the sensor does not run (`FrontEndViewDriver+0x20` != 0x24) records nothing; the box says `Leave and re-enter live view` for as long as that holds.
 - `MJPEG.LOG`: at arming `[MJPEG] eDebugLV=6 armed, LV session live=<0|1> gui=<mode>` (live = `lvbm+0x181`, LV buffers allocated); every `sensor` line ends with `dbg=<on>:<index>`; `[MJPEG] eDebugLV was reset (on=.. idx=..), written again` if the main loop ever finds the flag changed.
 
 KP test (owner present; RAM only, no .text patch in this preset: two heap fields, plus four u16 put back afterwards):

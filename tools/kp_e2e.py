@@ -345,7 +345,7 @@ def c_shot_lv_af():
 def c_menu():
     lv_off()
     need(state()["gui_mode"] == 1, "not on the status screen")
-    print("    Hold GREEN+INFO: the KPHB menu opens. INFO walks Apps, Mods, Info, Crash; MENU closes it.")
+    print("    Hold the AF mode button, then INFO: the KPHB menu opens (GREEN+INFO too). INFO walks Apps, Mods, Info, Crash; MENU closes it.")
     input("    Enter when done ")
     need(ask("Menu opened, the Info tab did not flicker, the Crash tab showed the last crash or 'no crash caught'?"),
          "launcher menu")
@@ -562,7 +562,7 @@ CASES = [
     ("shoot", "3 shots from live view", "MF; hands off.", c_shot_lv),
     ("shoot", "Shot from live view with AF", "AF on, a contrasty target.", c_shot_lv_af),
     ("feed", "HUD in LV, camera OSD outside (ends live view)", "Watch Studio.", c_hud),
-    ("launcher", "KPHB menu (GREEN+INFO)", "You open and close the menu.", c_menu),
+    ("launcher", "KPHB menu (AF mode + INFO)", "You open and close the menu.", c_menu),
     ("catcher", "crashtest: blue screen, camera runs on", "Watch the camera's LCD.", c_crash),
 ] + [("mods", "Camera set for the mods group", "Set the camera as asked, once.", c_mods_setup)] + [
     ("mods", f"mod {key} ({label}) on, live", "Watch the camera; you make the file or look.", mod_case(key, line, patches))

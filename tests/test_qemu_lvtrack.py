@@ -82,9 +82,8 @@ def main():
                 q.hold("green", False)
                 q.hold("info", False)
                 q.run(400)
-                for k in ("ok", "menu"):
-                    q.press(k, 120)
-                    q.run(300)
+                q.press("ok", 120)   # starts or stops it and closes the launcher
+                q.run(1000)
 
             at = len(q.log)
             toggle()

@@ -412,10 +412,10 @@ static void pool_info(uint32_t *free_total, uint32_t *largest) {
     if (mgr) ((int (*)(uint32_t, int, uint32_t *, uint32_t *))FW_MEMPOOL_REF)(mgr, 0, free_total, largest);
 }
 
-/* GREEN alone (released, INFO not touched: GREEN+INFO is the launcher's combo) */
-static int green_tap(void) {
+/* The AF mode button or GREEN alone (released, INFO not touched: with INFO they are the launcher's hotkey) */
+static inline int settings_tap(void) {
     static uint8_t down, combo;
-    if (api->key_is_down(KPHB_KEY_GREEN)) {
+    if (api->key_is_down(KPHB_KEY_AFMODE) || api->key_is_down(KPHB_KEY_GREEN)) {
         if (!down) combo = 0u;
         down = 1u;
         if (api->key_is_down(KPHB_KEY_INFO)) combo = 1u;

@@ -10,7 +10,7 @@ Usage:
     .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --mode hello
     .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --mode patcher
     .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --mode doom
-    .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --mode launcher [--mods]   (GREEN+INFO menu)
+    .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --mode launcher [--mods]   (launcher on AF mode + INFO)
     .venv/bin/python -I tools/zeroflash_sd.py /path/to/sd --enable-script-mode
 """
 import argparse
@@ -57,53 +57,53 @@ DEFAULT_MODS_INI = (
 )
 
 
-# (name, file, group, background, what a background app needs for itself, description of at most two lines of 84). Most used first.
+# (name, file, group, background, what a background app needs for itself, description of at most three lines of 43). Most used first.
 # A background app without `uses` needs the live-view box and the RAW key.
 APPS = (
     ("MJPEG Video", "MJPEG", "Video", 1, None,
-     "Clips the camera cannot make itself: 2K to 3K, 1080p50, slow motion to 200 fps, the seconds before the press. RAW records, GREEN opens the list"),
+     "2K to 3K, 1080p50, slow motion to 200 fps, the seconds before the press. RAW records, AF mode: the list"),
     ("Live ND", "LIVEND", "Video", 1, None,
-     "Tripod, live view: RAW starts and ends one long exposure without a filter or shutter wear. GREEN: average or lighten. Result in KPHB/LIVEND"),
+     "One long exposure without a filter or shutter wear. Tripod, live view, RAW starts and ends it"),
     ("LV waveform", "LVHIST", "Video", 1, "screen",
-     "Brightness for every place across the picture, in live view and before a movie; red at the top = burnt out"),
+     "Live view: how bright each place across the picture is. Red at the top = burnt out"),
     ("Tone Curve", "TONECURV", "Video", 1, "screen",
      "The tone curve in use, drawn over live view"),
     ("Fine Focus and Stack", "FOCSTACK", "Shooting", 1, None,
-     "Live view, AF lever on AF: RAW opens the focus steps, RAW again shoots the series. Then merge it with Trails ND HDR Focus"),
+     "Live view, AF: RAW opens fine focus, RAW again takes the series. Trails ND HDR Focus merges it"),
     ("Motion Shot", "MOTION", "Shooting", 1, None,
-     "Live view: a picture whenever something moves. Focus first, then RAW arms it. Sensitivity in KPHB/MOTION.INI"),
+     "Live view, tripod: takes a picture whenever something moves. Focus first, then RAW"),
     ("Time-lapse", "TIMELAPS", "Shooting", 1, "screen,raw",
-     "A series that follows the light from day to night. M, MF, status screen: RAW starts and stops. KPHB/TIMELAPS.INI"),
+     "A series that follows the light from day to night. Status screen, M and MF: RAW starts and stops it"),
     ("LV Tracker", "LVTRACK", "Shooting", 1, None,
-     "Live view: RAW locks on what is in the middle, a box then follows it"),
+     "Live view: RAW locks on what is in the middle, then a frame follows it"),
     ("Fx While Pressed", "FXHOLD", "Shooting", 1, "raw",
-     "A setting that changes only while you hold a button: spot metering, RAW+, HDR, zebra, mono. KPHB/FXHOLD.INI"),
+     "Another setting only while you hold a button: spot metering, RAW+, HDR, black and white"),
     ("AF Point H/V", "AFHV", "Shooting", 1, "none",
-     "Viewfinder: remembers one AF point for the camera held level and one for held upright"),
+     "Viewfinder: remembers one AF point for the camera held level and one for upright"),
     ("USER Mode BOX", "USERBOX", "Shooting", 0, None,
-     "Eight sets of camera settings on the card. It opens on the one saved with the lens that is on"),
+     "Eight sets of camera settings on the card. Opens on the one of the lens that is on"),
     ("Trails ND HDR Focus", "STARTRL", "Darkroom", 0, None,
-     "The last DNG shots into one: star trails, comet, ND filter, HDR / low noise, focus stack. Result in KPHB/TRAILS"),
+     "The last DNG shots into one: star trails, ND filter, HDR, less noise, focus stack"),
     ("Grad ND", "GRADND", "Darkroom", 0, None,
-     "The last two DNG shots, one for the sky and one for the ground, joined along a tilted horizon. Result in KPHB/GRADND"),
+     "The last two DNG shots, one for the sky and one for the ground, joined along the horizon"),
     ("Astro Process", "ASTROPRC", "Darkroom", 0, None,
-     "Night sky look for the last DNG shot: darker sky, clarity, stars, colour cast, fringes, corners. JPEG in KPHB/ASTRO"),
+     "Night sky look for the last DNG shot: darker sky, clearer stars, less colour cast"),
     ("Star FWHM", "STARFWHM", "Stars", 1, "screen",
-     "Live view: the size of the brightest star in the middle, smaller = sharper"),
+     "Live view: the size of the brightest star in the middle. Smaller = sharper"),
     ("Star AF", "STARAF", "Stars", 1, None,
-     "Live view: the same, and RAW focuses on that star"),
+     "Live view: RAW focuses on the brightest star in the middle"),
     ("AstroTracer T3", "ASTRO3", "Stars", 1, None,
-     "Live view: RAW measures for 3 s how fast a star drifts and works out the longest exposure"),
+     "Live view: RAW measures for 3 s how fast a star moves and tells the longest shutter for sharp stars"),
     ("USB connect", "USBCONN", "Other", 0, None,
-     "Tells the camera that a USB cable is in, so the computer finds it without a restart; again = out"),
+     "Tells the camera that a USB cable is in, so the computer finds it. Again = out"),
     ("Firmware log", "FWLOG", "Other", 1, "none",
-     "Writes the camera's own log to KPHB/FW.LOG, for bug reports"),
+     "For bug reports: writes the camera's own log to KPHB/FW.LOG"),
     ("State snapshot", "SNAP", "Other", 1, "raw",
-     "RAW writes what the camera is doing to KPHB/SNAP.TXT, for bug reports"),
+     "For bug reports: RAW writes what the camera is doing to KPHB/SNAP.TXT"),
     ("Hello", "HELLO", "Other", 0, None,
      "Colour test of the screen, back after 1.5 s"),
     ("Doom", "DOOM", "Other", 0, None,
-     "Doom shareware: arrows move, AF or shutter fires, OK is enter, ERASE goes back"),
+     "Arrows move, AF or shutter fires, OK is enter, ERASE goes back"),
 )
 APPS_INI = "\r\n".join(
     f"[{name}]\r\nbin=C:\\KPHB\\APPS\\{file}.KPHB\r\ngroup={group}\r\n" + "bg=1\r\n" * bg + (f"uses={uses}\r\n" if uses else "") + f"desc={desc}\r\n"
@@ -191,7 +191,7 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
                 (sd / "KPHB/MODS.INI").write_text(DEFAULT_MODS_INI)
         for app in list((sd / "KPHB").rglob("*.KPHB")):   # 8.3 names: a FAT32 card opens no others on the KP; the loader tries X.KPH for X.KPHB
             app.replace(app.with_suffix(".KPH"))
-        print(f"prepared ZERO-FLASH launcher card at {sd} (hold GREEN+INFO for the menu{', mods on' if mods else ''})")
+        print(f"prepared ZERO-FLASH launcher card at {sd} (hold AF mode + INFO, or GREEN + INFO, for the menu{', mods on' if mods else ''})")
     else:
         raise ValueError(f"unknown mode: {mode}")
 

@@ -91,7 +91,7 @@ def main():
 
             def box():
                 """After a half press (the camera turns the LCD off about 3 s after a picture): whether the app's box shows,
-                by its blue line, 410 px from (4, 298)."""
+                by its green stripe, 6 px wide from (4, 298), 80 high."""
                 q.press("sws", 200)
                 q.run(1200)
                 seen = 0
@@ -99,7 +99,7 @@ def main():
                     w, h, px, colours = q.screendump(Path(td) / "lcd.png")
                     step = len(px) // (w * h)
                     assert colours > 50, "the LCD is off"
-                    seen += all(px[(298 * w + x) * step:][:3] == bytes((0x40, 0x90, 0xFF)) for x in (6, 200, 412))
+                    seen += all(px[(y * w + 6) * step:][:3] == bytes((0x78, 0xE8, 0x60)) for y in (299, 338, 376))
                     q.run(130)
                 assert seen in (0, 4, 5), f"the box flickers: there in {seen} of 5 pictures"
                 return seen > 0
@@ -107,14 +107,14 @@ def main():
             assert q.wait(r"New Mode Id 1$", 15_000), q.text()[-1500:]
             assert q.wait(r"\[TIMELAPS\] running", 8000), q.text()[-1500:]
             q.run(1000)
-            refused("set the mode dial to M")
+            refused("dial to M, lens to A")
             q.qom_set("/machine/kp-keys", "dial", parse_dial("M"))
             q.run(1500)
-            refused("set Sensitivity Steps to As EV Steps")
+            refused("Sens. Steps: As EV Steps")
             (sd / "KPHB/AGENT.IN").write_bytes(b"setting set 0x174 1\r\n")
             assert q.wait(r"\[AGENT\] done", 8000), q.text()[-1500:]
             ini.write_text("every_s=10\r\nshutter_max_ms=7000\r\n")
-            refused("shutter_max_ms")
+            refused("longest shutter too long")
             ini.unlink()
             q.qom_set("/machine/kp-keys", "lens", "kaf")
             q.run(1500)
@@ -181,9 +181,8 @@ def main():
                 q.hold("green", False)
                 q.hold("info", False)
                 q.run(400)
-                for k in ("ok", "menu"):
-                    q.press(k, 120)
-                    q.run(300)
+                q.press("ok", 120)   # starts or stops it and closes the launcher
+                q.run(1000)
                 return True
             series(9, leave, over="stopped", every_s=20)
             at = len(q.log)

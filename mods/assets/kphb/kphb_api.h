@@ -93,7 +93,7 @@ typedef struct kphb_api {
     uint32_t size;
 
     /* Logging & time */
-    int      (*printf)(const char *fmt, ...);
+    int      (*printf)(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
     uint32_t (*ticks_ms)(void);
     void     (*sleep_ms)(uint32_t ms);
     void     (*exit_task)(void);
@@ -151,6 +151,14 @@ typedef struct kphb_api {
 
 /* An API field exists in this loader (fields appended after v2's first ones: check before calling). */
 #define KPHB_HAS(api, field) ((api)->size > __builtin_offsetof(kphb_api_t, field))
+
+/* 1 once after the launcher has closed: the app's settings may be others now. Call it every pass. */
+static inline int kphb_menu_closed(const kphb_api_t *api) {
+    static int was;
+    const int now = KPHB_HAS(api, camera_paused) && api->camera_paused(), hit = was && !now;
+    was = now;
+    return hit;
+}
 
 typedef void (*kphb_entry_fn)(const kphb_api_t *api);
 

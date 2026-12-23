@@ -57,7 +57,7 @@ def main():
                 q.hold("green", False)
                 q.hold("info", False)
                 q.run(500)
-                for k in (*moves, "ok", "menu"):
+                for k in (*moves, "ok"):   # OK closes the launcher too
                     q.press(k, 120)
                     q.run(300)
 

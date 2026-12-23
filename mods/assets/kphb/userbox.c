@@ -175,7 +175,7 @@ static void refresh_slots(void) {
 static void draw(int sel) {
     fill(0, 0, W, H, C_BG);
     fill(0, 0, W, 48, C_BAR);
-    text(16, 8, "USER Mode BOX (K-3 III)", C_TEXT, 2);
+    text(16, 8, "USER Mode BOX", C_TEXT, 2);
     for (int i = 0; i < N_SLOTS; i++) {
         int y = 60 + i * 40;
         uint32_t fg = i == sel ? C_DARK : C_TEXT;
@@ -186,20 +186,20 @@ static void draw(int sel) {
         text(24, y + 3, line, fg, 2);
         if (slot_valid[i]) {
             if (slot_diff[i] == 0) {
-                text(180, y + 3, "saved (matches current)", i == sel ? C_DARK : C_OK, 2);
+                text(180, y + 3, "as the camera is now", i == sel ? C_DARK : C_OK, 2);
             } else {
-                p = put_s(line, "saved (");
+                p = put_s(line, "saved, ");
                 p = put_u(p, slot_diff[i]);
-                put_s(p, " diffs)");
+                put_s(p, " differ");
                 text(180, y + 3, line, fg, 2);
             }
-            if (slot_lens[i]) text(W - 88, y + 11, "this lens", i == sel ? C_DARK : C_OK, 1);
+            if (slot_lens[i]) text(W - 160, y + 3, "this lens", i == sel ? C_DARK : C_OK, 2);
         } else {
-            text(180, y + 3, "[empty]", i == sel ? C_DARK : C_DIM, 2);
+            text(180, y + 3, "empty", i == sel ? C_DARK : C_DIM, 2);
         }
     }
-    text(24, H - 56, status, C_OK, 1);
-    text(24, H - 32, "UP/DOWN slot  RIGHT save  OK load (or save if empty)  ERASE back", C_DIM, 1);
+    text(16, H - 84, status, C_OK, 2);
+    text(16, H - 40, slot_valid[sel] ? "OK load   RIGHT save over it   MENU back" : "OK save   MENU back", C_SEL, 2);
     api->dcache_clean(fb, W * H * 4u);
     api->osd_set_fb((uint32_t)fb, W, H, KPHB_LCD_PITCH);
 }
@@ -225,14 +225,14 @@ void app_main(const kphb_api_t *a) {
     int main_on = api->key_is_down(KPHB_KEY_MAIN) != 0u;
     status[0] = 0;
     if (!read_current_settings(cur_set)) {
-        put_s(status, "SettingDataService unavailable");
+        put_s(status, "The camera's settings cannot be read");
     }
     lens = lens_now();
     refresh_slots();
     int sel = 0;
     while (sel < N_SLOTS && !(slot_valid[sel] && slot_lens[sel])) sel++;
     if (sel == N_SLOTS) sel = 0;
-    else put_s(status, slot_diff[sel] ? "This box was saved with the lens on the camera: OK loads it" : "The box of this lens is loaded");
+    else put_s(status, slot_diff[sel] ? "Saved with this lens: OK loads it" : "The box of this lens is loaded");
     api->printf("[USERBOX] open (430 user settings), lens %04x, BOX%d\n", lens, sel + 1);
     draw(sel);
     wait_release();

@@ -12,25 +12,7 @@
  */
 #include <stdint.h>
 #include "kphb_api.h"
-#include "font8x16.h"
-
-#define LCD_MAIN  0x200C4000u
-#define LCD_OSD0  0x200C6000u
-#define R(a)      (*(volatile uint32_t *)(a))
-#define TRG       0x100u
-#define IDT       0x200u
-#define TISIZE    0x204u
-#define M_ISIZE   0x204u
-#define M_YSA0    0x210u
-#define M_YHGA    0x240u
-#define O_ISIZE0  0x400u
-#define O_SA0     0x440u
-#define O_HGA0    0x4C0u
-#define O_AREN    0x540u
-
-#define W 720u
-#define H 480u
-#define Y_PITCH 0x780u
+#include "kphb_lvosd.h"
 
 /* Central search ROI for star detection */
 #define ROI_X0 240u
@@ -39,38 +21,7 @@
 #define ROI_H  240u
 #define STAR_RAD 12
 
-/* HUD box on OSD0 (top-left, clear of bottom info bar) */
-#define BOX_X 16u
-#define BOX_Y 48u
-#define BOX_W 232u
-#define BOX_H 112u
-
 static const kphb_api_t *api;
-
-static int in_liveview(void) {
-    return (R(LCD_MAIN + TRG) & 3u) == 3u && R(LCD_MAIN + IDT) == 4u &&
-           R(LCD_MAIN + M_ISIZE) == ((H << 16) | W) && R(LCD_MAIN + M_YHGA) == Y_PITCH;
-}
-
-static void osd0_show(uint32_t *fb) {
-    R(LCD_OSD0 + IDT) = 0u;
-    R(LCD_OSD0 + TISIZE) = (H << 16) | W;
-    R(LCD_OSD0 + O_ISIZE0) = (H << 16) | W;
-    R(LCD_OSD0 + O_HGA0) = W * 4u;
-    R(LCD_OSD0 + O_SA0) = (uint32_t)fb;
-    R(LCD_OSD0 + O_AREN) = 1u;
-    R(LCD_OSD0 + TRG) = 1u;
-}
-
-static uint32_t udiv(uint32_t n, uint32_t d) {
-    if (!d) return 0u;
-    uint32_t q = 0u, r = 0u;
-    for (int i = 31; i >= 0; i--) {
-        r = (r << 1) | ((n >> i) & 1u);
-        if (r >= d) { r -= d; q |= 1u << i; }
-    }
-    return q;
-}
 
 static uint32_t isqrt32(uint32_t x) {
     uint32_t op = x, res = 0u, one = 1u << 30;
@@ -81,30 +32,6 @@ static uint32_t isqrt32(uint32_t x) {
         one >>= 2;
     }
     return res;
-}
-
-static void box(uint32_t *fb, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t c) {
-    for (uint32_t j = y; j < y + h && j < H; j++)
-        for (uint32_t i = x; i < x + w && i < W; i++) fb[j * W + i] = c;
-}
-
-static void text1(uint32_t *fb, uint32_t x, uint32_t y, const char *s, uint32_t c) {
-    for (; *s && x + 8u <= W; s++, x += 8u) {
-        unsigned ch = (unsigned char)*s;
-        if (ch < 32u || ch > 126u) ch = '?';
-        const unsigned char *g = g_font8x16[ch - 32u];
-        for (uint32_t r = 0; r < 16u; r++)
-            for (uint32_t b = 0; b < 8u; b++)
-                if (g[r] & (0x80u >> b)) fb[(y + r) * W + (x + b)] = c;
-    }
-}
-
-static char *put_s(char *p, const char *s) { while (*s) *p++ = *s++; *p = 0; return p; }
-static char *put_u(char *p, uint32_t v) {
-    char tmp[11]; int n = 0;
-    do { uint32_t q = udiv(v, 10u); tmp[n++] = (char)('0' + (v - q * 10u)); v = q; } while (v);
-    while (n) *p++ = tmp[--n];
-    *p = 0; return p;
 }
 
 typedef struct {
@@ -179,36 +106,15 @@ static void measure_star(star_res_t *res) {
     res->locked = 1;
 }
 
-static void draw_hud(uint32_t *fb, const star_res_t *r, uint32_t best10) {
-    box(fb, BOX_X, BOX_Y, BOX_W, BOX_H, 0xB0101418u);
-    box(fb, BOX_X, BOX_Y, BOX_W, 2u, 0xFFE89B2Cu);
-    text1(fb, BOX_X + 8u, BOX_Y + 6u, "STAR FWHM (Astro Assist)", 0xFFE89B2Cu);
-    char line[36], *p;
-    if (r->locked) {
-        uint32_t w = udiv(r->fwhm10, 10u), d = r->fwhm10 - w * 10u;
-        p = put_s(line, "FWHM: "); p = put_u(p, w); *p++ = '.'; p = put_u(p, d); put_s(p, " px");
-        uint32_t col = (r->fwhm10 <= best10 + 3u) ? 0xFF60E870u : 0xFFF0E060u;
-        text1(fb, BOX_X + 8u, BOX_Y + 28u, line, col);
-
-        uint32_t bw = udiv(best10, 10u), bd = best10 - bw * 10u;
-        p = put_s(line, "BEST: "); p = put_u(p, bw); *p++ = '.'; p = put_u(p, bd); put_s(p, " px");
-        text1(fb, BOX_X + 8u, BOX_Y + 48u, line, 0xFF80D0FFu);
-
-        p = put_s(line, "PEAK:"); p = put_u(p, r->peak); p = put_s(p, "  BG:"); put_u(p, r->bg);
-        text1(fb, BOX_X + 8u, BOX_Y + 68u, line, 0xFFD0D8E0u);
-
-        /* Sharpness bar: fuller = smaller FWHM (1.0 px = full, >= 12.0 px = empty) */
-        uint32_t bar_w = BOX_W - 16u;
-        uint32_t fill_w = r->fwhm10 >= 120u ? 4u : udiv((120u - r->fwhm10) * bar_w, 110u);
-        if (fill_w > bar_w) fill_w = bar_w;
-        box(fb, BOX_X + 8u, BOX_Y + 90u, bar_w, 12u, 0xFF303840u);
-        box(fb, BOX_X + 8u, BOX_Y + 90u, fill_w, 12u, col);
-    } else {
-        text1(fb, BOX_X + 8u, BOX_Y + 34u, "No bright star in ROI", 0xFFA0A8B0u);
-        p = put_s(line, "PEAK:"); p = put_u(p, r->peak); p = put_s(p, "  BG:"); put_u(p, r->bg);
-        text1(fb, BOX_X + 8u, BOX_Y + 60u, line, 0xFF808890u);
+static void draw_hud(uint32_t *fb, int *mine, const star_res_t *r, uint32_t best10) {
+    char a[40], b[40];
+    if (!r->locked) {
+        hud_show(api, fb, mine, HUD_READY, "No bright star", "Put one in the middle");
+        return;
     }
-    api->dcache_clean(fb + BOX_Y * W, BOX_H * W * 4u);
+    put_s(put_tenths(put_s(a, "Star size "), r->fwhm10), " px");
+    put_s(put_tenths(put_s(b, "best "), best10), "   smaller = sharper");
+    hud_show(api, fb, mine, r->fwhm10 <= best10 + 3u ? HUD_ON : HUD_READY, a, b);   /* green: as sharp as it was at best */
 }
 
 __attribute__((section(".text.entry")))
@@ -223,31 +129,22 @@ void app_main(const kphb_api_t *a) {
     for (uint32_t i = 0; i < W * H; i++) fb[i] = 0u;
     api->dcache_clean(fb, W * H * 4u);
 
-    int mine = 0;
+    int mine = 0, was = 0;
     uint32_t best10 = 999u, frames = 0u, logged_lock = 0u;
     api->printf("[STARFWHM] running\n");
     while (!api->stop_requested()) {
         api->sleep_ms(100);
-        if (!in_liveview()) {
-            if (mine && R(LCD_OSD0 + O_SA0) == (uint32_t)fb) R(LCD_OSD0 + O_AREN) = 0u;
-            mine = 0;
+        if (!osd0_hold(fb, &mine)) {
             best10 = 999u;
+            was = 0;
             continue;
         }
-        if (!mine) {
-            osd0_show(fb);
-            mine = 1;
-            api->printf("[STARFWHM] on OSD0\n");
-        } else if (R(LCD_OSD0 + O_SA0) != (uint32_t)fb) {
-            mine = 0;
-            continue;
-        } else if (!(R(LCD_OSD0 + O_AREN) & 1u) || (R(LCD_OSD0 + TRG) & 3u) != 3u) {
-            osd0_show(fb);
-        }
+        if (!was) api->printf("[STARFWHM] on OSD0\n");
+        was = 1;
         star_res_t res;
         measure_star(&res);
         if (res.locked && res.fwhm10 < best10) best10 = res.fwhm10;
-        draw_hud(fb, &res, best10);
+        draw_hud(fb, &mine, &res, best10);
         frames++;
         if (res.locked && (!logged_lock || frames == 10u)) {
             logged_lock = 1u;
@@ -255,7 +152,7 @@ void app_main(const kphb_api_t *a) {
                         res.px, res.py, res.peak, res.bg, res.fwhm10, best10);
         }
     }
-    if (mine && R(LCD_OSD0 + O_SA0) == (uint32_t)fb) R(LCD_OSD0 + O_AREN) = 0u;
+    osd0_release(fb);
     api->free(fb);
     api->printf("[STARFWHM] stopped\n");
 }

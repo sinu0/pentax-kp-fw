@@ -187,14 +187,9 @@ class Camera:
         self.q.run(500)
 
     def start(self):
-        """The only app on the card; for a background app the launcher closes again."""
+        """The only app on the card; the launcher closes by itself when it is a background app."""
         self.menu()
-        self.press("ok")
-        if dict((a[0], a[3]) for a in zeroflash_sd.APPS)[self.app]:
-            at = len(self.q.log)
-            self.press("menu", wait=1000)
-            if self.q.wait(r"New Mode Id 74$", 1, at):   # the camera saw the same press: its own menu is open
-                self.press("menu", wait=1000)
+        self.press("ok", wait=1800)
 
     def live(self, ms=1500):
         at = len(self.q.log)
@@ -216,6 +211,18 @@ def launcher(out):
         c.press("info")
         c.press("down", "down", "ok")
         c.shot("launcher-mods")
+
+
+def settings(out):
+    """The settings of two apps, as the AF mode button opens them in the launcher."""
+    with Camera(out) as c:
+        c.menu()
+        c.press("right", "down")
+        c.press("afmode")
+        c.shot("settings-motion")
+        c.press("menu", "down")
+        c.press("afmode")
+        c.shot("settings-timelapse")
 
 
 def waveform(out):
@@ -255,7 +262,10 @@ def focus(out):
     with Camera(out, "Fine Focus and Stack", scene=lake((520, 250))) as c:
         c.start()
         c.live()
-        c.press("raw", wait=600)
+        at = len(c.q.log)
+        c.press("raw")
+        c.log(r"\[FOCSTACK\] focus keys", 10_000, at)
+        c.q.run(800)
         c.shot("fine-focus")
 
 
@@ -406,7 +416,7 @@ def studio_pages(q, api, web, shot, port, pictures):
 
 
 SHOTS = {f.__name__: f for f in (   # the longest first
-    studio, tracker, motion, staraf, astrotracer, livend, timelapse, mjpeg, waveform, tonecurve, focus, fwhm, darkroom, launcher, userbox)}
+    studio, tracker, motion, staraf, astrotracer, livend, timelapse, mjpeg, waveform, tonecurve, focus, fwhm, darkroom, launcher, settings, userbox)}
 
 
 def run(name, out):

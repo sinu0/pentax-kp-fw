@@ -83,7 +83,7 @@ def main():
                 q.run(150)
                 px = q.screendump(Path(td) / "tab.png")[2]
                 step = len(px) // (720 * 480)
-                white = sum(tuple(px[i * step:i * step + 3]) == (0xF0,) * 3 for i in range(424 * 720, 440 * 720))
+                white = sum(tuple(px[i * step:i * step + 3]) == (0xF0,) * 3 for i in range(322 * 720, 354 * 720))
                 assert white > 200, f"{why}: no message on the screen ({white} px)"
             close()
             q.run(300)

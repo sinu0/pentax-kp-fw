@@ -37,6 +37,7 @@ static const kphb_api_t *api;
 #define C_TEXT 0xFFF0F0F0u
 #define C_DIM  0xFF98A4B4u
 #define C_WARN 0xFFF0D050u
+#define C_SEL  0xFF2C9BE8u
 #define HOT_SHOTS 5u
 #define HOT_MIN 200      /* of 16126 steps above the neighbours */
 #define MAX_DNG (64u * 1024u * 1024u)
@@ -82,7 +83,7 @@ static void draw(void) {
     char line[96], *p;
     fill(0, 0, W, H, C_BG);
     fill(0, 0, W, 48, C_BAR);
-    text(16, 8, "Trails, ND, HDR, Focus", C_TEXT, 2);
+    text(16, 8, "Trails ND HDR Focus", C_TEXT, 2);
     if (dcim.n >= 2u) {
         p = put_s(line, "< Last "); p = put_u(p, count); p = put_s(p, " shots >  "); put_s(p, way_name[way]);
         text(20, 90, line, C_TEXT, 2);
@@ -90,18 +91,17 @@ static void draw(void) {
         text(20, 140, line, C_DIM, 2);
         dcim_path(&dcim, dcim.n - 1u, line);
         text(20, 180, line, C_DIM, 2);
-        text(20, 250, way == HDR ? "A bracket or a burst, the best shot first; hand-held works too. New file,"
-                    : way == FOCUS ? "The frames of a focus stack, in their order. OK makes a new file,"
-                    : way == STACK ? "Night sky from a tripod: round stars and less noise. The ground blurs;"
-                                   : "Same camera settings in all of them. OK makes a new file,", C_DIM, 1);
-        text(20, 270, way == STACK ? "Average keeps it sharp. The first shot needs clear stars. OK makes a new file."
-                                   : "the shots stay as they are. Keep the battery charged.", C_DIM, 1);
+        text(16, 250, way == HDR ? "A bracket or a burst, the best shot first"
+                    : way == FOCUS ? "The shots of a focus stack, in their order"
+                    : way == STACK ? "Round stars, less noise; the ground blurs"
+                                   : "Same camera settings in all the shots", C_DIM, 2);
+        text(16, 284, way == STACK ? "The first shot needs clear stars" : "The shots stay, the result is a new file", C_DIM, 2);
     } else {
         text(20, 90, "Needs two or more DNG pictures", C_TEXT, 2);
         text(20, 130, "in the newest DCIM folder.", C_TEXT, 2);
     }
     text(20, H - 80, status, C_WARN, 2);
-    text(20, H - 30, "LEFT/RIGHT 1  UP/DOWN 10  INFO way  OK start (hold MENU: stop)  ERASE/MENU back", C_DIM, 1);
+    text(16, H - 40, "OK start  INFO way  arrows: how many", C_SEL, 2);
     api->dcache_clean(fb, W * H * 4u);
     api->osd_set_fb((uint32_t)fb, W, H, KPHB_LCD_PITCH);
 }
@@ -242,7 +242,7 @@ static void focus_map(const fs_t *f) {
     p = put_s(line, "No detail  "); put_u(p, (uint32_t)((uint64_t)(grey * 100u) * one >> 32));
     text(464, 340, line, C_TEXT, 1);
     text(20, H - 80, status, C_WARN, 2);
-    text(20, H - 30, "Grey where there is detail in the scene: a focus step is missing there. OK: back", C_DIM, 1);
+    text(16, H - 40, "Grey on detail: a step is missing.  OK back", C_SEL, 2);
     api->dcache_clean(fb, W * H * 4u);
     api->osd_set_fb((uint32_t)fb, W, H, KPHB_LCD_PITCH);
     wait_release();
@@ -270,7 +270,7 @@ static const char *merge(void) {
     if (!d0) return err;
     hdr_start(&h);
     for (uint32_t i = 0; i < count; i++) {
-        p = put_s(status, "Shot "); p = put_u(p, i + 1u); p = put_s(p, " of "); p = put_u(p, count);
+        p = put_s(status, "Shot "); p = put_u(p, i + 1u); p = put_s(p, " of "); p = put_u(p, count); put_s(p, "   hold MENU: stop");
         draw();
         b = load(first + i, &sz);
         dng_t *cur = i ? d : d0;
@@ -455,7 +455,7 @@ static const char *blend(void) {
     char path[40], *p;
     if (!d0) return err;
     for (uint32_t i = 0; i < count; i++) {
-        p = put_s(status, "Shot "); p = put_u(p, i + 1u); p = put_s(p, " of "); p = put_u(p, count);
+        p = put_s(status, "Shot "); p = put_u(p, i + 1u); p = put_s(p, " of "); p = put_u(p, count); put_s(p, "   hold MENU: stop");
         draw();
         b = load(first + i, &sz);
         dng_t *cur = i ? d : d0;

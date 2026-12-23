@@ -44,10 +44,8 @@ def main():
                 q.hold("info", False)
                 q.run(300)
                 q.press("ok", 80)
-                q.run(200)
-                q.press("menu", 80)
                 assert q.wait(r"\[SNAP\] " + pattern, 5000, at), q.text()[-1500:]
-                q.run(500)
+                q.run(2000)   # the launcher closes, then the control panel that INFO opened
 
             def snap(n):
                 at = len(q.log)
@@ -73,8 +71,6 @@ def main():
             osd1 = dict(x.split("=") for x in re.search(r"^osd1 (.*)$", t, re.M).group(1).split())
             assert osd1["440"] == f"{words(0x200C7440, 1)[0]:08x}", osd1
 
-            q.press("menu", 100)   # out of the control panel that INFO opened
-            q.run(1500)
             q.hold("live")
             assert q.wait(r"New Mode Id 3$", 20_000), q.text()[-1500:]
             q.run(1000)

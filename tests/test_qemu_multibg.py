@@ -31,16 +31,18 @@ def main():
             for file in ("FWLOG", "LVHIST"):
                 assert q.wait(rf"\[MENU\] autostart \S*{file}\.KPHB rc=1", 5000), q.text()[-1500:]
             q.run(500)
-            q.hold("green")
-            q.hold("info")
-            assert q.wait(r"\[MENU\] open", 3000), q.text()[-1500:]
-            q.hold("green", False)
-            q.hold("info", False)
-            q.run(400)
-            row = 0
+            row, menu = 0, False   # OK that starts or stops an app closes the launcher; a refused one leaves it open
 
             def ok(name: str, rc: int, log: str = ""):
-                nonlocal row
+                nonlocal row, menu
+                if not menu:
+                    at = len(q.log)
+                    q.hold("green")
+                    q.hold("info")
+                    assert q.wait(r"\[MENU\] open", 3000, at), q.text()[-1500:]
+                    q.hold("green", False)
+                    q.hold("info", False)
+                    q.run(400)
                 want = [a[0] for a in APPS].index(name)
                 while row != want:
                     q.press("down" if want > row else "up", 120)
@@ -52,6 +54,8 @@ def main():
                 assert q.wait(rf"\[MENU\] background \S*{file}\.KPHB rc={rc}", 5000, at), (name, q.text()[-1500:])
                 if log:
                     assert q.wait(log, 5000, at), (name, q.text()[-1500:])
+                menu = rc < 0
+                assert menu or q.wait(r"\[MENU\] close", 3000, at), (name, q.text()[-1500:])
                 q.run(300)
 
             ok("Fx While Pressed", 1)

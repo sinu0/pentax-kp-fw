@@ -9,7 +9,7 @@
  * aperture stays, and the exposure is left where it is at the end.
  * Between pictures the app restarts the camera's auto power off timer, as a key press does; the setting is not changed.
  *
- * C:\KPHB\TIMELAPS.INI, all optional, read at each start:
+ * Settings: the AF mode button on the app in the launcher. C:\KPHB\TIMELAPS.INI, all optional, read at each start:
  *   every_s=10          5..3600 seconds from picture to picture
  *   frames=300          1..9999
  *   shutter_max_ms=0    the longest shutter (17 = 1/60, 500 = 0.5 s, 30000 = 30 s), at least 4 s shorter than every_s;
@@ -41,21 +41,23 @@ static const kphb_api_t *api;
 #define BOX_X     4u
 #define BOX_Y     298u
 #define BOX_W     410u
-#define BOX_H     76u
+#define COLS      24u          /* characters a line */
 
 typedef struct { int32_t tv, av, sv, dev; int awake; } expo_t;
 
-static const char NOT_M[] = "set the mode dial to M, the lens to A";
+static const char NOT_M[] = "dial to M, lens to A";
 static const char *why;       /* the series is over, and the reason */
 static int quit, exposing, was_on, raw_prev = 1, dial = 1;   /* dial: the turn that makes the shutter faster */
 static uint32_t *fb, gui_fb, frames, taken;
 static int taken_over;
-static char line[3][52];
+static uint32_t state = HUD_READY;
+static char line[2][52], light_text[52];   /* for the log */
 
 /* The text over the status screen: a copy of the GUI's picture with our box in it, shown in its place on OSD1. The GUI's
  * own memory is only read; when it shows its next picture ours is gone, and the next call copies that one. */
 static void hud(int on) {
-    static char seen[3][52];
+    static char seen[2][52];
+    static uint32_t seen_state;
     uint32_t w, h, pitch, sa = api->osd_get_fb(&w, &h, &pitch);
     int same = 1;
     if (gui_mode_id() != MODE_STATUS) return;
@@ -71,10 +73,9 @@ static void hud(int on) {
         if (seen[0][i] != line[0][i]) same = 0;
         seen[0][i] = line[0][i];
     }
-    if (same) return;
-    box(fb, BOX_X, BOX_Y, BOX_W, BOX_H, 0xFF101420u);
-    box(fb, BOX_X, BOX_Y, BOX_W, 2u, 0xFFFF9040u);
-    for (uint32_t i = 0; i < 3u; i++) text1(fb, BOX_X + 6u, BOX_Y + 8u + i * 22u, line[i], i ? 0xFFF0F0F0u : 0xFF60E878u);
+    if (same && state == seen_state) return;
+    seen_state = state;
+    hud_paint(fb, BOX_X, BOX_Y, BOX_W, 0xFF101420u, state, line[0], line[1]);
     api->dcache_clean(fb, W * H * 4u);
     if (sa != (uint32_t)fb && api->osd_get_fb(0, 0, 0) == sa) {   /* not when the GUI went on meanwhile */
         gui_fb = sa;
@@ -134,7 +135,7 @@ static int meter(expo_t *e, int32_t *light) {
     for (int i = 0; ; i++) {
         if (!read_expo(e)) return 0;
         if (e->awake) break;
-        if (i == 3) { why = "the meter does not wake up"; return 0; }
+        if (i == 3) { why = "the meter stays asleep"; return 0; }
         half_press(300);
         nap(300);
     }
@@ -161,7 +162,7 @@ static int click(expo_t *e, int dir) {
         }
         if (e->av != was.av) {
             key_emu(KEY_FRONT_DIAL, (uint32_t)-turn & 0xFFu);
-            why = "the front dial must turn the shutter in M";
+            why = "front dial must set Tv";
             return -1;
         }
         if (e->tv == was.tv) {
@@ -172,7 +173,7 @@ static int click(expo_t *e, int dir) {
             return 1;
         }
     }
-    why = "the front dial does not turn the shutter";
+    why = "front dial sets no Tv";
     return -1;
 }
 
@@ -183,7 +184,7 @@ static int set_iso(expo_t *e, int32_t sv) {
         if (!read_expo(e)) return 0;
         if (e->sv == sv) return 1;
     }
-    why = "the camera does not take the ISO";
+    why = "ISO was not accepted";
     return 0;
 }
 
@@ -225,28 +226,28 @@ static int take(void) {
 static int check(uint32_t every_s, uint32_t shutter_ms, uint32_t iso_max, expo_t *e) {
     uint32_t app = LENS_U32(FW_GUI_APP), helper = app ? LENS_U32(app + 0xA0u) : 0u;
     if (gui_mode_id() != MODE_STATUS || !helper) why = "needs the status screen";
-    else if (shutter_ms > (every_s - RAMP_GAP_S) * 1000u) why = "shutter_max_ms: at least 4 s shorter than every_s";
-    else if (setting_read(SET_DRIVE)) why = "set the drive mode to Single";
+    else if (shutter_ms > (every_s - RAMP_GAP_S) * 1000u) why = "longest shutter too long";
+    else if (setting_read(SET_DRIVE)) why = "set the drive to Single";
     else if (((int (*)(uint32_t))FW_AF_MODE)(helper)) why = "set the focus to MF";
     else if (read_expo(e) && (iso_max > 100u || e->sv > RAMP_ISO_100) && !setting_read(SET_ISO_STEPS))
-        why = "set Sensitivity Steps to As EV Steps";   /* else the pictures are taken at whole EV: jumps of 1 EV */
+        why = "Sens. Steps: As EV Steps";   /* else the pictures are taken at whole EV: jumps of 1 EV */
     return !why;
 }
 
 static void say_count(void) {
-    char *p = put_s(line[0], "TIME-LAPSE  ");
-    p = put_u(p, taken);
-    p = put_s(p, " of ");
-    put_u(p, frames);
+    put_u(put_s(put_u(put_s(line[0], "Time-lapse  "), taken), " of "), frames);
 }
+
+static char ev[16];   /* the change of the light since the first picture */
 
 static void say_light(const ramp_t *r, int limit) {
     int32_t ev10 = (r->light - r->first) / 52429;   /* 8 codes << 16 per EV */
-    char *p = put_s(line[1], ev10 < 0 ? "light -" : "light +");
+    char *p = put_s(light_text, ev10 < 0 ? "light -" : "light +");
     uint32_t v = (uint32_t)(ev10 < 0 ? -ev10 : ev10), whole = v / 10u;
     p = put_u(p, whole);
     p = put_s(p, ".");
     p = put_u(p, v - whole * 10u);
+    put_s(put_s(ev, limit ? "at limit" : light_text + 6), limit ? "" : " EV");
     int way = ramp_trend(r);
     p = put_s(p, way > 0 ? " EV, rising" : way < 0 ? " EV, falling" : " EV, steady");
     if (limit) put_s(p, ", at the limit");
@@ -256,7 +257,7 @@ static void say_light(const ramp_t *r, int limit) {
 static void follow(ramp_t *r, expo_t *e) {
     int32_t light, sv = 0;
     if (!wait_status(20000u)) {
-        if (!quit) why = "the status screen is gone";
+        if (!quit) why = "status screen is gone";
         return;
     }
     if (!meter(e, &light)) return;
@@ -266,11 +267,11 @@ static void follow(ramp_t *r, expo_t *e) {
         if (click(e, step == RAMP_FASTER ? 1 : -1) == 0) step = RAMP_LIMIT;
     }
     say_light(r, step == RAMP_LIMIT);
-    api->printf("[TIMELAPS] %s: next tv=%u sv=%u\n", line[1], (uint32_t)e->tv, (uint32_t)e->sv);
+    api->printf("[TIMELAPS] %s: next tv=%u sv=%u\n", light_text, (uint32_t)e->tv, (uint32_t)e->sv);
 }
 
 static void series(void) {
-    static char buf[512];
+    static char buf[1024];
     static ramp_t r;
     expo_t e;
     int32_t light;
@@ -286,29 +287,29 @@ static void series(void) {
     if (!check(every_s, shutter_ms, iso_max, &e)) return;
     api->printf("[TIMELAPS] start every=%u frames=%u shutter_max=%u ms iso_max=%u\n", every_s, frames, shutter_ms, iso_max);
     say_count();
-    put_s(line[1], "checking the meter and the front dial");
-    line[2][0] = 0;
+    put_s(line[1], "checking the camera");
+    ev[0] = 0;
+    state = HUD_ON;
     hud(1);
     /* one click there and back, away from the end of the range: a wrong setup must fail now, not at dusk */
     if (!meter(&e, &light)) return;
     const int32_t tv = e.tv, dir = tv > RAMP_TV_1S ? -1 : 1;
     int moved = click(&e, dir);
-    if (moved > 0 && click(&e, -dir) >= 0 && e.tv != tv) why = "the front dial does not turn the shutter";
+    if (moved > 0 && click(&e, -dir) >= 0 && e.tv != tv) why = "front dial sets no Tv";
     ramp_init(&r, every_s, shutter_ms * 1000u, iso_max, setting_read(SET_EV_STEPS) == 1u ? 3 : 2);
-    line[1][0] = 0;
     uint32_t due = api->ticks_ms();
     while (!why) {
         int32_t left = (int32_t)(due - api->ticks_ms());
         if (left > 0 && !quit) {
-            put_s(put_u(put_s(line[2], "next picture in "), ((uint32_t)left + 999u) / 1000u), " s   RAW: stop");
+            put_s(put_s(put_u(put_s(line[1], "next in "), ((uint32_t)left + 999u) / 1000u), " s  "), ev[0] ? ev : "RAW: stop");
             hud(1);
             nap(left < 20 ? (uint32_t)left : 20u);   /* until then our box is off after the camera has drawn its screen again */
             continue;
         }
-        if (!wait_status(60000u)) { if (!quit) why = "the status screen is gone"; }   /* a menu may be open for a minute */
+        if (!wait_status(60000u)) { if (!quit) why = "status screen is gone"; }   /* a menu may be open for a minute */
         if (quit) why = "stopped";
         if (why) break;
-        put_s(line[2], "picture   RAW: stop");
+        put_s(line[1], "picture   RAW: stop");
         hud(1);
         uint32_t now = api->ticks_ms();
         if ((int32_t)(now - due) > 1000) due = now;   /* late: the rest moves too, no burst to catch up */
@@ -324,7 +325,7 @@ static void series(void) {
         if (taken == frames) why = "done";
         /* the exposure, then as long again for the dark frame, then the file */
         uint32_t busy = (uint32_t)ramp_pow(RAMP_TV_1S - e.tv) / 1000u * 2u + 20000u;
-        if (!wait_status(busy) && !quit && !why) why = "the camera does not come back";
+        if (!wait_status(busy) && !quit && !why) why = "camera does not return";
         if (!why && !quit) follow(&r, &e);
     }
 }
@@ -336,16 +337,15 @@ void app_main(const kphb_api_t *a) {
     fb = (uint32_t *)api->alloc(W * H * 4u);
     if (!fb) return;
     api->printf("[TIMELAPS] running\n");
-    put_s(line[0], "TIME-LAPSE  ready");
-    put_s(line[1], "M, MF, status screen; KPHB/TIMELAPS.INI");
-    put_s(line[2], "RAW: start");
+    put_s(line[0], "Time-lapse");
+    put_s(line[1], "M and MF   RAW: start");
     uint32_t said = api->ticks_ms();
     while (!api->stop_requested()) {
         if (raw_pressed() && !gui_paused(api)) {
             series();
             api->printf("[TIMELAPS] over: %s, %u of %u\n", why, taken, frames);
             put_s(line[1], why);
-            put_s(line[2], "RAW: start");
+            state = HUD_READY;
             said = api->ticks_ms();
         }
         hud(api->ticks_ms() - said < 15000u || (!quit && taken && taken < frames));   /* cut short: the reason stays to be read */

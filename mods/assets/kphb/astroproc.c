@@ -213,11 +213,11 @@ static int load_dng(pic_t *p) {
     static dev_t v;
     static uint16_t row[2][16384];
     uint32_t sz = 0;
-    if (!dcim_scan(&dcim)) { put_s(status, "No DNG in the last DCIM folder and no C:\\KPHB\\ASTRO\\IN.PPM"); return 0; }
+    if (!dcim_scan(&dcim)) { put_s(status, "No DNG in the newest DCIM folder"); return 0; }
     dcim_path(&dcim, dcim.n - 1u, path);
     uint8_t *b = load(path, MAX_DNG, &sz);
     if (!b) { put_s(put_s(status, "Cannot read "), path); return 0; }
-    if (!dng_open(b, sz, &d)) { api->free(b); put_s(put_s(status, "Not a raw picture this app knows: "), path); return 0; }
+    if (!dng_open(b, sz, &d)) { api->free(b); put_s(put_s(status, "Unknown file: "), path); return 0; }
     dev_start(&v, &d, b, sz);
     p->w = v.w;
     p->h = v.h;
@@ -236,7 +236,7 @@ static int load_dng(pic_t *p) {
     api->free(b);
     if (!ok) {
         if (p->file) api->free(p->file);
-        put_s(put_s(status, p->file ? "Damaged file: " : "Not enough memory for "), path);
+        put_s(put_s(status, p->file ? "Damaged file: " : "No memory: "), path);
         p->file = 0;
         return 0;
     }
@@ -390,7 +390,7 @@ static int run_process(const uint8_t lv[6]) {
 static void draw(int sel, const uint8_t lv[6]) {
     fill(0, 0, W, H, C_BG);
     fill(0, 0, W, 48, C_BAR);
-    text(16, 8, "Astrophoto Image Processing", C_TEXT, 2);
+    text(16, 8, "Astro Process", C_TEXT, 2);
 
     char num[8];
     for (int i = 0; i < 6; i++) {
@@ -408,9 +408,9 @@ static void draw(int sel, const uint8_t lv[6]) {
         text(644, y + 4, num, fg, 2);
     }
 
-    text(20, 366, "The last DNG shot  ->  C:\\KPHB\\ASTRO\\ASnnnn.JPG, half size (IN.PPM -> OUT.PPM)", C_DIM, 1);
-    text(20, H - 56, status, C_OK, 1);
-    text(20, H - 30, "UP/DOWN select   LEFT/RIGHT level (0..5)   OK process   ERASE/MENU back", C_DIM, 1);
+    text(16, 356, "From the last DNG shot, half its size", C_DIM, 2);
+    text(16, H - 88, status, C_OK, 2);
+    text(16, H - 40, "OK start   LEFT/RIGHT change   MENU back", C_SEL, 2);
     api->dcache_clean(fb, W * H * 4u);
     api->osd_set_fb((uint32_t)fb, W, H, KPHB_LCD_PITCH);
 }
@@ -438,7 +438,7 @@ void app_main(const kphb_api_t *a) {
     int sel = 0;
     uint8_t lv[6];
     lv[0] = 3; lv[1] = 3; lv[2] = 2; lv[3] = 3; lv[4] = 4; lv[5] = 3;
-    put_s(status, "Ready (K-3 III v2.20 / K-1 II v2.51 6-stage Astro Filter)");
+    status[0] = 0;
     api->printf("[ASTROPROC] open\n");
     draw(sel, lv);
     wait_release();
@@ -458,7 +458,7 @@ void app_main(const kphb_api_t *a) {
                 else if (k == 2 && lv[sel] > 0u) lv[sel]--;
                 else if (k == 3 && lv[sel] < 5u) lv[sel]++;
                 else if (k == 4) {
-                    put_s(status, "Processing Astrophoto 6-stage pipeline...");
+                    put_s(status, "Working...");
                     draw(sel, lv);
                     run_process(lv);
                     wait_release();

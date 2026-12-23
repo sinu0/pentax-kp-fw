@@ -215,7 +215,7 @@ def main(*groups):
 
 
 def toggle_app(q: Session) -> None:
-    """Launcher (GREEN+INFO): OK on MJPEG Video starts or stops it, MENU closes."""
+    """Launcher (GREEN+INFO): OK on MJPEG Video starts or stops it and closes the launcher."""
     at_m = len(q.log)
     q.hold("green")
     q.hold("info")
@@ -223,9 +223,8 @@ def toggle_app(q: Session) -> None:
     q.hold("green", False)
     q.hold("info", False)
     q.run(400)
-    for k in ("ok", "menu"):
-        q.press(k, 120)
-        q.run(300)
+    q.press("ok", 120)   # starts or stops it and closes the launcher
+    q.run(1000)
 
 
 def press_raw(q: Session) -> None:
@@ -272,8 +271,6 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
     at = len(q.log)
     toggle()
     assert q.wait(r"\[MJPEG\] started preset=0", 5000, at), q.text()[-1500:]
-    q.run(500)
-    q.press("menu", 150)
     q.run(500)
 
     word = read_u32(q, 0x406795CC)
@@ -442,8 +439,6 @@ def run_ring_burst_steps(q: Session, sd: Path, clip: Path) -> None:
     toggle_app(q)
     assert q.wait(r"\[MJPEG\] started preset=5", 5000, at), q.text()[-1500:]
     q.run(500)
-    q.press("menu", 150)
-    q.run(500)
     at = len(q.log)
     q.hold("live")
     assert q.wait(r"New Mode Id 3$", 20_000, at), q.text()[-2000:]
@@ -515,8 +510,6 @@ def run_ring_burst_steps(q: Session, sd: Path, clip: Path) -> None:
     toggle_app(q)
     assert q.wait(r"\[MJPEG\] started preset=12", 5000, at), q.text()[-1500:]
     q.run(500)
-    q.press("menu", 150)
-    q.run(500)
     w_rot = read_u32(q, 0x4067495C)
     assert w_rot == 0xE3A05002, f"3k_rot=1 did not patch 0x4067495C: 0x{w_rot:08x}"
     print(f"  ok  3k_rot=1 patched CreateRecipeSequence 0x4067495C -> 0x{w_rot:08x}")
@@ -578,8 +571,6 @@ def run_error_steps(q: Session, sd: Path, clip: Path) -> None:
     (sd / "KPHB/MJPEG.INI").write_text("preset=12\r\n", newline="")
     toggle_app(q)
     assert q.wait(r"\[MJPEG\] started preset=12", 5000), q.text()[-1500:]
-    q.press("menu", 150)
-    q.run(500)
     q.hold("live")
     assert q.wait(r"New Mode Id 3$", 20_000), q.text()[-2000:]
     q.run(1500)
@@ -658,8 +649,6 @@ def run_prerec_steps(q: Session, sd: Path, clip: Path) -> None:
     (sd / "KPHB/MJPEG.INI").write_text("preset=12\r\nprerec_s=1\r\n", newline="")
     toggle_app(q)
     assert q.wait(r"\[MJPEG\] started preset=12", 5000), q.text()[-1500:]
-    q.press("menu", 150)
-    q.run(500)
     q.hold("live")
     assert q.wait(r"New Mode Id 3$", 20_000), q.text()[-2000:]
     q.run(1500)
@@ -739,8 +728,6 @@ def run_motion_steps(q: Session, sd: Path, clip: Path) -> None:
     (sd / "KPHB/MJPEG.INI").write_text("preset=12\r\nprerec_s=3\r\nmotion=5\r\n", newline="")
     toggle_app(q)
     assert q.wait(r"\[MJPEG\] started preset=12", 5000), q.text()[-1500:]
-    q.press("menu", 150)
-    q.run(500)
     q.hold("live")
     assert q.wait(r"New Mode Id 3$", 20_000), q.text()[-2000:]
     q.run(1500)
@@ -811,8 +798,6 @@ def run_sound_steps(q: Session, sd: Path, clip: Path) -> None:
         (sd / "KPHB/MJPEG.INI").write_text(ini, newline="")
         toggle_app(q)
         assert q.wait(r"\[MJPEG\] started preset", 5000, at), q.text()[-1500:]
-        q.press("menu", 150)
-        q.run(500)
         at = len(q.log)
         q.hold(lever)
         assert q.wait(r"New Mode Id 3$", 20_000, at), q.text()[-2000:]

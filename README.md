@@ -74,7 +74,7 @@ Unmount the card. Take the battery out, put the card in and leave the **card doo
 
 **3. Open the launcher**
 
-Put the card in, close the door, switch the camera on and hold **GREEN + INFO**. INFO changes the tab, the arrows choose, OK starts.
+Put the card in, close the door, switch the camera on and hold the **AF mode button and INFO** (or GREEN + INFO). INFO changes the tab, the arrows choose, OK starts, the AF mode button opens the settings of an app.
 
 | Group | Apps |
 |---|---|

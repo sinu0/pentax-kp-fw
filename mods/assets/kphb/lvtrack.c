@@ -12,68 +12,15 @@
  */
 #include <stdint.h>
 #include "kphb_api.h"
-#include "font8x16.h"
-
-#define LCD_MAIN  0x200C4000u
-#define LCD_OSD0  0x200C6000u
-#define R(a)      (*(volatile uint32_t *)(a))
-#define TRG       0x100u
-#define IDT       0x200u
-#define TISIZE    0x204u
-#define M_ISIZE   0x204u
-#define M_YSA0    0x210u
-#define M_YHGA    0x240u
-#define O_ISIZE0  0x400u
-#define O_SA0     0x440u
-#define O_HGA0    0x4C0u
-#define O_AREN    0x540u
-
-#define W 720u
-#define H 480u
-#define Y_PITCH 0x780u
+#include "kphb_lvosd.h"
 
 #define TPL_SZ   24
 #define TPL_HALF (TPL_SZ / 2)
 #define SRCH_RAD 36
 #define MARGIN   40
 
-#define HUD_X 16u
-#define HUD_Y 40u
-#define HUD_W 268u
-#define HUD_H 86u
-
 static const kphb_api_t *api;
 static uint8_t tpl[TPL_SZ * TPL_SZ];
-
-static int in_liveview(void) {
-    return (R(LCD_MAIN + TRG) & 3u) == 3u && R(LCD_MAIN + IDT) == 4u &&
-           R(LCD_MAIN + M_ISIZE) == ((H << 16) | W) && R(LCD_MAIN + M_YHGA) == Y_PITCH;
-}
-
-static void osd0_show(uint32_t *fb) {
-    R(LCD_OSD0 + IDT) = 0u;
-    R(LCD_OSD0 + TISIZE) = (H << 16) | W;
-    R(LCD_OSD0 + O_ISIZE0) = (H << 16) | W;
-    R(LCD_OSD0 + O_HGA0) = W * 4u;
-    R(LCD_OSD0 + O_SA0) = (uint32_t)fb;
-    R(LCD_OSD0 + O_AREN) = 1u;
-    R(LCD_OSD0 + TRG) = 1u;
-}
-
-static uint32_t udiv(uint32_t n, uint32_t d) {
-    if (!d) return 0u;
-    uint32_t q = 0u, r = 0u;
-    for (int i = 31; i >= 0; i--) {
-        r = (r << 1) | ((n >> i) & 1u);
-        if (r >= d) { r -= d; q |= 1u << i; }
-    }
-    return q;
-}
-
-static void box(uint32_t *fb, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t c) {
-    for (uint32_t j = y; j < y + h && j < H; j++)
-        for (uint32_t i = x; i < x + w && i < W; i++) fb[j * W + i] = c;
-}
 
 static void rect_outline(uint32_t *fb, int cx, int cy, int half, uint32_t c) {
     int x0 = cx - half, y0 = cy - half, x1 = cx + half, y1 = cy + half;
@@ -88,25 +35,6 @@ static void rect_outline(uint32_t *fb, int cx, int cy, int half, uint32_t c) {
     /* Center crosshair */
     box(fb, (uint32_t)(cx - 5), (uint32_t)cy, 11u, 1u, c);
     box(fb, (uint32_t)cx, (uint32_t)(cy - 5), 1u, 11u, c);
-}
-
-static void text1(uint32_t *fb, uint32_t x, uint32_t y, const char *s, uint32_t c) {
-    for (; *s && x + 8u <= W; s++, x += 8u) {
-        unsigned ch = (unsigned char)*s;
-        if (ch < 32u || ch > 126u) ch = '?';
-        const unsigned char *g = g_font8x16[ch - 32u];
-        for (uint32_t r = 0; r < 16u; r++)
-            for (uint32_t b = 0; b < 8u; b++)
-                if (g[r] & (0x80u >> b)) fb[(y + r) * W + (x + b)] = c;
-    }
-}
-
-static char *put_s(char *p, const char *s) { while (*s) *p++ = *s++; *p = 0; return p; }
-static char *put_u(char *p, uint32_t v) {
-    char tmp[12]; int n = 0;
-    do { uint32_t q = udiv(v, 10u); tmp[n++] = (char)('0' + (v - q * 10u)); v = q; } while (v);
-    while (n) *p++ = tmp[--n];
-    *p = 0; return p;
 }
 
 /* 0 = too flat to follow: every plain place looks the same, and the box would wander off with a perfect match */
@@ -196,7 +124,7 @@ void app_main(const kphb_api_t *a) {
     for (uint32_t i = 0; i < W * H; i++) fb[i] = 0u;
     api->dcache_clean(fb, W * H * 4u);
 
-    int mine = 0, locked = 0, flat = 0;
+    int mine = 0, was = 0, locked = 0, flat = 0;
     int tx = (int)(W / 2u), ty = (int)(H / 2u);
     int prev_x = tx, prev_y = ty;
     uint8_t prev_raw = 0;
@@ -205,23 +133,14 @@ void app_main(const kphb_api_t *a) {
 
     while (!api->stop_requested()) {
         api->sleep_ms(60);
-        if (!in_liveview()) {
-            if (mine && R(LCD_OSD0 + O_SA0) == (uint32_t)fb) R(LCD_OSD0 + O_AREN) = 0u;
-            mine = 0;
+        if (!osd0_hold(fb, &mine)) {
             locked = 0;
             prev_raw = 0;
+            was = 0;
             continue;
         }
-        if (!mine) {
-            osd0_show(fb);
-            mine = 1;
-            api->printf("[LVTRACK] on OSD0\n");
-        } else if (R(LCD_OSD0 + O_SA0) != (uint32_t)fb) {
-            mine = 0;
-            continue;
-        } else if (!(R(LCD_OSD0 + O_AREN) & 1u) || (R(LCD_OSD0 + TRG) & 3u) != 3u) {
-            osd0_show(fb);
-        }
+        if (!was) api->printf("[LVTRACK] on OSD0\n");
+        was = 1;
 
         const uint8_t *yplane = (const uint8_t *)R(LCD_MAIN + M_YSA0);
         if ((uint32_t)yplane < 0x40000000u) continue;
@@ -252,25 +171,13 @@ void app_main(const kphb_api_t *a) {
         rect_outline(fb, tx, ty, TPL_HALF + 6, col);
         prev_x = tx; prev_y = ty;
 
-        /* Draw HUD */
-        box(fb, HUD_X, HUD_Y, HUD_W, HUD_H, 0xB8101420u);
-        box(fb, HUD_X, HUD_Y, HUD_W, 2u, 0xFF50F070u);
-        text1(fb, HUD_X + 8u, HUD_Y + 6u, "LV SUBJECT TRACKER (SAD)", 0xFF50F070u);
-        char line[40], *p;
-        if (locked) {
-            p = put_s(line, "LOCK xy=("); p = put_u(p, (uint32_t)tx); *p++ = ',';
-            p = put_u(p, (uint32_t)ty); put_s(p, ")");
-            text1(fb, HUD_X + 8u, HUD_Y + 28u, line, 0xFFF0F0F0u);
-            p = put_s(line, "ERR(MAD):"); p = put_u(p, mad); put_s(p, "  RAW=relock");
-            text1(fb, HUD_X + 8u, HUD_Y + 50u, line, 0xFF90D0FFu);
-        } else {
-            text1(fb, HUD_X + 8u, HUD_Y + 28u, flat ? "No detail there, press RAW" : "Aim center, press RAW", 0xFFF0D060u);
-            text1(fb, HUD_X + 8u, HUD_Y + 50u, "24x24 integer SAD tracker", 0xFF90A0B0u);
-        }
+        /* painted every time: the frame around the subject may cross it */
+        if (locked) hud_paint(fb, HUD_X, HUD_Y, HUD_W, HUD_BG, mad < 38u ? HUD_ON : HUD_READY, mad < 38u ? "Following" : "Lost it", "RAW: lock on the middle again");
+        else hud_paint(fb, HUD_X, HUD_Y, HUD_W, HUD_BG, HUD_READY, "LV Tracker", flat ? "Nothing to hold on to there" : "RAW: lock on the middle");
         api->dcache_clean(fb, W * H * 4u);
     }
 
-    if (mine && R(LCD_OSD0 + O_SA0) == (uint32_t)fb) R(LCD_OSD0 + O_AREN) = 0u;
+    osd0_release(fb);
     api->free(fb);
     api->printf("[LVTRACK] stopped\n");
 }

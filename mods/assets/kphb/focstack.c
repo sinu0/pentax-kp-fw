@@ -33,10 +33,6 @@
 #define MAX_SHOTS  99u
 #define SHOT_MS    180000u  /* longest wait for live view after a shot: 30 s exposure, its dark frame, review */
 
-#define BOX_X 16u
-#define BOX_Y 330u
-#define BOX_W 440u
-#define BOX_H 84u
 #define IDLE_MS    60000u   /* the focus keys close by themselves: the camera's auto power off waits meanwhile */
 
 typedef struct {
@@ -46,9 +42,9 @@ typedef struct {
 
 static const kphb_api_t *api;
 #include "kphb_shoot.h"
-static uint32_t *fb, *work;   /* work: the box is composed here, so the screen never shows half of it */
+static uint32_t *fb, state = HUD_READY;
 static int mine, was_on, raw_up, quit;
-static char line[3][64];
+static char line[2][64];
 static int32_t range;   /* set with INFO; kept until the app stops */
 
 /* --- configuration --- */
@@ -85,37 +81,21 @@ static void load_config(cfg_t *c) {
 
 /* --- the box --- */
 
-static void hud(void) {
-    static char seen[3][64];
-    int was = mine, same = 1;
-    if (!osd0_hold(fb, &mine)) return;
-    for (uint32_t i = 0; i < sizeof(line); i++) {
-        if (seen[0][i] != line[0][i]) same = 0;
-        seen[0][i] = line[0][i];
-    }
-    if (same && was) return;
-    box(work, 0, 0, BOX_W, BOX_H, 0xB8101420u);
-    box(work, 0, 0, BOX_W, 2u, 0xFF40B8FFu);
-    text1(work, 8u, 8u, line[0], 0xFF60E878u);
-    text1(work, 8u, 34u, line[1], 0xFFF0F0F0u);
-    text1(work, 8u, 58u, line[2], 0xFFC0C8D0u);
-    for (uint32_t y = 0; y < BOX_H; y++)
-        for (uint32_t x = 0; x < BOX_W; x++) fb[(BOX_Y + y) * W + BOX_X + x] = work[y * W + x];
-    api->dcache_clean(fb + BOX_Y * W, BOX_H * W * 4u);
-}
+static void hud(void) { hud_show(api, fb, &mine, state, line[0], line[1]); }
 
 static char *put_plan(char *p, const cfg_t *c) {
-    p = put_u(p, c->shots);
-    p = put_s(p, range ? c->shots < MAX_SHOTS ? " shots over the range, step " : " shots (range cut), step " : " shots, step ");
+    p = put_s(put_u(p, c->shots), range && c->shots == MAX_SHOTS ? " shots (cut), step " : " shots, step ");
     return put_i(p, c->step);
 }
 
-static void say_idle(const char *head) {
+/* what: 0 = the plan and the key */
+static void say_idle(const char *what) {
     static cfg_t c;
     load_config(&c);
-    put_s(put_s(line[0], "FOCUS STACK  "), head);
-    put_plan(line[1], &c);
-    put_s(line[2], "RAW: focus keys");
+    state = HUD_READY;
+    put_s(line[0], "Focus stack");
+    if (what) put_s(line[1], what);
+    else put_s(put_plan(line[1], &c), "  RAW: focus");
 }
 
 /* --- the stack --- */
@@ -189,12 +169,9 @@ static int32_t run_stack(const char **why_out) {
                 if ((rc = lens_drive(c.step)) != LENS_OK) { why = lens_text(rc); break; }
                 pos += c.step;
             }
-            char *p = put_s(line[0], "FOCUS STACK  shot ");
-            p = put_u(p, i + 1u);
-            p = put_s(p, " of ");
-            put_u(p, c.shots);
-            put_plan(line[1], &c);
-            put_s(line[2], "RAW: stop");
+            put_u(put_s(put_u(put_s(line[0], "Shot "), i + 1u), " of "), c.shots);
+            put_s(line[1], "RAW: stop");
+            state = HUD_REC;
             if (!pause_ms(c.delay_ms)) { why = "stopped"; break; }
             api->printf("[FOCSTACK] shot %u/%u pos=%d\n", i + 1u, c.shots, pos);
             if (!shoot(200u, nap, 1)) { why = "no shot (card full?)"; break; }
@@ -203,7 +180,7 @@ static int32_t run_stack(const char **why_out) {
         }
     }
     if (c.ret_zero && pos) {   /* also after a stop: the last shot may still be on its way to the card */
-        put_s(line[2], "lens going back");
+        put_s(line[1], "The lens goes back");
         rc = wait_lv(SHOT_MS, 0);
         if (rc == LENS_OK) rc = lens_move(-pos, &pos);
     }
@@ -234,6 +211,8 @@ static uint32_t sharpness(void) {
 static const uint8_t KEYS[] = {KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_LEFT, KPHB_KEY_RIGHT, KPHB_KEY_OK, KPHB_KEY_INFO,
                                KPHB_KEY_RAW, KPHB_KEY_ERASE, KPHB_KEY_MENU};
 #define N_KEYS sizeof(KEYS)
+#define HOW        "LEFT/RIGHT move  UP/DOWN step"      /* until the first key */
+#define KEYS_TEXT  "OK back  INFO range  RAW shoot"
 
 /* the camera must not see the end of our key presses when it runs again */
 static void wait_release(void) {
@@ -252,13 +231,15 @@ static int focus_keys(void) {
     uint8_t prev[N_KEYS];
     int32_t pos = 0;
     uint32_t best = 1, pct = 100, idle = 0, start = 0;
-    const char *note = "";
+    const char *note = HOW;
+    char plan[64];
+    state = HUD_ON;
     static cfg_t c;
     int on = api->key_is_down(KPHB_KEY_MAIN) != 0u;
-    int state = lens_ready();
-    if (state != LENS_OK && state != LENS_BUSY) {
-        say_idle(lens_text(state));
-        api->printf("[FOCSTACK] %s\n", lens_text(state));
+    int lens = lens_ready();
+    if (lens != LENS_OK && lens != LENS_BUSY) {
+        say_idle(lens_text(lens));
+        api->printf("[FOCSTACK] %s\n", lens_text(lens));
         return 0;
     }
     api->camera_pause(1);
@@ -267,7 +248,7 @@ static int focus_keys(void) {
     for (uint32_t k = 0; k < N_KEYS; k++) prev[k] = 1;
     for (uint32_t t = 0; idle < IDLE_MS && !start && !api->stop_requested(); t++, idle += 20u) {
         if (!in_liveview() || (on && !api->key_is_down(KPHB_KEY_MAIN))) break;
-        int key = -1, menu = api->key_is_down(KPHB_KEY_GREEN);   /* GREEN+INFO: the launcher */
+        int key = -1, menu = api->key_is_down(KPHB_KEY_AFMODE) || api->key_is_down(KPHB_KEY_GREEN);   /* with INFO: the launcher */
         for (uint32_t k = 0; k < N_KEYS; k++) {
             uint8_t d = api->key_is_down(KEYS[k]) != 0u;
             if (d && !prev[k]) key = (int)k;
@@ -280,7 +261,7 @@ static int focus_keys(void) {
         if (key >= 0 && !menu) {
             int32_t way = 0;
             idle = 0;
-            note = "";
+            note = KEYS_TEXT;
             if (key >= 7) break;
             if (key == 0 && step > 0u) step--;
             if (key == 1 && step + 1u < sizeof(STEPS) / sizeof(STEPS[0])) step++;
@@ -290,6 +271,8 @@ static int focus_keys(void) {
             if (key == 5) {
                 range = pos;
                 load_config(&c);
+                put_s(put_plan(plan, &c), "  RAW: go");
+                note = plan;
                 api->printf("[FOCSTACK] range %d: shots=%u step=%d\n", range, c.shots, c.step);
             }
             if (key == 6) start = 1;
@@ -304,16 +287,12 @@ static int focus_keys(void) {
             if (s > best) best = s;
             for (pct = 0; (pct + 1u) * best <= s * 100u; pct++) {}
         }
-        char *p = put_s(line[0], "FOCUS ");
+        char *p = put_s(line[0], "Focus ");
         if (pos > 0) *p++ = '+';
-        p = put_i(p, pos);
-        p = put_s(p, "  step ");
-        p = put_i(p, STEPS[step]);
-        p = put_s(p, "  sharp ");
-        p = put_u(p, pct);
-        put_s(p, "%");
-        put_s(line[1], *note ? note : "< > move  UP/DN step  OK start point  INFO set range");
-        put_s(put_plan(put_s(line[2], "RAW: "), &c), "  ERASE: close");
+        p = put_s(put_i(p, pos), "  step ");
+        p = put_s(put_i(p, STEPS[step]), "  sharp ");
+        put_s(put_u(p, pct), "%");
+        put_s(line[1], note);
         hud();
         api->sleep_ms(20);
     }
@@ -328,38 +307,34 @@ void app_main(const kphb_api_t *a) {
     api = a;
     if (!KPHB_HAS(api, stop_requested)) return;
     fb = (uint32_t *)api->alloc(W * H * 4u);
-    work = (uint32_t *)api->alloc(W * BOX_H * 4u);
-    if (!fb || !work) {
-        if (fb) api->free(fb);
-        if (work) api->free(work);
-        return;
-    }
+    if (!fb) return;
     for (uint32_t i = 0; i < W * H; i++) fb[i] = 0u;
     api->dcache_clean(fb, W * H * 4u);
 
-    say_idle("ready");
+    say_idle(0);
     api->printf("[FOCSTACK] running: %s\n", line[1]);
     int prev = 1;
     while (!api->stop_requested()) {
         int raw = api->key_is_down(KPHB_KEY_RAW) && !api->key_is_down(KPHB_KEY_GREEN);
         if (raw && !prev && !gui_paused(api)) {
-            const char *why = "ready";
+            const char *why = 0;
             int32_t left = 0;
             if (focus_keys()) {
                 left = run_stack(&why);
                 say_idle(why);
             } else if (lens_ready() == LENS_OK) {
-                say_idle("ready");
+                say_idle(0);
             }
-            if (left) put_s(put_i(put_s(line[1], "the lens is "), left), " from the start");
+            state = HUD_READY;
+            if (left) put_s(put_i(put_s(line[1], "The lens is "), left), " from the start");
             raw = 1;
         }
         prev = raw;
+        if (kphb_menu_closed(api)) say_idle(0);
         hud();
         api->sleep_ms(50);
     }
     osd0_release(fb);
     api->free(fb);
-    api->free(work);
     api->printf("[FOCSTACK] stopped\n");
 }

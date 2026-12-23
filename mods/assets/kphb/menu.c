@@ -3,9 +3,12 @@
  *
  * Sleeps in 50 ms steps. GREEN + INFO held for 300 ms (not while the shutter is pressed) opens the menu: the stock
  * camera tasks are paused (api->camera_pause), the menu draws on its own OSD1 buffer, and closes with MENU or ERASE
- * (or the power switch) back to the camera.
+ * (or the power switch) back to the camera. AF mode button + INFO does the same: unlike GREEN, which sets the exposure
+ * in M, that button alone does nothing in the camera.
  *   Apps tab: the entries of C:\KPHB\APPS.INI ([Name] / bin= / desc= / bg=1); OK runs one (api->exec_kphb) and
- *   comes back; a bg=1 app (an overlay) starts in the background instead (api->spawn_kphb) and OK again stops it.
+ *   comes back; a bg=1 app (an overlay) starts in the background instead (api->spawn_kphb), OK again stops it, and
+ *   either way the menu closes. AF mode button (or GREEN): the app's settings (kphb_prefs.h), written to its INI file.
+ *   In live view the AF mode button alone opens the settings of the app that runs there.
  *   Mods tab: the runtime mods as PATCHER.KPHB holds them (kphb_mods.h): OK turns one on/off and LEFT/RIGHT change
  *   its value, both at once in RAM; "Save" keeps the choice for the next start (C:\KPHB\MODS.INI); "All off".
  *   Info tab: board version, uptime, mods on, running apps and the keys held now (a live key tester).
@@ -18,12 +21,13 @@
 #include <stdint.h>
 #include "kphb_mods.h"
 #include "kphb_shell.h"
+#include "kphb_prefs.h"
 #include "font8x16.h"
 
 #define W        KPHB_LCD_W
 #define H        KPHB_LCD_H
 #define MAX_APPS 32
-#define VIS_ROWS 9
+#define VIS_ROWS 7
 #define N_TABS   5
 #define HOLD_MS  300u
 
@@ -43,7 +47,7 @@ static uint32_t retakes;   /* times OSD1 was found on another buffer (a stock fl
 typedef struct {
     char name[24];
     char bin[64];
-    char desc[168];   /* two lines on the screen */
+    char desc[168];   /* three lines on the screen */
     char group[12];   /* group=Video: LEFT/RIGHT go from group to group */
     int bg;   /* bg=1: runs in the background beside the camera (overlays) */
     int autorun;   /* auto=1: such a background app starts by itself after power-on */
@@ -231,15 +235,119 @@ static int group_step(int sel, int dir) {
     return sel;
 }
 
-/* A description in two lines of 84 characters, cut at a space */
-static void draw_desc(const char *s) {
-    char l[85];
-    uint32_t n = 0, cut = 0;
-    for (; s[n] && n < 84u; n++) if (s[n] == ' ') cut = n;
-    if (!s[n] || !cut) cut = n;
-    copy_str(l, s, cut, sizeof(l));
-    text(24, H - 88, l, C_DIM, 1);
-    if (s[cut]) text(24, H - 72, s + cut + (s[cut] == ' '), C_DIM, 1);
+/* A description or a message in three lines of 43 characters, cut at a space */
+static void draw_desc(const char *s, uint32_t c) {
+    for (int y = 322; *s && y < 400; y += 32) {
+        char l[44];
+        uint32_t n = 0, cut = 0;
+        for (; s[n] && n < 43u; n++) if (s[n] == ' ') cut = n;
+        if (!s[n] || s[n] == ' ' || !cut) cut = n;
+        copy_str(l, s, cut, sizeof(l));
+        text(16, y, l, c, 2);
+        s += cut + (s[cut] == ' ');
+    }
+}
+
+static void draw_keys(const char *s) { text(16, H - 40, s, C_SEL, 2); }
+
+/* --- Settings of an app --- */
+
+static const pref_file_t *prefs_of(const app_t *a) {
+    for (uint32_t i = 0; i < PREF_N_FILES; i++)
+        if (contains_ci(a->bin, PREF_FILES[i].app)) return &PREF_FILES[i];
+    return 0;
+}
+
+static void draw_prefs(const app_t *a, const pref_file_t *f, char *ini, const int *at, uint32_t sel) {
+    fb = shown == bufs[0] ? bufs[1] : bufs[0];
+    fill(0, 0, W, H, C_BG);
+    fill(0, 0, W, 48, C_BAR);
+    text(16, 8, a->name, C_TEXT, 2);
+    for (uint32_t i = 0; i < PREFS_ROWS && f->rows[i].key; i++) {
+        const pref_t *r = &f->rows[i];
+        const int y = 72 + (int)i * 52;
+        const uint32_t c = i == sel ? C_DARK : C_TEXT;
+        char val[24];
+        uint32_t n = 0;
+        const char *v = at[i] < 0 ? pref_value(ini, r->key, &n) : pref_item(r->names ? r->names : r->values, at[i], &n);
+        copy_str(val, v ? v : "", n, sizeof(val));
+        if (i == sel) fill(8, y, W - 16, 44, C_SEL);
+        text(24, y + 6, r->label, c, 2);
+        text(376, y + 6, val, c, 2);
+        if (i == sel) text(352, y + 6, "<", c, 2), text(W - 32, y + 6, ">", c, 2);
+    }
+    text(16, H - 88, status, C_TEXT, 2);
+    draw_keys("LEFT/RIGHT change   OK save   MENU cancel");
+    show();
+}
+
+/* Until OK, which writes what has changed, or MENU, ERASE or the power switch */
+static void settings(const app_t *a) {
+    static const uint8_t keys[5] = {KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_LEFT, KPHB_KEY_RIGHT, KPHB_KEY_OK};
+    static char ini[PREFS_MAX];
+    const pref_file_t *f = prefs_of(a);
+    const int main_on = api->key_is_down(KPHB_KEY_MAIN) != 0;
+    int at[PREFS_ROWS], was[PREFS_ROWS], dirty = 1;
+    uint8_t prev[5] = {1, 1, 1, 1, 1};
+    uint32_t h = 0, size = 0, rows = 0, sel = 0, n = 0;
+    status[0] = 0;
+    if (api->file_open(f->path, KPHB_O_RDONLY, &h)) {
+        const int ok = api->file_size(h, &size) && size < sizeof(ini) && (!size || api->file_read(h, ini, size));
+        api->file_close(h);
+        if (!ok) {   /* not ours to rewrite */
+            put_s(put_s(status, "cannot read "), f->path);
+            return;
+        }
+    }
+    ini[size] = 0;
+    for (; rows < PREFS_ROWS && f->rows[rows].key; rows++) {
+        const pref_t *r = &f->rows[rows];
+        const char *v = pref_value(ini, r->key, &n);
+        if (!v) for (v = r->def, n = 0; v[n];) n++;
+        was[rows] = at[rows] = pref_index(r->values, v, n);   /* -1: a value of the user's own, shown as it is */
+    }
+    api->printf("[MENU] settings %s\n", f->path);
+    for (;;) {
+        if (dirty) draw_prefs(a, f, ini, at, sel);
+        else keep_osd();
+        dirty = 0;
+        api->sleep_ms(10);
+        if (api->key_is_down(KPHB_KEY_MENU) || api->key_is_down(KPHB_KEY_ERASE) || (main_on && !api->key_is_down(KPHB_KEY_MAIN))) return;
+        for (int k = 0; k < 5; k++) {
+            const uint8_t down = api->key_is_down(keys[k]) != 0u, hit = down && !prev[k];
+            prev[k] = down;
+            if (!hit) continue;
+            const pref_t *r = &f->rows[sel];
+            dirty = 1;
+            if (k == 0 && sel) sel--;
+            if (k == 1 && sel + 1u < rows) sel++;
+            if (k == 2 || k == 3) {
+                for (n = 0; r->def[n];) n++;
+                if (at[sel] < 0) at[sel] = pref_index(r->values, r->def, n);
+                else if (k == 2 && at[sel]) at[sel]--;
+                else if (k == 3 && pref_item(r->values, at[sel] + 1, &n)) at[sel]++;
+            }
+            if (k != 4) continue;
+            int ok = 1, changed = 0;
+            for (uint32_t i = 0; i < rows; i++) {
+                if (at[i] == was[i]) continue;
+                const char *v = pref_item(f->rows[i].values, at[i], &n);
+                ok &= pref_put(ini, f->rows[i].key, v, n);
+                changed = 1;
+            }
+            if (changed) {
+                for (n = 0; ini[n];) n++;
+                ok = ok && api->file_open(f->path, KPHB_O_CREATE, &h);
+                if (ok) {
+                    ok = api->file_write(h, ini, n);
+                    api->file_close(h);
+                }
+                api->printf("[MENU] %s saved (%d)\n", f->path, ok != 0);
+            }
+            put_s(status, !changed ? "nothing changed" : ok ? "saved" : "could not save: card full or locked?");
+            return;
+        }
+    }
 }
 
 /* --- Mods tab --- */
@@ -247,37 +355,37 @@ static void draw_desc(const char *s) {
 /* What each mod does, in the order of patcher.c g_mods[] (found by key) */
 static const struct { const char *key, *text; } MOD_HELP[] = {
     {"bitrate_factor_pct",
-     "Movie quality: the bitrate in % of the stock one (1080p30: 21 Mbit/s = 100). Longer files, more detail in movement. From the next clip"},
+     "Movie bitrate in % of normal: more detail in movement, longer files. From the next clip"},
     {"no_25min_limit",
-     "Movies are not cut after 25 minutes; the 4 GB file limit and the heat check stay"},
+     "Movies may run on after 25 minutes. The 4 GB limit and the heat check stay"},
     {"zebra_high",
-     "Highlight Alert blinks from this brightness, not only at 254 (0..255). Turn Highlight Alert on in the menu. From the next live view"},
+     "Highlight Alert blinks from this brightness (255 = white). Turn it on in the camera's menu"},
     {"zebra_low",
-     "Highlight Alert also blinks below this brightness: shadows without detail (0..255). From the next live view"},
+     "Highlight Alert also blinks below this brightness: shadows without detail"},
     {"movie_af_speed",
-     "Movie autofocus: the fastest search, in pulses per second; stock 800. The D FA 28-105 keeps its own"},
+     "Movie autofocus: the fastest search, 800 is normal. The D FA 28-105 keeps its own"},
     {"movie_af_wobble_pct",
-     "Movie AF.C: the size of the focus wobble in % of stock. Less = calmer picture, but a less certain direction in low contrast"},
+     "Movie AF.C: less focus breathing, but a less certain direction in low contrast"},
     {"lv_af_speed",
-     "Live-view autofocus of screw-drive lenses: the fastest search. Higher = faster and louder"},
+     "Live-view autofocus of screw-drive lenses: higher = faster and louder. 7000 is normal"},
     {"focus_limit_pulses",
-     "Live-view and movie autofocus searches only this far from where it is, with every lens. For macro and through fences"},
+     "Live-view autofocus searches only this far from where it is. For macro and through fences"},
     {"eye_af_side",
-     "Live-view face AF focuses on this eye; off = the nearer one. Which side is which has not been checked on a KP"},
+     "Live-view face AF takes this eye; off = the nearer one. Left and right are not checked on a KP"},
     {"afc_sensitivity",
-     "AF.C in the viewfinder: 1 stays longer on the subject when something passes in front, 5 jumps to it at once; 3 = stock"},
+     "AF.C in the viewfinder: 1 stays with the subject when something passes in front, 5 jumps to it"},
     {"astrotracer_speed_pct",
-     "AstroTracer follows the sky at this part of its speed: 50 = sky and ground both a little soft, for twice as long an exposure"},
+     "AstroTracer follows at this part of the speed: sky and ground share the blur"},
     {"custom_image_radiant",
-     "The Custom Image Radiant takes the colours of a newer Pentax look. JPEG and preview only, from the next picture"},
+     "The Custom Image Radiant gets the colours of a newer Pentax look. JPEG and preview only"},
     {"custom_image_mono",
-     "The Custom Image Muted becomes black and white: plain, hard, soft or with a colour filter. From the next picture"},
+     "The Custom Image Muted becomes black and white, with a colour filter if you like"},
     {"crop_43_mode",
-     "Changes the 4:3 picture size to a 1.3x or 1.7x crop. The KP menu offers no 4:3, so there may be nothing to see"},
+     "Makes the 4:3 picture size a crop. The KP's menu has no 4:3, so it may do nothing"},
     {"usb_normal",
-     "Developer mode: the USB cable gives the usual card reader or PTP. Needs a restart, and may do nothing with this launcher"},
+     "USB as on a camera without debug mode. Needs a restart, and may do nothing with this launcher"},
     {"debug_banner",
-     "Hides the DebugMode label on the status screen, or makes it a dot. Needs a restart"},
+     "Hides the DebugMode label on the status screen, or makes it shorter. Needs a restart"},
 };
 
 static int mod_choice(const kphb_mod_t *m) {   /* the wanted value as a number (is_text: min + index of the choice) */
@@ -596,10 +704,11 @@ static void draw(int tab, int sel) {
         for (uint32_t i = 0; sel < n_mods && i < sizeof(MOD_HELP) / sizeof(MOD_HELP[0]); i++) {
             uint32_t n = 0;
             while (MOD_HELP[i].key[n]) n++;
-            if (str_eq_n(MOD_HELP[i].key, rec->mods[sel].key, n)) draw_desc(MOD_HELP[i].text);
+            if (!status[0] && str_eq_n(MOD_HELP[i].key, rec->mods[sel].key, n)) draw_desc(MOD_HELP[i].text, C_DIM);
         }
-        text(24, H - 56, status, C_TEXT, 1);
-        text(24, H - 32, "OK on/off now  LEFT/RIGHT value  Save: keep for the next start  INFO tab", C_DIM, 1);
+        if (sel == n_mods && !status[0]) draw_desc("Without this the mods are gone when the camera is switched off", C_DIM);
+        draw_desc(status, C_TEXT);
+        draw_keys(sel < n_mods ? "OK on/off   LEFT/RIGHT value   INFO tab" : "OK do it   INFO tab   MENU close");
     } else if (tab == 0 || tab == 4) {
         int n = tab ? n_scripts : n_apps;
         if (!n) text(24, 80, tab ? "no C:\\script\\*.TTL" : "no C:\\KPHB\\APPS.INI", C_DIM, 2);
@@ -614,28 +723,28 @@ static void draw(int tab, int sel) {
                 int len = 0;
                 while (apps[i].group[len]) len++;
                 if (i && r) fill(16, y, W - 32, 1, C_BAR);
-                text(W - 116 - len * 8, y + 10, apps[i].group, i == sel ? C_DARK : C_DIM, 1);
+                text(W - 116 - len * 16, y + 2, apps[i].group, i == sel ? C_DARK : C_DIM, 2);
             }
             if (!tab && is_running(&apps[i])) text(W - 100, y + 2, "ON", i == sel ? C_DARK : C_SEL, 2);
         }
         if (top > 0) text(W - 28, 64, "^", C_DIM, 2);
         if (top + VIS_ROWS < n) text(W - 28, 64 + (VIS_ROWS - 1) * 36, "v", C_DIM, 2);
-        if (!tab && sel < n) draw_desc(apps[sel].desc);
-        if (tab && script_run) {
-            char line[64];
-            put_u(put_s(put_s(line, script_name), " is running, OK stops it: line "), script_line);
-            text(24, H - 76, line, C_SEL, 1);
-        }
-        text(24, H - 56, tab && !status[0] ? script_end : status, C_TEXT, 1);
-        text(24, H - 32, tab ? "OK close the menu and run  INFO next tab  MENU close" : "UP/DOWN choose  LEFT/RIGHT group  OK run  INFO next tab  MENU close", C_DIM, 1);
+        char line[80];
+        if (tab && script_run) put_u(put_s(put_s(line, script_name), " is running, OK stops it: line "), script_line);
+        if (status[0]) draw_desc(status, C_TEXT);
+        else if (tab) draw_desc(script_run ? line : script_end, C_TEXT);
+        else if (sel < n) draw_desc(apps[sel].desc, C_DIM);
+        if (tab) draw_keys("OK run it   INFO tab   MENU close");
+        else if (sel < n) draw_keys(prefs_of(&apps[sel]) ? is_running(&apps[sel]) ? "OK stop   AF MODE settings   INFO tab" : "OK start   AF MODE settings   INFO tab"
+                                    : is_running(&apps[sel]) ? "OK stop   INFO tab   MENU close" : "OK start   INFO tab   MENU close");
     } else if (tab == 3) {
         if (!crash[0]) text(24, 80, "no crash caught", C_DIM, 2);
         int y = 60;
         char row[92];
-        for (const char *l = crash; (l = crash_line(l, row, sizeof(row))) && y < (int)H - 60; y += 20)
+        for (const char *l = crash; (l = crash_line(l, row, sizeof(row))) && y < (int)H - 90; y += 20)
             text(8, y, row, y == 60 ? C_SEL : C_TEXT, 1);
-        text(24, H - 56, status, C_TEXT, 1);
-        text(24, H - 32, "OK delete CRASH.TXT  INFO next tab  MENU close", C_DIM, 1);
+        text(16, H - 76, status, C_TEXT, 2);
+        draw_keys(crash[0] ? "OK delete it   INFO tab   MENU close" : "INFO tab   MENU close");
     } else {
         char line[64], *p;
         p = put_s(line, "board ver 0x");
@@ -667,14 +776,14 @@ static void draw(int tab, int sel) {
             if (x > (int)W - 150) { x = 24; y += 36; }
             x = text(x, y, KEYS[i].name, C_SEL, 2) + 16;
         }
-        text(24, H - 32, "INFO next tab  MENU close (MENU, ERASE and INFO are not shown here)", C_DIM, 1);
+        draw_keys("INFO tab   MENU close");
     }
     show();
 }
 
 static int any_menu_key(void) {
     static const uint8_t ids[] = {KPHB_KEY_OK, KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_LEFT, KPHB_KEY_RIGHT, KPHB_KEY_MENU,
-                                  KPHB_KEY_ERASE, KPHB_KEY_GREEN, KPHB_KEY_INFO, KPHB_KEY_SWS, KPHB_KEY_SWR};
+                                  KPHB_KEY_ERASE, KPHB_KEY_GREEN, KPHB_KEY_AFMODE, KPHB_KEY_INFO, KPHB_KEY_SWS, KPHB_KEY_SWR};
     for (uint32_t i = 0; i < sizeof(ids); i++)
         if (api->key_is_down(ids[i])) return 1;
     return 0;
@@ -698,16 +807,21 @@ static uint32_t gui_mode(uint32_t *mode) {
 }
 
 #define MODE_PANEL          28u
+#define MODE_LV             3u
 #define KEY_EMULATE(id, val) ((int (*)(uint32_t, uint32_t))0x40A57538u)(id, val)   /* 0 down, 1 up, 0xFF hardware */
 
 static uint32_t mode_before;    /* the GUI mode when INFO was last up */
 
-/* INFO of GREEN+INFO also opens the camera's control panel, before the pause or right after it: MENU closes it */
+/* INFO of the hotkey also opens the camera's control panel, before the pause or right after it: MENU closes it */
 static void close_panel(void) {
     uint32_t mode = 0;
     if (!mode_before || mode_before == MODE_PANEL) return;
     for (uint32_t t = 0; t < 400u && !(gui_mode(&mode) && mode == MODE_PANEL); t += 20u) api->sleep_ms(20);
-    if (mode != MODE_PANEL || !api->key_is_down(KPHB_KEY_MAIN)) return;
+    if (mode != MODE_PANEL) return;
+    /* The GUI was paused until now and often closes the panel by itself (QEMU, M dial: 12 runs in 20): a MENU sent at once then
+       opened the camera's menu. */
+    api->sleep_ms(250);
+    if (!gui_mode(&mode) || mode != MODE_PANEL || !api->key_is_down(KPHB_KEY_MAIN)) return;
     KEY_EMULATE(KPHB_KEY_MENU, 0u);
     api->sleep_ms(100);
     KEY_EMULATE(KPHB_KEY_MENU, 1u);
@@ -715,7 +829,8 @@ static void close_panel(void) {
     KEY_EMULATE(KPHB_KEY_MENU, 0xFFu);
 }
 
-static void menu_session(int tab) {
+/* only: just the settings of this app, then back to the camera */
+static void menu_session(int tab, const app_t *only) {
     uint32_t ow, oh, op, ofb = api->osd_get_fb(&ow, &oh, &op);
     int main_on = api->key_is_down(KPHB_KEY_MAIN) != 0;
     /* May load the patcher: before pausing stock tasks, to avoid contending on FileSystemService locks */
@@ -734,12 +849,24 @@ static void menu_session(int tab) {
     shown = 0;
     uint8_t prev[6] = {1, 1, 1, 1, 1, 1};   /* held at open: not a press */
     static const uint8_t nav[6] = {KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_LEFT, KPHB_KEY_RIGHT, KPHB_KEY_OK, KPHB_KEY_INFO};
-    draw(tab, sel);
-    wait_release();
-    while (!leave) {
+    int done = only != 0;
+    if (only) {
+        settings(only);
+    } else {
+        draw(tab, sel);
+        wait_release();
+    }
+    while (!leave && !done) {
         if (api->key_is_down(KPHB_KEY_MENU) || api->key_is_down(KPHB_KEY_ERASE)) break;
         if (main_on && !api->key_is_down(KPHB_KEY_MAIN)) break;
         int dirty = 0;
+        if (tab == 0 && sel < n_apps && (api->key_is_down(KPHB_KEY_GREEN) || api->key_is_down(KPHB_KEY_AFMODE)) && !api->key_is_down(KPHB_KEY_INFO)) {
+            if (prefs_of(&apps[sel])) settings(&apps[sel]);
+            else put_s(status, "This app has no settings here");
+            wait_release();
+            for (int k = 0; k < 6; k++) prev[k] = 1;
+            dirty = 1;
+        }
         if (tab == 2 && info_state() != info) {
             info = info_state();
             dirty = 1;
@@ -756,6 +883,7 @@ static void menu_session(int tab) {
             if (down && !prev[k]) {
                 dirty = 1;
                 int rows = tab == 0 ? n_apps : (tab == 1 ? (rec ? n_mods + 2 : 0) : (tab == 4 ? n_scripts : 0));
+                if (tab < 2) status[0] = 0;
                 if (k == 0 && sel > 0) sel--;
                 if (k == 1 && sel + 1 < rows) sel++;
                 if (k == 5) {
@@ -783,9 +911,10 @@ static void menu_session(int tab) {
                     const app_t *other;
                     int rc = spawn(&apps[sel], &other);
                     api->printf("[MENU] background %s rc=%d\n", apps[sel].bin, rc);
-                    char *p = put_s(status, rc == 1 ? "started (shows in live view): " : rc == 0 ? "stopping: " :
-                                            other ? "stop this one first: " : rc == -1 ? "too many run, stop one: " : "failed: ");
+                    char *p = put_s(status, rc == 1 ? "Started: " : rc == 0 ? "Stopped: " :
+                                            other ? "Stop this one first: " : rc == -1 ? "Too many run, stop one: " : "failed: ");
                     copy_str(p, other ? other->name : apps[sel].name, sizeof(apps[sel].name), sizeof(status) - (uint32_t)(p - status));
+                    done = rc >= 0;   /* back to the camera; else the reason stays to be read */
                 } else if (k == 4 && tab == 0 && sel < n_apps) {
                     api->printf("[MENU] run %s\n", apps[sel].bin);
                     int rc = api->exec_kphb(apps[sel].bin);
@@ -801,7 +930,7 @@ static void menu_session(int tab) {
         }
         if (dirty) draw(tab, sel);
         else keep_osd();
-        api->sleep_ms(10);
+        api->sleep_ms(done ? 600 : 10);   /* long enough to read it */
     }
     api->osd_set_fb(ofb, ow, oh, op);
     shown = 0;
@@ -810,6 +939,13 @@ static void menu_session(int tab) {
     menu_up = 0;
     api->printf("[MENU] close (OSD1 taken back %u times)\n", retakes);
     if (!leave) close_panel();   /* a script presses MENU itself (docs/launcher-menu-plan.md) */
+}
+
+/* The app that runs, shows its box in live view and has settings */
+static const app_t *lv_app(void) {
+    for (int i = 0; i < n_apps; i++)
+        if ((apps[i].uses & 1) && prefs_of(&apps[i]) && is_running(&apps[i])) return &apps[i];
+    return 0;
 }
 
 /* The `auto=1` apps, 1.5 s after the first GUI mode: early enough that a start it hangs keeps the BOOTING mark, so the
@@ -862,19 +998,31 @@ void app_main(const kphb_api_t *a) {
     load_apps();
     api->printf("[MENU] resident: hold GREEN+INFO to open\n");
     uint32_t held = 0;
+    int tap = 0;   /* the AF mode button is held: 1 = alone so far */
     for (;;) {
         api->sleep_ms(50);
-        if (!api->key_is_down(KPHB_KEY_INFO) && !gui_mode(&mode_before)) mode_before = 0;
-        int combo = api->key_is_down(KPHB_KEY_GREEN) && api->key_is_down(KPHB_KEY_INFO) &&
-                    !api->key_is_down(KPHB_KEY_SWS) && !api->key_is_down(KPHB_KEY_SWR);
-        held = combo ? held + 50u : 0u;
+        const int info = api->key_is_down(KPHB_KEY_INFO) != 0u, af = api->key_is_down(KPHB_KEY_AFMODE) != 0u;
+        const int first = af || api->key_is_down(KPHB_KEY_GREEN), shutter = api->key_is_down(KPHB_KEY_SWS) || api->key_is_down(KPHB_KEY_SWR);
+        uint32_t mode;
+        if (!gui_mode(&mode)) mode = 0;
+        if (!info) mode_before = mode;
+        held = first && info && !shutter ? held + 50u : 0u;
         if (held >= HOLD_MS) {
             held = 0;
-            menu_session(0);
+            tap = 0;
+            menu_session(0, 0);
+            continue;
+        }
+        if (af) {
+            tap = tap >= 0 && !info && !shutter ? 1 : -1;
+        } else {
+            const app_t *set = tap > 0 && mode == MODE_LV ? lv_app() : 0;
+            tap = 0;
+            if (set) menu_session(0, set);
         }
         if (crash_new()) {
             api->printf("[MENU] showing a caught crash\n");
-            menu_session(3);
+            menu_session(3, 0);
         }
         autostart_tick();
         boot_mark_tick();

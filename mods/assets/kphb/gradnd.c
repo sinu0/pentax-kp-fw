@@ -239,7 +239,7 @@ static int run_blend(uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_deg, i
             is_dng = 1;
             if (!b2) {
                 if (b1) api->free(b1);
-                put_s(status, "Need two DNG shots, or C:\\KPHB\\GRADND\\SHOT1+SHOT2");
+                put_s(status, "Needs two DNG shots");
                 api->printf("[GRADND] missing input pair\n");
                 return 0;
             }
@@ -311,7 +311,7 @@ static int run_blend(uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_deg, i
         api->printf("[GRADND] blend done fmt=%s %ux%u horiz=%u trans=%u tilt=%d rev=%d out=%s\n",
                     is_dng ? "DNG" : "PPM", img_w, img_h, horiz_pct, TRANS_PCT[trans_idx], tilt_deg, reverse, out_path);
     } else {
-        put_s(status, "Blend failed (format/size mismatch or write error)");
+        put_s(status, "Failed: two sizes, or the card is full");
         api->printf("[GRADND] blend failed\n");
     }
     return ok;
@@ -320,7 +320,7 @@ static int run_blend(uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_deg, i
 static void draw(int sel, uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_deg, int reverse) {
     fill(0, 0, W, H, C_BG);
     fill(0, 0, W, 48, C_BAR);
-    text(16, 8, "Grad ND Shooting (2-Shot Blend)", C_TEXT, 2);
+    text(16, 8, "Grad ND", C_TEXT, 2);
 
     /* Right-side live gradient mask preview (240x160) */
     int px = 452, py = 72, pw = 240, ph = 160;
@@ -336,7 +336,7 @@ static void draw(int sel, uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_d
             fb[(py + j) * (int)W + (px + i)] = c;
         }
     }
-    text(px, py + ph + 8, "Gradient Mask Preview", C_DIM, 1);
+    text(px, py + ph + 8, "The mask", C_DIM, 2);
 
     /* Left-side parameter controls */
     char line[48], *p;
@@ -357,10 +357,10 @@ static void draw(int sel, uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_d
         text(32, y + 6, line, fg, 2);
     }
 
-    text(20, 304, "Input: KPHB\\GRADND\\SHOT1+SHOT2, else the last two DNG shots", C_DIM, 1);
-    text(20, 326, "Press OK to blend -> C:\\KPHB\\GRADND\\OUT (.DNG / .PPM)", C_OK, 1);
-    text(20, H - 56, status, C_WARN, 1);
-    text(20, H - 30, "UP/DOWN select   LEFT/RIGHT adjust   OK blend   ERASE/MENU back", C_DIM, 1);
+    text(16, 304, "Joins the last two DNG shots:", C_DIM, 2);
+    text(16, 336, "one for the sky, one for the ground", C_DIM, 2);
+    text(16, H - 88, status, C_WARN, 2);
+    text(16, H - 40, "OK start   LEFT/RIGHT change   MENU back", C_SEL, 2);
     api->dcache_clean(fb, W * H * 4u);
     api->osd_set_fb((uint32_t)fb, W, H, KPHB_LCD_PITCH);
 }
@@ -388,7 +388,7 @@ void app_main(const kphb_api_t *a) {
     int sel = 0, reverse = 0;
     uint32_t horiz_pct = 50u, trans_idx = 1u;
     int32_t tilt_deg = 0;
-    put_s(status, "Ready (K-3 III / K-1 II Grad ND Software Composite)");
+    status[0] = 0;
     api->printf("[GRADND] open\n");
     draw(sel, horiz_pct, trans_idx, tilt_deg, reverse);
     wait_release();
@@ -425,7 +425,7 @@ void app_main(const kphb_api_t *a) {
                         reverse ^= 1;
                     }
                 } else if (k == 4) {
-                    put_s(status, "Blending exposures...");
+                    put_s(status, "Working...");
                     draw(sel, horiz_pct, trans_idx, tilt_deg, reverse);
                     run_blend(horiz_pct, trans_idx, tilt_deg, reverse);
                     wait_release();

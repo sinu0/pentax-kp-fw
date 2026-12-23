@@ -50,9 +50,8 @@ def main():
                 q.hold("green", False)
                 q.hold("info", False)
                 q.run(400)
-                for k in ("ok", "menu"):
-                    q.press(k, 120)
-                    q.run(300)
+                q.press("ok", 120)   # starts or stops it and closes the launcher
+                q.run(1000)
 
             def photos():
                 return sorted(p.name for p in sd.rglob("IMGP*.*"))
@@ -109,6 +108,18 @@ def main():
             before, after = Path(td) / "before.ppm", Path(td) / "after.ppm"
             q.screendump(before)
             key("raw", "focus keys$")
+            at = len(q.log)   # AF mode + INFO here is the launcher, not "that is the range"
+            q.hold("afmode")
+            q.run(100)
+            q.hold("info")
+            assert q.wait(r"\[MENU\] open", 3000, at), log(at)
+            q.hold("info", False)
+            q.hold("afmode", False)
+            q.run(400)
+            q.press("menu", 120)
+            assert q.wait(r"\[MENU\] close", 5000, at), log(at)
+            q.run(1000)
+            assert not re.search(r"\[FOCSTACK\] (range|move|focus keys closed)", log(at)), log(at)
             for _ in range(2):
                 q.press("down", 120)   # 100 -> 250 -> 500
                 q.run(200)

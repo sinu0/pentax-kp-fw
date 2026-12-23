@@ -20,7 +20,25 @@ For the person with the camera. The apps run in RAM; switching the camera off re
 |---|---|
 | ![The Apps tab: a list in groups, with what the chosen app does below it](img/manual/launcher-apps.png) | ![The Mods tab: Zebra high is on](img/manual/launcher-mods.png) |
 
-**Open the launcher:** hold GREEN + INFO; MENU or ERASE closes it. **Tabs and lists:** INFO goes to the next tab (Apps, Mods, Info, Crash, Scripts), UP/DOWN choose, LEFT/RIGHT jump to the next group (Video, Shooting, Darkroom, Stars, Other), OK starts. The list opens where it was left. To change order or groups edit `KPHB\APPS.INI` ([card](card.md), which also lists every other file). A *background* app keeps running after the launcher closes and has an ON mark; OK on it again stops it. Up to three run together when they do not need the same thing (the live view box or the RAW key). `auto=1` under an app in `KPHB\APPS.INI` starts it with the camera; hold GREEN at power-on to leave that out.
+**Open the launcher:** hold the AF mode button, then INFO too. GREEN + INFO also works, but in M GREEN first sets the camera's exposure. MENU closes it.
+
+| Key | In the launcher | With an app, in live view |
+|---|---|---|
+| OK | starts or stops the app and goes back to the camera | |
+| RAW | | the app's action: start, stop |
+| AF mode button | the settings of the app | the same (MJPEG Video: its list) |
+| LEFT/RIGHT | next group (Video, Shooting, Darkroom, Stars, Other) | |
+| INFO | next tab | |
+
+**The apps show the same box**, at the bottom left: white = waits for a key, green = works, red = takes a picture or records. The last line says which key comes next. Time-lapse has it on the status screen; LV waveform and Tone Curve draw only their graph.
+
+**Settings:** LEFT/RIGHT change, OK saves, MENU leaves all as it was. They are kept on the card, in the `.INI` files named below; those files take finer values too.
+
+| Motion Shot | Time-lapse |
+|---|---|
+| ![The settings of Motion Shot](img/manual/settings-motion.png) | ![The settings of Time-lapse](img/manual/settings-timelapse.png) |
+
+An app that runs has an ON mark. Up to three run together when they do not need the same thing (the live view box or the RAW key). To change order or groups edit `KPHB\APPS.INI` ([card](card.md), which also lists every other file). `auto=1` under an app in `KPHB\APPS.INI` starts it with the camera; hold GREEN at power-on to leave that out.
 
 | Tab | What is on it |
 |---|---|
@@ -30,7 +48,7 @@ For the person with the camera. The apps run in RAM; switching the camera off re
 | Crash | the last fault that was caught (`KPHB\CRASH.TXT`); OK deletes it. After a fault the launcher opens here |
 | Scripts | your `C:\script\*.TTL` files; what they may do: [launcher-menu-plan](launcher-menu-plan.md), "Scripts tab" |
 
-**A first try:** GREEN + INFO, down to *LV waveform*, OK, MENU, then live view: the box at the bottom left shows the brightness of the picture. To stop it open the launcher, which is still on that line, and press OK.
+**A first try:** AF mode + INFO, down to *LV waveform*, OK, then live view: the box at the bottom left shows the brightness of the picture. To stop it open the launcher, which is still on that line, and press OK.
 
 Most of this has only run in the emulator. The pictures here come from it too, over a drawn landscape (`tools/manual_shots.py` takes them again). What was checked on a real KP, and what still has to be, is in [handoff](handoff.md).
 
@@ -38,12 +56,12 @@ Most of this has only run in the emulator. The pictures here come from it too, o
 
 ### MJPEG Video
 
-| GREEN: the list | RAW: recording |
+| AF mode button: the list | RAW: recording |
 |---|---|
 | ![List of presets with size and data rate](img/manual/mjpeg-list.png) | ![Red box with frames, rate and file name](img/manual/mjpeg-rec.png) |
 
 A background app: AVI clips at sizes and rates that the camera's own movie mode does not have.
-- GREEN: list of presets and quality. RAW: start and stop. After a new preset leave live view and enter it again.
+- AF mode button (or GREEN): list of presets and quality. RAW: start and stop. After a new preset leave live view and enter it again.
 - Presets: 2000x1120 at 24, 2000x1328 (3:2) at 30, 2560x1088 at 30, 2992x1680 at 15 or 24, 2992x2000 at 22, 1920x1088 at 50, 1920x800 at 60, slow motion 1280x720 at 100, 960x544 at 150, 848x480 and 640x368 at 200 frames/s.
 - Sound: 48 kHz stereo from the camera's microphone, except in slow motion.
 - INFO in the list: pre-record of 3, 5 or 10 s (RAW then writes the seconds *before* the press), *5 s + ON* (the same, but the clip goes on until the next RAW), or a clip whenever something moves.
@@ -70,7 +88,7 @@ A background app: AVI clips at sizes and rates that the camera's own movie mode 
 
 A background app: one long exposure from live-view frames, 2992x2000, without a filter and without moving the shutter. Tripod, focus first, start the app, then enter live view.
 - RAW: start; RAW again: stop and save. A half press, leaving live view, the power switch and stopping the app also end it and save.
-- GREEN: *Average* (smooth water, people who walk through fade away, less noise) or *Lighten* (light trails, light painting).
+- Settings: *Average* (smooth water, people who walk through fade away, less noise) or *Lighten* (light trails, light painting), when it ends, and a TIFF beside the JPEG.
 - The box on the screen counts the frames taken and skipped. Average may run as long as you like: after 256 frames (17 s) it takes every second frame, then every fourth, so all of the time counts the same.
 - The exposure of each frame is the one of live view; what is burnt out there stays burnt out.
 - Pictures: `KPHB\LIVEND\LND_nnnn.JPG`. `KPHB\LIVEND.INI`: `lighten=1` to start with Lighten, `frames=2..256` to end by itself, `tiff=1` for a 16-bit TIFF beside the JPEG of an average (36 MB).
@@ -139,7 +157,7 @@ Background apps for live view.
 
 ![The focus keys in live view](img/manual/fine-focus.png)
 
-Moves the focus in small steps and takes a focus stack. AF lever on AF, drive mode Single.
+Moves the focus in small steps and takes a focus stack. AF lever on AF, drive mode Single. The number of pictures and the step are in the settings.
 - RAW opens the focus keys: LEFT/RIGHT one step, UP/DOWN size of the step, OK back to where the lens was, ERASE or MENU close.
 - For a range: focus on one end, open the keys, move to the other end and press INFO. The stack then covers the way between the two.
 - RAW again starts the stack; the last line of the box says how many shots and which step. RAW, the power switch or leaving live view stops it. Then merge it with *Focus stack* in [Trails ND HDR Focus](#trails-nd-hdr-focus).
@@ -150,7 +168,7 @@ Moves the focus in small steps and takes a focus stack. AF lever on AF, drive mo
 
 A picture whenever something moves. Tripod, focus first, drive mode Single. RAW arms it, with 3 s to step back; RAW again disarms.
 
-It compares the mean brightness of small fields of the picture, so something about as bright as what is behind it is missed: raise `sens`.
+It compares the mean brightness of small fields of the picture, so something about as bright as what is behind it is missed: raise the sensitivity.
 
 ### LV Tracker
 
@@ -158,9 +176,9 @@ It compares the mean brightness of small fields of the picture, so something abo
 
 RAW locks on what is in the middle, and a box follows it; RAW again locks anew. It only shows the place, it does not move the focus.
 
-### Settings
+### Settings files
 
-Settings, all optional, read when RAW is pressed:
+What the settings write, with every value the files take; read when RAW is pressed:
 
 | File | Key | Values (normal) | |
 |---|---|---|---|
@@ -197,7 +215,7 @@ Background apps for live view, with a star in the middle.
 
 | App | What it does |
 |---|---|
-| Fx While Pressed (background) | One setting changes while a button is held. `KPHB\FXHOLD.INI`: `key=raw`, `green`, `afmode`, `erase` or `light`; `preset=spot_meter`, `raw_plus`, `hdr`, `zebra` or `mono`. Without the file: RAW and spot metering. Any other setting: `setting_id=` (below 0x1AE) and `hold_val=` (0..255) instead of `preset` |
+| Fx While Pressed (background) | One setting changes while a button is held; which ones is in its settings. `KPHB\FXHOLD.INI`: `key=raw`, `green`, `afmode`, `erase` or `light`; `preset=spot_meter`, `raw_plus`, `hdr`, `zebra` or `mono`. Without the file: RAW and spot metering. Any other setting: `setting_id=` (below 0x1AE) and `hold_val=` (0..255) instead of `preset` |
 | AF Point H/V (background) | Remembers the AF point for each way the camera is held |
 | USER Mode BOX | Eight sets of camera settings on the card. UP/DOWN choose, RIGHT save, OK load (an empty one: save). A box remembers the lens it was saved with: with that lens on, the list opens on its box, so OK is enough |
 | USB connect | Starts the USB connection by hand |
@@ -242,8 +260,6 @@ What takes effect at once and what was seen on a real KP: [mods](mods.md), "Live
 
 If an app does not start or the camera hangs: take the battery out. After a hang during start the next start is in safe mode, without the mods and without apps that start by themselves (only when the card has a `KPHB\MODS.INI`; without one, hold GREEN at power-on).
 
-If GREEN + INFO opens nothing: was script mode turned on ([README](../README.md#on-a-real-pentax-kp), step 1; the camera switches itself off at its end), and is the firmware 1.31? Make the card again with the current version too: on a FAT32 card the KP does not find the long file names of versions from before 2026-12-23.
-
-If the camera's own icons cover the first line of an app's box (MJPEG Video, Tone Curve, the star apps): known; the values below it stay readable.
+If the launcher does not open: was script mode turned on ([README](../README.md#on-a-real-pentax-kp), step 1; the camera switches itself off at its end), and is the firmware 1.31? Make the card again with the current version too: on a FAT32 card the KP does not find the long file names of versions from before 2026-12-23.
 
 If the launcher lists only Hello and Doom, the card was made without `ext/dl/doom1.wad` by a version from before 2026-12-23, which lost the other entries: make it again with `./kp card SD --mode launcher`.

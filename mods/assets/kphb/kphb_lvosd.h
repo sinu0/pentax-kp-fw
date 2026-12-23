@@ -3,7 +3,7 @@
 /* Overlay on OSD layer 0 over still live view, for background apps (the GUI draws on OSD1 above it). */
 #include <stdint.h>
 #include "kphb_api.h"
-#include "font8x16.h"
+#include "kphb_hud.h"
 
 #define LCD_MAIN  0x200C4000u
 #define LCD_OSD0  0x200C6000u
@@ -76,6 +76,13 @@ static inline char *put_i(char *p, int32_t v) {
     return put_u(p, (uint32_t)v);
 }
 
+static inline char *put_tenths(char *p, uint32_t v10) {
+    const uint32_t v = udiv(v10, 10u);
+    p = put_u(p, v);
+    *p++ = '.';
+    return put_u(p, v10 - v * 10u);
+}
+
 /* Keep OSD0 on `fb` while live view shows; 0 = no live view, or the GUI uses the layer. Call it every pass. */
 static inline int osd0_hold(uint32_t *fb, int *mine) {
     int ours = R(LCD_OSD0 + O_SA0) == (uint32_t)fb, on = R(LCD_OSD0 + O_AREN) & 1u;
@@ -86,6 +93,27 @@ static inline int osd0_hold(uint32_t *fb, int *mine) {
     }
     if (!*mine || !on || (R(LCD_OSD0 + TRG) & 3u) != 3u) osd0_show(fb);   /* the GUI turns the layer off on entering live view */
     *mine = 1;
+    return 1;
+}
+
+/* The shared box over live view, drawn when it changes; call it every pass. 0 = not on the screen, as osd0_hold */
+static inline int hud_show(const kphb_api_t *api, uint32_t *fb, int *mine, uint32_t state, const char *a, const char *b) {
+    static char seen[2][HUD_COLS + 1u];
+    static uint32_t seen_state;
+    const char *const s[2] = {a, b};
+    int same = *mine && state == seen_state;
+    if (!osd0_hold(fb, mine)) return 0;
+    for (uint32_t l = 0; l < 2u; l++)
+        for (uint32_t i = 0, end = 0; i < HUD_COLS; i++) {
+            const char c = end ? 0 : s[l][i];
+            if (!c) end = 1;
+            if (seen[l][i] != c) same = 0;
+            seen[l][i] = c;
+        }
+    seen_state = state;
+    if (same) return 1;
+    hud_paint(fb, HUD_X, HUD_Y, HUD_W, HUD_BG, state, a, b);
+    api->dcache_clean(fb + HUD_Y * W, HUD_H * W * 4u);
     return 1;
 }
 

@@ -128,7 +128,7 @@ def steps(q: Session, sd: Path, film: Path, no_memory: bool) -> None:
         return "\n".join(line for _, line in q.log[at:] if "qemu:" not in line)
 
     def launcher(row: int, want: str):
-        """Launcher (GREEN+INFO): OK on the app in this row, MENU closes"""
+        """Launcher (GREEN+INFO): OK on the app this many rows down from the last one (- = up), which closes it"""
         at = len(q.log)
         q.hold("green")
         q.hold("info")
@@ -136,14 +136,11 @@ def steps(q: Session, sd: Path, film: Path, no_memory: bool) -> None:
         q.hold("green", False)
         q.hold("info", False)
         q.run(400)
-        for key in ["down"] * row + ["ok"]:
+        for key in ["down"] * row + ["up"] * -row + ["ok"]:
             q.press(key, 120)
             q.run(300)
         assert q.wait(want, 8000, at), log(at)[-1500:]
-        q.press("up", 120) if row else None
-        q.run(300)
-        q.press("menu", 120)
-        q.run(500)
+        q.run(1200)     # OK closed the launcher
         return log(at)
 
     def live(on: bool, mode: int = 0):
@@ -194,12 +191,12 @@ def steps(q: Session, sd: Path, film: Path, no_memory: bool) -> None:
         at = raw()
         assert re.search(r"\[LIVEND\] refused: needs \d+, pool max \d+", log(at)) and not folder.exists(), log(at)
         live(False)
-        launcher(1, r"\[LIVEND\] stopped")
+        launcher(0, r"\[LIVEND\] stopped")
         print("  ok  too little memory: refused, nothing written", flush=True)
 
     # 12 frames, both files
     (sd / "KPHB/LIVEND.INI").write_text("frames=12\r\ntiff=1\r\n", newline="")
-    launcher(0, r"\[LIVEND\] started Average frames=12 tiff=1 armed=1 live=0")
+    launcher(-1 if no_memory else 0, r"\[LIVEND\] started Average frames=12 tiff=1 armed=1 live=0")
     live(True, 0x24)
     assert limit() == 1, limit()
     if len(sys.argv) > 1:
@@ -240,9 +237,14 @@ def steps(q: Session, sd: Path, film: Path, no_memory: bool) -> None:
     assert all(abs(p.at(k * SW, 200, c) - p.at(650, 450, c)) < 4 for c in range(3)), "the light lost its colour"
     print(f"  ok  lighten: {sum(lit[0])} stripes lit in {v['f']} frames, in full light and colour; {v['pass']} M instructions per frame", flush=True)
 
-    # GREEN: average; more frames than the sums hold
+    # AF mode button: the settings, there Average; more frames than the sums hold
     at = len(q.log)
-    q.press("green", 150)
+    q.press("afmode", 150)
+    assert q.wait(r"\[MENU\] settings", 3000, at), log(at)
+    q.run(300)
+    for key in ("left", "ok"):
+        q.press(key, 120)
+        q.run(300)
     assert q.wait(r"\[LIVEND\] Average", 3000, at), log(at)
     q.run(200)
     at = raw()
