@@ -69,14 +69,15 @@ APPS_INI = (
     "[Star AF]\r\nbin=C:\\KPHB\\APPS\\STARAF.KPHB\r\nbg=1\r\ndesc=Astrophoto Assist: live Star AF V-curve sweep (press RAW in LV); OK stops\r\n\r\n"
     "[AF Point H/V]\r\nbin=C:\\KPHB\\APPS\\AFHV.KPHB\r\nbg=1\r\ndesc=K-3 III AF Point Memory: separate OVF AF point for H/V orientation; OK stops\r\n\r\n"
     "[AstroTracer T3]\r\nbin=C:\\KPHB\\APPS\\ASTRO3.KPHB\r\nbg=1\r\ndesc=K-3 III Astrotracer Type 3: GPS-less optical star drift cal (RAW in LV)\r\n\r\n"
-    "[Grad ND]\r\nbin=C:\\KPHB\\APPS\\GRADND.KPHB\r\ndesc=K-3 III Grad ND Shooting: 2-shot tilted smoothstep DNG/PPM blender\r\n\r\n"
+    "[Grad ND]\r\nbin=C:\\KPHB\\APPS\\GRADND.KPHB\r\ndesc=K-3 III Grad ND Shooting: the last two DNG shots (or KPHB/GRADND/SHOT1+2) across a tilted horizon\r\n\r\n"
     "[Astro Process]\r\nbin=C:\\KPHB\\APPS\\ASTROPRC.KPHB\r\ndesc=K-3 III Astrophoto Processing: 6-stage sky/clarity/star/cast/fringe/vign\r\n\r\n"
     "[LV Tracker]\r\nbin=C:\\KPHB\\APPS\\LVTRACK.KPHB\r\nbg=1\r\ndesc=Live View SAD Subject Tracker: press RAW in LV to lock & track target\r\n\r\n"
     "[Fine Focus and Stack]\r\nbin=C:\\KPHB\\APPS\\FOCSTACK.KPHB\r\nbg=1\r\ndesc=Live view, AF lever on AF: RAW opens focus steps and the stack; OK stops\r\n\r\n"
     "[MJPEG Video]\r\nbin=C:\\KPHB\\APPS\\MJPEG.KPHB\r\nbg=1\r\ndesc=HW MJPEG AVI: 2K/2.5K/3K, 1080p50/60, 720p100..360p200 slow-mo + bench (RAW rec, GREEN preset list)\r\n\r\n"
     "[Firmware log]\r\nbin=C:\\KPHB\\APPS\\FWLOG.KPHB\r\nbg=1\r\ndesc=Appends the camera's own log to KPHB/FW.LOG (hangs, resets); OK again stops\r\n\r\n"
     "[State snapshot]\r\nbin=C:\\KPHB\\APPS\\SNAP.KPHB\r\nbg=1\r\ndesc=RAW appends tasks, LCD, audio and interrupt state to KPHB/SNAP.TXT; OK stops\r\n\r\n"
-    "[Motion Shot]\r\nbin=C:\\KPHB\\APPS\\MOTION.KPHB\r\nbg=1\r\ndesc=Live view: a picture when something moves. RAW arms it; KPHB/MOTION.INI; OK stops\r\n"
+    "[Motion Shot]\r\nbin=C:\\KPHB\\APPS\\MOTION.KPHB\r\nbg=1\r\ndesc=Live view: a picture when something moves. RAW arms it; KPHB/MOTION.INI; OK stops\r\n\r\n"
+    "[Star Trails]\r\nbin=C:\\KPHB\\APPS\\STARTRL.KPHB\r\ndesc=Lighten blend of the last N DNG shots into one DNG (KPHB/TRAILS)\r\n"
 )
 
 
@@ -143,6 +144,7 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
         shutil.copy2(KPHB_DIR / "fwlog.kphb", sd / "KPHB/APPS/FWLOG.KPHB")
         shutil.copy2(KPHB_DIR / "snap.kphb", sd / "KPHB/APPS/SNAP.KPHB")
         shutil.copy2(KPHB_DIR / "motion.kphb", sd / "KPHB/APPS/MOTION.KPHB")
+        shutil.copy2(KPHB_DIR / "startrail.kphb", sd / "KPHB/APPS/STARTRL.KPHB")
         ini = APPS_INI
         if DOOM_WAD.exists() and (KPHB_DIR / "doom.kphb").exists():   # doom.kphb: built locally (GPL doomgeneric)
             shutil.copy2(KPHB_DIR / "doom.kphb", sd / "KPHB/APPS/DOOM.KPHB")

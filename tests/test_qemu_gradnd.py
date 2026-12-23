@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from emu.targets.qemu import QEMU, Session  # noqa: E402
+from tests.dng_sample import make_kp_dng, read_kp_dng  # noqa: E402
 from tools import kp_app  # noqa: E402
 
 
@@ -83,6 +84,21 @@ def main():
             assert q.wait(r"\[GRADND\] blend done fmt=DNG 128x96 horiz=50 trans=25 tilt=0 rev=0", 8000, at), q.text()[-1500:]
             q.run(300)
 
+            # The KP's own format (lossless JPEG): the last two shots of the newest DCIM folder, SHOT1/2 gone
+            plain = (gdir / "OUT.DNG").read_bytes()
+            for name in ("SHOT1.DNG", "SHOT2.DNG"):
+                (gdir / name).unlink()
+            for folder, no, val in (("100_1201", 9, 1), ("101_1223", 7, 500), ("101_1223", 8, 4000), ("101_1223", 12, 12000)):
+                (sd / "DCIM" / folder).mkdir(parents=True, exist_ok=True)
+                (sd / f"DCIM/{folder}/IMGP{no:04d}.DNG").write_bytes(make_kp_dng([[val + (x & 1) for x in range(w)]] * h))
+            (sd / "DCIM/101_1223/IMGP0013.JPG").write_bytes(b"no DNG")
+            at = len(q.log)
+            q.press("ok", 150)
+            assert q.wait(r"\[GRADND\] the last two shots, up to C:\\DCIM\\101_1223\\IMGP0012\.DNG", 8000, at), q.text()[-1500:]
+            assert q.wait(r"\[GRADND\] blend done fmt=DNG 128x96", 8000, at), q.text()[-1500:]
+            q.run(300)
+            packed = (gdir / "OUT.DNG").read_bytes()
+
             # Exit cleanly back to launcher
             at = len(q.log)
             q.press("erase", 150)
@@ -98,9 +114,7 @@ def main():
             q.hold("main", False)
             assert q.wait(r"\[GRADND\] close", 5000, at), q.text()[-1500:]
 
-        out_path = gdir / "OUT.DNG"
-        assert out_path.exists(), "OUT.DNG not created"
-        raw = out_path.read_bytes()
+        raw = plain
         assert raw[:4] == b"II*\x00" and len(raw) == 96 + w * h * 2
         pix = struct.unpack_from(f"<{w * h}H", raw, 96)
         top_v = pix[5 * w + 64]
@@ -110,6 +124,10 @@ def main():
         assert 11500 <= mid_v <= 12500, f"horizon mid pixel {mid_v} not ~12000"
         assert bot_v == 20000, f"foreground pixel {bot_v} != 20000"
         print(f"  ok  16-bit DNG Grad ND verified: top(sky)={top_v}, mid(horizon)={mid_v}, bot(ground)={bot_v}")
+
+        rows = read_kp_dng(packed)
+        assert rows[5][64:66] == [4000, 4001] and rows[h - 6][64:66] == [12000, 12001] and abs(rows[h // 2][64] - 8000) < 300, rows[h // 2][64]
+        print(f"  ok  KP's own DNG (packed, from DCIM): top={rows[5][64]}, mid={rows[h // 2][64]}, bot={rows[h - 6][64]}")
 
     print("qemu gradnd ok: 16-bit Bayer DNG blended smoothly across horizon, header preserved, clean exit")
 

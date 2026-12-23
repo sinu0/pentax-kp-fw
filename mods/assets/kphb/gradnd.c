@@ -4,7 +4,7 @@
  *
  * Interactive KPHB app launched from the Launcher Apps tab.
  * Blends two bracketed exposures on SD card (C:\KPHB\GRADND\SHOT1.DNG + SHOT2.DNG
- * [uncompressed 16-bit Bayer DNG, preserving original DNG IFD/EXIF/ColorMatrix],
+ * [the KP's own 14-bit lossless JPEG or plain 16 bits; header, EXIF and preview stay those of SHOT1],
  * or C:\KPHB\GRADND\SHOT1.PPM + SHOT2.PPM [24-bit RGB P6]) across a configurable
  * tilted horizon with smoothstep (Hermite) transition alpha:
  *   - Horizon Y:   10%..90% (step 5%)
@@ -12,11 +12,13 @@
  *   - Tilt Angle:  -30..+30 deg (step 5 deg)
  *   - Mode:        Normal (top=Shot1, bot=Shot2) / Reverse (top=Shot2, bot=Shot1)
  *
+ * Without these files it takes the last two DNG shots of the newest DCIM folder.
  * Writes blended output to C:\KPHB\GRADND\OUT.DNG (or OUT.PPM).
  */
 #include <stdint.h>
 #include "kphb_api.h"
 #include "font8x16.h"
+#include "kphb_dng.h"
 
 #define W KPHB_LCD_W
 #define H KPHB_LCD_H
@@ -38,6 +40,7 @@ static const uint32_t TRANS_PCT[3] = {10u, 25u, 50u};
 static const char *const TRANS_LBL[3] = {"Hard (10%)", "Medium (25%)", "Soft (50%)"};
 
 static const kphb_api_t *api;
+#include "kphb_dcim.h"
 static uint32_t *fb;
 static char status[72];
 
@@ -128,51 +131,6 @@ static inline uint32_t grad_alpha(const grad_t *g, int32_t d_q8) {
     return g->reverse ? (256u - a) : a;
 }
 
-static uint16_t rd16(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
-static uint32_t rd32(const uint8_t *p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-
-/* Parse minimal little-endian TIFF/DNG IFD0 (or first SubIFD) for uncompressed 16-bit strip */
-typedef struct {
-    uint32_t w, h, bpp, comp, strip_off, strip_bytes;
-} dng_info_t;
-
-static int parse_ifd(const uint8_t *buf, uint32_t sz, uint32_t off, dng_info_t *info, uint32_t *subifd) {
-    if (off + 2u > sz) return 0;
-    uint16_t cnt = rd16(buf + off);
-    if (off + 2u + (uint32_t)cnt * 12u > sz) return 0;
-    for (uint16_t i = 0; i < cnt; i++) {
-        const uint8_t *e = buf + off + 2u + (uint32_t)i * 12u;
-        uint16_t tag = rd16(e), typ = rd16(e + 2);
-        uint32_t val = (typ == 3u) ? rd16(e + 8) : rd32(e + 8);
-        if (tag == 256u) info->w = val;
-        else if (tag == 257u) info->h = val;
-        else if (tag == 258u) info->bpp = val;
-        else if (tag == 259u) info->comp = val;
-        else if (tag == 273u) info->strip_off = val;
-        else if (tag == 279u) info->strip_bytes = val;
-        else if (tag == 330u && subifd) *subifd = val;
-    }
-    return 1;
-}
-
-static int parse_dng(const uint8_t *buf, uint32_t sz, dng_info_t *out) {
-    if (sz < 16u || buf[0] != 'I' || buf[1] != 'I' || rd16(buf + 2) != 42u) return 0;
-    out->w = out->h = out->bpp = out->comp = out->strip_off = out->strip_bytes = 0u;
-    uint32_t subifd = 0u;
-    if (!parse_ifd(buf, sz, rd32(buf + 4), out, &subifd)) return 0;
-    if (subifd && (out->bpp != 16u || out->w == 0u)) {
-        dng_info_t sub;
-        sub.w = sub.h = sub.bpp = sub.comp = sub.strip_off = sub.strip_bytes = 0u;
-        if (parse_ifd(buf, sz, subifd, &sub, 0) && sub.w && sub.h) *out = sub;
-    }
-    if (!out->w || !out->h || out->bpp != 16u || (out->comp != 1u && out->comp != 0u)) return 0;
-    uint32_t need = out->w * out->h * 2u;
-    if (out->strip_off + need > sz) return 0;
-    return 1;
-}
-
 /* Parse binary P6 PPM header ("P6\nW H\n255\n") */
 static int parse_ppm(const uint8_t *buf, uint32_t sz, uint32_t *w, uint32_t *h, uint32_t *hdr_len) {
     if (sz < 11u || buf[0] != 'P' || buf[1] != '6') return 0;
@@ -210,6 +168,42 @@ static uint8_t *load_file(const char *path, uint32_t *out_sz) {
     return buf;
 }
 
+/* Shot 2 into shot 1. The strip to write in place of shot 1's: *out (0 = shot 1's own memory), *len bytes; 0 = failed */
+static int blend_dng(uint8_t *b1, uint32_t sz1, const uint8_t *b2, uint32_t sz2, dng_t *i1, uint8_t **out, uint32_t *len,
+                     uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_deg, int reverse) {
+    dng_t *i2 = i1 + 1;
+    if (!dng_open(b1, sz1, i1) || !dng_open(b2, sz2, i2) || i1->w != i2->w || i1->h != i2->h || i1->bits != i2->bits) return 0;
+    uint32_t w = i1->w, room = i1->len + i2->len + w * 8u + 1024u, bad = 0u;
+    uint16_t *r1 = (uint16_t *)api->alloc(w * 4u), *r2 = r1 + w;
+    *out = i1->packed ? (uint8_t *)api->alloc(room) : 0;
+    if (!r1 || (i1->packed && !*out)) { if (r1) api->free(r1); return 0; }
+    dng_rd_t a1, a2;
+    dng_wr_t o;
+    grad_t g;
+    dng_read_start(&a1, i1, b1);
+    dng_read_start(&a2, i2, b2);
+    if (*out) dng_write_start(&o, i1, b1, *out, room);
+    grad_init(&g, i1->h, horiz_pct, trans_idx, tilt_deg, reverse);
+    for (uint32_t y = 0; y < i1->h && !bad; y++) {
+        uint8_t *line = b1 + i1->off + y * w * 2u;
+        int32_t d = grad_row(&g, y, w);
+        dng_row(&a1, i1, r1);
+        dng_row(&a2, i2, r2);
+        for (uint32_t x = 0; x < w; x++, d += g.sin_a) {
+            uint32_t a = grad_alpha(&g, d);
+            if (a) r1[x] = (uint16_t)(((uint32_t)r1[x] * (256u - a) + (uint32_t)r2[x] * a + 128u) >> 8);
+        }
+        if (*out) dng_put_row(&o, i1, r1);
+        else for (uint32_t x = 0; x < w; x++) { line[2u * x] = (uint8_t)r1[x]; line[2u * x + 1u] = (uint8_t)(r1[x] >> 8); }
+        bad = a1.bad | a2.bad | (*out ? o.bad : 0u);
+    }
+    api->free(r1);
+    *len = *out && !bad ? dng_write_end(&o) : i1->len;
+    if (bad || !*len) return 0;
+    dng_patch(b1, i1, *len);
+    return 1;
+}
+
 static int run_blend(uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_deg, int reverse) {
     uint32_t sz1 = 0, sz2 = 0;
     int is_dng = 0;
@@ -225,32 +219,37 @@ static int run_blend(uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_deg, i
         if (!b1 || !b2) {
             if (b1) api->free(b1);
             if (b2) api->free(b2);
-            put_s(status, "Need C:\\KPHB\\GRADND\\SHOT1+SHOT2 (.DNG or .PPM)");
-            api->printf("[GRADND] missing input pair\n");
-            return 0;
+            static dcim_t dcim;
+            char path[40];
+            b1 = b2 = 0;
+            if (dcim_scan(&dcim) >= 2u) {
+                dcim_path(&dcim, dcim.n - 2u, path);
+                b1 = load_file(path, &sz1);
+                dcim_path(&dcim, dcim.n - 1u, path);
+                b2 = b1 ? load_file(path, &sz2) : 0;
+            }
+            is_dng = 1;
+            if (!b2) {
+                if (b1) api->free(b1);
+                put_s(status, "Need two DNG shots, or C:\\KPHB\\GRADND\\SHOT1+SHOT2");
+                api->printf("[GRADND] missing input pair\n");
+                return 0;
+            }
+            api->printf("[GRADND] the last two shots, up to %s\n", path);
         }
     }
 
     uint32_t img_w = 0, img_h = 0;
     grad_t g;
     int ok = 0;
+    dng_t *info = 0;
+    uint8_t *strip = 0;
+    uint32_t strip_len = 0;
     const char *out_path = is_dng ? "C:\\KPHB\\GRADND\\OUT.DNG" : "C:\\KPHB\\GRADND\\OUT.PPM";
     if (is_dng) {
-        dng_info_t i1, i2;
-        if (parse_dng(b1, sz1, &i1) && parse_dng(b2, sz2, &i2) && i1.w == i2.w && i1.h == i2.h) {
-            img_w = i1.w; img_h = i1.h;
-            uint16_t *p1 = (uint16_t *)(b1 + i1.strip_off);
-            const uint16_t *p2 = (const uint16_t *)(b2 + i2.strip_off);
-            grad_init(&g, img_h, horiz_pct, trans_idx, tilt_deg, reverse);
-            for (uint32_t y = 0; y < img_h; y++) {
-                int32_t d = grad_row(&g, y, img_w);
-                for (uint32_t x = 0; x < img_w; x++, p1++, p2++, d += g.sin_a) {
-                    uint32_t a = grad_alpha(&g, d);
-                    if (a) *p1 = (uint16_t)(((uint32_t)*p1 * (256u - a) + (uint32_t)*p2 * a + 128u) >> 8);
-                }
-            }
-            ok = 1;
-        }
+        info = (dng_t *)api->alloc(2u * sizeof(dng_t));
+        ok = info && blend_dng(b1, sz1, b2, sz2, info, &strip, &strip_len, horiz_pct, trans_idx, tilt_deg, reverse);
+        if (ok) { img_w = info->w; img_h = info->h; }
     } else {
         uint32_t w1, h1, o1, w2, h2, o2;
         if (parse_ppm(b1, sz1, &w1, &h1, &o1) && parse_ppm(b2, sz2, &w2, &h2, &o2) && w1 == w2 && h1 == h2) {
@@ -276,13 +275,21 @@ static int run_blend(uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_deg, i
         api->file_delete(out_path);
         uint32_t oh = 0;
         if (api->file_open(out_path, KPHB_O_CREATE, &oh)) {
-            ok = api->file_write(oh, b1, sz1);
+            if (strip) {
+                uint32_t rest = info->off + info->len;
+                ok = api->file_write(oh, b1, info->off) && api->file_write(oh, strip, strip_len) &&
+                     (rest == sz1 || api->file_write(oh, b1 + rest, sz1 - rest));
+            } else {
+                ok = api->file_write(oh, b1, sz1);
+            }
             api->file_close(oh);
         } else {
             ok = 0;
         }
     }
 
+    if (strip) api->free(strip);
+    if (info) api->free(info);
     api->free(b1);
     api->free(b2);
     if (ok) {
@@ -337,7 +344,7 @@ static void draw(int sel, uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_d
         text(32, y + 6, line, fg, 2);
     }
 
-    text(20, 304, "Input: C:\\KPHB\\GRADND\\SHOT1 + SHOT2 (.DNG / .PPM)", C_DIM, 1);
+    text(20, 304, "Input: KPHB\\GRADND\\SHOT1+SHOT2, else the last two DNG shots", C_DIM, 1);
     text(20, 326, "Press OK to blend -> C:\\KPHB\\GRADND\\OUT (.DNG / .PPM)", C_OK, 1);
     text(20, H - 56, status, C_WARN, 1);
     text(20, H - 30, "UP/DOWN select   LEFT/RIGHT adjust   OK blend   ERASE/MENU back", C_DIM, 1);

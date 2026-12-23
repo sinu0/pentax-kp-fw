@@ -1,0 +1,250 @@
+/*
+ * Star Trails: the last N DNG shots of the newest DCIM folder become one picture that keeps the brightest value of every
+ * pixel (lighten blend), so the stars draw their trails and the ground stays as in one shot.
+ *
+ * Interactive app from the Launcher's Apps tab. Works on the raw values: C:\KPHB\TRAILS\TRnnnn.DNG keeps the header, EXIF,
+ * colours and white balance of the first shot of the series, so any raw converter opens it as a KP picture. The small
+ * preview inside is still the first shot. The shots themselves are only read.
+ */
+#include <stdint.h>
+#include "kphb_api.h"
+#include "font8x16.h"
+#include "kphb_dng.h"
+
+static const kphb_api_t *api;
+#include "kphb_dcim.h"
+
+#define W KPHB_LCD_W
+#define H KPHB_LCD_H
+#define C_BG   0xFF10141Cu
+#define C_BAR  0xFF28405Cu
+#define C_TEXT 0xFFF0F0F0u
+#define C_DIM  0xFF98A4B4u
+#define C_WARN 0xFFF0D050u
+#define MAX_DNG (64u * 1024u * 1024u)
+
+static uint32_t *fb;
+static char status[96];
+static dcim_t dcim;
+static uint32_t count;           /* how many of the last shots */
+static int main_on;
+
+static void fill(int x, int y, int w, int h, uint32_t c) {
+    for (int j = y; j < y + h; j++)
+        for (int i = x; i < x + w; i++) fb[j * (int)W + i] = c;
+}
+
+static void text(int x, int y, const char *s, uint32_t c, int sc) {
+    for (; *s && x + 8 * sc <= (int)W; s++, x += 8 * sc) {
+        unsigned ch = (unsigned char)*s;
+        const unsigned char *g = g_font8x16[(ch < 32u || ch > 126u ? '?' : ch) - 32u];
+        for (int r = 0; r < 16; r++)
+            for (int b = 0; b < 8; b++)
+                if (g[r] & (0x80u >> b)) fill(x + b * sc, y + r * sc, sc, sc, c);
+    }
+}
+
+static char *put_s(char *p, const char *s) { while (*s) *p++ = *s++; *p = 0; return p; }
+static char *put_u(char *p, uint32_t v) {   /* the processor has no divide instruction */
+    static const uint32_t ten[] = {1000000000u, 100000000u, 10000000u, 1000000u, 100000u, 10000u, 1000u, 100u, 10u, 1u};
+    char *start = p;
+    for (uint32_t i = 0; i < 10u; i++) {
+        char c = '0';
+        while (v >= ten[i]) v -= ten[i], c++;
+        if (c != '0' || p != start || i == 9u) *p++ = c;
+    }
+    *p = 0;
+    return p;
+}
+
+static void draw(void) {
+    char line[96], *p;
+    fill(0, 0, W, H, C_BG);
+    fill(0, 0, W, 48, C_BAR);
+    text(16, 8, "Star Trails (lighten, DNG)", C_TEXT, 2);
+    if (dcim.n >= 2u) {
+        p = put_s(line, "< Last "); p = put_u(p, count); p = put_s(p, " shots >");
+        text(20, 90, line, C_TEXT, 2);
+        dcim_path(&dcim, dcim.n - count, line);
+        text(20, 140, line, C_DIM, 2);
+        dcim_path(&dcim, dcim.n - 1u, line);
+        text(20, 180, line, C_DIM, 2);
+        text(20, 250, "Same camera settings in all of them. OK makes a new file,", C_DIM, 1);
+        text(20, 270, "the shots stay as they are. Keep the battery charged.", C_DIM, 1);
+    } else {
+        text(20, 90, "Needs two or more DNG pictures", C_TEXT, 2);
+        text(20, 130, "in the newest DCIM folder.", C_TEXT, 2);
+    }
+    text(20, H - 80, status, C_WARN, 2);
+    text(20, H - 30, "LEFT/RIGHT 1   UP/DOWN 10   OK start (hold MENU: stop)   ERASE/MENU back", C_DIM, 1);
+    api->dcache_clean(fb, W * H * 4u);
+    api->osd_set_fb((uint32_t)fb, W, H, KPHB_LCD_PITCH);
+}
+
+static int leave(void) {   /* power switch off: the paused camera has to run to turn off */
+    return api->key_is_down(KPHB_KEY_ERASE) || api->key_is_down(KPHB_KEY_MENU) || (main_on && !api->key_is_down(KPHB_KEY_MAIN));
+}
+
+static uint8_t *load(uint32_t i, uint32_t *sz) {
+    char path[40];
+    uint32_t h = 0;
+    uint8_t *b = 0;
+    dcim_path(&dcim, i, path);
+    if (!api->file_open(path, KPHB_O_RDONLY, &h)) return 0;
+    if (api->file_size(h, sz) && *sz && *sz <= MAX_DNG) b = (uint8_t *)api->alloc(*sz);
+    if (b && !api->file_read(h, b, *sz)) { api->free(b); b = 0; }
+    api->file_close(h);
+    return b;
+}
+
+static int save(const uint8_t *head, const dng_t *d, const uint8_t *strip, uint32_t len, const uint8_t *tail, uint32_t tail_len,
+                char *path) {
+    uint32_t h = 0, no = 1;
+    api->file_mkdir("C:\\KPHB\\TRAILS");
+    for (; no < 10000u; no++) {
+        char *p = put_s(path, "C:\\KPHB\\TRAILS\\TR");
+        for (uint32_t div = 1000u; div > no && div > 1u; div = div == 1000u ? 100u : div == 100u ? 10u : 1u) *p++ = '0';
+        put_s(put_u(p, no), ".DNG");
+        if (!api->file_open(path, KPHB_O_RDONLY, &h)) break;
+        api->file_close(h);
+    }
+    if (no == 10000u || !api->file_open(path, KPHB_O_CREATE, &h)) return 0;
+    int ok = api->file_write(h, head, d->off) && api->file_write(h, strip, len) && (!tail_len || api->file_write(h, tail, tail_len));
+    api->file_close(h);
+    if (!ok) api->file_delete(path);   /* our own new file, cut short */
+    return ok;
+}
+
+/* 0 = done, else what went wrong */
+static const char *blend(void) {
+    const uint32_t first = dcim.n - count;
+    const char *err = "Not enough memory";
+    uint8_t *b0 = 0, *b = 0, *strip = 0;
+    uint16_t *sum = 0, *row = 0;
+    uint32_t sz0 = 0, sz = 0, done = 0, skipped = 0, t0 = api->ticks_ms();
+    dng_t *d0 = (dng_t *)api->alloc(2u * sizeof(dng_t)), *d = d0 + 1;
+    char path[40], *p;
+    if (!d0) return err;
+    for (uint32_t i = 0; i < count; i++) {
+        p = put_s(status, "Shot "); p = put_u(p, i + 1u); p = put_s(p, " of "); p = put_u(p, count);
+        draw();
+        b = load(first + i, &sz);
+        dng_t *cur = i ? d : d0;
+        if (!b || !dng_open(b, sz, cur) || !cur->packed) {
+            if (!i) { err = "Cannot read the first shot"; goto out; }
+        } else if (i && (d->w != d0->w || d->h != d0->h || d->bits != d0->bits)) {
+            err = "The shots differ in size"; goto out;
+        } else {
+            dng_rd_t r;
+            if (!i) {
+                sum = (uint16_t *)api->alloc(d0->w * d0->h * 2u);
+                row = (uint16_t *)api->alloc(d0->w * 2u);
+                if (!sum || !row) goto out;
+            }
+            dng_read_start(&r, cur, b);
+            /* rows of a shot that turns out torn stay in: they are real pixels up to the tear */
+            for (uint32_t y = 0; y < d0->h; y++) {
+                uint16_t *s = sum + y * d0->w;
+                dng_row(&r, cur, i ? row : s);
+                if (r.bad) break;
+                for (uint32_t x = 0; i && x < d0->w; x++) if (row[x] > s[x]) s[x] = row[x];
+                if (!(y & 255u) && leave()) { err = "Stopped"; goto out; }
+            }
+            if (r.bad && !i) { err = "Cannot read the first shot"; goto out; }
+            done += !r.bad;
+        }
+        skipped = i + 1u - done;
+        if (!i) { b0 = b; sz0 = sz; }
+        else if (b) api->free(b);
+        b = 0;
+    }
+    put_s(status, "Writing...");
+    draw();
+    api->free(row);
+    row = 0;
+    {
+        /* brighter pixels and more detail than one shot: up to 16 bits a sample, the noise of one shot is about 9 */
+        uint32_t room = d0->w * d0->h * 2u + d0->w * 8u + 1024u, len, rest = d0->off + d0->len;
+        dng_wr_t o;
+        strip = (uint8_t *)api->alloc(room);
+        if (!strip) goto out;
+        dng_write_start(&o, d0, b0, strip, room);
+        for (uint32_t y = 0; y < d0->h; y++) dng_put_row(&o, d0, sum + y * d0->w);
+        len = dng_write_end(&o);
+        if (!len) { err = "Cannot pack the picture"; goto out; }
+        dng_patch(b0, d0, len);
+        if (!save(b0, d0, strip, len, b0 + rest, sz0 - rest, path)) { err = "Cannot write (card full?)"; goto out; }
+    }
+    p = put_s(status, "Saved "); p = put_s(p, path + 15); p = put_s(p, " of "); p = put_u(p, done); p = put_s(p, " shots");
+    if (skipped) { p = put_s(p, ", unread: "); put_u(p, skipped); }
+    api->printf("[TRAILS] saved %s %ux%u shots=%u unread=%u %u ms\n", path, d0->w, d0->h, done, skipped, api->ticks_ms() - t0);
+    err = 0;
+out:
+    if (strip) api->free(strip);
+    if (row) api->free(row);
+    if (sum) api->free(sum);
+    if (b) api->free(b);
+    if (b0 && b0 != b) api->free(b0);
+    api->free(d0);
+    return err;
+}
+
+static void wait_release(void) {
+    static const uint8_t keys[] = {KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_LEFT, KPHB_KEY_RIGHT, KPHB_KEY_OK, KPHB_KEY_ERASE, KPHB_KEY_MENU};
+    for (int t = 0; t < 150; t++) {
+        int any = 0;
+        for (uint32_t i = 0; i < sizeof(keys); i++) any |= api->key_is_down(keys[i]) != 0u;
+        if (!any) break;
+        api->sleep_ms(20);
+    }
+}
+
+__attribute__((section(".text.entry")))
+void app_main(const kphb_api_t *a) {
+    api = a;
+    fb = (uint32_t *)api->alloc(W * H * 4u);
+    if (!fb) api->exit_task();
+    uint32_t ow, oh, op, ofb = api->osd_get_fb(&ow, &oh, &op);
+    main_on = api->key_is_down(KPHB_KEY_MAIN) != 0u;
+    status[0] = 0;
+    dcim_scan(&dcim);
+    count = dcim.n;
+    api->printf("[TRAILS] open, %u DNG in %s\n", dcim.n, dcim.dir);
+    draw();
+    wait_release();
+
+    static const uint8_t nav[5] = {KPHB_KEY_LEFT, KPHB_KEY_RIGHT, KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_OK};
+    static const int8_t step[4] = {-1, 1, 10, -10};
+    uint32_t prev = 31u;
+    while (!leave()) {
+        uint32_t now = 0;
+        for (uint32_t k = 0; k < 5u; k++) now |= (api->key_is_down(nav[k]) ? 1u : 0u) << k;
+        uint32_t hit = now & ~prev;
+        prev = now;
+        for (uint32_t k = 0; k < 4u; k++)
+            if (hit >> k & 1u) {
+                int32_t v = (int32_t)count + step[k];
+                count = (uint32_t)(v > (int32_t)dcim.n ? (int32_t)dcim.n : v);
+                if (v < 2) count = dcim.n < 2u ? dcim.n : 2u;
+            }
+        if ((hit & 16u) && count >= 2u) {
+            const char *err = blend();
+            if (err) {
+                put_s(status, err);
+                api->printf("[TRAILS] %s\n", err);
+            }
+            draw();
+            wait_release();
+            prev = 31u;
+        } else if (hit) {
+            draw();
+        }
+        api->sleep_ms(15);
+    }
+
+    api->osd_set_fb(ofb, ow, oh, op);
+    wait_release();
+    api->free(fb);
+    api->printf("[TRAILS] close\n");
+    api->exit_task();
+}

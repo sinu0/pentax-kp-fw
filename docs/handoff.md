@@ -456,6 +456,14 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] KP (owner), tripod, live view, drive Single, lens on MF or focused first: start "Motion Shot" in the launcher, RAW, step back, wave a hand in the picture (expect a picture, at most 20, `[MOTION]` lines in the log); then `dry=1` in `KPHB/MOTION.INI` and a still scene for a minute: does noise in dim light count as movement? Afterwards the half press focuses again
 - [ ] Measure on the KP how long the picture comes after the movement; the half press is 60 ms here, 350 ms in Fine Focus and Stack
 
+### DNG apps: Star Trails and Grad ND (`kphb_dng.h`)
+- [x] Read and write the KP's own DNG (one lossless JPEG strip, 14 bits). Grad ND refused every real KP DNG before: it knew only plain 16-bit files, and its test used one
+- [x] A real KP file packed again is the same file byte for byte; greens equal to ffmpeg's (`test_dng_codec.py`, needs `ext/samples`)
+- [x] Star Trails app; both apps take the newest DCIM folder's last DNGs, so nothing has to be copied or renamed
+- [ ] KP (owner): 3 DNG shots, then Star Trails with "Last 3 shots", then Grad ND: open `KPHB/TRAILS/TR0001.DNG` and `KPHB/GRADND/OUT.DNG` in a raw converter; note the seconds (QEMU instruction count: about 2 s per 24 MP shot plus the card)
+- [ ] The preview inside the new DNG is still the first shot's: encode a new one with the hardware codec
+- [ ] Astro Process reads only PPM: give it DNG input through `kphb_dng.h`
+
 ### Pre-record (`prerec_s` in MJPEG.INI, docs/mjpeg-video.md)
 - [x] RAW arms a loop in RAM, the next RAW (or a half press, or leaving live view) writes the last N seconds, every preset
 - [ ] KP (owner): `prerec_s=5`, presets 12 and 6: arm, wait 20 s, RAW; the clip holds the last 5 s, `miss=` stays as in a normal clip

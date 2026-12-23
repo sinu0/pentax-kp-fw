@@ -62,6 +62,7 @@ SYNC = {
     "fwlog.kphb":     "C:\\KPHB\\APPS\\FWLOG.KPH",
     "snap.kphb":      "C:\\KPHB\\APPS\\SNAP.KPH",
     "motion.kphb":    "C:\\KPHB\\APPS\\MOTION.KPH",
+    "startrail.kphb": "C:\\KPHB\\APPS\\STARTRL.KPH",
 }
 
 CMD, DATA, RESP, EVENT = 1, 2, 3, 4
