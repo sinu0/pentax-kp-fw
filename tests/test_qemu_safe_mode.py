@@ -49,6 +49,8 @@ def mods_boot(sd, root, clearer):
         t_gui = q.guest_ms()
         q.run(3000)
         assert mark.exists(), "mark deleted before the stable point"
+        if clearer == "AGENT":
+            assert any("[AGENT] mods on: zebra_high" in l for _, l in q.log), q.text()[-1500:]
         assert q.wait(rf"\[{clearer}\] stable start: C:\\KPHB\\BOOTING deleted", 15_000), q.text()[-1500:]
         assert q.guest_ms() - t_gui >= 4500, q.guest_ms() - t_gui
         assert not mark.exists(), "mark still there after the stable point"
@@ -73,12 +75,20 @@ def main():
             assert not mark.exists(), "boot 2: the mark was not deleted"
             assert word(q, ZEBRA) == STOCK, "boot 2: a mod word was patched in safe mode"
             assert bytes.fromhex(f"{word(q, BANNER):08x}")[::-1] == b"SAFE"
+            assert q.wait(r"\[AGENT\] mods: none \(safe mode\)", 10_000), q.text()[-1500:]
             assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
             q.run(12_000)
             assert not mark.exists(), "boot 2: a mark was created in safe mode"
         log = (sd / "KPHB/PATCHER.LOG").read_text()
         assert SAFE_LINE in log and "zebra" not in log, log
         print("  ok  boot 2: leftover mark -> SAFE MODE logged, banner, no mod words, mark deleted")
+
+        (sd / "KPHB/MODS.INI").unlink()   # no patcher this boot; the last boot's PATCHER.LOG stays on the card
+        with Session(sdcard=sd, root=root, lens="kaf", mode="icount") as q:
+            assert q.wait(r"\[AGENT\] mods: none\s*$", 25_000), q.text()[-1500:]
+        print("  ok  no MODS.INI: the agent reports no mods")
+        (sd / "KPHB/MODS.INI").write_text("zebra_high=235\r\n")
+        mark.unlink(missing_ok=True)
 
         (sd / "KPHB/AGENT.KPH").unlink()
         mods_boot(sd, root, "MENU")

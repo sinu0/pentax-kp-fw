@@ -252,11 +252,42 @@ static void log_dec(logbuf_t *lb, uint32_t v) {
     lb->buf[lb->len] = '\0';
 }
 
+static kphb_modrec_t g_rec = { .magic0 = KPHB_MODREC_M0, .magic1 = KPHB_MODREC_M1 };   /* read by the agent */
+static const char *g_key;   /* the MODS.INI key being applied; 0: not a mod (the safe mode banner) */
+
+/* A patch of g_key took: note the key once and the place, for the agent's crash record. */
+static void mod_record(uint32_t va, uint32_t len) {
+    if (!g_key) return;
+    char *s = g_rec.names;
+    uint32_t at = 0;
+    while (s[at]) {
+        uint32_t i = 0;
+        while (g_key[i] && s[at + i] == g_key[i]) i++;
+        if (!g_key[i] && (!s[at + i] || s[at + i] == ',')) break;
+        while (s[at] && s[at] != ',') at++;
+        while (s[at] == ',' || s[at] == ' ') at++;
+    }
+    if (!s[at]) {
+        uint32_t n = 0;
+        while (g_key[n]) n++;
+        if (at + n + 3u > sizeof(g_rec.names)) return;
+        if (at) { s[at++] = ','; s[at++] = ' '; }
+        for (uint32_t i = 0; i <= n; i++) s[at + i] = g_key[i];
+    }
+    if (g_rec.n < KPHB_MODREC_WORDS) {
+        g_rec.w[g_rec.n].va = va;
+        g_rec.w[g_rec.n].len = (uint16_t)len;
+        g_rec.w[g_rec.n].name = (uint16_t)at;
+        g_rec.n++;
+    }
+}
+
 static void apply_patch32_logged(const kphb_api_t *api, logbuf_t *lb,
                                  const char *tag, uint32_t va, uint32_t oldv, uint32_t newv,
                                  uint32_t *ok_cnt, uint32_t *err_cnt) {
     int rc = patch_u32(va, oldv, newv);
     if (rc == 1) {
+        mod_record(va, 4u);
         (*ok_cnt)++;
         log_str(lb, "OK  "); log_str(lb, tag); log_str(lb, " @"); log_hex(lb, va);
         log_str(lb, " "); log_hex(lb, oldv); log_str(lb, " -> "); log_hex(lb, newv); log_str(lb, "\r\n");
@@ -273,6 +304,7 @@ static void apply_patch16_logged(const kphb_api_t *api, logbuf_t *lb,
                                  uint32_t *ok_cnt, uint32_t *err_cnt) {
     int rc = patch_u16(va, oldv, newv);
     if (rc == 1) {
+        mod_record(va, 2u);
         (*ok_cnt)++;
         log_str(lb, "OK  "); log_str(lb, tag); log_str(lb, " @"); log_hex(lb, va);
         log_str(lb, " "); log_dec(lb, oldv); log_str(lb, " -> "); log_dec(lb, newv); log_str(lb, "\r\n");
@@ -373,6 +405,7 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
         apply_patch32_logged(api, &lb, "dbg_banner1", DEBUG_BANNER_VA + 4u, 0x646F4D67u, 0x444F4D20u, &ok_cnt, &err_cnt);
         apply_patch32_logged(api, &lb, "dbg_banner2", DEBUG_BANNER_VA + 8u, 0x00000065u, 0x00000045u, &ok_cnt, &err_cnt);
         ini[0] = '\0';   /* skip every MODS.INI line */
+        g_rec.safe = 1;
     } else if (guarded && api->file_open(BOOT_MARK, KPHB_O_CREATE, &mh)) {
         api->file_close(mh);   /* an empty file: the smallest card write */
     }
@@ -395,6 +428,7 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
         trim_end(val);
 
         uint32_t num = 0;
+        g_key = key;
         if (str_eq(key, "bitrate_factor_pct") && parse_u32(val, &num, (const char **)0)) {
             if (num >= 100u && num <= 200u) {
                 uint32_t b0 = udivmod32(21000u * num + 50u, 100u, (uint32_t *)0);

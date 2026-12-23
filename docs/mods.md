@@ -123,6 +123,16 @@ The flashed mods above have no safe mode. The runtime mods that `patcher.kphb` a
 
 Test: `tests/test_qemu_safe_mode.py` (three boots: mark made and cleared by the agent; leftover mark -> safe mode; no agent -> cleared by the menu).
 
+## Mods in the crash record
+
+The blue screen and `CRASH.TXT` of `AGENT.KPHB` say which runtime mods were on in this boot: `mods on: <MODS.INI keys with at least one patch applied>`, `mods: none`, or `mods: none (safe mode)`. When the faulting PC lies in a word one of them patched, a line `pc is in words patched by mod <key>` follows (a fault a mod causes elsewhere is not named; `patch32=` lines are all called `patch32`).
+
+The patcher keeps the keys and patched addresses in its own memory (`kphb_modrec_t`, `kphb_api.h`); the agent finds it through the loader's module table and prepares the text at start, so the fault handler only copies it. Nothing is read from the card: a `PATCHER.LOG` of an earlier boot cannot leak in. Not covered: words changed later over USB (`./kp e2e mods`). `PATCHER.KPHB` and `AGENT.KPHB` belong to one card sync; an older patcher shows `mods: unknown`.
+
+## Card copy in QEMU
+
+`./kp app --card SD_DIR` boots QEMU with a copy of that card directory (`ext/kp-app/card/sd`, made anew each time; `SD_DIR` is only read) and, when the viewer ends, prints `PATCHER.LOG` and `SOUND.LOG` of the card and of the QEMU run side by side; `--check` does a headless boot to the GUI instead of the viewer. Both logs are removed from the copy before the boot. A `BOOTING` mark on the card is copied too, so that run is a safe-mode boot. Test: `tests/test_qemu_app_card.py`. shortcut: the SDHCI image holds at most 16 files in the card's root directory (`emu/kp/fatimage.py`).
+
 ## Flashing (manual, owner only)
 
 There is **no known recovery** if the camera does not boot afterwards: the updater is part of the main firmware, so a camera with a bad main stream cannot load another file. That likely means a service visit. The tool cannot make this safe; it can only make mistakes less likely.

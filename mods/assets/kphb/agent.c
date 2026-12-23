@@ -25,6 +25,7 @@
 #include <stdint.h>
 #include "kphb_api.h"
 #include "kphb_shell.h"
+#include "kphb_setting.h"
 
 /* --- Verified fw 1.31 addresses --- */
 #define FW_ACRE_TSK         0x40326ECCu
@@ -62,10 +63,6 @@
 #define FW_GUI_FACTORY      0x4101FDE0u   /* *(+4) = GuiApp*, *(GuiApp+0xac) = GuiModeManager* */
 #define FW_GUI_ACTIVE_MODE  0x406ED14Cu   /* uint GuiModeManager::GetActiveModeId(mgr) */
 
-#define FW_SETTING_FACTORY  0x4105C808u   /* *(+4) = SettingDataService* */
-#define FW_SETTING_SYNC     0x4072FE70u   /* (svc) */
-#define FW_SETTING_GET      0x40731F34u   /* (svc, id, 0xff) -> val */
-#define FW_SETTING_SET      0x407305ECu   /* (svc, id, val, 0xff) */
 
 #define FW_UART_CTRL        0x41081F30u   /* +0x14: u8 polled_mode (1=direct FIFO, 0=ring 0x4107ff20) */
 #define FW_UART_RING        0x4107FF20u   /* +0x04 wpos (0..0x1fff), +0x08 used, +0x10 char buf[0x2000] */
@@ -416,10 +413,8 @@ static uint32_t get_gui_mode_id(void) {
 
 static uint32_t get_setting(uint32_t id) {
     if (id >= SETTING_COUNT) return 0xFFFFFFFFu;
-    uint32_t svc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
-    if (!svc) return 0xFFFFFFFFu;
-    /* Do NOT call FW_SETTING_SYNC (0x4072FE70): unlocked 22.7 KB memcpy into svc+0x18 while GUI/AF run */
-    return ((uint32_t (*)(uint32_t, uint32_t, uint32_t))FW_SETTING_GET)(svc, id, 0xFFu);
+    if (!*(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u)) return 0xFFFFFFFFu;
+    return setting_read(id);
 }
 
 static int set_setting(uint32_t id, uint32_t val) {
@@ -2020,22 +2015,10 @@ static int frame_pack_exp(uint8_t out[28]) {
         mask |= 16u;
         out[18] = sr[5];
     }
-    uint32_t ssvc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
-    if (ram_ptr_ok(ssvc)) {
-        /* UserModeInformation::GetUserModeMenuIndex (0x4031a2f0, table 0x40d9a15e):
-         * for these 8 user settings, um 0..6 map to slots [0, 0, 2, 3, 4, 5, 6] (um=1 uses 0; um=6 is U5). */
-        uint32_t um = *(const volatile uint8_t *)(ssvc + 0x58E0u);
-        uint32_t slot = (um == 1u || um > 6u) ? 0u : um;
-        const uint8_t *st = (const uint8_t *)(ssvc + 0x18u + slot * 0x70Eu + 0x97Au);
+    if (ram_ptr_ok(*(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u))) {
+        static const uint8_t ids[8] = { 0x32, 0x69, 0x8F, 0xD2, 0xD3, 0xD6, 0xD7, 0xE6 };
         mask |= 32u;
-        out[19] = st[0x32];
-        out[20] = st[0x69];
-        out[21] = st[0x8F];
-        out[22] = st[0xD2];
-        out[23] = st[0xD3];
-        out[24] = st[0xD6];
-        out[25] = st[0xD7];
-        out[26] = st[0xE6];
+        for (uint32_t i = 0; i < sizeof(ids); i++) out[19u + i] = (uint8_t)setting_read(ids[i]);
     }
     out[0] = mask;
     return mask != 0u;
@@ -2696,7 +2679,7 @@ static void usb_hotplug_tick(void) {
 static uint32_t g_exc_orig;
 static volatile uint32_t *g_sh;
 static volatile uint32_t g_exc_busy, g_crash_full;
-static char g_crash[1024];
+static char g_crash[1536];   /* MENU.KPHB copies the first 1023 bytes */
 static uint32_t g_crash_len;
 
 static void cr_str(const char *s) {
@@ -2716,6 +2699,42 @@ static void cr_dec(uint32_t v) {
     b[i] = 0;
     do { b[--i] = (char)('0' + v % 10u); v /= 10u; } while (v);
     cr_str(b + i);
+}
+
+/* The "mods on" lines of the crash record, put together at start: the fault handler only copies them. */
+static const volatile kphb_modrec_t *g_modrec;
+static char g_mods[256] = "mods: none";
+
+static void mods_gather(void) {
+    const volatile uint32_t *sh = KPHB_HAS(api, shared) ? api->shared : 0;
+    if (!sh) return;
+    for (uint32_t i = 0; i < sh[KPHB_SH_MODS] && i < KPHB_SH_MAX_MODS; i++) {
+        const volatile uint32_t *m = &sh[KPHB_SH_MOD0 + 4u * i];
+        if (m[0] != 0x43544150u || m[1] != 0x00524548u) continue;   /* "PATCHER" */
+        for (uint32_t a = m[2]; a + sizeof(kphb_modrec_t) <= m[2] + m[3]; a += 4u) {
+            const volatile kphb_modrec_t *r = (const volatile kphb_modrec_t *)a;
+            if (r->magic0 == KPHB_MODREC_M0 && r->magic1 == KPHB_MODREC_M1) { g_modrec = r; break; }
+        }
+        const char *head = !g_modrec ? "mods: unknown (old PATCHER on the card)" :
+                           g_modrec->safe ? "mods: none (safe mode)" : g_modrec->names[0] ? "mods on: " : "mods: none";
+        uint32_t n = 0, col = 0;
+        while (*head) g_mods[n++] = *head++;
+        if (g_modrec && !g_modrec->safe) {
+            col = n;
+            const volatile char *s = g_modrec->names;
+            for (uint32_t k = 0; s[k]; k++) {
+                if (n >= sizeof(g_mods) - 16u) { g_mods[n++] = '.'; g_mods[n++] = '.'; g_mods[n++] = '.'; break; }
+                if (s[k] == ' ' && col > 64u) {   /* the blue screen is 90 columns wide */
+                    for (const char *nl = "\n[CRASH]   "; *nl; nl++) g_mods[n++] = *nl;
+                    col = 2;
+                    continue;
+                }
+                g_mods[n++] = s[k];
+                col++;
+            }
+        }
+        g_mods[n] = 0;
+    }
 }
 
 static void exc_park(void) {
@@ -2805,9 +2824,20 @@ static void exc_hook(uint32_t *f) {
             cr_str(i == 8u ? "\n[CRASH]      " : " ");   /* two rows of 8: the blue screen is 90 columns wide */
             cr_hex(((const volatile uint32_t *)sp)[i]);
         }
+        for (uint32_t i = 0; g_modrec && i < g_modrec->n && i < KPHB_MODREC_WORDS; i++) {
+            if (pc - g_modrec->w[i].va >= g_modrec->w[i].len) continue;
+            cr_str("\n[CRASH] pc is in words patched by mod ");
+            for (const volatile char *s = g_modrec->names + g_modrec->w[i].name; *s && *s != ','; s++) {
+                char c[2] = { *s, 0 };
+                cr_str(c);
+            }
+            break;
+        }
         cr_str("\n[CRASH] task ");
         cr_dec((uint32_t)tid);
-        cr_str(" parked; the camera runs on without it, power-cycle it when done\n[CRASH] mods off at the next start (safe mode), on again after it\n");
+        cr_str(" parked; the camera runs on without it, power-cycle it when done\n[CRASH] mods off at the next start (safe mode), on again after it\n[CRASH] ");
+        cr_str(g_mods);   /* last: a long list is what MENU's shorter copy cuts */
+        cr_str("\n");
         g_crash[g_crash_len] = 0;
         __asm__ volatile("dmb" ::: "memory");
         g_crash_full = 1;
@@ -2893,6 +2923,8 @@ void app_main(const kphb_api_t *a) {
     api->printf("[AGENT] resident, polling %s (PTP auto-connect=%d)\n", CMD_PATH, g_usb_auto);
     jpg_buf_init();   /* allocate once at boot so it never splits Pool 0 mid-session during LV */
     g_hl_on = hostlink_enabled();
+    mods_gather();
+    api->printf("[AGENT] %s\n", g_mods);
     exc_install();
     uint32_t tick = 0;
     for (;;) {

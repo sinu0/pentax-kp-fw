@@ -26,11 +26,9 @@
 #include "kphb_api.h"
 #include "kphb_lens.h"
 #include "kphb_lvosd.h"
+#include "kphb_setting.h"
 
 #define FW_KEY_EMULATE     0x40A57538u  /* int KeyEmulate(uint32_t id, uint32_t val): 0 down, 1 up, 0xFF hardware */
-#define FW_SETTING_FACTORY 0x4105C808u  /* *(+4) = SettingDataService* */
-#define FW_SETTING_GET     0x40731F34u  /* (svc, id, 0xff) */
-#define FW_SETTING_SET     0x407305ECu  /* (svc, id, val, 0xff) */
 #define SET_DRIVE          0x00u        /* 0 = Single */
 #define SET_AF_BUTTON      0xBDu        /* still "AF Button": 1 = AF2 (FUN_4070e564) */
 #define AF_BUTTON_AF2      1u
@@ -62,11 +60,8 @@ static void key_emu(uint32_t id, uint32_t val) {
 }
 
 static uint32_t setting_svc(void) { return *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u); }
-static uint32_t setting_get(uint32_t id) {
-    return ((uint32_t (*)(uint32_t, uint32_t, uint32_t))FW_SETTING_GET)(setting_svc(), id, 0xFFu) & 0xFFu;
-}
-static void setting_set(uint32_t id, uint32_t v) {
-    ((void (*)(uint32_t, uint32_t, uint32_t, uint32_t))FW_SETTING_SET)(setting_svc(), id, v, 0xFFu);
+static void setting_set(uint32_t id, uint32_t v, uint32_t um) {
+    ((void (*)(uint32_t, uint32_t, uint32_t, uint32_t))FW_SETTING_SET)(setting_svc(), id, v, um);
 }
 
 /* --- configuration --- */
@@ -244,11 +239,12 @@ static int32_t run_stack(const char **why_out) {
     api->printf("[FOCSTACK] start shots=%u step=%d range=%d delay=%u\n", c.shots, c.step, range, c.delay_ms);
     if ((rc = wait_lv(1000u, 1)) != LENS_OK) {
         why = lens_text(rc);
-    } else if (setting_get(SET_DRIVE) != 0u) {
+    } else if (setting_read(SET_DRIVE) != 0u) {
         why = "set the drive mode to Single";
     } else {
-        uint32_t af_button = setting_get(SET_AF_BUTTON);
-        setting_set(SET_AF_BUTTON, AF_BUTTON_AF2);
+        uint32_t um = *(const volatile uint32_t *)FW_USER_MODE;   /* restored there, even if the mode dial turns meanwhile */
+        uint32_t af_button = setting_read(SET_AF_BUTTON);
+        setting_set(SET_AF_BUTTON, AF_BUTTON_AF2, um);
         for (uint32_t i = 0; i < c.shots; i++) {
             if (i) {
                 if ((rc = lens_drive(c.step)) != LENS_OK) { why = lens_text(rc); break; }
@@ -266,7 +262,7 @@ static int32_t run_stack(const char **why_out) {
             taken++;
             if ((rc = wait_lv(SHOT_MS, 1)) != LENS_OK) { why = quit ? "stopped" : lens_text(rc); break; }
         }
-        setting_set(SET_AF_BUTTON, af_button);
+        setting_set(SET_AF_BUTTON, af_button, um);
         api->printf("[FOCSTACK] AF button setting back to %u\n", af_button);
     }
     if (c.ret_zero && pos) {   /* also after a stop: the last shot may still be on its way to the card */

@@ -14,11 +14,7 @@
  */
 #include <stdint.h>
 #include "kphb_api.h"
-
-#define FW_SETTING_FACTORY 0x4105C808u
-#define FW_SETTING_SYNC    0x4072FE70u
-#define FW_SETTING_GET     0x40731F34u
-#define FW_SETTING_SET     0x407305ECu
+#include "kphb_setting.h"
 
 #define FW_CAMINFO_FACTORY 0x4073C05Cu  /* CameraInformationServiceFactory::Instance() -> *(+0x20)=AutoHorizSvc */
 
@@ -41,11 +37,8 @@ static const kphb_api_t *api;
 
 static int get_setting(uint32_t id, uint8_t *out) {
     if (id >= USER_SET_MAX) return 0;
-    uint32_t svc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
-    if (!svc) return 0;
-    /* Do NOT call FW_SETTING_SYNC (0x4072FE70) from a background task: it does an unlocked
-     * 22.7 KB memcpy into svc+0x18 while GUI/AF tasks run. FW_SETTING_GET reads svc+0x18 safely. */
-    *out = (uint8_t)(((uint32_t (*)(uint32_t, uint32_t, uint32_t))FW_SETTING_GET)(svc, id, 0xFFu) & 0xFFu);
+    if (!*(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u)) return 0;
+    *out = (uint8_t)setting_read(id);
     return 1;
 }
 
