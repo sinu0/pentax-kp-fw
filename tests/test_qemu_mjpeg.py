@@ -122,7 +122,7 @@ def verify_avi(path: Path, exp_w: int, exp_h: int, exp_frames: int | None, exp_f
     return st
 
 
-def main():
+def main(*groups):
     if not QEMU.exists() or not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         print("skip: needs QEMU, ffmpeg, and ffprobe")
         return
@@ -146,10 +146,11 @@ def main():
         qemu._die_with_parent = ignore_xfsz
 
         # icount where frame timing matters: in real time a busy host starves 100/200 Hz live view (the GUI and RAW presses
-        # with it) and loses guest ms ticks, so cap= reads high. ~11 min in all; name a group to run only that one.
+        # with it) and loses guest ms ticks, so cap= reads high. name a group to run only that one;
+        # test_qemu_mjpeg_clips.py runs the last two, so that each file ends well inside run.py's time limit.
         for steps, mode in ((run_steps, "icount"), (run_ring_burst_steps, "mttcg"), (run_error_steps, "icount"),
                             (run_prerec_steps, "icount"), (run_motion_steps, "icount")):
-            if sys.argv[1:] and steps.__name__ not in sys.argv[1:]:
+            if steps.__name__ not in (sys.argv[1:] or groups):
                 continue
             with Session(sdcard=sd, root=root, lens="kaf", mode=mode) as q:
                 dump = Path(tempfile.gettempdir()) / f"test_qemu_mjpeg.{steps.__name__}.log"
@@ -705,4 +706,4 @@ def run_motion_steps(q: Session, sd: Path, clip: Path) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main("run_steps", "run_ring_burst_steps", "run_error_steps")
