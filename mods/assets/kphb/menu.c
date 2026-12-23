@@ -8,7 +8,7 @@
  *   comes back; a bg=1 app (an overlay) starts in the background instead (api->spawn_kphb) and OK again stops it.
  *   Mods tab: the runtime mods as PATCHER.KPHB holds them (kphb_mods.h): OK turns one on/off and LEFT/RIGHT change
  *   its value, both at once in RAM; "Save" keeps the choice for the next start (C:\KPHB\MODS.INI); "All off".
- *   Info tab: board version, uptime and the keys held now (a live key tester).
+ *   Info tab: board version, uptime, mods on, running apps and the keys held now (a live key tester).
  *   Crash tab: the last record of the agent's exception catcher (C:\KPHB\CRASH.TXT); OK deletes it. When the agent
  *   catches a fault (it parks the faulting task, the camera runs on) the menu opens on this tab by itself.
  *   Scripts tab: C:\script\*.TTL; OK checks the whole file, closes the menu and runs it beside the camera (script_task).
@@ -243,6 +243,42 @@ static void draw_desc(const char *s) {
 }
 
 /* --- Mods tab --- */
+
+/* What each mod does, in the order of patcher.c g_mods[] (found by key) */
+static const struct { const char *key, *text; } MOD_HELP[] = {
+    {"bitrate_factor_pct",
+     "Movie quality: the bitrate in % of the stock one (1080p30: 21 Mbit/s = 100). Longer files, more detail in movement. From the next clip"},
+    {"no_25min_limit",
+     "Movies are not cut after 25 minutes; the 4 GB file limit and the heat check stay"},
+    {"zebra_high",
+     "Highlight Alert blinks from this brightness, not only at 254 (0..255). Turn Highlight Alert on in the menu. From the next live view"},
+    {"zebra_low",
+     "Highlight Alert also blinks below this brightness: shadows without detail (0..255). From the next live view"},
+    {"movie_af_speed",
+     "Movie autofocus: the fastest search, in pulses per second; stock 800. The D FA 28-105 keeps its own"},
+    {"movie_af_wobble_pct",
+     "Movie AF.C: the size of the focus wobble in % of stock. Less = calmer picture, but a less certain direction in low contrast"},
+    {"lv_af_speed",
+     "Live-view autofocus of screw-drive lenses: the fastest search. Higher = faster and louder"},
+    {"focus_limit_pulses",
+     "Live-view and movie autofocus searches only this far from where it is, with every lens. For macro and through fences"},
+    {"eye_af_side",
+     "Live-view face AF focuses on this eye; off = the nearer one. Which side is which has not been checked on a KP"},
+    {"afc_sensitivity",
+     "AF.C in the viewfinder: 1 stays longer on the subject when something passes in front, 5 jumps to it at once; 3 = stock"},
+    {"astrotracer_speed_pct",
+     "AstroTracer follows the sky at this part of its speed: 50 = sky and ground both a little soft, for twice as long an exposure"},
+    {"custom_image_radiant",
+     "The Custom Image Radiant takes the colours of a newer Pentax look. JPEG and preview only, from the next picture"},
+    {"custom_image_mono",
+     "The Custom Image Muted becomes black and white: plain, hard, soft or with a colour filter. From the next picture"},
+    {"crop_43_mode",
+     "Changes the 4:3 picture size to a 1.3x or 1.7x crop. The KP menu offers no 4:3, so there may be nothing to see"},
+    {"usb_normal",
+     "Developer mode: the USB cable gives the usual card reader or PTP. Needs a restart, and may do nothing with this launcher"},
+    {"debug_banner",
+     "Hides the DebugMode label on the status screen, or makes it a dot. Needs a restart"},
+};
 
 static int mod_choice(const kphb_mod_t *m) {   /* the wanted value as a number (is_text: min + index of the choice) */
     uint32_t n = 0;
@@ -557,6 +593,11 @@ static void draw(int tab, int sel) {
         }
         if (top > 0) text(W - 28, 60, "^", C_DIM, 2);
         if (top + VIS_ROWS < total) text(W - 28, 60 + (VIS_ROWS - 1) * 36, "v", C_DIM, 2);
+        for (uint32_t i = 0; sel < n_mods && i < sizeof(MOD_HELP) / sizeof(MOD_HELP[0]); i++) {
+            uint32_t n = 0;
+            while (MOD_HELP[i].key[n]) n++;
+            if (str_eq_n(MOD_HELP[i].key, rec->mods[sel].key, n)) draw_desc(MOD_HELP[i].text);
+        }
         text(24, H - 56, status, C_TEXT, 1);
         text(24, H - 32, "OK on/off now  LEFT/RIGHT value  Save: keep for the next start  INFO tab", C_DIM, 1);
     } else if (tab == 0 || tab == 4) {
@@ -605,10 +646,22 @@ static void draw(int tab, int sel) {
         text(24, 64, line, C_TEXT, 2);
         p = put_s(line, "uptime ");
         p = put_u(p, api->ticks_ms() / 1000u);
-        put_s(p, " s");
+        p = put_s(p, " s");
+        if (rec) {
+            uint32_t on = 0;
+            for (int i = 0; i < n_mods; i++) on += rec->mods[i].want != 0;
+            p = put_s(p, ", mods on: ");
+            p = put_u(p, on);
+            if (rec->safe) put_s(p, ", SAFE MODE");
+        }
         text(24, 104, line, C_TEXT, 2);
-        text(24, 160, "keys held:", C_DIM, 2);
-        int x = 24, y = 200;
+        text(24, 152, "running apps:", C_DIM, 2);
+        int x = 24, y = 192;
+        for (int i = 0; i < n_apps; i++)
+            if (is_running(&apps[i])) { text(24, y, apps[i].name, C_SEL, 2); y += 36; }
+        if (y == 192) y += 36;
+        text(24, y, "keys held:", C_DIM, 2);
+        y += 40;
         for (uint32_t i = 0; i < N_KEYS; i++) {
             if (!api->key_is_down(KEYS[i].id)) continue;
             if (x > (int)W - 150) { x = 24; y += 36; }

@@ -1,6 +1,7 @@
 """mods/assets/kphb/build.py: an app whose relocation table has an odd offset (a pointer in a packed struct) fails
 at build time, as loader.c load_kphb would refuse it on the camera; an aligned one builds. And: no committed binary is
 older than its source. Skips without clang."""
+import re
 import shutil
 import subprocess
 import sys
@@ -42,4 +43,11 @@ with tempfile.TemporaryDirectory(prefix="kphb-all-") as td:
     made = [p for p in (*copy.glob("*.kphb"), *copy.glob("loader*.bin")) if (kphb / p.name).exists()]
     old = sorted(p.name for p in made if p.read_bytes() != (kphb / p.name).read_bytes())
     assert made and (not old or len(old) > len(made) // 2), f"run mods/assets/kphb/build.py and commit: {' '.join(old)}"
+# Every mod of the patcher has its text in the launcher's Mods tab, and texts fit their two lines
+sys.path.insert(0, str(ROOT))
+from tools import mods_ini, zeroflash_sd  # noqa: E402
+help_text = dict(re.findall(r'^    \{"(\w+)",\n     "([^"]*)"\},$', (kphb / "menu.c").read_text(), re.M))
+assert list(help_text) == [key for key, _, _ in mods_ini.defaults()], help_text.keys()
+assert all(len(s) < 168 for s in (*help_text.values(), *(a[5] for a in zeroflash_sd.APPS)))
+assert all(len(a[0]) < 24 and len(a[2]) < 12 for a in zeroflash_sd.APPS) and len(zeroflash_sd.APPS_INI) < 8192   # menu.c app_t
 print("ok")
