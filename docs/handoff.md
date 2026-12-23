@@ -91,7 +91,7 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [x] Docs: `no_25min_limit` is 0x7FFFFFFF (~5.96 h), `loader_ram.bin` is 12288 B, `exposure.rs` user mode comment
 - [x] Loader hardening (QEMU only): a full slot table refuses loads that need a new block; pool blocks never land on the loader's first copy at 0x48F00000; a failed relocatable load frees its block; the self-copy jumps with `musttail`; build.py rejects odd or out-of-image relocations and a `loader_ram.bin` over 0x3FD0 B (a longer one crashed the boot). Kept by design: 64 KB alignment slack, blocks where code ran
 - [x] Studio: luma waveform card (GPU Assist "Wave", key W; NV12 only, empty with LV JPG on)
-- [x] FW_SETTING_SYNC: the setter writes both copies, so svc+0x18 readers (fxhold, Studio) do not lag a menu change (`docs/sysparam.md`)
+- [x] FW_SETTING_SYNC: checked whether svc+0x18 readers (fxhold, Studio) lag a menu change (2026-12-23: they do, by up to ~0.1 s; `docs/sysparam.md`)
 - [x] `qemu view` removes its temp dir and stops QEMU when killed (506 leftover dirs had filled the /tmp tmpfs)
 - [x] QEMU movie lever after LV: not a bug, mode 2 is the firmware's ~3 s shooting guide, then movie standby; `test_qemu_movie_start.py` covers both paths
 - [x] `[DRAM] 0: A(B)` is Pool 0 free total (A) and largest free block (B): A stays constant across Studio shots, so fragmentation, not a leak (`docs/kp-shots.md`)
@@ -134,7 +134,10 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [x] Studio: the left rail grew past 1000 px high; tool options in popovers (chevron or right-click), two-column groups, fits 1280x800; status panel 5 columns; trap ROI and live average follow loupe and mirror; test that Studio keys are unique and in the ? help
 - [x] Studio: live composite (Lighten) on the live average card with Reset; Gallery side-by-side compare (S) with synced wheel zoom/pan on large previews, rating filter (persisted), arrow keys; left rail: only the shown layer is amber, HUD waiting for live view gets a dot
 - [ ] Check the Lighten composite and side-by-side compare on the real camera feed (owner present)
-- [ ] Read settings from the shared master `*(svc+0x10)` instead of factory+4's svc+0x18 cache in agent, fxhold and Studio `/api/setting` (6 UserDataService instances, `docs/sysparam.md`); KPHB app change, KP check with the owner
+- [x] Read settings from the shared master `*(svc+0x10)` instead of factory+4's svc+0x18 cache in agent, fxhold and Studio (6 UserDataService instances, `docs/sysparam.md`): the copy lags a GUI change by up to ~0.1 s in QEMU; `kphb_setting.h`, also focstack, userbox, afhv, `/api/exposure`
+- [x] fxhold, focstack: the restore goes to the user mode the value was read from (dial turned while RAW was held left P on Spot and overwrote U1)
+- [ ] KP check (owner): Studio setting read right after a change in the control panel; Fx While Pressed with the mode dial turned from P to U1 while RAW is held (metering in P and U1 as before)
+- [x] `emu/kp/fatimage.py`: more than 16 files in the card's root directory (`tests/test_fatimage.py`)
 - [x] kp-disp `shm_thread`: wait before reset can lose a wakeup when there is no VSYNC (review note; harmless with VSYNC) (checked 2026-11-29: no lost frame; a kick between the wait's return and the reset is dropped, but the compose runs after the reset and reads the newer registers, and a kick after the reset keeps the event set)
 - [x] Studio temperatures: `State.temps` / `temp_level` from the 7 thermistor AD codes (one 14-byte `KPHB_PEEK` every 2 s, `studio/server/src/temp.rs`), top-bar chip coloured by level with a popover, Temp on the status screen, demo temps that rise; Gallery Exif shows the per-shot CameraTemperature (MakerNote 0x0047)
 - [ ] KP check (owner, read-only): Studio's temperature chip against the camera's thermometer icon; are the AD codes 10-bit and do they change while idle (CC sampling, `docs/temperature.md`)

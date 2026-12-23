@@ -44,7 +44,7 @@ One line per file in `docs/`. Each file's own header says what it covers and how
 - [debug-txt](debug-txt.md): The `C:\Debug.txt` dump-file slot: what it does and write safety.
 - [nandfs-img](nandfs-img.md): The `C:\NANDFS.IMG` writer: image size, path and write safety.
 - [sdptbl](sdptbl.md): The `C:\SDPTBL.bin` reader: file layout and safety notes.
-- [sysparam](sysparam.md): The `C:\SYSPARAM.TXT` reader: when it runs and its text format; FW_SETTING_SYNC; exposure compensation setting 0x2d; Camera Control setting IDs (ISO, WB, format, metering, AF, drive).
+- [sysparam](sysparam.md): The `C:\SYSPARAM.TXT` reader: when it runs and its text format; settings store, its 6 copies and FW_SETTING_SYNC; exposure compensation setting 0x2d; Camera Control setting IDs (ISO, WB, format, metering, AF, drive).
 - [ftest-txt](ftest-txt.md): Built-in file-system self-test files: what they read and write.
 
 ## Mods and KPHB apps
