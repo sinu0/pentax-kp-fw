@@ -23,6 +23,11 @@
  *   patch16=0xADDR,0xOLD,0xNEW    # generic 16-bit patch (for tables)
  *
  * Writes summary log to UART and C:\KPHB\PATCHER.LOG.
+ *
+ * Safe mode (docs/mods.md): with the RAM loader and AGENT.KPHB or MENU.KPHB on the card, the patcher creates
+ * C:\KPHB\BOOTING before it patches and those resident apps delete it after a stable start. A mark found here means
+ * the previous boot never got there: this boot applies no mods, shows "SAFE MODE" in the debug banner and deletes
+ * the mark, so the next boot tries the mods again.
  */
 #include <stdint.h>
 #include "kphb_api.h"
@@ -41,6 +46,8 @@
 #define DEBUG_PANEL_Y      0x405B3D80u  /* movw r0, #0x180 (384): panel y */
 
 static uint32_t g_rw_base = RAM_RW_FALLBACK;
+
+#define BOOT_MARK          "C:\\KPHB\\BOOTING"
 
 /* Verified fw 1.31 addresses (from mods/ and emu/targets/bitrate.py) */
 #define BITRATE_ADDR_0     0x409AAA2Cu  /* movw   r4, #21000 (cond=0xE AL) */
@@ -302,6 +309,13 @@ static uint32_t u32_div100_to_f32(uint32_t x) {
     return ((127u + exp) << 23) | mant;
 }
 
+static int file_exists(const kphb_api_t *api, const char *path) {
+    uint32_t h = 0;
+    if (!api->file_open(path, KPHB_O_RDONLY, &h)) return 0;
+    api->file_close(h);
+    return 1;
+}
+
 void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
     if (!api || api->version != KPHB_API_VER) return;
 
@@ -341,6 +355,27 @@ void __attribute__((section(".text.entry"))) app_main(const kphb_api_t *api) {
     log_str(&lb, "RW_BASE "); log_hex(&lb, g_rw_base); log_str(&lb, "\r\n");
 
     uint32_t ok_cnt = 0, err_cnt = 0;
+    /* Safe mode needs someone to clear the mark: only the RAM loader starts AGENT.KPHB / MENU.KPHB */
+    uint32_t mh = 0;
+    int guarded = KPHB_HAS(api, shared) && api->shared &&
+                  (file_exists(api, "C:\\KPHB\\AGENT.KPH") || file_exists(api, "C:\\KPHB\\MENU.KPH") ||   /* 8.3 names first, as the loader */
+                   file_exists(api, "C:\\KPHB\\AGENT.KPHB") || file_exists(api, "C:\\KPHB\\MENU.KPHB"));
+    int mark = guarded && file_exists(api, BOOT_MARK);
+    if (mark && !api->file_delete(BOOT_MARK)) {
+        /* a mark nobody can delete (card locked) would keep every boot safe: apply the mods instead */
+        log_str(&lb, "SAFE MODE skipped: C:\\KPHB\\BOOTING cannot be deleted (card locked?); mods on\r\n");
+        api->printf("[PATCHER] SAFE MODE skipped: C:\\KPHB\\BOOTING cannot be deleted; mods on\n");
+    } else if (mark) {   /* one boot without mods, then the next one tries them again */
+        log_str(&lb, "SAFE MODE: previous boot did not finish (C:\\KPHB\\BOOTING found); mods off\r\n");
+        api->printf("[PATCHER] SAFE MODE: previous boot did not finish (C:\\KPHB\\BOOTING found); mods off\n");
+        /* "SAFE MODE" in the status screen's debug banner (the words debug_banner= writes) */
+        apply_patch32_logged(api, &lb, "dbg_banner0", DEBUG_BANNER_VA + 0u, 0x75626544u, 0x45464153u, &ok_cnt, &err_cnt);
+        apply_patch32_logged(api, &lb, "dbg_banner1", DEBUG_BANNER_VA + 4u, 0x646F4D67u, 0x444F4D20u, &ok_cnt, &err_cnt);
+        apply_patch32_logged(api, &lb, "dbg_banner2", DEBUG_BANNER_VA + 8u, 0x00000065u, 0x00000045u, &ok_cnt, &err_cnt);
+        ini[0] = '\0';   /* skip every MODS.INI line */
+    } else if (guarded && api->file_open(BOOT_MARK, KPHB_O_CREATE, &mh)) {
+        api->file_close(mh);   /* an empty file: the smallest card write */
+    }
     char *p = ini;
     while (*p) {
         char *line = p;

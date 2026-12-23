@@ -503,6 +503,7 @@ static uint32_t find_extcom(void) {
 static int register_ptp_ops(void);
 static void fswrite_close_leftover(void);
 static int run_ptp_selftest(void);
+static void ptp_pri_restore(void);
 
 static void usb_task(uint32_t exinf) {
     /* Register custom KPHB PTP opcodes (idempotent) before bringing USB up */
@@ -514,6 +515,7 @@ static void usb_task(uint32_t exinf) {
                 exinf, EXTCOM_ORDER_PTP);
     ((void (*)(uint32_t))FW_EXTCOM_SESSION)(exinf);
     api->printf("[AGENT] USB PTP session teardown\n");
+    ptp_pri_restore();   /* before STOP_FIN ends the PTP task: its id may be reused, and ExtTransferSvc must not stay at 15 */
     ((void (*)(uint32_t, int))FW_EXTCOM_STOP_FIN)(exinf, 0);
     fswrite_close_leftover();
     api->printf("[AGENT] USB PTP session ended\n");
@@ -823,12 +825,12 @@ static void run_line(char *line) {
     }
     if (streq(cmd, "pri")) {
         /* `pri [N [TID]]`: the PTP (KPHB_FRAME) task's priority; N (4..22) changes it live, for feed experiments */
-        if (g_ptp_tid <= 0) {
+        /* `pri N TID`: any other task (e.g. ExtTransferSvc), found from the host in the REALOS TCB table */
+        int tid = (number(a2, &n) && n > 0u && n < 512u) ? (int)n : g_ptp_tid;
+        if (tid <= 0) {
             out("err no frame seen yet\r\n");
             return;
         }
-        /* `pri N TID`: any other task (e.g. ExtTransferSvc), found from the host in the REALOS TCB table */
-        int tid = (number(a2, &n) && n > 0u && n < 512u) ? (int)n : g_ptp_tid;
         int r = 0;
         short was = (short)g_ptp_pri0;   /* the PTP task: its priority before the boost */
         if (tid != g_ptp_tid) ((int (*)(int, short *))FW_GET_PRI)(tid, &was);
@@ -2105,6 +2107,26 @@ static int find_task(uint32_t name) {
 }
 static volatile uint32_t g_last_frame_ms;
 
+/* The feed boost (frame_check) lasts while frames come: 3 s without one puts the PTP task and ExtTransferSvc back to
+ * their stock priorities, so a large download without the feed runs below the GUI again (the camera's own UI keeps its
+ * speed); the next frame boosts them again (g_ptp_tid = 0). */
+static void ptp_pri_restore(void) {
+    int t = g_ptp_tid;
+    if (t <= 0) return;
+    g_ptp_tid = 0;
+    ((int (*)(int, int))FW_CHG_PRI)(t, g_ptp_pri0 >= 4 && g_ptp_pri0 <= 22 ? g_ptp_pri0 : 18);
+    int xt = find_task(FW_NAME_EXTXFER);
+    if (xt > 0) ((int (*)(int, int))FW_CHG_PRI)(xt, 22);
+}
+static void feed_idle_tick(void) {
+    if (g_ptp_tid <= 0 || !g_last_frame_ms || api->ticks_ms() - g_last_frame_ms < 3000u) return;
+    ptp_pri_restore();
+    if (diag_begin()) {
+        diag_str("[AGENT] feed idle: PTP tasks back to stock priorities\n");
+        diag_end();
+    }
+}
+
 static uint32_t frame_check(kphb_ptp_op_t *op) {
     /* ExtTransferSvc / PTP task defaults to priority 22 (below GuiApplicationBase=16),
      * so back-LCD OSD1 redraws while panning preempt USB LV for 25-30 ms. Boost to 15
@@ -2833,7 +2855,7 @@ static void exc_hook(uint32_t *f) {
         }
         cr_str("\n[CRASH] task ");
         cr_dec((uint32_t)tid);
-        cr_str(" parked; the camera runs on without it, power-cycle it when done\n");
+        cr_str(" parked; the camera runs on without it, power-cycle it when done\n[CRASH] mods off at the next start (safe mode), on again after it\n");
         g_crash[g_crash_len] = 0;
         __asm__ volatile("dmb" ::: "memory");
         g_crash_full = 1;
@@ -2871,6 +2893,9 @@ static void crash_drain(void) {   /* app_main only */
     log_push_str(g_crash);
     api->printf("%s", g_crash);
     frame_dump(CRASH_PATH, g_crash, g_crash_len);
+    /* the boot mark again (the stable start may have deleted it): the next boot runs without MODS.INI (patcher.c) */
+    uint32_t h = 0;
+    if (api->file_open("C:\\KPHB\\BOOTING", KPHB_O_CREATE, &h)) api->file_close(h);
     g_crash_full = 0;
 }
 
@@ -2895,6 +2920,21 @@ static int crash_test(int fw) {
     return t;
 }
 
+/* Safe mode (patcher.c): the boot is stable once the GUI has had a mode for 5 s and no fault was caught; then the
+ * boot mark goes. A fault before that keeps it, a later fault writes it again (crash_drain), so the next boot runs
+ * without MODS.INI; a hang after 5 s without a fault is not caught. MENU.KPHB does the same. */
+static void boot_mark_tick(void) {
+    static uint32_t t0, done;
+    uint32_t mode = get_gui_mode_id();
+    if (done || mode == 0u || mode == 0xFFFFFFFFu) return;   /* no GUI mode yet */
+    uint32_t now = api->ticks_ms();
+    if (!t0) t0 = now | 1u;
+    if (now - t0 < 5000u) return;
+    done = 1;
+    if (g_sh && g_sh[KPHB_SH_CRASH_SEQ]) return;
+    if (api->file_delete("C:\\KPHB\\BOOTING")) api->printf("[AGENT] stable start: C:\\KPHB\\BOOTING deleted\n");
+}
+
 __attribute__((section(".text.entry")))
 void app_main(const kphb_api_t *a) {
     api = a;
@@ -2910,11 +2950,13 @@ void app_main(const kphb_api_t *a) {
         uart_ring_drain();
         diag_drain();
         crash_drain();
+        boot_mark_tick();
         process_rpc_if_pending();
         dial_watch();
         usb_deferred_tick();
         if (g_hl_on) hostlink_tick();
         if ((tick & 1u) == 0u) usb_hotplug_tick();   /* every 100 ms */
+        if ((tick % 20u) == 0u) feed_idle_tick();       /* every 1 s */
         /* Skip 15 ms SD-card AGENT.IN lookup while KPHB_FRAME is actively streaming LV */
         if ((tick % 5u) == 0u && (!g_last_frame_ms || (api->ticks_ms() - g_last_frame_ms) >= 2000u)) {
             take_commands();                         /* every 250 ms when idle */
