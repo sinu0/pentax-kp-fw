@@ -80,18 +80,26 @@ static bool setup(ARMCPU *cpu, void *opaque)
 
 static bool detect(ARMCPU *cpu, void *opaque)
 {
-    uint32_t det = kp_arg(cpu, 0), conf = kp_r32(cpu, det + 0xC), lib = kp_r32(cpu, det + 0x18);
-    uint32_t list = kp_r32(cpu, lib + 0x58), buf = kp_r32(cpu, kp_r32(cpu, kp_r32(cpu, lib + 0x1C0) + 0xEC) + 0x30);
-    double w = kp_r32(cpu, conf + 8), h = kp_r32(cpu, conf + 0xC), best = -INFINITY;
     static const int at[3] = { 0x4 / 4, 0x34 / 4, 0x24 / 4 };   /* face, eye 1, eye 2 */
-    uint32_t main_id = 0, view = kp_r32(cpu, service + 0x86);
-    double vw = (view & 0xFFFF) / 1000.0, vh = (view >> 16) / 1000.0;   /* the part of the frame it sees */
+    static bool ours;   /* the detector holds our faces */
+    uint32_t det = kp_arg(cpu, 0), conf, lib, list, buf, view, main_id = 0;
+    double w, h, vw, vh, best = -INFINITY;
     int n = 0;
 
     if (!nfaces || g_strcmp0(picture, kp_framesrc_spec(kp_framesrc_get()))) {
-        kp_w32(cpu, det + 4, 0);   /* forget ours */
+        if (ours) {
+            kp_w32(cpu, det + 4, 0);
+            ours = false;
+        }
         return false;
     }
+    conf = kp_r32(cpu, det + 0xC);
+    lib = kp_r32(cpu, det + 0x18);
+    list = kp_r32(cpu, lib + 0x58);
+    buf = kp_r32(cpu, kp_r32(cpu, kp_r32(cpu, lib + 0x1C0) + 0xEC) + 0x30);
+    w = kp_r32(cpu, conf + 8), h = kp_r32(cpu, conf + 0xC);
+    view = kp_r32(cpu, service + 0x86);
+    vw = (view & 0xFFFF) / 1000.0, vh = (view >> 16) / 1000.0;   /* the part of the frame it sees */
     if (!kp_ram(list) || !kp_ram(buf) || !kp_ram(service) || !vw || !vh) {
         return false;
     }
@@ -121,6 +129,7 @@ static bool detect(ARMCPU *cpu, void *opaque)
             best = score, main_id = i + 1;
         }
     }
+    ours = true;
     kp_w32(cpu, det + 4, n);
     kp_w32(cpu, det + 8, list);
     kp_w32(cpu, det + 0x34, main_id);
