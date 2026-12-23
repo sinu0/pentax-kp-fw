@@ -53,8 +53,8 @@ def main():
             menu = q.screendump(Path(td) / "menu.png")[2]
             assert menu != camera, "the menu is not on the LCD"
             # menu.c colours (0xAABBGGRR): title bar, background, the selected first app row
-            assert [pixel(menu, *xy) for xy in ((700, 24), (700, 300), (700, 80))] == [BAR, BG, SEL], \
-                [pixel(menu, *xy) for xy in ((700, 24), (700, 300), (700, 80))]
+            assert [pixel(menu, *xy) for xy in ((714, 24), (700, 300), (700, 80))] == [BAR, BG, SEL], \
+                [pixel(menu, *xy) for xy in ((714, 24), (700, 300), (700, 80))]
 
             # Mods tab: OK turns the first mod on, Save (below the mods) writes MODS.INI with the others commented out
             n = n_mods()
