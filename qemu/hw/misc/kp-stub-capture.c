@@ -16,6 +16,7 @@
 #define USER_INFO_SERVICE 0x6C            /* this+0x6c: UserDataInformationService, two 0xb7-byte buffers at [+4]+4, [+8]+4 */
 #define RING_ITEM 0x61
 #define AE_SENSOR_VALID_LOG 0x40936778    /* in AeSensorControl::Initialize, r4 = this */
+#define AE_EXPOSURE_SENT 0x4092E578       /* CaptureBayerService (r4) sent AeSensorControl the exposure between two frames: r0 = accepted */
 #define AE_WRITE_OUT 0x409108F0           /* FUN_409108f0: the AE program write-out, runs all the time */
 #define AE_BV_READ 0x40912184             /* FUN_40911f48 (AE program inputs): r0 = AE id 0x2b, the photometry's Bv */
 #define REGISTRY 0x41049D84               /* CameraInformationServiceFactory: +0x08 StateInformationService, +0x14 AeInformationService */
@@ -41,6 +42,16 @@
 static const uint32_t waits_skipped[] = {
     0x403B4198,   /* ProPipeService: PRO (pre-process) pass over the bayer frame */
     0x403AFFFC,   /* ColorProcessPipeService: bayer -> YCbCr development */
+    /* high-ISO noise reduction, picture unchanged: */
+    0x403BC350,   /* NoiseExtractPipeService, from ISO 3200 */
+    0x403BAF58,   /* YCbCrOperationPipeService, its small filter (ISO 3200, 6400) */
+    0x403BAA90,   /* ... and the four passes of the large one (from ISO 12800) */
+    0x403BA218,
+    0x403B912C,
+    0x403B8A28,
+    0x403AB3FC,   /* BayerOperationPipeService, from ISO 12800: AdjustFrameSubtract */
+    0x403AE44C,   /* ... and RunIip, both paths */
+    0x403AE7AC,
     0x403BD450,   /* ResolutionConvertService::ConvertYCbCrResolution: resizer, first pass */
     0x403BD7B0,   /* the same, second pass */
     0x403BE020,   /* ResolutionConvertService::ConvertResolution: the rectangle scaler of the playback zoom */
@@ -54,6 +65,18 @@ static GHashTable *resize_cache;   /* checksum -> GBytes of luma then chroma */
 static bool ae_sensor_off(ARMCPU *cpu, void *opaque)
 {
     kp_w8(cpu, cpu->env.regs[4] + 0xC, 0);
+    return false;
+}
+
+/* Continuous drive: the sensor is exposed between two frames and the next frame waits for its end (0x40E0002, flag 0x4000000)
+ * with no time limit. AeSensorControl without a sensor never reports that end, so the shot hung with the GUI: say that no
+ * exposure runs, and clear the control's own "exposing" byte as the read-out event does. */
+static bool ae_exposure_over(ARMCPU *cpu, void *opaque)
+{
+    if (cpu->env.regs[0]) {
+        kp_w8(cpu, kp_r32(cpu, cpu->env.regs[4] + 0x58) + 0x35, 0);
+        cpu->env.regs[0] = 0;
+    }
     return false;
 }
 
@@ -524,6 +547,7 @@ void kp_stub_capture_init(const char *photo_spec)
     kp_hook(SRIC_DATE_WANTED, KP_DC, sric_date, NULL);
     kp_hook(RELEASE_CHECK_UPDATE, KP_DC, allow_ring, NULL);
     kp_hook(AE_SENSOR_VALID_LOG, KP_DC, ae_sensor_off, NULL);
+    kp_hook(AE_EXPOSURE_SENT, KP_DC, ae_exposure_over, NULL);
     kp_hook(AE_WRITE_OUT, KP_DC, photometry_done, NULL);
     kp_hook(AE_BV_READ, KP_DC, ae_bv, NULL);
     object_property_add(qdev_get_machine(), "scene-ev", "int32", visit_scene_ev, visit_scene_ev, NULL, NULL);
