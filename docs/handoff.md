@@ -472,7 +472,7 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [x] In-camera time-lapse app with the same rule (ideas.md #3): `timelaps.kphb`, RAW on the status screen starts and stops (`docs/apps.md`, `tests/test_qemu_timelaps.py`, `tests/test_kphb_ramp.py`)
 - [ ] KP (owner), Time-lapse app: M, MF, Single, Sensitivity Steps on As EV Steps, `every_s=10`, `frames=5` in `KPHB/TIMELAPS.INI`; start it in the launcher, RAW on the status screen: the shutter goes one step away and back, 5 pictures come, the box can be read and is gone 15 s after the end; note whether RAW also switched the file format (Fx1)
 - [ ] KP (owner), Time-lapse app: `every_s=90`, `frames=3` with Auto Power Off at 1 min: the camera stays on for the series and goes off after it
-- [ ] KP (owner), Time-lapse app: RAW during an 8 s exposure, and the power switch during a series: the series ends, no key stays held, the camera goes off normally
+- [ ] KP (owner), Time-lapse app: RAW held during an 8 s exposure (in QEMU the switch block stands still until the exposure ends, a short press is lost), and the power switch during a series: the series ends, a picture by hand works after it, the camera goes off normally
 - [ ] KP (owner), Time-lapse app: Instant Review on its longest time: does the app's half press end it in time for the next picture?
 - [ ] KP (owner), Time-lapse app: a night series of some hours: the pictures' brightness, the battery, and whether the LCD goes dark a few seconds after each picture as in QEMU
 - [ ] Motion Shot: a picture by hand while it is armed can be lost: `gui_paused()` asks every 40 ms by pausing the camera's tasks, and with the shutter button down the resume waits for its release (seen and fixed in `timelaps.c`, `others_turn()`)

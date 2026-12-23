@@ -3,7 +3,7 @@
  * Background KPHB app (bg=1), started and stopped from the launcher. Tripod, mode dial on M, lens on A, focus on MF,
  * drive mode Single, status screen (no live view).
  *
- * RAW/Fx1 starts and stops a series. The first picture sets how bright they all are; after each picture the app meters
+ * RAW/Fx1 starts and stops a series (during an exposure the switch block stands still: hold it to the end). The first picture sets how bright they all are; after each picture the app meters
  * the light and changes the exposure by at most one EV step: the shutter first when it gets dark, ISO first when it gets
  * light. The rule is kphb_ramp.h. The aperture stays, and the exposure is left where it is at the end.
  * Between pictures the app restarts the camera's auto power off timer, as a key press does; the setting is not changed.
