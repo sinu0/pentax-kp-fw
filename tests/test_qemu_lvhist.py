@@ -49,7 +49,7 @@ def main():
             q.run(1800)
             q.qom_set("/machine/kp-framesrc", "source", str(clip))
 
-            def menu_ok_on_app():
+            def menu_ok_on_app(*moves):   # the list opens where it was left
                 seen = len(q.log)  # only a [MENU] open after these holds counts (an older one is in the log)
                 q.hold("green")
                 q.hold("info")
@@ -57,12 +57,12 @@ def main():
                 q.hold("green", False)
                 q.hold("info", False)
                 q.run(500)
-                for k in ("down", "down", "ok", "menu"):   # third entry of APPS.INI
+                for k in (*moves, "ok", "menu"):
                     q.press(k, 120)
                     q.run(300)
 
             at = len(q.log)
-            menu_ok_on_app()
+            menu_ok_on_app("down")   # second in APPS.INI
             assert q.wait(r"\[LVHIST\] running", 3000, at), q.text()[-1500:]
             q.run(800)
             q.press("menu", 150)   # leave the control panel the GREEN+INFO hotkey opened

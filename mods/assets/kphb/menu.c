@@ -43,14 +43,15 @@ static uint32_t retakes;   /* times OSD1 was found on another buffer (a stock fl
 typedef struct {
     char name[24];
     char bin[64];
-    char desc[64];
+    char desc[168];   /* two lines on the screen */
+    char group[12];   /* group=Video: LEFT/RIGHT go from group to group */
     int bg;   /* bg=1: runs in the background beside the camera (overlays) */
     int autorun;   /* auto=1: such a background app starts by itself after power-on */
     int uses;      /* uses=screen,raw: what a background app needs for itself; two that share one do not run together */
 } app_t;
 
 static app_t apps[MAX_APPS];
-static int n_apps;
+static int n_apps, last_app;   /* last_app: where the list was left */
 static char status[80];
 static char crash[1024];   /* the last [CRASH] record */
 static int bsod;           /* the menu was opened by a caught fault: a blue screen until a key */
@@ -185,7 +186,7 @@ static void load_apps(void) {
             cur = n_apps < MAX_APPS ? &apps[n_apps++] : 0;
             if (cur) {
                 copy_str(cur->name, line + 1, len - 2, sizeof(cur->name));
-                cur->bin[0] = cur->desc[0] = 0;
+                cur->bin[0] = cur->desc[0] = cur->group[0] = 0;
                 cur->bg = cur->autorun = 0;
                 cur->uses = 3;   /* no uses= line: beside nothing that uses either */
             }
@@ -195,6 +196,8 @@ static void load_apps(void) {
             cur->bg = line[3] == '1';
         } else if (cur && len >= 6 && starts_with_ci(line, "auto=")) {
             cur->autorun = line[5] == '1';
+        } else if (cur && len >= 6 && starts_with_ci(line, "group=")) {
+            copy_str(cur->group, line + 6, len - 6, sizeof(cur->group));
         } else if (cur && len >= 5 && starts_with_ci(line, "uses=")) {
             cur->uses = 0;
             for (uint32_t i = 5; i < len; i++)
@@ -205,6 +208,38 @@ static void load_apps(void) {
         line = *end ? end + 1 : end;
     }
     api->printf("[MENU] %d apps in APPS.INI\n", n_apps);
+}
+
+/* The app begins a group: another name than the one before it */
+static int group_start(int i) {
+    if (!i) return 1;
+    const char *a = apps[i].group, *b = apps[i - 1].group;
+    while (*a && *a == *b) { a++; b++; }
+    return *a != *b;
+}
+
+/* The first app of the next (dir > 0) or previous group, round the ends */
+static int group_step(int sel, int dir) {
+    if (!n_apps) return 0;
+    if (dir > 0) {
+        do sel++; while (sel < n_apps && !group_start(sel));
+        return sel < n_apps ? sel : 0;
+    }
+    while (!group_start(sel)) sel--;
+    sel = (sel ? sel : n_apps) - 1;
+    while (!group_start(sel)) sel--;
+    return sel;
+}
+
+/* A description in two lines of 84 characters, cut at a space */
+static void draw_desc(const char *s) {
+    char l[85];
+    uint32_t n = 0, cut = 0;
+    for (; s[n] && n < 84u; n++) if (s[n] == ' ') cut = n;
+    if (!s[n] || !cut) cut = n;
+    copy_str(l, s, cut, sizeof(l));
+    text(24, H - 88, l, C_DIM, 1);
+    if (s[cut]) text(24, H - 72, s + cut + (s[cut] == ' '), C_DIM, 1);
 }
 
 /* --- Mods tab --- */
@@ -534,18 +569,24 @@ static void draw(int tab, int sel) {
             int y = 64 + r * 36;
             if (i == sel) fill(8, y, W - 16, 36, C_SEL);
             text(24, y + 2, tab ? scripts[i] : apps[i].name, i == sel ? C_DARK : C_TEXT, 2);
+            if (!tab && group_start(i) && apps[i].group[0]) {
+                int len = 0;
+                while (apps[i].group[len]) len++;
+                if (i && r) fill(16, y, W - 32, 1, C_BAR);
+                text(W - 116 - len * 8, y + 10, apps[i].group, i == sel ? C_DARK : C_DIM, 1);
+            }
             if (!tab && is_running(&apps[i])) text(W - 100, y + 2, "ON", i == sel ? C_DARK : C_SEL, 2);
         }
         if (top > 0) text(W - 28, 64, "^", C_DIM, 2);
         if (top + VIS_ROWS < n) text(W - 28, 64 + (VIS_ROWS - 1) * 36, "v", C_DIM, 2);
-        if (!tab && sel < n) text(24, H - 76, apps[sel].desc, C_DIM, 1);
+        if (!tab && sel < n) draw_desc(apps[sel].desc);
         if (tab && script_run) {
             char line[64];
             put_u(put_s(put_s(line, script_name), " is running, OK stops it: line "), script_line);
             text(24, H - 76, line, C_SEL, 1);
         }
         text(24, H - 56, tab && !status[0] ? script_end : status, C_TEXT, 1);
-        text(24, H - 32, tab ? "OK close the menu and run  INFO next tab  MENU close" : "UP/DOWN choose  OK run  INFO next tab  MENU close", C_DIM, 1);
+        text(24, H - 32, tab ? "OK close the menu and run  INFO next tab  MENU close" : "UP/DOWN choose  LEFT/RIGHT group  OK run  INFO next tab  MENU close", C_DIM, 1);
     } else if (tab == 3) {
         if (!crash[0]) text(24, 80, "no crash caught", C_DIM, 2);
         int y = 60;
@@ -603,7 +644,7 @@ static void menu_session(int tab) {
     api->camera_pause(1);
     api->printf("[MENU] open\n");
     status[0] = 0;
-    int sel = 0, leave = 0;
+    int sel = tab ? 0 : last_app, leave = 0;
     uint32_t info = 0;
     retakes = 0;
     shown = 0;
@@ -635,9 +676,11 @@ static void menu_session(int tab) {
                 if (k == 1 && sel + 1 < rows) sel++;
                 if (k == 5) {
                     tab = (tab + 1) % N_TABS;
-                    sel = 0;
+                    sel = tab ? 0 : last_app;
                     status[0] = 0;
                 }
+                if (tab == 0 && (k == 2 || k == 3)) sel = group_step(sel, k == 3 ? 1 : -1);
+                if (tab == 0) last_app = sel;
                 if (tab == 1 && rec && (k == 2 || k == 3) && sel < n_mods) mod_step(sel, k == 3 ? 1 : -1);
                 if (tab == 1 && rec && k == 4 && sel < n_mods) mod_switch(sel, rec->mods[sel].want ? 0 : rec->mods[sel].val);
                 if (tab == 1 && rec && k == 4 && sel == n_mods + 1) mod_switch(n_mods, 0);

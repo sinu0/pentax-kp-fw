@@ -2,7 +2,7 @@
 
 For the person with the camera. The apps run in RAM; switching the camera off removes them. How the launcher and the card work inside: [launcher-menu-plan](launcher-menu-plan.md).
 
-**Open the launcher:** hold GREEN + INFO. **Tabs and lists:** arrows, OK starts. A *background* app keeps running after the launcher closes and has an ON mark; OK on it again stops it. Up to three run together when they do not need the same thing (the live view box or the RAW key). `auto=1` under an app in `KPHB\APPS.INI` starts it with the camera; hold GREEN at power-on to leave that out.
+**Open the launcher:** hold GREEN + INFO. **Tabs and lists:** INFO goes to the next tab, UP/DOWN choose, LEFT/RIGHT jump to the next group (Video, Shooting, Darkroom, Stars, Other), OK starts. The list opens where it was left. To change order or groups edit `KPHB\APPS.INI` (`group=`). A *background* app keeps running after the launcher closes and has an ON mark; OK on it again stops it. Up to three run together when they do not need the same thing (the live view box or the RAW key). `auto=1` under an app in `KPHB\APPS.INI` starts it with the camera; hold GREEN at power-on to leave that out.
 
 Most of this has only run in the emulator. What was checked on a real KP, and what still has to be, is in [handoff](handoff.md).
 

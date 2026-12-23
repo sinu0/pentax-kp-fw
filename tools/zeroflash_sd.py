@@ -57,28 +57,53 @@ DEFAULT_MODS_INI = (
 )
 
 
-APPS_INI = (
-    "[Doom]\r\nbin=C:\\KPHB\\APPS\\DOOM.KPHB\r\ndesc=Doom shareware: arrows move, AF/shutter fire, OK enter, ERASE back\r\n\r\n"
-    "[Hello]\r\nbin=C:\\KPHB\\APPS\\HELLO.KPHB\r\ndesc=OSD1 colour test, writes HELLO.TXT, back after 1.5 s\r\n\r\n"
-    "[LV waveform]\r\nbin=C:\\KPHB\\APPS\\LVHIST.KPHB\r\nbg=1\r\nuses=screen\r\ndesc=Brightness for every place across the picture, red = burnt out; OK again stops it\r\n\r\n"
-    "[USB connect]\r\nbin=C:\\KPHB\\APPS\\USBCONN.KPHB\r\ndesc=Tell the camera a USB cable is in (PTP without a cold boot); again = out\r\n\r\n"
-    "[USER Mode BOX]\r\nbin=C:\\KPHB\\APPS\\USERBOX.KPHB\r\ndesc=K-3 III USER BOX: save/load 8 setting banks (0..0x1AD) on SD card\r\n\r\n"
-    "[Star FWHM]\r\nbin=C:\\KPHB\\APPS\\STARFWHM.KPHB\r\nbg=1\r\nuses=screen\r\ndesc=Astrophoto Assist: live star FWHM focus readout in live view; OK stops\r\n\r\n"
-    "[Tone Curve]\r\nbin=C:\\KPHB\\APPS\\TONECURV.KPHB\r\nbg=1\r\nuses=screen\r\ndesc=K-3 III Tone Curve overlay in live view (ISP gamma / LV curve); OK stops\r\n\r\n"
-    "[Fx While Pressed]\r\nbin=C:\\KPHB\\APPS\\FXHOLD.KPHB\r\nbg=1\r\nuses=raw\r\ndesc=K-3 III While Pressed: hold RAW/Fx to override setting (FXHOLD.INI); OK stops\r\n\r\n"
-    "[Star AF]\r\nbin=C:\\KPHB\\APPS\\STARAF.KPHB\r\nbg=1\r\ndesc=Astrophoto Assist: live Star AF V-curve sweep (press RAW in LV); OK stops\r\n\r\n"
-    "[AF Point H/V]\r\nbin=C:\\KPHB\\APPS\\AFHV.KPHB\r\nbg=1\r\nuses=none\r\ndesc=K-3 III AF Point Memory: separate OVF AF point for H/V orientation; OK stops\r\n\r\n"
-    "[AstroTracer T3]\r\nbin=C:\\KPHB\\APPS\\ASTRO3.KPHB\r\nbg=1\r\ndesc=K-3 III Astrotracer Type 3: GPS-less optical star drift cal (RAW in LV)\r\n\r\n"
-    "[Grad ND]\r\nbin=C:\\KPHB\\APPS\\GRADND.KPHB\r\ndesc=K-3 III Grad ND Shooting: the last two DNG shots (or KPHB/GRADND/SHOT1+2) across a tilted horizon\r\n\r\n"
-    "[Astro Process]\r\nbin=C:\\KPHB\\APPS\\ASTROPRC.KPHB\r\ndesc=Astro look for the last DNG shot (half-size JPEG): sky/clarity/stars/cast/fringe/vignette\r\n\r\n"
-    "[LV Tracker]\r\nbin=C:\\KPHB\\APPS\\LVTRACK.KPHB\r\nbg=1\r\ndesc=Live View SAD Subject Tracker: press RAW in LV to lock & track target\r\n\r\n"
-    "[Fine Focus and Stack]\r\nbin=C:\\KPHB\\APPS\\FOCSTACK.KPHB\r\nbg=1\r\ndesc=Live view, AF lever on AF: RAW opens focus steps and the stack; OK stops\r\n\r\n"
-    "[MJPEG Video]\r\nbin=C:\\KPHB\\APPS\\MJPEG.KPHB\r\nbg=1\r\ndesc=HW MJPEG AVI: 2K/2.5K/3K, 1080p50/60, 720p100..360p200 slow-mo + bench (RAW rec, GREEN preset list)\r\n\r\n"
-    "[Firmware log]\r\nbin=C:\\KPHB\\APPS\\FWLOG.KPHB\r\nbg=1\r\nuses=none\r\ndesc=Appends the camera's own log to KPHB/FW.LOG (hangs, resets); OK again stops\r\n\r\n"
-    "[State snapshot]\r\nbin=C:\\KPHB\\APPS\\SNAP.KPHB\r\nbg=1\r\nuses=raw\r\ndesc=RAW appends tasks, LCD, audio and interrupt state to KPHB/SNAP.TXT; OK stops\r\n\r\n"
-    "[Motion Shot]\r\nbin=C:\\KPHB\\APPS\\MOTION.KPHB\r\nbg=1\r\ndesc=Live view: a picture when something moves. RAW arms it; KPHB/MOTION.INI; OK stops\r\n\r\n"
-    "[Trails ND HDR Focus]\r\nbin=C:\\KPHB\\APPS\\STARTRL.KPHB\r\ndesc=Last N DNG shots into one: trails, comet, ND filter, HDR / low noise, focus stack (KPHB/TRAILS)\r\n"
+# (name, file, group, background, what a background app needs for itself, description of at most two lines of 84). Most used first.
+# A background app without `uses` needs the live-view box and the RAW key.
+APPS = (
+    ("MJPEG Video", "MJPEG", "Video", 1, None,
+     "Clips the camera cannot make itself: 2K to 3K, 1080p50, slow motion to 200 fps, the seconds before the press. RAW records, GREEN opens the list"),
+    ("LV waveform", "LVHIST", "Video", 1, "screen",
+     "Brightness for every place across the picture, in live view and before a movie; red at the top = burnt out"),
+    ("Tone Curve", "TONECURV", "Video", 1, "screen",
+     "The tone curve in use, drawn over live view"),
+    ("Fine Focus and Stack", "FOCSTACK", "Shooting", 1, None,
+     "Live view, AF lever on AF: RAW opens the focus steps, RAW again shoots the series. Then merge it with Trails ND HDR Focus"),
+    ("Motion Shot", "MOTION", "Shooting", 1, None,
+     "Live view: a picture whenever something moves. Focus first, then RAW arms it. Sensitivity in KPHB/MOTION.INI"),
+    ("LV Tracker", "LVTRACK", "Shooting", 1, None,
+     "Live view: RAW locks on what is in the middle, a box then follows it"),
+    ("Fx While Pressed", "FXHOLD", "Shooting", 1, "raw",
+     "A setting that changes only while you hold a button: spot metering, RAW+, HDR, zebra, mono. KPHB/FXHOLD.INI"),
+    ("AF Point H/V", "AFHV", "Shooting", 1, "none",
+     "Viewfinder: remembers one AF point for the camera held level and one for held upright"),
+    ("USER Mode BOX", "USERBOX", "Shooting", 0, None,
+     "Eight sets of camera settings on the card. It opens on the one saved with the lens that is on"),
+    ("Trails ND HDR Focus", "STARTRL", "Darkroom", 0, None,
+     "The last DNG shots into one: star trails, comet, ND filter, HDR / low noise, focus stack. Result in KPHB/TRAILS"),
+    ("Grad ND", "GRADND", "Darkroom", 0, None,
+     "The last two DNG shots, one for the sky and one for the ground, joined along a tilted horizon. Result in KPHB/GRADND"),
+    ("Astro Process", "ASTROPRC", "Darkroom", 0, None,
+     "Night sky look for the last DNG shot: darker sky, clarity, stars, colour cast, fringes, corners. JPEG in KPHB/ASTRO"),
+    ("Star FWHM", "STARFWHM", "Stars", 1, "screen",
+     "Live view: the size of the brightest star in the middle, smaller = sharper"),
+    ("Star AF", "STARAF", "Stars", 1, None,
+     "Live view: the same, and RAW focuses on that star"),
+    ("AstroTracer T3", "ASTRO3", "Stars", 1, None,
+     "Live view: RAW measures for 3 s how fast a star drifts and works out the longest exposure"),
+    ("USB connect", "USBCONN", "Other", 0, None,
+     "Tells the camera that a USB cable is in, so the computer finds it without a restart; again = out"),
+    ("Firmware log", "FWLOG", "Other", 1, "none",
+     "Writes the camera's own log to KPHB/FW.LOG, for bug reports"),
+    ("State snapshot", "SNAP", "Other", 1, "raw",
+     "RAW writes what the camera is doing to KPHB/SNAP.TXT, for bug reports"),
+    ("Hello", "HELLO", "Other", 0, None,
+     "Colour test of the screen, back after 1.5 s"),
+    ("Doom", "DOOM", "Other", 0, None,
+     "Doom shareware: arrows move, AF or shutter fires, OK is enter, ERASE goes back"),
 )
+APPS_INI = "\r\n".join(
+    f"[{name}]\r\nbin=C:\\KPHB\\APPS\\{file}.KPHB\r\ngroup={group}\r\n" + "bg=1\r\n" * bg + (f"uses={uses}\r\n" if uses else "") + f"desc={desc}\r\n"
+    for name, file, group, bg, uses, desc in APPS)
 
 
 def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,

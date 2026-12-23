@@ -88,11 +88,11 @@ def main():
                 assert q.wait(started, 20_000, at), q.text()[-2000:]
                 return q.wait(ended, 20_000, at) if ended else None
 
-            # Hello is second in APPS.INI; it quits after 1.5 s
-            assert run_app(["down", "ok"], r"\[HELLO\] drew", r"\[MENU\] back from Hello rc=0"), q.text()[-2000:]
+            # LEFT = the last group: USB connect, Firmware log, State snapshot, Hello (quits after 1.5 s), Doom
+            assert run_app(["left", "down", "down", "down", "ok"], r"\[HELLO\] drew", r"\[MENU\] back from Hello rc=0"), q.text()[-2000:]
             for _ in range(2):   # Doom twice: the same fixed slot may be reloaded
                 at = len(q.log)
-                run_app(["up", "ok"], r"\[DOOM\] frame 3", None)
+                run_app(["down", "ok"], r"\[DOOM\] frame 3", None)
                 # Doom's music/sfx buffers go through the play stub (kp-stub-audio.c): each done IRQ lets the
                 # driver kick the next one, so plays keep coming and the queue drains
                 q.run(1500)
