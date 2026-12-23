@@ -347,6 +347,7 @@ static void kp_init(MachineState *machine)
         kp_wire(exiu, n, gic, n < 20 ? 172 + n : 208 + n - 20);
     }
     kp_map("kp-mxic", 0x20010000);
+    kp_wire(kp_map("kp-rawcodec", 0x200E0000), 0, gic, 84);
     kp_map("kp-i2c", 0x2C013000);
     kp_map("kp-nandglue", 0x3F000000);
     nandc = kp_nandc_create(0x32000000, object_property_get_uint(OBJECT(gpio), "boot-pins", &error_fatal));
