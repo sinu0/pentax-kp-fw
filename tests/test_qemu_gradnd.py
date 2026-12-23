@@ -8,6 +8,7 @@ Launches [Grad ND] from the Launcher menu, adjusts horizon & tilt, triggers the 
 smoothstep blend via OK, verifies OUT.DNG preserves the TIFF/DNG header and smoothly blends
 from ~4000 at top (sky) -> ~12000 at horizon -> ~20000 at bottom (foreground), and exits cleanly!
 """
+import shutil
 import struct
 import sys
 import tempfile
@@ -84,10 +85,9 @@ def main():
             assert q.wait(r"\[GRADND\] blend done fmt=DNG 128x96 horiz=50 trans=25 tilt=0 rev=0", 8000, at), q.text()[-1500:]
             q.run(300)
 
-            # The KP's own format (lossless JPEG): the last two shots of the newest DCIM folder, SHOT1/2 gone
+            # The KP's own format (lossless JPEG): the last two shots of the newest DCIM folder, GRADND gone
             plain = (gdir / "OUT.DNG").read_bytes()
-            for name in ("SHOT1.DNG", "SHOT2.DNG"):
-                (gdir / name).unlink()
+            shutil.rmtree(gdir)                          # as on a card that never had it
             for folder, no, val in (("100_1201", 9, 1), ("101_1223", 7, 500), ("101_1223", 8, 4000), ("101_1223", 12, 12000)):
                 (sd / "DCIM" / folder).mkdir(parents=True, exist_ok=True)
                 (sd / f"DCIM/{folder}/IMGP{no:04d}.DNG").write_bytes(make_kp_dng([[val + (x & 1) for x in range(w)]] * h))
@@ -125,7 +125,7 @@ def main():
         assert bot_v == 20000, f"foreground pixel {bot_v} != 20000"
         print(f"  ok  16-bit DNG Grad ND verified: top(sky)={top_v}, mid(horizon)={mid_v}, bot(ground)={bot_v}")
 
-        rows = read_kp_dng(packed)
+        rows = read_kp_dng(packed, b"\xff\xd8\xff\xe0")   # and a new preview
         assert rows[5][64:66] == [4000, 4001] and rows[h - 6][64:66] == [12000, 12001] and abs(rows[h // 2][64] - 8000) < 300, rows[h // 2][64]
         print(f"  ok  KP's own DNG (packed, from DCIM): top={rows[5][64]}, mid={rows[h // 2][64]}, bot={rows[h - 6][64]}")
 

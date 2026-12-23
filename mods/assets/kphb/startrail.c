@@ -13,10 +13,11 @@
 #include <stdint.h>
 #include "kphb_api.h"
 #include "font8x16.h"
-#include "kphb_develop.h"
+#include "kphb_dng.h"
 
 static const kphb_api_t *api;
 #include "kphb_dcim.h"
+#include "kphb_view.h"
 
 #define W KPHB_LCD_W
 #define H KPHB_LCD_H
@@ -169,60 +170,6 @@ static uint32_t add_rows(const dng_t *d, const uint8_t *b, uint32_t rows, int ou
     return rows;
 }
 
-/* The preview and the thumbnail inside the DNG, from the rows of the result as they go by */
-#define THUMB_W 160u
-#define THUMB_H 120u
-typedef struct { dev_t dev; jpg_t jpg; uint16_t *upper; uint8_t *rows, *out, *thumb; uint32_t step, ty; } view_t;
-
-/* 0 = the file has no preview behind the raw data, or no memory: it stays as it is */
-static view_t *view_start(const dng_t *d, uint8_t *b, uint32_t sz) {
-    if (!d->next_off || d->next_off + d->next_len != sz) return 0;
-    view_t *v = (view_t *)api->alloc(sizeof(view_t));
-    if (!v) return 0;
-    dev_start(&v->dev, d, b, sz);
-    const uint32_t w = v->dev.w, room = w * v->dev.h + 8192u;
-    v->upper = (uint16_t *)api->alloc(d->w * 2u);
-    v->rows = (uint8_t *)api->alloc(w * 48u);
-    v->out = (uint8_t *)api->alloc(room);
-    if (!v->upper || !v->rows || !v->out) {
-        if (v->upper) api->free(v->upper);
-        if (v->rows) api->free(v->rows);
-        if (v->out) api->free(v->out);
-        api->free(v);
-        return 0;
-    }
-    jpg_start(&v->jpg, v->out, room, w, v->dev.h, 88u);
-    /* the KP's thumbnail: 160 x 120 plain RGB in the first directory, the picture between black bars */
-    uint32_t dir = dng_le(b + 4, 4), at = dng_get(b, dir, 273u);
-    int plain = dng_get(b, dir, 256u) == THUMB_W && dng_get(b, dir, 257u) == THUMB_H && dng_get(b, dir, 279u) == THUMB_W * THUMB_H * 3u &&
-                at < d->off && d->off - at >= THUMB_W * THUMB_H * 3u;
-    v->thumb = plain && w >= THUMB_W ? b + at : 0;
-    for (v->step = 0u; v->thumb && (v->step + 1u) * THUMB_W <= w; v->step++) {}
-    for (uint32_t i = 0; v->thumb && i < THUMB_W * THUMB_H * 3u; i++) v->thumb[i] = 0u;
-    v->ty = 0u;
-    return v;
-}
-
-static void view_row(view_t *v, const dng_t *d, uint32_t y, const uint16_t *row) {
-    const uint32_t w = v->dev.w;
-    if (y < v->dev.y0 || (y - v->dev.y0) >> 1 >= v->dev.h) return;
-    if (!((y - v->dev.y0) & 1u)) {
-        for (uint32_t x = 0; x < d->w; x++) v->upper[x] = row[x];
-        return;
-    }
-    const uint32_t n = (y - v->dev.y0) >> 1;
-    uint8_t *rgb = v->rows + (n & 15u) * w * 3u;
-    dev_row(&v->dev, v->upper, row, rgb);
-    if ((n & 15u) == 15u || n + 1u == v->dev.h) jpg_rows(&v->jpg, v->rows, w * 3u);
-    if (v->thumb && n == v->ty * v->step + (v->step >> 1)) {   /* every step-th pixel: good enough for a thumbnail */
-        uint32_t tall = 0u;
-        while (tall < THUMB_H && tall * v->step + (v->step >> 1) < v->dev.h) tall++;
-        uint8_t *to = v->thumb + ((THUMB_H - tall) / 2u + v->ty) * THUMB_W * 3u;
-        for (uint32_t x = 0; x < THUMB_W; x++) for (uint32_t c = 0; c < 3u; c++) to[3u * x + c] = rgb[3u * (x * v->step + (v->step >> 1)) + c];
-        if (++v->ty == tall) v->thumb = 0;
-    }
-}
-
 /* 0 = done, else what went wrong */
 static const char *blend(void) {
     const uint32_t first = dcim.n - count;
@@ -308,16 +255,8 @@ static const char *blend(void) {
         if (!len) { err = "Cannot pack the picture"; goto out; }
         dng_patch(b0, d0, len);
         const uint8_t *tail = b0 + rest;
-        uint32_t tail_len = sz0 - rest, made = view ? jpg_end(&view->jpg) : 0u;
-        if (made) {
-            dng_put32(b0 + d0->next_at, d0->off + len);
-            dng_tag(b0, d0->next_ifd, 256u, view->dev.w);
-            dng_tag(b0, d0->next_ifd, 257u, view->dev.h);
-            dng_tag(b0, d0->next_ifd, 278u, view->dev.h);
-            dng_tag(b0, d0->next_ifd, 279u, made);
-            tail = view->out;
-            tail_len = made;
-        }
+        uint32_t tail_len = sz0 - rest;
+        view_end(view, d0, b0, len, &tail, &tail_len);
         if (!save(b0, d0, strip, len, tail, tail_len, path)) { err = "Cannot write (card full?)"; goto out; }
     }
     p = put_s(status, "Saved "); p = put_s(p, path + 15); p = put_s(p, " of "); p = put_u(p, done); p = put_s(p, " shots");
@@ -327,12 +266,7 @@ static const char *blend(void) {
                 api->ticks_ms() - t0);
     err = 0;
 out:
-    if (view) {
-        api->free(view->upper);
-        api->free(view->rows);
-        api->free(view->out);
-        api->free(view);
-    }
+    view_free(view);
     if (strip) api->free(strip);
     if (row) api->free(row);
     if (sum) api->free(sum);

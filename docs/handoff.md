@@ -477,7 +477,7 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] KP (owner): Star Trails on a real night series: no coloured dots left, stars near the pole not dimmed
 - [x] The preview (half size) and the thumbnail inside a Star Trails DNG are made from the result, by a small JPEG writer in the app (`kphb_jpeg.h`, same size and quality as libjpeg)
 - [x] Fixed: DNGs written by Star Trails and Grad ND on real KP files had a stale preview offset (the KP leaves up to 15 bytes between the raw strip and the preview); the raw data were always right
-- [ ] Grad ND: make its preview from the result too (`view_*` in startrail.c)
+- [x] Grad ND: its preview comes from the result too (`kphb_view.h`)
 - [x] Astro Process takes the last DNG shot (half size, KP white balance and colours) and writes `KPHB\ASTRO\ASnnnn.JPG`; the colours follow the camera's own preview (correlation 0.98), darker, because the DNG's BaselineExposure (+0.5 EV) and the camera's tone curve are not applied
 - [ ] KP (owner): Astro Process on a real night-sky DNG: how it looks, how many seconds
 

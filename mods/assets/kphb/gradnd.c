@@ -4,7 +4,7 @@
  *
  * Interactive KPHB app launched from the Launcher Apps tab.
  * Blends two bracketed exposures on SD card (C:\KPHB\GRADND\SHOT1.DNG + SHOT2.DNG
- * [the KP's own 14-bit lossless JPEG or plain 16 bits; header, EXIF and preview stay those of SHOT1],
+ * [the KP's own 14-bit lossless JPEG or plain 16 bits; header and EXIF stay those of SHOT1, the KP's preview is made anew],
  * or C:\KPHB\GRADND\SHOT1.PPM + SHOT2.PPM [24-bit RGB P6]) across a configurable
  * tilted horizon with smoothstep (Hermite) transition alpha:
  *   - Horizon Y:   10%..90% (step 5%)
@@ -41,6 +41,7 @@ static const char *const TRANS_LBL[3] = {"Hard (10%)", "Medium (25%)", "Soft (50
 
 static const kphb_api_t *api;
 #include "kphb_dcim.h"
+#include "kphb_view.h"
 static uint32_t *fb;
 static char status[72];
 
@@ -169,7 +170,7 @@ static uint8_t *load_file(const char *path, uint32_t *out_sz) {
 }
 
 /* Shot 2 into shot 1. The strip to write in place of shot 1's: *out (0 = shot 1's own memory), *len bytes; 0 = failed */
-static int blend_dng(uint8_t *b1, uint32_t sz1, const uint8_t *b2, uint32_t sz2, dng_t *i1, uint8_t **out, uint32_t *len,
+static int blend_dng(uint8_t *b1, uint32_t sz1, const uint8_t *b2, uint32_t sz2, dng_t *i1, uint8_t **out, uint32_t *len, view_t **view,
                      uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_deg, int reverse) {
     dng_t *i2 = i1 + 1;
     if (!dng_open(b1, sz1, i1) || !dng_open(b2, sz2, i2) || i1->w != i2->w || i1->h != i2->h || i1->bits != i2->bits) return 0;
@@ -183,6 +184,7 @@ static int blend_dng(uint8_t *b1, uint32_t sz1, const uint8_t *b2, uint32_t sz2,
     dng_read_start(&a1, i1, b1);
     dng_read_start(&a2, i2, b2);
     if (*out) dng_write_start(&o, i1, b1, *out, room);
+    *view = *out ? view_start(i1, b1, sz1) : 0;
     grad_init(&g, i1->h, horiz_pct, trans_idx, tilt_deg, reverse);
     for (uint32_t y = 0; y < i1->h && !bad; y++) {
         uint8_t *line = b1 + i1->off + y * w * 2u;
@@ -194,6 +196,7 @@ static int blend_dng(uint8_t *b1, uint32_t sz1, const uint8_t *b2, uint32_t sz2,
             if (a) r1[x] = (uint16_t)(((uint32_t)r1[x] * (256u - a) + (uint32_t)r2[x] * a + 128u) >> 8);
         }
         if (*out) dng_put_row(&o, i1, r1);
+        if (*view) view_row(*view, i1, y, r1);
         else for (uint32_t x = 0; x < w; x++) { line[2u * x] = (uint8_t)r1[x]; line[2u * x + 1u] = (uint8_t)(r1[x] >> 8); }
         bad = a1.bad | a2.bad | (*out ? o.bad : 0u);
     }
@@ -244,11 +247,12 @@ static int run_blend(uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_deg, i
     int ok = 0;
     dng_t *info = 0;
     uint8_t *strip = 0;
+    view_t *view = 0;
     uint32_t strip_len = 0;
     const char *out_path = is_dng ? "C:\\KPHB\\GRADND\\OUT.DNG" : "C:\\KPHB\\GRADND\\OUT.PPM";
     if (is_dng) {
         info = (dng_t *)api->alloc(2u * sizeof(dng_t));
-        ok = info && blend_dng(b1, sz1, b2, sz2, info, &strip, &strip_len, horiz_pct, trans_idx, tilt_deg, reverse);
+        ok = info && blend_dng(b1, sz1, b2, sz2, info, &strip, &strip_len, &view, horiz_pct, trans_idx, tilt_deg, reverse);
         if (ok) { img_w = info->w; img_h = info->h; }
     } else {
         uint32_t w1, h1, o1, w2, h2, o2;
@@ -272,13 +276,16 @@ static int run_blend(uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_deg, i
     }
 
     if (ok) {
+        if (KPHB_HAS(api, file_mkdir)) api->file_mkdir("C:\\KPHB\\GRADND");
         api->file_delete(out_path);
         uint32_t oh = 0;
         if (api->file_open(out_path, KPHB_O_CREATE, &oh)) {
             if (strip) {
-                uint32_t rest = info->off + info->len;
+                const uint8_t *tail = b1 + info->off + info->len;
+                uint32_t tail_len = sz1 - info->off - info->len;
+                view_end(view, info, b1, strip_len, &tail, &tail_len);
                 ok = api->file_write(oh, b1, info->off) && api->file_write(oh, strip, strip_len) &&
-                     (rest == sz1 || api->file_write(oh, b1 + rest, sz1 - rest));
+                     (!tail_len || api->file_write(oh, tail, tail_len));
             } else {
                 ok = api->file_write(oh, b1, sz1);
             }
@@ -288,6 +295,7 @@ static int run_blend(uint32_t horiz_pct, uint32_t trans_idx, int32_t tilt_deg, i
         }
     }
 
+    view_free(view);
     if (strip) api->free(strip);
     if (info) api->free(info);
     api->free(b1);
