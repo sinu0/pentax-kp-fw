@@ -451,6 +451,11 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] KP (owner), tripod, live view, drive Single, lens on MF or focused first: start "Motion Shot" in the launcher, RAW, step back, wave a hand in the picture (expect a picture, at most 20, `[MOTION]` lines in the log); then `dry=1` in `KPHB/MOTION.INI` and a still scene for a minute: does noise in dim light count as movement? Afterwards the half press focuses again
 - [ ] Measure on the KP how long the picture comes after the movement; the half press is 60 ms here, 350 ms in Fine Focus and Stack
 
+### Autostart (`auto=1` in APPS.INI, docs/launcher-menu-plan.md)
+- [x] The launcher starts one background app at power-on, not in safe mode (test_qemu_safe_mode)
+- [ ] KP (owner): add `auto=1` under an app with `bg=1` (for example MJPEG Video), restart: it runs without a visit to the menu; hold GREEN while switching on: it does not
+- [ ] The agent keeps its own copy of the PATCHER record search; use `kphb_modrec_find` there once `live-mods` is merged
+
 ### Mod daemon (plan 2026-11-27, owner's idea; RAM and card files only, no NAND)
 One small resident task that alone writes firmware RAM for the mods, so mods turn on and off without a restart and a
 failure is traced to a mod. A low-priority µITRON task blocked on a mailbox / event flag (no polling; one wake a second

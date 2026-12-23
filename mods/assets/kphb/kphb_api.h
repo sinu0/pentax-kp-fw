@@ -48,6 +48,18 @@ typedef struct {
     char names[384];        /* MODS.INI keys with at least one patch applied, ", " between */
 } kphb_modrec_t;
 
+static inline const volatile kphb_modrec_t *kphb_modrec_find(const volatile uint32_t *sh) {
+    for (uint32_t i = 0; sh && i < sh[KPHB_SH_MODS] && i < KPHB_SH_MAX_MODS; i++) {
+        const volatile uint32_t *m = &sh[KPHB_SH_MOD0 + 4u * i];
+        if (m[0] != 0x43544150u || m[1] != 0x00524548u) continue;   /* "PATCHER" */
+        for (uint32_t a = m[2]; a + sizeof(kphb_modrec_t) <= m[2] + m[3]; a += 4u) {
+            const volatile kphb_modrec_t *r = (const volatile kphb_modrec_t *)a;
+            if (r->magic0 == KPHB_MODREC_M0 && r->magic1 == KPHB_MODREC_M1) return r;
+        }
+    }
+    return 0;
+}
+
 /* FileSystemService open modes (qemu/hw/misc/kp-stub-files.c) */
 #define KPHB_O_CREATE   0
 #define KPHB_O_RDONLY   1
