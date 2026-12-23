@@ -65,7 +65,7 @@ SECTIONS {
     /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment*) *(.note*) }
 }
 """
-    run(["clang", *CFLAGS_COMMON, "-marm", "-DKPHB_RAM_LOADER", *defs, "-fno-zero-initialized-in-bss", "-c", str(DIR / "loader.c"), "-o", str(obj)])
+    run(["clang", *CFLAGS_COMMON, "-mthumb", "-DKPHB_RAM_LOADER", *defs, "-fno-zero-initialized-in-bss", "-c", str(DIR / "loader.c"), "-o", str(obj)])
     try:
         img, syms, relocs = link_image("loader_ram", [obj], script, load_addr)
     finally:

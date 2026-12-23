@@ -45,7 +45,8 @@ typedef struct {
     char bin[64];
     char desc[64];
     int bg;   /* bg=1: runs in the background beside the camera (overlays) */
-    int autorun;   /* auto=1: the first such background app starts by itself after power-on */
+    int autorun;   /* auto=1: such a background app starts by itself after power-on */
+    int uses;      /* uses=screen,raw: what a background app needs for itself; two that share one do not run together */
 } app_t;
 
 static app_t apps[MAX_APPS];
@@ -154,8 +155,18 @@ static uint32_t info_state(void) {
 
 /* --- APPS.INI --- */
 
+static int is_running(const app_t *a) { return a->bg && KPHB_HAS(api, bg_running) && api->bg_running(a->bin); }
+
+/* Start a background app, or stop it when it runs; *other: the running app that has the screen or the keys it needs */
+static int spawn(const app_t *a, const app_t **other) {
+    *other = 0;
+    for (int i = 0; i < n_apps && !is_running(a); i++)
+        if ((apps[i].uses & a->uses) && is_running(&apps[i])) { *other = &apps[i]; return -1; }
+    return KPHB_HAS(api, spawn_kphb) ? api->spawn_kphb(a->bin) : -1;
+}
+
 static void load_apps(void) {
-    static char buf[4096];
+    static char buf[8192];
     uint32_t h = 0, size = 0;
     n_apps = 0;
     if (!api->file_open("C:\\KPHB\\APPS.INI", KPHB_O_RDONLY, &h)) return;
@@ -176,6 +187,7 @@ static void load_apps(void) {
                 copy_str(cur->name, line + 1, len - 2, sizeof(cur->name));
                 cur->bin[0] = cur->desc[0] = 0;
                 cur->bg = cur->autorun = 0;
+                cur->uses = 3;   /* no uses= line: beside nothing that uses either */
             }
         } else if (cur && len > 4 && line[0] == 'b' && line[1] == 'i' && line[2] == 'n' && line[3] == '=') {
             copy_str(cur->bin, line + 4, len - 4, sizeof(cur->bin));
@@ -183,6 +195,10 @@ static void load_apps(void) {
             cur->bg = line[3] == '1';
         } else if (cur && len >= 6 && starts_with_ci(line, "auto=")) {
             cur->autorun = line[5] == '1';
+        } else if (cur && len >= 5 && starts_with_ci(line, "uses=")) {
+            cur->uses = 0;
+            for (uint32_t i = 5; i < len; i++)
+                cur->uses |= starts_with_ci(line + i, "screen") ? 1 : starts_with_ci(line + i, "raw") ? 2 : 0;
         } else if (cur && len > 5 && line[0] == 'd' && line[1] == 'e' && line[2] == 's' && line[3] == 'c' && line[4] == '=') {
             copy_str(cur->desc, line + 5, len - 5, sizeof(cur->desc));
         }
@@ -518,6 +534,7 @@ static void draw(int tab, int sel) {
             int y = 64 + r * 36;
             if (i == sel) fill(8, y, W - 16, 36, C_SEL);
             text(24, y + 2, tab ? scripts[i] : apps[i].name, i == sel ? C_DARK : C_TEXT, 2);
+            if (!tab && is_running(&apps[i])) text(W - 100, y + 2, "ON", i == sel ? C_DARK : C_SEL, 2);
         }
         if (top > 0) text(W - 28, 64, "^", C_DIM, 2);
         if (top + VIS_ROWS < n) text(W - 28, 64 + (VIS_ROWS - 1) * 36, "v", C_DIM, 2);
@@ -636,11 +653,12 @@ static void menu_session(int tab) {
                     put_s(status, ok ? "CRASH.TXT deleted" : "no CRASH.TXT on the card");
                 }
                 if (k == 4 && tab == 0 && sel < n_apps && apps[sel].bg) {
-                    int rc = KPHB_HAS(api, spawn_kphb) ? api->spawn_kphb(apps[sel].bin) : -1;
+                    const app_t *other;
+                    int rc = spawn(&apps[sel], &other);
                     api->printf("[MENU] background %s rc=%d\n", apps[sel].bin, rc);
-                    char *p = put_s(status, rc == 1 ? "started (shows in live view): " :
-                                            rc == 0 ? "stopping: " : rc == -1 ? "another overlay runs: " : "failed: ");
-                    copy_str(p, apps[sel].name, sizeof(apps[sel].name), sizeof(status) - (uint32_t)(p - status));
+                    char *p = put_s(status, rc == 1 ? "started (shows in live view): " : rc == 0 ? "stopping: " :
+                                            other ? "stop this one first: " : rc == -1 ? "too many run, stop one: " : "failed: ");
+                    copy_str(p, other ? other->name : apps[sel].name, sizeof(apps[sel].name), sizeof(status) - (uint32_t)(p - status));
                 } else if (k == 4 && tab == 0 && sel < n_apps) {
                     api->printf("[MENU] run %s\n", apps[sel].bin);
                     int rc = api->exec_kphb(apps[sel].bin);
@@ -680,8 +698,8 @@ static uint32_t gui_mode(uint32_t *mode) {
     return *mode && *mode != 0xFFFFFFFFu ? mgr : 0;
 }
 
-/* The `auto=1` app, 1.5 s after the first GUI mode: early enough that a start it hangs keeps the BOOTING mark, so the
- * next one is in safe mode and leaves it out. GREEN held then, or a crash record of this start, leaves it out too. */
+/* The `auto=1` apps, 1.5 s after the first GUI mode: early enough that a start it hangs keeps the BOOTING mark, so the
+ * next one is in safe mode and leaves them out. GREEN held then, or a crash record of this start, leaves it out too. */
 static void autostart_tick(void) {
     static uint32_t t0, done;
     uint32_t mode;
@@ -690,17 +708,15 @@ static void autostart_tick(void) {
     if (!t0) t0 = now;
     if (now - t0 < 1500u) return;
     done = 1;
-    const app_t *app = 0;
-    for (int i = 0; i < n_apps && !app; i++)
-        if (apps[i].bg && apps[i].autorun) app = &apps[i];
-    if (!app || !KPHB_HAS(api, spawn_kphb)) return;
     const volatile uint32_t *sh = KPHB_HAS(api, shared) ? api->shared : 0;
     const kphb_modrec_t *rec = kphb_modrec(api, 0);
-    if ((rec && rec->safe) || (sh && sh[KPHB_SH_CRASH_SEQ]) || api->key_is_down(KPHB_KEY_GREEN)) {
-        api->printf("[MENU] autostart left out: %s\n", app->bin);
-        return;
+    int leave_out = (rec && rec->safe) || (sh && sh[KPHB_SH_CRASH_SEQ]) || api->key_is_down(KPHB_KEY_GREEN);
+    for (int i = 0; i < n_apps; i++) {
+        const app_t *other;
+        if (!apps[i].bg || !apps[i].autorun) continue;
+        if (leave_out) api->printf("[MENU] autostart left out: %s\n", apps[i].bin);
+        else if (!is_running(&apps[i])) api->printf("[MENU] autostart %s rc=%d\n", apps[i].bin, spawn(&apps[i], &other));
     }
-    api->printf("[MENU] autostart %s rc=%d\n", app->bin, api->spawn_kphb(app->bin));
 }
 
 static void boot_mark_tick(void) {

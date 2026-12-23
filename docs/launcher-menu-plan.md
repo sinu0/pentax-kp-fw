@@ -56,8 +56,10 @@ C:\
         └── ...                 # Future apps (emulators, photo tools, etc.)
 ```
 
-`bg=1` = the app runs beside the camera. With `auto=1` as well, the first such app starts by itself 1.5 s after the camera is
-up (one background app runs at a time). It is left out in safe mode, after a fault in this start, and while GREEN is held.
+`bg=1` = the app runs beside the camera, up to three at once; the Apps tab marks a running one with `ON`, OK stops it.
+`uses=` says what such an app needs for itself: `screen` (it draws over live view), `raw` (it listens to the RAW key), both
+(`uses=screen,raw`) or `none`. Two apps that share one do not run together, and an app without the line needs both. With
+`auto=1` it starts by itself 1.5 s after the camera is up. That is left out in safe mode, after a fault in this start, and while GREEN is held.
 Without a `MODS.INI` there is no safe mode, so GREEN (or the card on a computer) is the way out of an app that hangs the start.
 
 Example `C:\KPHB\APPS.INI`:

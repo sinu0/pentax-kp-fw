@@ -36,6 +36,7 @@ extern uint8_t __kphb_start[], __kphb_end[];   /* build.py: the image, then its 
 #define FW_ACRE_TSK        0x40326ECCu  /* acre_tsk(const T_CTSK *) -> tid */
 #define FW_DLY_TSK         0x4046C478u  /* dly_tsk(ms) */
 #define FW_EXT_TSK         0x40316B74u  /* ext_tsk() */
+#define FW_GET_TID         0x40316954u  /* void get_tid(short *) */
 #define FW_DEL_TSK         0x403272F4u  /* del_tsk(tid): delete a dormant task */
 #define FW_GET_TSK_NAME    0x407402C8u  /* const char *FUN_407402c8(int tid), tid=1..0x96 (real KP, Doom) */
 #define FW_SUS_TSK         0x403C348Cu  /* int FUN_403c348c(int tid) -> 0 ok (real KP, Doom) */
@@ -223,6 +224,7 @@ static int api_camera_pause(int pause);
 static int api_exec_kphb(const char *path);
 static int api_spawn_kphb(const char *path);
 static int api_stop_requested(void);
+static int api_bg_running(const char *path);
 
 #ifdef KPHB_RAM_LOADER
 static uint32_t g_shared[KPHB_SH_WORDS];
@@ -262,6 +264,7 @@ static const kphb_api_t g_kphb_api = {
     .spawn_kphb     = api_spawn_kphb,
     .stop_requested = api_stop_requested,
     .shared         = SHARED,
+    .bg_running     = api_bg_running,
 };
 
 /* --- Helpers --- */
@@ -523,7 +526,13 @@ static uint32_t pool_block(uint32_t size, uint32_t *raw) {
 #ifdef KPHB_RAM_LOADER
 static uint32_t g_resident_base[6];
 static uint32_t g_resident_n;
-static volatile uint32_t g_bg_base;
+#define BG_MAX 3u
+typedef struct {
+    volatile int running, stop, tid;   /* tid: also of the task that ended, deleted when the slot is used again */
+    void *stk;
+    uint32_t base, entry, name[2];
+} bg_t;
+static bg_t g_bg[BG_MAX];
 
 static void resident_note(uint32_t base) {
     if (!base) return;
@@ -537,7 +546,7 @@ static int is_active_base(uint32_t base) {
     for (uint32_t i = 0; i < g_resident_n; i++) {
         if (g_resident_base[i] == base) return 1;
     }
-    if (g_bg_base && g_bg_base == base) return 1;
+    for (uint32_t i = 0; i < BG_MAX; i++) if (g_bg[i].running && g_bg[i].base == base) return 1;
     return 0;
 }
 
@@ -928,53 +937,66 @@ static int api_exec_kphb(const char *path) {
     if (img.dyn_alloc) api_free((void *)img.base);
     return 0;
 }
-/* --- background app (overlays): started and left running; spawned again it is asked to stop --- */
+/* --- background apps: started and left running; spawned again an app is asked to stop --- */
 
-static volatile int g_bg_tid, g_bg_stop;
-static int g_bg_old_tid;          /* the last background task, dormant once it returned: deleted at the next spawn */
-static void *g_bg_old_stk;
-static char g_bg_path[64];
+static bg_t *bg_find(const char *path) {
+    uint32_t nm[2];
+    mod_name(path, nm);
+    for (uint32_t i = 0; i < BG_MAX; i++)
+        if (g_bg[i].running && g_bg[i].name[0] == nm[0] && g_bg[i].name[1] == nm[1]) return &g_bg[i];
+    return 0;
+}
 
-static void bg_trampoline(uint32_t entry) {
-    ((kphb_entry_fn)entry)(&g_kphb_api);
-    g_bg_base = 0;
-    g_bg_tid = 0;
+static int api_bg_running(const char *path) { return bg_find(path) != 0; }
+
+static void bg_trampoline(uint32_t arg) {
+    bg_t *b = (bg_t *)arg;
+    ((kphb_entry_fn)b->entry)(&g_kphb_api);
+    b->running = 0;
     ((void (*)(void))FW_EXT_TSK)();
 }
 
 static int api_spawn_kphb(const char *path) {
-    if (g_bg_tid) {
-        if (!str_eq(path, g_bg_path)) return -1;
-        g_bg_stop = 1;
+    bg_t *b = bg_find(path);
+    if (b) {
+        b->stop = 1;
         return 0;
     }
-    if (g_bg_old_tid && ((int (*)(int))FW_DEL_TSK)(g_bg_old_tid) == 0) api_free(g_bg_old_stk);
-    g_bg_old_tid = 0;
+    for (b = g_bg; b->running; b++) if (b == &g_bg[BG_MAX - 1u]) return -1;
+    if (b->tid && ((int (*)(int))FW_DEL_TSK)(b->tid) == 0) api_free(b->stk);   /* the slot's last task, dormant now */
+    b->tid = 0;
     kphb_image_t img;
     int rc = load_kphb(path, &img);
     if (rc) return rc == -1 ? -2 : rc;
     if (!slot_ok(&img)) return -3;
     if (img.flags & KPHB_FLAG_SYNC) return -2;
-    uint32_t n = 0;
-    for (; path[n] && n + 1 < sizeof(g_bg_path); n++) g_bg_path[n] = path[n];
-    g_bg_path[n] = 0;
-    g_bg_stop = 0;
-    g_bg_base = img.base;
-    int tid = start_task((uint32_t)bg_trampoline, img.entry, img.stack, &g_bg_old_stk);
+    mod_name(path, b->name);
+    b->stop = 0;
+    b->base = img.base;
+    b->entry = img.entry;
+    b->running = 1;   /* before the start: the app may be done before start_task returns */
+    int tid = start_task((uint32_t)bg_trampoline, (uint32_t)b, img.stack, &b->stk);
     if (tid <= 0) {
-        g_bg_base = 0;
+        b->running = 0;
         return -2;
     }
-    g_bg_tid = g_bg_old_tid = tid;
+    b->tid = tid;
     return 1;
 }
 
-static int api_stop_requested(void) { return g_bg_stop; }
+static int api_stop_requested(void) {
+    short tid = 0;
+    ((void (*)(short *))FW_GET_TID)(&tid);
+    for (uint32_t i = 0; i < BG_MAX; i++)
+        if (g_bg[i].tid == tid) return g_bg[i].stop;
+    return 0;
+}
 #else
 static int api_camera_pause(int pause) { (void)pause; return -1; }
 static int api_exec_kphb(const char *path) { (void)path; return -1; }
 static int api_spawn_kphb(const char *path) { (void)path; return -1; }
 static int api_stop_requested(void) { return 1; }
+static int api_bg_running(const char *path) { (void)path; return 0; }
 #endif
 
 /* --- Entry points --- */
@@ -1012,7 +1034,7 @@ static int kphb_ram_main(int argc, char **argv) {
 /* SYS_rcftb put this image at its link address, which the firmware's pool also hands out (movie buffers on the KP):
  * copy it into a pool block with the relocation table build.py put at __kphb_end, and run on from there. The copy
  * at the link address is not used again. */
-__attribute__((section(".text.entry")))
+__attribute__((section(".text.entry"), target("arm")))   /* the script jumps to an even address: ARM state */
 int kphb_ram_entry(int argc, char **argv) {
     (void)argc; (void)argv;
     uint32_t start = (uint32_t)__kphb_start, size = (uint32_t)__kphb_end - start, raw;
