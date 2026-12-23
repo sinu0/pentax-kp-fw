@@ -453,6 +453,19 @@ out:
     return err;
 }
 
+/* A focus series was just shot (focstack.c leave_note): its number of shots, once; 0 = no note */
+static uint32_t series_note(void) {
+    static const char path[] = "C:\\KPHB\\FOCSTACK.LST";
+    uint32_t h, sz, n = 0;
+    char b[4];
+    if (!api->file_open(path, KPHB_O_RDONLY, &h)) return 0;
+    if (api->file_size(h, &sz) && sz && sz <= 2u && api->file_read(h, b, sz))
+        for (uint32_t i = 0; i < sz && b[i] >= '0' && b[i] <= '9'; i++) n = n * 10u + (uint32_t)(b[i] - '0');
+    api->file_close(h);
+    api->file_delete(path);
+    return n;
+}
+
 static void wait_release(void) {
     static const uint8_t keys[] = {KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_LEFT, KPHB_KEY_RIGHT, KPHB_KEY_OK, KPHB_KEY_ERASE, KPHB_KEY_MENU};
     for (int t = 0; t < 150; t++) {
@@ -473,6 +486,11 @@ void app_main(const kphb_api_t *a) {
     status[0] = 0;
     dcim_scan(&dcim);
     count = dcim.n;
+    const uint32_t series = series_note();
+    if (series >= 2u && series <= dcim.n) {
+        way = FOCUS;
+        count = series;
+    }
     api->printf("[TRAILS] open, %u DNG in %s\n", dcim.n, dcim.dir);
     draw();
     wait_release();

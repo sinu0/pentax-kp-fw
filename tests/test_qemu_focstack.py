@@ -128,6 +128,7 @@ def main():
             print(f"stack: lens {start}: {one}, {two}, back at {end}; {photos()}")
             assert abs(one - start) <= 5 and 216 - BACK <= two - one <= 230 and abs(end - start) <= BACK, (start, one, two, end)
             assert len(photos()) == 2, photos()
+            assert (sd / "KPHB/FOCSTACK.LST").read_text() == "2"   # for the app that merges them
 
             q.qom_set(AF, "target", q.qom_get(AF, "pos") + 200)
             q.run(200)

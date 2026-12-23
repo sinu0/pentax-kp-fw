@@ -9,7 +9,7 @@
  *   RAW         start the stack from here;  ERASE/MENU close (also the power switch, and 60 s without a key)
  *   "sharp" compares the contrast of the middle of the picture with the best one seen since the keys were opened.
  * The stack: shot, one focus step, shot, ... then the lens goes back. RAW again, the power switch or leaving live view
- * stops it; the box says why. Merge the frames on a computer.
+ * stops it; the box says why. Then the app Trails ND HDR Focus merges the frames (or a computer does).
  *
  * C:\KPHB\FOCSTACK.INI, all optional, read again each time RAW opens the keys:
  *   shots=5        2..99 (a range set with INFO replaces it)
@@ -158,6 +158,16 @@ static int wait_lv(uint32_t ms, int may_quit) {
     return rc;
 }
 
+/* For the Trails ND HDR Focus app: it opens on Focus stack with this many shots, and deletes the note */
+static void leave_note(uint32_t taken) {
+    uint32_t h;
+    char n[16];
+    char *end = put_u(n, taken);
+    if (!api->file_open("C:\\KPHB\\FOCSTACK.LST", KPHB_O_CREATE, &h)) return;
+    api->file_write(h, n, (uint32_t)(end - n));
+    api->file_close(h);
+}
+
 /* Returns the lens position left (0 = back at the start). */
 static int32_t run_stack(const char **why_out) {
     static cfg_t c;
@@ -203,6 +213,7 @@ static int32_t run_stack(const char **why_out) {
         if (rc == LENS_OK) rc = lens_move(-pos, &pos);
     }
     api->printf("[FOCSTACK] %s: shots=%u pos=%d rc=%d\n", why, taken, pos, rc);
+    if (taken > 1u) leave_note(taken);
     *why_out = why;
     return pos;
 }

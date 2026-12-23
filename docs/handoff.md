@@ -494,7 +494,7 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] KP (owner): exposure bracket 0/-2/+2 from a tripod (three DNGs), then INFO to HDR: open the file in a raw converter (it should look as bright as the first shot; the highlights slider brings back the sky), note the seconds
 - [x] Focus stack in the same app: lines the frames up (shift, turn, change of size) and takes every part from the sharpest frame (`kphb_focus.h`; soft block borders, no halo control)
 - [ ] KP (owner): a stack of 5 from Fine Focus and Stack, then INFO to Focus stack: sharp from front to back? Seams around near edges? Seconds
-- [ ] Run Focus stack straight after the last frame of Fine Focus and Stack (now two apps, two visits to the launcher)
+- [x] After a series from Fine Focus and Stack the app Trails ND HDR Focus opens once on Focus stack with its number of shots (`KPHB\FOCSTACK.LST`): GREEN+INFO, OK, OK
 - [ ] KP (owner): the same hand-held, and a burst of 8 equal shots at ISO 6400: is the result cleaner than one shot, and still sharp at the edges?
 - [ ] KP (owner): Star Trails on a real night series: no coloured dots left, stars near the pole not dimmed
 - [x] The preview (half size) and the thumbnail inside a Star Trails DNG are made from the result, by a small JPEG writer in the app (`kphb_jpeg.h`, same size and quality as libjpeg)

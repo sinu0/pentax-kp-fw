@@ -170,6 +170,23 @@ def main():
             q.press("erase", 150)
             assert q.wait(r"\[TRAILS\] close", 5000, at), q.text()[-1500:]
             assert q.wait(r"\[MENU\] back from Star Trails rc=0", 5000, at), q.text()[-1500:]
+
+            # Fine Focus and Stack has just shot 3 frames: the app opens ready to merge them, once
+            (sd / "KPHB/FOCSTACK.LST").write_text("3")
+            q.run(500)
+            for made in (r"TR0007\.DNG Focus 96x64 shots=3 ", r"TR0008\.DNG Lighten 96x64 "):
+                at = len(q.log)
+                q.press("ok", 150)
+                assert q.wait(r"\[TRAILS\] open, ", 5000, at), q.text()[-1500:]
+                q.run(300)
+                q.press("ok", 150)
+                assert q.wait(r"\[TRAILS\] saved C:\\KPHB\\TRAILS\\" + made, 20_000, at), q.text()[-1500:]
+                assert not (sd / "KPHB/FOCSTACK.LST").exists()
+                q.run(400)
+                q.press("erase", 150)
+                assert q.wait(r"\[MENU\] back from Star Trails rc=0", 5000, at), q.text()[-1500:]
+                q.run(500)
+            print("  ok  after a focus series the app opens on Focus stack, the next time on Lighten")
         assert all((dcim / f"IMGP{20 + i:04d}.DNG").read_bytes() == d for i, d in enumerate(files)), "a shot changed"
     print("qemu startrail ok")
 
