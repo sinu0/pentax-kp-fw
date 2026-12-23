@@ -12,9 +12,11 @@
  * writable; [G] 4000, the lens travel is not known), target-speed (pulses/s, signed: the subject moves, `target` follows
  * every 1 ms of guest time; 0 stops it), backlash (pulses of play between motor and lens, writable; 40 = the CC's own
  * reversal term for lens=kaf), trace (1: log every PWM call), poke (write only: addr << 32 | word into guest memory).
+ * A DC drive has inertia (TAU_NS): its speed loop gets one speed sample per pulse and is unstable on a motor without it.
  * `pos` is the lens (the focus the sensors see); the pulses (encoder, timer 2, UDC) count the motor.
  */
 #include "qemu/osdep.h"
+#include <math.h>
 #include "qemu/timer.h"
 #include "qom/object.h"
 #include "kp-hook.h"
@@ -59,6 +61,12 @@ KpAf kp_af = { .pos = ORIGIN, .target = ORIGIN, .rmax = 3000, .depth = 300, .ran
 static int dir;                /* DIR_A, DIR_B or 0 stopped */
 static double duty;
 static QEMUTimer *pulse_timer;
+/* DC drives: the motor reaches the speed duty x rmax with this time constant. [G] 5 ms, from the firmware's own brake:
+ * FUN_4091b484 reverses at full power for 2 ms + 0.75 us per pulse/s, or 0.7 ms from the ~800 pulses/s of the last
+ * pulses; with rmax 3000 that stops a motor of 3 .. 9 ms. */
+#define TAU_NS 5e6
+static double speed, travel;   /* DC drives at motion_ns: pulses/s (signed), motor travel since the last pulse */
+static int64_t motion_ns;
 static uint32_t trace, t_on, t_off, t_lr;   /* t_*: the last PWM call, for the trace */
 static uint32_t dc_ch[2];      /* the DC FocusService's two PWM channel drivers, once it drove */
 static bool dc_drive;          /* the last drive came from the DC (live view), not the CC's AfMotor */
@@ -134,14 +142,42 @@ static const KpReg udc_table[] = {
     { 0x14, "CCR", .read = udc_read, .write = udc_write },
 };
 
+/* Advance the motor to now at the power set until now (first-order lag). */
+static void motion(void)
+{
+    int64_t now = kp_now_ns();
+    double dt = now - motion_ns, end = dir * duty * kp_af.rmax, lag = (speed - end) * exp(-dt / TAU_NS);
+
+    travel += (end * dt + (speed - end - lag) * TAU_NS) / 1e9;
+    speed = end + lag;
+    motion_ns = now;
+}
+
+/* DC drive: wake at the next pulse at the present speed, at least every 100 us while the speed changes. */
+static void dc_arm(void)
+{
+    double left = speed < 0 ? 1 + travel : 1 - travel;
+
+    if (!(dir && duty > 0) && fabs(speed) * TAU_NS / 1e9 < left) {
+        timer_del(pulse_timer);   /* coasts to a stop before the next pulse */
+        return;
+    }
+    timer_mod(pulse_timer, kp_now_ns() + (int64_t)MAX(1000, MIN(100000, left * 1e9 / MAX(fabs(speed), 1))));
+}
+
 static void arm(void)
 {
     static int armed_dir;
     int64_t ns = dir && duty > 0 ? (int64_t)(1e9 / (duty * kp_af.rmax)) : 0;
 
-    /* A pulse already due sooner stays while the direction holds: the DC's speed loop sets the duty every 100 us and the
-     * CC's moving-object drive (AF.C) restarts the PWM every ~0.6 ms; re-arming at each call never let a pulse out. */
-    if (ns && (dc_drive || dir == armed_dir)) {
+    if (dc_drive) {
+        dc_arm();
+        return;
+    }
+    /* A pulse already due sooner stays while the direction holds: the CC's moving-object drive (AF.C) restarts the PWM
+     * every ~0.6 ms; re-arming at each call never let a pulse out. shortcut: no inertia in the CC's drives, its brake is
+     * not modelled either; add both together when a CC speed loop needs them. */
+    if (ns && dir == armed_dir) {
         timer_mod_anticipate(pulse_timer, kp_now_ns() + ns);
     } else if (ns) {
         timer_mod(pulse_timer, kp_now_ns() + ns);
@@ -156,19 +192,29 @@ static void pulse_cb(void *opaque)
     /* Play between the motor (its encoder makes the pulses) and the focus group: after a reversal the first `backlash`
      * pulses only take up the play, pos stays. lash = motor - lens position, 0 .. backlash (backlash: in contact on the +
      * side). The CC adds its own estimate to every reversal drive (decision 1, AfPulse+0xf8: 40 with lens=kaf). */
-    int moved;
+    int moved, step = dir;
 
+    if (dc_drive) {
+        motion();
+        if (fabs(travel) < 1) {
+            arm();
+            return;
+        }
+        step = travel < 0 ? -1 : 1;
+        travel -= step;
+    }
     lash = MIN(lash, (int)backlash);   /* backlash lowered over QOM: lash past it would freeze */
-    moved = lash + dir < 0 || lash + dir > (int)backlash ? dir : 0;
+    moved = lash + step < 0 || lash + step > (int)backlash ? step : 0;
 
     if (kp_af.pos + moved < ORIGIN - kp_af.range || kp_af.pos + moved > ORIGIN + kp_af.range) {
+        speed = travel = 0;
         arm();   /* the end stop: the motor stalls, no pulse */
         return;
     }
     kp_af.pos += moved;
-    lash += dir - moved;
+    lash += step - moved;
     /* B (+1) counts down: the CC loads +2N for a B drive and takes |count| / 2 as the pulses left (FUN_4006e4a4) */
-    udc_count(-dir);
+    udc_count(-step);
     kp_timer32_count(1);
     qemu_irq_pulse(kp_ext_irq(EXIU_PIN));
     arm();
@@ -178,6 +224,9 @@ static void drive(int d, double dty, const char *what)
 {
     if (trace) {
         kp_log("af: %lld ns %s dir %d duty %.2f pos %u on %u off %u lr %08x\n", (long long)kp_now_ns(), what, d, dty, kp_af.pos, t_on, t_off, t_lr);
+    }
+    if (dc_drive) {
+        motion();
     }
     dir = d;
     duty = dty;
@@ -254,7 +303,12 @@ static bool fs_pwm(ARMCPU *cpu, void *opaque)
     dc_ch[0] = kp_r32(cpu, t + 0x6C);
     dc_ch[1] = kp_r32(cpu, t + 0x70);
     t_on = pct, t_off = up, t_lr = cpu->env.regs[14];
-    dc_drive = true;
+    if (!dc_drive) {
+        dc_drive = true;
+        speed = travel = 0;
+        motion_ns = kp_now_ns();
+        dir = 0;   /* whatever the CC's drive left */
+    }
     drive(pct ? (pct > 0) == !!up ? -1 : 1 : 0, MIN(abs(pct), 100) / 100.0, "dc");   /* up = the UDC counts up = A */
     return false;
 }
@@ -318,6 +372,7 @@ static void reset(void *opaque)   /* a power cycle: the motor stops, the lens st
 {
     dir = 0;
     duty = 0;
+    speed = 0;
     arm();
     udcr = rcr = csr = ccr = 0;
     udc_update();
