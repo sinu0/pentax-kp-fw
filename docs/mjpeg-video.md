@@ -98,12 +98,13 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
   burst_s=3           # slow-mo presets 6..9: seconds into RAM, then to the card; 0 = stream to the card (0..60)
   prerec_s=0          # pre-record, every preset: RAW arms a loop in RAM, the next RAW writes the last N s (0..30, 0 = off)
   motion=0            # with prerec_s: a movement saves the clip by itself (1..9 = sensitivity, 0 = off)
+  sound=1             # 1 (default) = 48 kHz stereo sound from the camera's microphone; 0 = silent clips (docs below)
   ring_mb=32          # RAM between capture and the card writer, 4 blocks (8..256)
   lv_cap=1            # 1 (default) = LV AE exposure of at most one sensor frame; 0 = the firmware's 2..6 (docs below)
   ```
 - **High frame rates (KP, 2026-11-30):** pick the preset on the status screen (or leave LV and re-enter: the sensor mode changes only at LV entry). Preset 6 gives real 100 fps when the LV auto-exposure keeps its exposure under one frame (`lvae svr=0` in `MJPEG.LOG`): bright light, or the exposure cap (on by default since 2026-12-23). The M-mode shutter and ISO do not set the LV exposure; with `svr=1` the sensor skips every other frame (50 fps).
 - **Logs:** `C:\KPHB\MJPEG.LOG` records every saved clip and full `HW Bench` tables. A clip line: `SAVED <path> WxH f=<frames> cap=<measured fps> play=<AVI fps> <MB/s from first to last frame> enc=<avg ms per encode> max=<ms> sub=<ms in EncodeProcess: codec mutex wait + setup> fail=<timeouts>/<overflow or empty>/<no SOI> pink=<frames from an unwritten LV buffer, 0 expected> drop=<ring full> miss=<sensor frames never encoded> blk=<blocks written> | burst wmax=<slowest card write ms> stop=<raw|shutter|lv|time|full|max|card|src|app>`, then `buffer freed: pool free A -> B`. Each LV entry adds (2.5 s in) `sensor` (drive mode, sync, SG HD x VD, measured VD/s), `lvae` (the LV AE's SVR/SHR and limits, `lvcap`) and `yw` (ColorProcess Ch0 bank registers vs the LV slots).
-- **AVI frame rate:** normal presets get the measured capture rate (`cap=`, frames 1..N over their capture times) in `avih` (us/frame) and `strh` (rate/scale = fps x 1000 / 1000); slow-mo presets get `slowmo_out_fps` (`play=`), the real rate stays in `cap=`.
+- **AVI frame rate:** normal presets get the measured capture rate (`cap=`, frames 1..N over their capture times) in `avih` (us/frame) and `strh` (rate/scale = fps x 1000 / 1000) (a clip with sound: see "Sound", Length); slow-mo presets get `slowmo_out_fps` (`play=`), the real rate stays in `cap=`.
 
 ## QEMU Verification `[QEMU]`
 
@@ -484,3 +485,37 @@ Also changed: a card write error (card full) keeps the chunks that reached the c
 If 3K 24p still shows `rst=` over ~5 per 10 s, try `3k_hd=680` with `3k_vd=4424`: the same 23.97 fps with ~3 ms instead of 1.4 ms between the end of ColorProcess and the next VD (a guess from the row timing, never run on the sensor).
 
 KP steps: `docs/handoff.md`, "MJPEG `mjpeg-next`".
+
+## Sound (branch `mjpeg-sound`, 2026-12-23) `[code]` `[QEMU]`, no KP run yet
+
+A second AVI stream, PCM s16le 48 kHz stereo. No firmware patch: the app calls what the stock movie (`MovieService`) and the firmware's own WAV test recorder (`AudioDebug`, start 0x409484B8) call. `AudioDebug` runs without the movie sequence, so the path does not depend on the stock recorder.
+
+### How the firmware records sound `[code]`
+
+- `AudioService` = `*(FUN_408d63d8() + 4)`, task priority 15. `svc+0x3E` is the record state: 1 idle, 8 start asked, 9 recording, 10 stopping, 11/12 level meter, 13 meter stopping. `svc+0xC0` = `AudioDriver`, `svc+0xC8` = the listener (MovieService's, set once at boot by `MovieService::Initialize` 0x408E59D0), `svc+0xAE` = stereo.
+- Queue of buffers: `FUN_406e4708` empties it, `FUN_406e4700(svc, desc)` appends. Descriptor: +0 address, +4 bytes, +0x10 tag, +0x14 samples. Only 0x2D00, 0xB400, 0xBBB0, 0x16800 and 0x17760 bytes pass the driver's assert (60, 240, 250, 480, 500 ms).
+- Start: `FUN_406e4720` (only from state 1) -> message 4 -> `FUN_406e58ac` -> `AudioDriver::StartRecCodecCh` 0x4055F358 -> DMA `FUN_4055ecf0`, 0x1680 bytes (30 ms) at a time. `AudioDriver::OnInterrupt` 0x4055F034 (id 0x93) starts the next chunk itself; `drv+0x68` = the chunk being filled (0 = stopped), `drv+0x60` = the next buffer, `drv+0x5D` = 2 while recording.
+- Buffer full: `FUN_406e5550` takes it off the queue, gives the driver the one after next and calls the listener's third vtable entry `(listener, 1, tag)` in the AudioService task; event 2 = stopped. If nobody gives the driver a next buffer in time the DMA stops and the service stays in state 9.
+- Stop: `FUN_406e4750` -> state 10; state 1 when the buffer being filled is full (`FUN_406e5434`). The listener is called once for every buffer left in the queue.
+- Level: `Err::fn_406e3c04(svc, FUN_40712d30(FUN_4070a264()))` = the movie menu's sound level, 0 = off.
+- In movie standby the level meter owns the input: start `FUN_406e478c`, stop `FUN_406e47bc`. The stock movie waits for state 1 (`FUN_406e46f0`).
+
+### What the app does
+
+- One ring of 8 x 0xB400 bytes (1.92 s, 360 KB of the IMAGE pool, only during a clip). The listener only puts the full buffer back at the end of the queue, so the DMA goes round without the recording loop. 240 ms buffers and not the meter's 60 ms: AudioService (15) runs below the LV task (9), which can hold the CPU for a whole frame.
+- With every stored frame the loop reads `drv+0x68`, never waits, and puts the sound up to that frame's time into one `01wb` chunk before the frame's `00dc` chunk (at most 149 ms per frame; the rest follows). The first frame has no sound before it; after the last one a tail of one frame's time is added. The size of the `01wb` chunk is kept per frame (`g_idx_aud`), so the pre-record loop throws a frame and its sound away together, and a kept clip starts at its first frame's own `00dc` chunk.
+- Time: sample 0 = the ms at which the DMA started, then the smallest (now - sound recorded) of every 64 looks, because the ms and audio clocks drift apart in a loop that waits for hours. At 30 fps and slower a pre-recorded clip's sound starts exactly at its first frame; faster (frame shorter than a 30 ms chunk) up to 15 ms early at 60p (host test).
+- Length: the picture's rate is measured with the ms clock, the sound runs on its own. When the two lengths end over half a frame apart, the AVI gets the rate that makes the picture as long as the sound (`play=`; `cap=` stays the measured rate). Over 1/32 apart it is not the clocks, and after a card error the end is cut anyway: then the measured rate stays. In QEMU the ms clock is 0.5 % off with `-icount` and up to 2 % without; the KP's difference is not known, `play=` against `cap=` in a long clip shows it.
+- Trouble never reaches the picture: no input, no RAM, level 0 -> a clip without a sound track and `no sound: <why>` in the log; the DMA dead (no chunk for 200 ms) -> silence for the rest of the clip, the length stays right.
+- After the clip: the stop is asked for right after the last sample; at event 2 (at most 240 ms later) the listener itself puts MovieService's listener back, so a stock movie started by a full press gets its own calls. The ring is freed after the file is closed, so the power switch does not wait for the sound. A dead DMA never ends the recording: then the app does it after 400 ms (`FUN_406e5434`). In movie live view the level meter is started again 2 s later with the shutter button up, so it never gets between a press and the stock movie.
+- Card full: the clip ends at the last picture that reached the card, its sound at most one picture earlier. What the failed write left behind the index is now inside a `JUNK` chunk: ffmpeg read on there and played two torn pictures (also in clips without sound).
+- **Slow motion has no sound** (presets 6..9 with `slowmo_out_fps` 24..30): it would have to be stretched 4 to 8 times. `slowmo_out_fps=0` plays at the capture rate, so it has sound.
+- **Default `sound=1`**: a video without sound is the surprise, the cost is 192 KB/s next to 2.5..13 MB/s, and every failure gives today's silent clip. `sound=0` calls nothing of the above and writes the same file as before.
+- `SAVED` line: `snd=<ms of sound>/<ms of it that is silence>`; missing = no sound track.
+
+### Not known before a KP run
+
+- `[G]` Left and right: the firmware writes the DMA words to its WAV file unchanged, so the app does too (playback swaps the halves of each word, recording does not). QEMU's tone is the same on both sides.
+- `[G]` Lip sync: the frame's time is the start of its encode, which is up to one frame after the exposure; QEMU's microphone has no delay. Expect sound within a frame of the picture.
+- `[G]` That reading the ring needs only the cache invalidation used for the JPEG buffer. The firmware's own code never invalidates there.
+- The LV and AF noise the microphone picks up, and whether the first ms have a click.
