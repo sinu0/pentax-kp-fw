@@ -306,7 +306,8 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [x] `kp_usb`: stock-PTP `get`/`put` fallback accepts `C:\KPHB\...` paths (`stock_key`; A:/E: are refused with a hint to start the agent)
 - [x] KP: try `shoot --tether` on the full path (`remote on` with P4 = 1, `InitiatePentaxCapture (0, 2, 0, 0)`, then always `TerminatePentaxCapture (1)`), as `docs/ptp-vendor-ops.md` suggests; then change `kp_usb` (dropped 2026-11-29: QEMU shows 0x9001 vendor mode blanks the LCD, kills keys and leaves GUI mode 0; `docs/ptp-vendor-ops.md`)
 - [ ] Name the GetAllCondition words by diffing dumps taken while turning one dial at a time (`./kp usb condition -o`)
-- [ ] Write a `fwlog` KPHB app: copy the firmware's `Log()` output (ring buffer or a hook) to `C:\KPHB\FW.LOG`, so KP runs can be diffed against QEMU logs (also the way to catch the P-mode live-view reset)
+- [x] Write a `fwlog` KPHB app: copy the firmware's `Log()` output (ring buffer or a hook) to `C:\KPHB\FW.LOG`, so KP runs can be diffed against QEMU logs (also the way to catch the P-mode live-view reset)
+- [ ] KP test, Firmware log: start it in the launcher, provoke the P-mode live-view reset, then read the end of `KPHB\FW.LOG` on the computer (does the camera write lines at idle, and is the last second before the reset there?)
 - [ ] Write a `snap` KPHB app: on a key, save the task list, LCD/OSD layer registers, AudioDriver/AudioService structs and GIC enable/pending bits to the card; compare with QEMU in the same state
 - [ ] Dump the lens ROM from RAM on the KP for every lens (no photo needed), then `--lens file:DUMP` in QEMU (with the tag 0x207 path as a fallback)
 - [ ] Record the CC<->lens exchange during AF and aperture moves on the KP, for a lens model that answers like the real lens

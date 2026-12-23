@@ -73,7 +73,8 @@ APPS_INI = (
     "[Astro Process]\r\nbin=C:\\KPHB\\APPS\\ASTROPRC.KPHB\r\ndesc=K-3 III Astrophoto Processing: 6-stage sky/clarity/star/cast/fringe/vign\r\n\r\n"
     "[LV Tracker]\r\nbin=C:\\KPHB\\APPS\\LVTRACK.KPHB\r\nbg=1\r\ndesc=Live View SAD Subject Tracker: press RAW in LV to lock & track target\r\n\r\n"
     "[Fine Focus and Stack]\r\nbin=C:\\KPHB\\APPS\\FOCSTACK.KPHB\r\nbg=1\r\ndesc=Live view, AF lever on AF: RAW opens focus steps and the stack; OK stops\r\n\r\n"
-    "[MJPEG Video]\r\nbin=C:\\KPHB\\APPS\\MJPEG.KPHB\r\nbg=1\r\ndesc=HW MJPEG AVI: 2K/2.5K/3K, 1080p50/60, 720p100..360p200 slow-mo + bench (RAW rec, GREEN mode)\r\n"
+    "[MJPEG Video]\r\nbin=C:\\KPHB\\APPS\\MJPEG.KPHB\r\nbg=1\r\ndesc=HW MJPEG AVI: 2K/2.5K/3K, 1080p50/60, 720p100..360p200 slow-mo + bench (RAW rec, GREEN mode)\r\n\r\n"
+    "[Firmware log]\r\nbin=C:\\KPHB\\APPS\\FWLOG.KPHB\r\nbg=1\r\ndesc=Appends the camera's own log to KPHB/FW.LOG (hangs, resets); OK again stops\r\n"
 )
 
 
@@ -136,6 +137,7 @@ def prepare_sd(sd: Path, mode: str, dump_req: str | None = None,
         shutil.copy2(KPHB_DIR / "lvtrack.kphb", sd / "KPHB/APPS/LVTRACK.KPHB")
         shutil.copy2(KPHB_DIR / "focstack.kphb", sd / "KPHB/APPS/FOCSTACK.KPHB")
         shutil.copy2(KPHB_DIR / "mjpeg.kphb", sd / "KPHB/APPS/MJPEG.KPHB")
+        shutil.copy2(KPHB_DIR / "fwlog.kphb", sd / "KPHB/APPS/FWLOG.KPHB")
         ini = APPS_INI
         if DOOM_WAD.exists() and (KPHB_DIR / "doom.kphb").exists():   # doom.kphb: built locally (GPL doomgeneric)
             shutil.copy2(KPHB_DIR / "doom.kphb", sd / "KPHB/APPS/DOOM.KPHB")
