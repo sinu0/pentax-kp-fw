@@ -24,6 +24,7 @@
  */
 #include <stdint.h>
 #include "kphb_api.h"
+#include "kphb_setting.h"
 
 /* --- Verified fw 1.31 addresses --- */
 #define FW_ACRE_TSK         0x40326ECCu
@@ -62,10 +63,6 @@
 #define FW_GUI_FACTORY      0x4101FDE0u   /* *(+4) = GuiApp*, *(GuiApp+0xac) = GuiModeManager* */
 #define FW_GUI_ACTIVE_MODE  0x406ED14Cu   /* uint GuiModeManager::GetActiveModeId(mgr) */
 
-#define FW_SETTING_FACTORY  0x4105C808u   /* *(+4) = SettingDataService* */
-#define FW_SETTING_SYNC     0x4072FE70u   /* (svc) */
-#define FW_SETTING_GET      0x40731F34u   /* (svc, id, 0xff) -> val */
-#define FW_SETTING_SET      0x407305ECu   /* (svc, id, val, 0xff) */
 
 #define FW_UART_CTRL        0x41081F30u   /* +0x14: u8 polled_mode (1=direct FIFO, 0=ring 0x4107ff20) */
 #define FW_UART_RING        0x4107FF20u   /* +0x04 wpos (0..0x1fff), +0x08 used, +0x10 char buf[0x2000] */
@@ -464,10 +461,8 @@ static uint32_t get_gui_mode_id(void) {
 
 static uint32_t get_setting(uint32_t id) {
     if (id >= SETTING_COUNT) return 0xFFFFFFFFu;
-    uint32_t svc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
-    if (!svc) return 0xFFFFFFFFu;
-    /* Do NOT call FW_SETTING_SYNC (0x4072FE70): unlocked 22.7 KB memcpy into svc+0x18 while GUI/AF run */
-    return ((uint32_t (*)(uint32_t, uint32_t, uint32_t))FW_SETTING_GET)(svc, id, 0xFFu);
+    if (!*(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u)) return 0xFFFFFFFFu;
+    return setting_read(id);
 }
 
 static int set_setting(uint32_t id, uint32_t val) {
@@ -2068,22 +2063,10 @@ static int frame_pack_exp(uint8_t out[28]) {
         mask |= 16u;
         out[18] = sr[5];
     }
-    uint32_t ssvc = *(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u);
-    if (ram_ptr_ok(ssvc)) {
-        /* UserModeInformation::GetUserModeMenuIndex (0x4031a2f0, table 0x40d9a15e):
-         * for these 8 user settings, um 0..6 map to slots [0, 0, 2, 3, 4, 5, 6] (um=1 uses 0; um=6 is U5). */
-        uint32_t um = *(const volatile uint8_t *)(ssvc + 0x58E0u);
-        uint32_t slot = (um == 1u || um > 6u) ? 0u : um;
-        const uint8_t *st = (const uint8_t *)(ssvc + 0x18u + slot * 0x70Eu + 0x97Au);
+    if (ram_ptr_ok(*(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u))) {
+        static const uint8_t ids[8] = { 0x32, 0x69, 0x8F, 0xD2, 0xD3, 0xD6, 0xD7, 0xE6 };
         mask |= 32u;
-        out[19] = st[0x32];
-        out[20] = st[0x69];
-        out[21] = st[0x8F];
-        out[22] = st[0xD2];
-        out[23] = st[0xD3];
-        out[24] = st[0xD6];
-        out[25] = st[0xD7];
-        out[26] = st[0xE6];
+        for (uint32_t i = 0; i < sizeof(ids); i++) out[19u + i] = (uint8_t)setting_read(ids[i]);
     }
     out[0] = mask;
     return mask != 0u;
