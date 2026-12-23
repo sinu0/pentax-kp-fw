@@ -456,6 +456,11 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] KP (owner), tripod, live view, drive Single, lens on MF or focused first: start "Motion Shot" in the launcher, RAW, step back, wave a hand in the picture (expect a picture, at most 20, `[MOTION]` lines in the log); then `dry=1` in `KPHB/MOTION.INI` and a still scene for a minute: does noise in dim light count as movement? Afterwards the half press focuses again
 - [ ] Measure on the KP how long the picture comes after the movement; the half press is 60 ms here, 350 ms in Fine Focus and Stack
 
+### Several background apps (loader slots, `uses=` in APPS.INI, docs/launcher-menu-plan.md)
+- [x] Up to three background apps at once; the menu refuses two that need the screen or the RAW key, and shows ON (`test_qemu_multibg.py`)
+- [ ] KP (owner): the new `loader_ram.bin` is Thumb code (never run on the KP): sync loader, MENU and the apps as one set, start the camera, open the menu; if it does not come up, put the old card files back (nothing is written to the camera)
+- [ ] KP (owner): Firmware log + LV histogram + Fx While Pressed together in live view, then stop only the histogram
+
 ### DNG apps: Star Trails and Grad ND (`kphb_dng.h`)
 - [x] Read and write the KP's own DNG (one lossless JPEG strip, 14 bits). Grad ND refused every real KP DNG before: it knew only plain 16-bit files, and its test used one
 - [x] A real KP file packed again is the same file byte for byte; greens equal to ffmpeg's (`test_dng_codec.py`, needs `ext/samples`)
@@ -468,6 +473,8 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [x] RAW arms a loop in RAM, the next RAW (or a half press, or leaving live view) writes the last N seconds, every preset
 - [ ] KP (owner): `prerec_s=5`, presets 12 and 6: arm, wait 20 s, RAW; the clip holds the last 5 s, `miss=` stays as in a normal clip
 - [x] Set `prerec_s` in the app's own list (GREEN, then INFO: off, 3, 5, 10 s)
+- [x] Clip on movement: `motion=1..9` with `prerec_s`, armed again after each clip
+- [ ] KP (owner): preset 12, GREEN list, INFO to "5 s MOTION", RAW, wait 5 s, wave a hand: a clip that starts about 3 s before the hand; how long is the gap until it is armed again (card writing)?
 
 ### Autostart (`auto=1` in APPS.INI, docs/launcher-menu-plan.md)
 - [x] The launcher starts one background app at power-on, not in safe mode (test_qemu_safe_mode)
@@ -502,7 +509,7 @@ checked before the write and read back after, as `./kp e2e mods` does from the h
 - [x] GitHub issue #2: the launcher menu never opened from a FAT32 card, because the KP opens only 8.3 names there; apps go to the card as `.KPH` and the loader tries `X.KPH` before `X.KPHB` (2026-12-23)
 - [ ] KP (owner): check issue #2's fix on a FAT32 card: `./kp card SD --mode launcher`, power-cycle, GREEN+INFO opens the menu, an app from the list runs
 - [x] GitHub issue #1: boot ROM findings written into `docs/rx113-boot.md` "Boot ROM" and `docs/recovery-plan.md` (reported, not checked by us; 2026-12-23)
-- [ ] Loader: `loader_ram.bin` has 0 B left (12288 B since the 8.3 names of 2026-12-23): `SYS_rcftb ... 0x4000` reads at most 0x3FD0 B and a longer file aborts the Script task at boot (build.py asserts it); to grow, drop the 4 KiB padding or load more than 0x4000
+- [x] Loader: `loader_ram.bin` has 0 B left (12288 B since the 8.3 names of 2026-12-23): `SYS_rcftb ... 0x4000` reads at most 0x3FD0 B and a longer file aborts the Script task at boot (build.py asserts it); to grow, drop the 4 KiB padding or load more than 0x4000 — done 2026-12-23: the RAM loader is Thumb code now (only its entry is ARM), 12288 -> 8.8 KB, about 3.4 KB free
 - [ ] Loader: a `load_addr 0` (dyn_alloc) app's code block is freed after it ran, so a later pool block may run other code there (stale I-cache); keep it allocated or load it through `pool_block` (latent, checked 2026-11-29: only SYNC apps with load_addr 0 are freed, and every app build.py makes has a fixed link address; fix it when such an app appears, the loader has no room left)
 - [x] Loader: no QEMU test reaches a full slot table or a pool block over 0x48F00000; add one (e.g. a test build with MAX_SLOTS 2). `tests/test_qemu_kphb_slots.py` (MAX_SLOTS 1 variant: MENU refused, base check; the pool-over-0x48F00000 retry stays untested, pool never hands that range in QEMU)
 - [x] Check whether settings read without `FW_SETTING_SYNC` lag a menu change: answered statically (wrong, see the 2026-12-23 item above: the GUI sets through another instance), no lag via the generic setter `FUN_407305ec` (writes svc+0x18 then master); sync is only a refresh-before-read in handlers; see docs/sysparam.md "FW_SETTING_SYNC and svc+0x18 staleness"

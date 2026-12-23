@@ -30,6 +30,7 @@ sys.path.insert(0, str(ROOT))
 
 from emu.targets import qemu  # noqa: E402
 from emu.targets.qemu import QEMU, Session  # noqa: E402
+from tests.test_qemu_motion import picture  # noqa: E402
 from tools import kp_app  # noqa: E402
 
 
@@ -147,7 +148,7 @@ def main():
         # icount where frame timing matters: in real time a busy host starves 100/200 Hz live view (the GUI and RAW presses
         # with it) and loses guest ms ticks, so cap= reads high. ~11 min in all; name a group to run only that one.
         for steps, mode in ((run_steps, "icount"), (run_ring_burst_steps, "mttcg"), (run_error_steps, "icount"),
-                            (run_prerec_steps, "icount")):
+                            (run_prerec_steps, "icount"), (run_motion_steps, "icount")):
             if sys.argv[1:] and steps.__name__ not in sys.argv[1:]:
                 continue
             with Session(sdcard=sd, root=root, lens="kaf", mode=mode) as q:
@@ -645,6 +646,65 @@ def run_prerec_steps(q: Session, sd: Path, clip: Path) -> None:
             assert q.wait(r"\[MJPEG\] preset -> 12 .* pre=3s \(same\)", 8000, at), q.text()[-1500:]
             assert "prerec_s=3\n" in (sd / "KPHB/MJPEG.INI").read_text()
             q.run(500)
+    no_firmware_errors(q)
+
+
+def run_motion_steps(q: Session, sd: Path, clip: Path) -> None:
+    """prerec_s=3, motion=5: nothing while the picture stands still or gets brighter; a thing that moves ends the clip 1 s
+    later, the clip starts before it, and the next one is armed by itself until RAW."""
+    td = clip.parent
+    still, bright = picture(td / "still.ppm"), picture(td / "bright.ppm", plus=25)
+    things = [picture(td / f"{i}.ppm", at) for i, at in enumerate(((120, 200), (400, 150)))]
+
+    def show(p):
+        q.qom_set("/machine/kp-framesrc", "source", p)
+    assert q.wait(r"New Mode Id 1$", 15_000), q.text()[-1500:]
+    q.run(1800)
+    show(still)
+    shutil.rmtree(sd / "KPHB/MJPEG", ignore_errors=True)
+    (sd / "KPHB/MJPEG.INI").write_text("preset=12\r\nprerec_s=3\r\nmotion=5\r\n", newline="")
+    toggle_app(q)
+    assert q.wait(r"\[MJPEG\] started preset=12", 5000), q.text()[-1500:]
+    q.press("menu", 150)
+    q.run(500)
+    q.hold("live")
+    assert q.wait(r"New Mode Id 3$", 20_000), q.text()[-2000:]
+    q.run(1500)
+    at = len(q.log)
+    press_raw(q)
+    for seq, thing in enumerate(things, 1):
+        assert q.wait(rf"REC START .*MJP_{seq:04d}\.AVI", 20_000, at), q.text()[-1500:]
+        q.run(3000)
+        if seq == 1:
+            show(bright)
+            q.run(1000)
+        assert not q.wait(r"\[MJPEG\] motion", 100, at), "a still or brighter picture counted as movement"
+        show(thing)
+        t0 = q.guest_ms()
+        assert q.wait(r"\[MJPEG\] motion", 3000, at), q.text()[-1500:]
+        t_seen = q.guest_ms() - t0
+        at = len(q.log)
+        assert q.wait(rf"\[MJPEG\] SAVED .*MJP_{seq:04d}\.AVI .* stop=motion", 60_000, at), q.text()[-2500:]
+        line = saved_line(q.text(), f"MJP_{seq:04d}.AVI")
+        f = int(re.search(r" f=(\d+)", line)[1])
+        assert 60 <= f <= 72 and "ERROR" not in line, line
+        avi = sd / f"KPHB/MJPEG/MJP_{seq:04d}.AVI"
+        verify_avi(avi, 2992, 1680, None, None, q.text())
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(avi), "-vf", "scale=48:32", "-pix_fmt", "gray", "-f", "rawvideo", "-"],
+                             capture_output=True, check=True).stdout
+        pics = [raw[i:i + 1536] for i in range(0, len(raw), 1536)]
+        # the first picture that is not the clip's first one: the movement, a second before the end
+        new = next(i for i, p in enumerate(pics) if max(abs(a - b) for a, b in zip(p, pics[0])) > 40)
+        assert 15 <= len(pics) - new <= 45, (new, len(pics))
+        print(f"  ok  movement seen after {t_seen} ms, clip {seq}: {len(pics)} frames, {new} of them before it")
+    assert q.wait(r"REC START .*MJP_0003\.AVI", 20_000, at), "not armed again"
+    q.run(1500)
+    at = len(q.log)
+    q.press("raw", 150)
+    assert q.wait(r"\[MJPEG\] SAVED .*MJP_0003\.AVI .* stop=raw", 60_000, at), q.text()[-2500:]
+    q.run(1500)
+    assert not q.wait(r"REC START", 100, at), "RAW must end it"
+    print("  ok  armed again after each clip, RAW ends it")
     no_firmware_errors(q)
 
 

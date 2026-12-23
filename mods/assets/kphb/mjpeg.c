@@ -38,6 +38,8 @@
  *   override_sensor=1|0    (apply preset sensor drive mode on next LV entry; default 1)
  *   burst_s=0..60          (slow-mo presets 6..9: record N s into RAM, then write the AVI; 0 = stream; default 3)
  *   prerec_s=0..30         (pre-record, every preset: RAW arms a loop in RAM, the next RAW writes the last N s; default 0)
+ *   motion=0..9            (with prerec_s: a movement ends the clip after a third of the N s, so it shows what came before
+ *                           too, and the next one is armed; 1..9 = sensitivity as in MOTION.INI, 0 = off, default)
  *   ring_mb=8..256         (RAM between the capture and the card writer task, 4 blocks; default 32)
  *   lv_cap=0|1             (LV AE exposure of at most one frame, so dim light does not divide the rate; default 1)
  *   3k_mode=0|stock|15|22|24|30 (3K sync 0x19 tier: 0=preset default, stock=untouched, 15=AE-fixed 758x6348,
@@ -197,6 +199,7 @@ static uint32_t g_max_frames    = 0u;
 static uint32_t g_override_sens = 1u;
 static uint32_t g_ring_mb       = 32u;
 static uint32_t g_prerec_s      = 0u;     /* > 0: loop in RAM, the stop writes the last N s */
+static uint32_t g_motion        = 0u;     /* pre-record: sensitivity 1..9, a movement triggers the clip */
 static uint32_t g_burst_s       = 3u;     /* slow-mo presets: seconds into RAM, then to the card; 0 = stream */
 static uint32_t g_3k_mode       = 0u;     /* 0=preset default, 1=stock(untouched), 15/22/24/30=tuned sync 0x19 */
 static uint32_t g_3k_hd         = 0u;     /* optional custom XHS clocks for 3K sync 0x19 (450..1620) */
@@ -1605,6 +1608,24 @@ static int clip_src(lv_frame_src_t *s, uint32_t fullres, uint32_t rot, uint32_t 
     return get_lv_frame_src(s) && s->is_fullres == fullres && s->rot == rot && s->w >= w && s->h >= h;
 }
 
+/* --- Pre-record: the clip that saves itself --- */
+#include "kphb_motion.h"
+#define MOTION_CLIPS 20u    /* in one go, then RAW is needed again: a tree in the wind must not fill the card */
+#define MOTION_MS    80u
+#define MOTION_LEARN 12u    /* looks (1 s) after the start: the hand leaves the camera */
+static uint32_t g_motion_clips;   /* clips triggered since RAW; 0 = not armed again */
+
+/* 1: something moves now. Reads the LCD's own live view picture, whatever the sensor mode */
+static int motion_seen(uint32_t *looks) {
+    uint32_t ysa = R(LCD_MAIN + M_YSA0), pitch = R(LCD_MAIN + M_YHGA);
+    if ((R(LCD_MAIN + TRG) & 3u) != 3u || R(LCD_MAIN + M_ISIZE) != ((480u << 16) | 720u) || pitch < 720u || pitch > 4096u) {
+        *looks = 0u;
+        return 0;
+    }
+    uint32_t moved = look((const volatile uint8_t *)ysa, pitch, MOTION_LIMIT[g_motion - 1u] * 16u, *looks < MOTION_LEARN);
+    return ++*looks > MOTION_LEARN && moved >= 4u;
+}
+
 /* --- Main MJPEG AVI recording session --- */
 static void record_avi_session(void) {
     const mjpeg_preset_t *pr = &PRESETS[g_preset];
@@ -1738,13 +1759,17 @@ static void record_avi_session(void) {
                               src.uv_base - src.y_base + src.pitch * (src.h >> 1));
     }
     char *st = put_s(g_status, path + 14); /* "MJP_NNNN.AVI" */
-    if (r->keep) { st = put_s(st, " PRE-REC: RAW keeps last "); st = put_u(st, g_prerec_s); put_s(st, " s"); }
+    if (r->keep) {
+        st = put_s(st, g_motion ? " MOTION: waits, RAW ends, keeps " : " PRE-REC: RAW keeps last ");
+        st = put_u(st, g_prerec_s); put_s(st, " s");
+    }
     hud_draw(1, &src, 0u, 0u, 0u, 0u);
     api->printf("[MJPEG] REC START %s %ux%u (src %ux%u rot %u) preset=%u (%s) target=%uKB %s=%ux%uKB pool free=%u max=%u\n",
                 path, out_w, out_h, src.w, src.h, src.rot, g_preset, pr->name, target_bytes >> 10, burst ? "burst" : "ring",
                 burst ? 1u : RING_BLKS, g_blk_size >> 10, pool_free0, pool_big0);
 
     const char *why = "app";            /* why the clip ended (log) */
+    uint32_t t_look = t_start, looks = 0u, t_seen = 0u;
     while (!api->stop_requested()) {
         if (g_wr_err) { why = "card"; break; }
         /* Stop on fresh RAW press, on the shutter button, or when live view ends */
@@ -1757,6 +1782,11 @@ static void record_avi_session(void) {
             if (!in_liveview()) { why = "lv"; break; }
             t_lv = now0;
         }
+        if (r->keep && g_motion && !t_seen && now0 - t_look >= MOTION_MS) {
+            t_look = now0;
+            if (motion_seen(&looks)) { t_seen = now0 | 1u; api->printf("[MJPEG] motion\n"); }
+        }
+        if (t_seen && (int32_t)(now0 - t_seen) >= (int32_t)udiv32(g_prerec_s * 1000u, 3u)) { why = "motion"; break; }
         if (burst && !r->keep && r->frames && now0 - r->t_first >= g_burst_s * 1000u) { why = "time"; break; }
 
         /* KP: after the lever ends LV the source falls back to the LCD plane, whose "vsync" is the ms tick; at prio 10
@@ -1882,6 +1912,7 @@ static void record_avi_session(void) {
         cache_inv_dma((uint32_t)g_jpg_buf[pend_k], pend_n);
         if (!store_frame(g_jpg_buf[pend_k], pend_n, pend_t, pend_vd)) why = "full";
     }
+    g_motion_clips = str_eq(why, "motion") && g_motion_clips + 1u < MOTION_CLIPS ? g_motion_clips + 1u : 0u;
     uint32_t seg[2][2] = { { 0u, r->pos }, { 0u, 0u } };
     if (r->keep) loop_close(r, per_us, seg);
     uint32_t frames = r->frames, movi_bytes = r->movi_bytes, max_frame_sz = r->max_frame;
@@ -2059,6 +2090,9 @@ static void load_config(void) {
                 } else if (str_eq(p, "prerec_s")) {
                     uint32_t v = parse_u32(val);
                     if (v <= 30u) g_prerec_s = v;
+                } else if (str_eq(p, "motion")) {
+                    uint32_t v = parse_u32(val);
+                    if (v <= 9u) g_motion = v;
                 } else if (str_eq(p, "lv_cap")) {
                     uint32_t v = parse_u32(val);
                     if (v <= 1u) g_lv_cap = v;
@@ -2095,7 +2129,7 @@ static int starts_with(const char *s, const char *pre) {
 
 /* Put the picked preset, quality and pre-record into MJPEG.INI for the next start; every other line stays as it was */
 static void save_choice(void) {
-    static char in[INI_MAX], out[INI_MAX + 56u];
+    static char in[INI_MAX], out[INI_MAX + 72u];
     uint32_t h = 0u, sz = 0u;
     if (api->file_open(INI_PATH, KPHB_O_RDONLY, &h)) {
         int ok = api->file_size(h, &sz) && sz < sizeof(in) && (!sz || api->file_read(h, in, sz));
@@ -2105,12 +2139,14 @@ static void save_choice(void) {
     in[sz] = 0;
     char *p = put_s(out, "preset=");
     p = put_u(p, g_preset); p = put_s(p, "\r\nquality_pct="); p = put_u(p, g_quality_pct);
-    p = put_s(p, "\r\nprerec_s="); p = put_u(p, g_prerec_s); p = put_s(p, "\r\n");
+    p = put_s(p, "\r\nprerec_s="); p = put_u(p, g_prerec_s);
+    p = put_s(p, "\r\nmotion="); p = put_u(p, g_motion); p = put_s(p, "\r\n");
     for (const char *l = in; *l;) {
         const char *e = l;
         while (*e && *e != '\n') e++;
         if (*e) e++;
-        if (!starts_with(l, "preset=") && !starts_with(l, "quality_pct=") && !starts_with(l, "prerec_s="))
+        if (!starts_with(l, "preset=") && !starts_with(l, "quality_pct=") && !starts_with(l, "prerec_s=") &&
+            !starts_with(l, "motion="))
             for (const char *c = l; c < e; c++) *p++ = *c;
         l = e;
     }
@@ -2134,7 +2170,7 @@ static int green_tap(void) {
     return tap;
 }
 
-static void list_draw(uint32_t sel, uint32_t q, uint32_t pre) {
+static void list_draw(uint32_t sel, uint32_t q, uint32_t pre, uint32_t mot) {
     char line[64], *p;
     hud_box(0u, 0u, OSD_W, OSD_H, 0xFF101010u);
     hud_text(16u, 8u, "MJPEG VIDEO: PRESET", 0xFF60C0FFu, 1u);
@@ -2149,7 +2185,7 @@ static void list_draw(uint32_t sel, uint32_t q, uint32_t pre) {
         hud_text(330u, y, line, i == sel ? 0xFFFFFFFFu : 0xFF909090u, 2u);
     }
     p = put_s(line, "< QUALITY "); p = put_u(p, q); p = put_s(p, "% >   PRE-RECORD ");
-    if (pre) { p = put_u(p, pre); put_s(p, " s"); } else put_s(p, "OFF");
+    if (pre) { p = put_u(p, pre); put_s(p, mot ? " s MOTION" : " s"); } else put_s(p, "OFF");
     hud_text(16u, 422u, line, 0xFF80FF80u, 2u);
     hud_text(16u, 458u, "UP/DOWN preset   LEFT/RIGHT quality   INFO pre-record   OK use it   MENU or GREEN cancel", 0xFF909090u, 1u);
     api->dcache_clean(g_osd_fb, OSD_W * OSD_H * 4u);
@@ -2166,10 +2202,10 @@ static int preset_list(void) {
         if (depth > 1) api->camera_pause(0);
         return 0;
     }
-    uint32_t w, h, pitch, fb = api->osd_get_fb(&w, &h, &pitch), sel = g_preset, q = g_quality_pct, pre = g_prerec_s, was = 0xFFu, act = 0u;
+    uint32_t w, h, pitch, fb = api->osd_get_fb(&w, &h, &pitch), sel = g_preset, q = g_quality_pct, pre = g_prerec_s, mot = g_motion, was = 0xFFu, act = 0u;
     osd0_hide();
     api->printf("[MJPEG] list open\n");
-    list_draw(sel, q, pre);
+    list_draw(sel, q, pre, mot);
     while (!act && !api->stop_requested()) {
         uint32_t now = 0u;
         for (uint32_t i = 0u; i < sizeof(keys); i++) now |= (api->key_is_down(keys[i]) ? 1u : 0u) << i;
@@ -2179,9 +2215,13 @@ static int preset_list(void) {
         if (hit & 2u)  sel = sel + 1u < N_PRESETS ? sel + 1u : 0u;
         if ((hit & 4u) && q >= 60u)  q -= 10u;
         if ((hit & 8u) && q <= 140u) q += 10u;
-        if (hit & 128u) pre = pre < 3u ? 3u : pre < 5u ? 5u : pre < 10u ? 10u : 0u;
+        if (hit & 128u) {   /* off, 3, 5, 10 s, then 5 s that a movement saves */
+            if (pre >= 10u && !mot) { pre = 5u; mot = 5u; }
+            else if (mot) pre = mot = 0u;
+            else pre = pre < 3u ? 3u : pre < 5u ? 5u : 10u;
+        }
         act = (hit >> 4) & 7u;
-        if (hit & 143u) list_draw(sel, q, pre);
+        if (hit & 143u) list_draw(sel, q, pre, mot);
         else if (api->osd_get_fb(0, 0, 0) != (uint32_t)g_osd_fb) api->osd_set_fb((uint32_t)g_osd_fb, OSD_W, OSD_H, KPHB_LCD_PITCH);
         api->sleep_ms(20);
     }
@@ -2196,8 +2236,12 @@ static int preset_list(void) {
     api->camera_pause(0);
     mem_zero(g_osd_fb, OSD_W * OSD_H * 4u);
     int changed = (act & 1u) && sel != g_preset;
-    if ((act & 1u) && (changed || q != g_quality_pct || pre != g_prerec_s)) { g_preset = sel; g_quality_pct = q; g_prerec_s = pre; save_choice(); }
-    api->printf("[MJPEG] preset -> %u (%s) q=%u%% pre=%us%s\n", g_preset, PRESETS[g_preset].name, g_quality_pct, g_prerec_s,
+    if ((act & 1u) && (changed || q != g_quality_pct || pre != g_prerec_s || mot != g_motion)) {
+        g_preset = sel; g_quality_pct = q; g_prerec_s = pre; g_motion = mot;
+        save_choice();
+    }
+    api->printf("[MJPEG] preset -> %u (%s) q=%u%% pre=%us%s%s\n", g_preset, PRESETS[g_preset].name, g_quality_pct, g_prerec_s,
+                g_motion ? " motion" : "",
                 changed ? "" : " (same)");
     return changed;
 }
@@ -2289,7 +2333,9 @@ void app_main(const kphb_api_t *a) {
                 api->printf("[MJPEG] REC refused: sensor mode %u, preset %u needs %u: leave LV and enter it again\n",
                             sensor_mode_now(), g_preset, (uint32_t)PRESETS[g_preset].sensor_mode);
             } else {
-                record_avi_session();
+                g_motion_clips = 0u;
+                do record_avi_session();   /* a movement ended the clip: armed again */
+                while (g_motion_clips && !g_wr_err && in_liveview() && !api->stop_requested());
             }
             get_lv_frame_src(&src);
             hud_draw(0, &src, 0u, 0u, 0u, 0u);
