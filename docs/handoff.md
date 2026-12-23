@@ -206,7 +206,7 @@ Two reviews (server, web UI) and a live run of `./kp studio --emu`, then fixes o
 - [x] `tests/test_qemu_mods_behaviour.py`: `eye_af_side` is tested on a face the emulated detector reports, no gdb pokes
 - [ ] QEMU: run a face in movie standby
 - [ ] KP (owner): does the live-view exposure follow a face when the AF area is not face detection, as in QEMU?
-- [ ] QEMU: `tests/test_qemu_liveview.py` MTTCG frame-drop limit (5) fails with the host's load, on `c77a173` too (load 4-5: 6 of 7 runs, 9-14: nearly all); icount has 0 drops
+- [x] QEMU: the real-time frame-drop limit of `test_qemu_liveview` and `test_qemu_wake_liveview` is 60 (host load alone gives 4 to 20, on older builds too); icount still allows none
 - [ ] KP (owner): does holding the shutter through the end of a movie start a second clip? QEMU does
 - [x] QEMU: find which movie-standby blocks the emulator never frees, so LV after movie allocates over the KPHB slots 0x48000000..0x49C00000 and hangs (`docs/stage4-stage6.md`; the real KP is fine, 4 cycles checked). None: Pool 0 free total is constant over LV/movie cycles; the walk down is the firmware's first-fit pool (seen with agent lever holds, matches the KP overwrite), `tests/test_qemu_pool_cycles.py`
 - [x] Reserve the KPHB slots in Pool 0 at boot — not needed: every app is relocatable and the loader puts it into a pool block of its own
