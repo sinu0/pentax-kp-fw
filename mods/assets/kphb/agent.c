@@ -2932,8 +2932,8 @@ static void boot_mark_tick(void) {
     static uint32_t t0, done;
     uint32_t mode = get_gui_mode_id();
     if (done || mode == 0u || mode == 0xFFFFFFFFu) return;   /* no GUI mode yet */
-    uint32_t now = api->ticks_ms();
-    if (!t0) t0 = now | 1u;
+    uint32_t now = api->ticks_ms() | 1u;   /* odd, so t0 is never 0 and never ahead of now */
+    if (!t0) t0 = now;
     if (now - t0 < 5000u) return;
     done = 1;
     if (g_sh && g_sh[KPHB_SH_CRASH_SEQ]) return;

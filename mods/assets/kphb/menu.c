@@ -676,8 +676,8 @@ static void boot_mark_tick(void) {
     if (mgr < 0x40000000u || mgr >= 0x80000000u) return;
     uint32_t mode = ((uint32_t (*)(uint32_t))FW_GUI_ACTIVE_MODE)(mgr);
     if (mode == 0u || mode == 0xFFFFFFFFu) return;   /* no GUI mode yet */
-    uint32_t now = api->ticks_ms();
-    if (!t0) t0 = now | 1u;
+    uint32_t now = api->ticks_ms() | 1u;   /* odd, so t0 is never 0 and never ahead of now */
+    if (!t0) t0 = now;
     if (now - t0 < 6000u) return;   /* 1 s after the agent's 5 s: not two deletes of one file at once */
     done = 1;
     if (KPHB_HAS(api, shared) && api->shared && api->shared[KPHB_SH_CRASH_SEQ]) return;
