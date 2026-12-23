@@ -144,8 +144,12 @@ def main():
             signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
         qemu._die_with_parent = ignore_xfsz
 
-        for steps in [f for f in (run_steps, run_ring_burst_steps, run_error_steps) if f.__name__ in (sys.argv[1:] or [f.__name__])]:
-            with Session(sdcard=sd, root=root, lens="kaf", mode=os.environ.get("KP_QEMU_MODE", "mttcg")) as q:
+        # icount where frame timing matters: in real time a busy host starves 100/200 Hz live view (the GUI and RAW presses
+        # with it) and loses guest ms ticks, so cap= reads high. ~11 min in all; name a group to run only that one.
+        for steps, mode in ((run_steps, "icount"), (run_ring_burst_steps, "mttcg"), (run_error_steps, "icount")):
+            if sys.argv[1:] and steps.__name__ not in sys.argv[1:]:
+                continue
+            with Session(sdcard=sd, root=root, lens="kaf", mode=mode) as q:
                 dump = Path(tempfile.gettempdir()) / f"test_qemu_mjpeg.{steps.__name__}.log"
                 try:
                     steps(q, sd, clip)
@@ -173,6 +177,16 @@ def toggle_app(q: Session) -> None:
     for k in ("ok", "menu"):
         q.press(k, 120)
         q.run(300)
+
+
+def press_raw(q: Session) -> None:
+    """RAW held until the app acts on it: a 150 ms tap fell between two polls of a starved app (real-time runs, 100 Hz LV)."""
+    at = len(q.log)
+    q.hold("raw")
+    seen = q.wait(r"\[MJPEG\] REC (START|refused)|\[MJPEG BENCH\]", 15_000, at)
+    q.run(100)
+    q.hold("raw", False)
+    assert seen, "RAW pressed for 15 s: no clip\n" + q.text()[-2500:]
 
 
 def pick_preset(q: Session, downs: int, rights: int = 0) -> None:
@@ -224,7 +238,7 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
     q.run(800)
 
     at = len(q.log)
-    q.press("raw", 150)
+    press_raw(q)
     assert q.wait(r"\[MJPEG\] SAVED C:\\KPHB\\MJPEG\\MJP_0001\.AVI", 30_000, at), q.text()[-2500:]
     avi1 = sd / "KPHB/MJPEG/MJP_0001.AVI"
     st = verify_avi(avi1, 2000, 1120, 3, None, q.text())
@@ -249,9 +263,12 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
         if diag:  # sensor_diag() line ~1.5 s after LV entry: what the sensor really runs
             # 20 s: at 200 Hz under a -j 3 suite the guest took over 8 s to log it (passes alone in ~2 s)
             assert q.wait(diag, 20_000, at_lv), q.text()[-2000:]
+            # the last of its three lines: a RAW press while the app writes them to the card was missed on a loaded host
+            assert q.wait(r"\[MJPEG\] yw ctl=", 10_000, at_lv), q.text()[-2000:]
+            q.run(300)
             print(f"  ok  {label}: sensor diag matches {diag!r}")
         at_rec = len(q.log)
-        q.press("raw", 150)
+        press_raw(q)
         name = f"MJP_{seq:04d}.AVI"
         assert q.wait(rf"\[MJPEG\] SAVED C:\\KPHB\\MJPEG\\{name}", 35_000, at_rec), q.text()[-2500:]
         avi = sd / "KPHB/MJPEG" / name
@@ -267,7 +284,7 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
     pick_preset(q, 1)
     q.run(500)
     at = len(q.log)
-    q.press("raw", 150)
+    press_raw(q)
     assert q.wait(r"\[MJPEG\] REC refused: sensor mode 9, preset 3 needs 36", 5000, at), q.text()[-1500:]
     assert not (sd / "KPHB/MJPEG/MJP_0003.AVI").exists()
     print("  ok  3K picked inside LV: no clip until LV is entered again")
@@ -303,7 +320,7 @@ def run_steps(q: Session, sd: Path, clip: Path) -> None:
     q.run(800)
 
     at = len(q.log)
-    q.press("raw", 150)
+    press_raw(q)
     assert q.wait(r"SD write:", 40_000, at), q.text()[-2500:]
     log_text = (sd / "KPHB/MJPEG.LOG").read_text()
     assert "[MJPEG BENCH]" in log_text, log_text
@@ -382,7 +399,7 @@ def run_ring_burst_steps(q: Session, sd: Path, clip: Path) -> None:
     assert q.wait(r"New Mode Id 3$", 20_000, at), q.text()[-2000:]
     q.run(800)
     at = len(q.log)
-    q.press("raw", 150)
+    press_raw(q)
     assert q.wait(r"\[MJPEG\] SAVED C:\\KPHB\\MJPEG\\MJP_0009\.AVI", 180_000, at), q.text()[-2500:]
     avi = sd / "KPHB/MJPEG/MJP_0009.AVI"
     st = verify_avi(avi, 1920, 800, 400, None, q.text())
@@ -400,7 +417,7 @@ def run_ring_burst_steps(q: Session, sd: Path, clip: Path) -> None:
 
     def burst_clip(seq: int, how: str, why: str, stop=None):
         at_rec = len(q.log)
-        q.press("raw", 150)
+        press_raw(q)
         assert q.wait(r"REC START .* burst=1x", 5000, at_rec), q.text()[-2500:]
         if stop:
             q.run(700)
@@ -425,7 +442,7 @@ def run_ring_burst_steps(q: Session, sd: Path, clip: Path) -> None:
     # until the block was full): the clip ends on LV or on the source change, with sane frame counts
     q.run(1000)  # let clip 11's half press settle: a RAW press while it does is swallowed (failed once)
     at_rec = len(q.log)
-    q.press("raw", 150)
+    press_raw(q)
     assert q.wait(r"REC START .* burst=1x", 5000, at_rec), q.text()[-2500:]
     q.run(700)
     q.hold("live", False)
@@ -461,7 +478,7 @@ def run_ring_burst_steps(q: Session, sd: Path, clip: Path) -> None:
     assert re.search(r"sensor mode=36 sync=25 hd=708 vd=42(48|50) .* dbg=1:6 f4c=0", log_tail), log_tail
     print("  ok  3K 4-slot rotating active in LV: mode=36 sync=25 hd=708 vd=4248 dbg=1:6 f4c=0")
     at_rec = len(q.log)
-    q.press("raw", 150)
+    press_raw(q)
     assert q.wait(r"REC START .* 2992x1680 \(src 3000x2000 rot 1\)", 10_000, at_rec), q.text()[-2500:]
     assert q.wait(r"\[MJPEG\] SAVED C:\\KPHB\\MJPEG\\MJP_0013\.AVI", 60_000, at_rec), q.text()[-2500:]
     avi = sd / "KPHB/MJPEG/MJP_0013.AVI"
@@ -519,7 +536,7 @@ def run_error_steps(q: Session, sd: Path, clip: Path) -> None:
 
     def record(seq: int, during, why: str) -> str:
         at = len(q.log)
-        q.press("raw", 150)
+        press_raw(q)
         assert q.wait(r"REC START", 10_000, at), q.text()[-1500:]
         during()
         assert q.wait(rf"\[MJPEG\] SAVED .*MJP_{seq:04d}\.AVI", 60_000, at), q.text()[-2500:]
@@ -544,7 +561,7 @@ def run_error_steps(q: Session, sd: Path, clip: Path) -> None:
     line = record(1, restart_counter, "raw")
     f, cap, dup, rst, miss = re.search(r" f=(\d+) cap=([\d.]+)fps .* dup=(\d+) rst=(\d+) .* miss=(\d+)", line).groups()
     assert int(rst) >= 3, line
-    assert int(dup) <= int(miss) + 3, line   # one empty chunk per sensor frame lost, none for the restart itself
+    assert int(dup) <= int(miss) + 1, line   # one empty chunk per sensor frame lost, none for the restart itself
     assert abs(float(cap) - 23.97) < 0.5, line
     verify_avi(sd / "KPHB/MJPEG/MJP_0001.AVI", 2992, 1680, None, None, q.text())
     print(f"  ok  VSYNC counter restarted mid-clip: rst={rst} f={f} dup={dup} miss={miss}, cap {cap} fps")
@@ -566,7 +583,7 @@ def run_error_steps(q: Session, sd: Path, clip: Path) -> None:
 
     # 3. The app stops while a clip runs: the clip is closed, the exposure limit and the sensor settings are back
     at = len(q.log)
-    q.press("raw", 150)
+    press_raw(q)
     assert q.wait(r"REC START", 10_000, at), q.text()[-1500:]
     q.run(500)
     toggle_app(q)

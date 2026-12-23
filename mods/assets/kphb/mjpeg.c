@@ -749,8 +749,8 @@ static void lv_cap_apply(void) {
 }
 
 static int in_liveview(void);
-static void lv_cap_restore(void) {  /* app exit while in LV */
-    if (g_cap_lva && in_liveview() && lv_ae() == g_cap_lva && *(volatile uint32_t *)(g_cap_lva + LVA_MAX_VD) == 1u)
+static void lv_cap_restore(void) {  /* app exit in LV, also with the launcher's control panel on top of it */
+    if (g_cap_lva && lv_session_live() && lv_ae() == g_cap_lva && *(volatile uint32_t *)(g_cap_lva + LVA_MAX_VD) == 1u)
         *(volatile uint32_t *)(g_cap_lva + LVA_MAX_VD) = g_cap_lva_orig;
     g_cap_lva = 0u;
 }
@@ -1653,7 +1653,7 @@ static void record_avi_session(void) {
      * row it reads is written, less half its own run time (~3.4 ns per pixel on the KP; 8 ms at most), so it stays
      * behind this frame's write and ahead of the next one's. Row time: 1 XHS in drive mode 6, 2 in 3K (KP). */
     /* t_chk: last ms the counter read unchanged; t_vd_us: the VD time used, us since t_start */
-    uint32_t td_us = 0u, vd_have = 0u, t_vd_us = 0u, t_chk = 0u, seen_v = 0xFFFFFFFFu, seen_t = 0u;
+    uint32_t td_us = 0u, late_run = 0u, vd_have = 0u, t_vd_us = 0u, t_chk = 0u, seen_v = 0xFFFFFFFFu, seen_t = 0u;
     uint32_t mode = sensor_mode_now(), xhs = mode == 6u ? 1u : mode == 0x24u ? 2u : 0u;
     if (src.is_fullres && src.still && !src.rot && sg && xhs) {
         uint32_t rows = (((src.h - out_h) >> 1) & ~1u) + out_h, lead = udiv32(out_w * out_h, 600u);
@@ -1751,12 +1751,14 @@ static void record_avi_session(void) {
             if (!clip_src(&src, full0, rot0, out_w, out_h)) { why = "src"; break; }
             if (src.vsync != last_vsync) {
                 if (((src.vsync - last_vsync) & 0xFFFFu) < 0x8000u || (api->ticks_ms() - t_start) * 1000u >= t_vd_us + per_us) {
-                    g_k3_late++;  /* the next VD went by meanwhile: too late */
-                    continue;
+                    g_k3_late++;  /* the next VD went by meanwhile: too late; but a seam now and then beats no clip at all */
+                    if (++late_run < 3u) continue;
+                } else {
+                    g_vd_rst++;   /* restarted within this frame */
+                    last_vsync = src.vsync;
                 }
-                g_vd_rst++;       /* restarted within this frame */
-                last_vsync = src.vsync;
             }
+            late_run = 0u;
         } else if (src.is_fullres) {
             /* Rotating slots: until the LV task has set up the next bank the finished slot is still the last one taken.
              * One slot, row time unknown (drive modes 1, 7, 9): let ColorProcess start, then wait for its idle. */
@@ -2173,7 +2175,7 @@ void app_main(const kphb_api_t *a) {
         debug_lv_keep();
         if (!lv) {
             lv_since = 0u;
-            g_cap_lva = 0u;  /* SetupAeConfig rewrites the max at the next LV entry */
+            if (g_cap_lva && !lv_session_live()) g_cap_lva = 0u;  /* SetupAeConfig rewrites the limit at the next LV entry */
             if (osd_on) { osd0_hide(); osd_on = 0; }
             if (sensor_pending) {   /* a preset picked in LV: the sensor switch waits for LV to end */
                 apply_preset_sensor_mode(g_preset);
