@@ -206,6 +206,13 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] `./kp usb sync` and Studio's sync copy 13 of the 22 apps: add TONECURV, LVTRACK, FXHOLD, AFHV, USERBOX, GRADND, ASTROPRC, STARFWHM and ASTRO3 to `SYNC` in `tools/kp_usb.py` and `studio/server/src/files.rs` (and decide about `APPS.INI`), or say why they are left out
 - [ ] Take screenshots of Studio's Capture tab with a live picture and of the launcher for the user guides (`docs/img/`); Library and Automations are done
 
+### Pictures for the guides (`tools/manual_shots.py`, 2026-12-23)
+
+- [x] Take the pictures of the apps and Studio in QEMU with one command and put them into `apps.md`, `studio.md` and the README
+- [ ] Move the boxes of MJPEG Video, Tone Curve, LV Tracker and the star apps out from under the camera's icons and level in live view: their first line is hidden (`docs/img/manual/mjpeg-rec.png`, `tone-curve.png`, `astrotracer.png`)
+- [ ] Motion Shot: see things as bright as their background too (it compares the mean of each cell; a striped balloon in front of the sky is missed at `sens=5` and seen at 9)
+- [ ] KP (owner): follow "On a real Pentax KP" in the README and "The launcher" in `apps.md` step by step and note what differs on the camera
+
 ### App speed
 - [ ] KP (owner): time Grad ND on a pair of 24 MP DNGs (icount counts instructions, not memory waits)
 

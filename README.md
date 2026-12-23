@@ -2,7 +2,7 @@
 
 New features for the Pentax KP camera, made by studying its firmware. Unofficial, and **nothing is flashed to the camera**.
 
-![Prism Studio with the emulated KP in live view](docs/img/studio-liveview.jpg)
+![Prism Studio with the emulated KP in live view: focus peaking, thirds, waveform](docs/img/manual/studio-assist.jpg)
 
 | Part | What it is | You need |
 |---|---|---|
@@ -10,9 +10,11 @@ New features for the Pentax KP camera, made by studying its firmware. Unofficial
 | **Apps on the SD card** | A menu on the camera with 22 apps (video up to 3K, slow motion, star stacks, focus stacks, Doom) and small changes to the camera's behaviour, such as a higher movie bitrate | a KP with firmware 1.31, an SD card |
 | **Emulator** | The KP's real firmware running on your computer: menus, live view, autofocus, shots, movies | the official firmware file |
 
-| The camera menu in the emulator | Doom on the KP | Zebra mod in live view |
+| The launcher on the camera | Brightness waveform in live view | Video presets up to 3K and 200 fps |
 |---|---|---|
-| ![menu](docs/img/l2-m4-menu.png) | ![doom](docs/img/doom-e1m1.png) | ![zebra](docs/img/zebra-mod.png) |
+| ![The launcher's list of apps](docs/img/manual/launcher-apps.png) | ![A waveform box over live view](docs/img/manual/lv-waveform.png) | ![The presets of MJPEG Video](docs/img/manual/mjpeg-list.png) |
+| **The camera's own menu in the emulator** | **A time-lapse that follows the light** | **Doom** |
+| ![menu](docs/img/l2-m4-menu.png) | ![Time-lapse on the status screen](docs/img/manual/time-lapse.png) | ![doom](docs/img/doom-e1m1.png) |
 
 ## Before you use it on a camera
 

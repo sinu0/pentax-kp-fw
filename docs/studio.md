@@ -2,7 +2,7 @@
 
 Tethered shooting for the Pentax KP in a browser: live view with exposure and focus aids, camera control, automations, and a library with ratings and export. This page is for the person with the camera. The HTTP and WebSocket interface is in [kp-studio-api](kp-studio-api.md).
 
-Not everything here has been tried on a real KP; what still has to be checked there is in [handoff](handoff.md).
+Not everything here has been tried on a real KP; what still has to be checked there is in [handoff](handoff.md). The pictures come from the emulated camera, over a drawn landscape.
 
 ## Start
 
@@ -25,6 +25,8 @@ Open http://127.0.0.1:8732/. Building it needs Rust (`cargo`).
 Developing RAW files on the computer needs `dcraw_emu` (LibRaw) and ImageMagick; the `{lens}` name in file names needs `exiftool`, else the focal length is used.
 
 ## Capture
+
+![Capture: live view with focus peaking, thirds and level; histogram, aids and waveform on the right](img/manual/studio-assist.jpg)
 
 The live view in the middle, tools on the left, camera and focus on the right, the filmstrip below. Press **?** for all the keys. A small arrow (or a right click) on a tool opens its options.
 
@@ -50,6 +52,8 @@ The live view in the middle, tools on the left, camera and focus on the right, t
 | Live avg | N | preview of a long exposure (mean or Lighten of the last frames). Only a preview, nothing is shot |
 | SKU | Q | reads a barcode or QR code (a USB scanner, or the live view in Chromium) and files the next pictures under it |
 
+![Capture with the exposure and camera cards; the last shots below](img/manual/studio-capture.jpg)
+
 **Shooting:** `S` is the shutter, `A` autofocus (half press); a self-timer of 2, 5 or 10 s is beside the shutter. `,` and `.` move the focus by 25 steps, `[` and `]` by 100. The focus card marks two positions A and B and moves between them. The focus motor turns only in live view, and very small steps do nothing on some lenses.
 
 **Camera card:** shutter, aperture, ISO, white balance and Kelvin, exposure compensation, file format, metering, AF mode, drive. Presets keep a set under a name, Undo goes back. Metering, AF mode and drive work from the status screen only; the camera's control panel blinks once when they are set.
@@ -58,7 +62,7 @@ The live view in the middle, tools on the left, camera and focus on the right, t
 
 ## Automations
 
-![Automations tab, demo data](img/studio-automations.png)
+![Automations: focus stacking, focus pull, intervalometer and HDR bracketing](img/manual/studio-automations.jpg)
 
 One job runs at a time; Cancel lets go of every key it holds.
 
@@ -74,7 +78,7 @@ A footswitch or a script can release the shutter with `curl -X POST http://127.0
 
 ## Library
 
-![Library tab, demo data](img/studio-library.png)
+![Library: one shot large, with its data, histogram and rating](img/manual/studio-library.jpg)
 
 Browse the card, compare, rate, download. The folder *MJPEG* has the clips of the MJPEG Video app and plays them.
 
@@ -91,6 +95,8 @@ Browse the card, compare, rate, download. The folder *MJPEG* has the clips of th
 
 ## Tools
 
+![KP Body: the camera's back with its live screen; the launcher is open on it](img/manual/studio-body.jpg)
+
 - **KP Body:** the camera's back with its live screen. Press the buttons and turn the dials with the mouse. *KPHB launcher* presses GREEN and INFO together.
 - **Developer:** the camera's log, a shell with a list of refused commands, the files on the card, the runtime mods (on and off at once, [mods](mods.md)), sync of the app files, and *Reset UI*.
 - **Emulator scene** (only with `--emu`): brightness of the scene, roll, temperature, distance of the subject from focus.
@@ -100,6 +106,7 @@ Browse the card, compare, rate, download. The folder *MJPEG* has the clips of th
 | What you see | Try |
 |---|---|
 | `Connecting…` stays | the camera must have started from the launcher card; `./kp usb info` tests the same link. On Linux a file manager may have taken the camera: `gio mount -l` lists it, `gio mount -u` lets it go |
+| The camera shows `PC DEBUG` | plug the cable in after the camera has started, not before (reported by a user, [issue 2](https://github.com/sinu0/pentax-kp-fw/issues/2)) |
 | Studio does not shoot | on the real KP start it with `--allow-shoot` |
 | A shot in live view gives no file | the camera waits for focus: `AF did not lock`. Use MF, or a subject with contrast |
 | Focus steps do nothing | go to live view, AF lever on AF, larger steps |

@@ -2,6 +2,24 @@
 
 For the person with the camera. The apps run in RAM; switching the camera off removes them. How the launcher and the card work inside: [launcher-menu-plan](launcher-menu-plan.md).
 
+| I want to | App |
+|---|---|
+| film in 3K, in slow motion, or the seconds before the press | [MJPEG Video](#mjpeg-video) |
+| blur water or people without a filter | [Live ND](#live-nd), or *Average* in [Trails ND HDR Focus](#trails-nd-hdr-focus) |
+| see where the picture is burnt out | [LV waveform](#live-view-helpers) |
+| focus finely, or stack a macro | [Fine Focus and Stack](#fine-focus-and-stack), then [Trails ND HDR Focus](#trails-nd-hdr-focus) |
+| photograph what passes by when I am not there | [Motion Shot](#motion-shot) |
+| film a sunset as a time-lapse | [Time-lapse](#time-lapse-from-day-to-night) |
+| photograph stars | [Star FWHM, Star AF, AstroTracer T3](#stars), then *Star stack* or *Lighten* in [Trails ND HDR Focus](#trails-nd-hdr-focus) |
+| keep sets of settings, for each lens too | [USER Mode BOX](#other) |
+| change how the camera itself behaves | [Mods](#mods) |
+
+## The launcher
+
+| Apps | Mods |
+|---|---|
+| ![The Apps tab: a list in groups, with what the chosen app does below it](img/manual/launcher-apps.png) | ![The Mods tab: Zebra high is on](img/manual/launcher-mods.png) |
+
 **Open the launcher:** hold GREEN + INFO; MENU or ERASE closes it. **Tabs and lists:** INFO goes to the next tab (Apps, Mods, Info, Crash, Scripts), UP/DOWN choose, LEFT/RIGHT jump to the next group (Video, Shooting, Darkroom, Stars, Other), OK starts. The list opens where it was left. To change order or groups edit `KPHB\APPS.INI` ([card](card.md), which also lists every other file). A *background* app keeps running after the launcher closes and has an ON mark; OK on it again stops it. Up to three run together when they do not need the same thing (the live view box or the RAW key). `auto=1` under an app in `KPHB\APPS.INI` starts it with the camera; hold GREEN at power-on to leave that out.
 
 | Tab | What is on it |
@@ -12,11 +30,19 @@ For the person with the camera. The apps run in RAM; switching the camera off re
 | Crash | the last fault that was caught (`KPHB\CRASH.TXT`); OK deletes it. After a fault the launcher opens here |
 | Scripts | your `C:\script\*.TTL` files; what they may do: [launcher-menu-plan](launcher-menu-plan.md), "Scripts tab" |
 
-Most of this has only run in the emulator. What was checked on a real KP, and what still has to be, is in [handoff](handoff.md).
+**A first try:** GREEN + INFO, down to *LV waveform*, OK, MENU, then live view: the box at the bottom left shows the brightness of the picture. To stop it open the launcher, which is still on that line, and press OK.
+
+Most of this has only run in the emulator. The pictures here come from it too, over a drawn landscape (`tools/manual_shots.py` takes them again). What was checked on a real KP, and what still has to be, is in [handoff](handoff.md).
 
 ## Video
 
-**MJPEG Video** (background): AVI clips at sizes and rates that the camera's own movie mode does not have.
+### MJPEG Video
+
+| GREEN: the list | RAW: recording |
+|---|---|
+| ![List of presets with size and data rate](img/manual/mjpeg-list.png) | ![Red box with frames, rate and file name](img/manual/mjpeg-rec.png) |
+
+A background app: AVI clips at sizes and rates that the camera's own movie mode does not have.
 - GREEN: list of presets and quality. RAW: start and stop. After a new preset leave live view and enter it again.
 - Presets: 2000x1120 at 24, 2000x1328 (3:2) at 30, 2560x1088 at 30, 2992x1680 at 15 or 24, 2992x2000 at 22, 1920x1088 at 50, 1920x800 at 60, slow motion 1280x720 at 100, 960x544 at 150, 848x480 and 640x368 at 200 frames/s.
 - Sound: 48 kHz stereo from the camera's microphone, except in slow motion.
@@ -38,7 +64,11 @@ Most of this has only run in the emulator. What was checked on a real KP, and wh
 
   Keys for tests only (`override_sensor`, `ring_mb`, `3k_*`) are in the head of `mods/assets/kphb/mjpeg.c`.
 
-**Live ND** (background): one long exposure from live-view frames, 2992x2000, without a filter and without moving the shutter. Tripod, focus first, start the app, then enter live view.
+### Live ND
+
+![Live ND while it adds up frames: red box with frames, skipped frames and seconds](img/manual/live-nd.png)
+
+A background app: one long exposure from live-view frames, 2992x2000, without a filter and without moving the shutter. Tripod, focus first, start the app, then enter live view.
 - RAW: start; RAW again: stop and save. A half press, leaving live view, the power switch and stopping the app also end it and save.
 - GREEN: *Average* (smooth water, people who walk through fade away, less noise) or *Lighten* (light trails, light painting).
 - The box on the screen counts the frames taken and skipped. Average may run as long as you like: after 256 frames (17 s) it takes every second frame, then every fourth, so all of the time counts the same.
@@ -49,13 +79,26 @@ Most of this has only run in the emulator. What was checked on a real KP, and wh
 
 These take DNG shots from the newest DCIM folder and only read them. The new DNGs open in any raw converter.
 
-| App | What it does | Keys | Result |
-|---|---|---|---|
-| Trails ND HDR Focus | The last N shots in one: *lighten* (star trails), *comet* (the same, but the trails fade towards their start) or *average* (like an ND filter). *HDR / low noise*: 2 to 8 shots, the best one first, become one 16-bit DNG. A bracket gives the highlights of the darkest shot and the shadows of the brightest; a burst of equal shots gives less noise. Hand-held works: the shots are lined up, and where something moved the first shot counts. *Focus stack*: the frames of Fine Focus and Stack (or of any focus series) become one picture that is sharp all over (right after a series the app opens ready for it, just press OK); around near edges in front of a far background a soft seam can show. A map then shows which shot each part came from; grey where the scene does have detail means a focus step is missing there. *Star stack*: a night sky from a fixed tripod, averaged with the sky held still, so the stars stay round without a tracker (below). The first three take hot pixels out from 5 shots on, Star stack always | LEFT/RIGHT 1, UP/DOWN 10 shots, INFO way, OK start, hold MENU to stop | `KPHB\TRAILS\TRnnnn.DNG` |
-| Grad ND | The last two shots, one for the sky and one for the ground, joined along a tilted horizon | UP/DOWN line, LEFT/RIGHT value, OK start | `KPHB\GRADND\OUT.DNG` (written over each time) |
-| Astro Process | Astro look for the last shot: darker sky, clarity, stars, colour cast, fringes, corners | UP/DOWN line, LEFT/RIGHT 0..5, OK start | `KPHB\ASTRO\ASnnnn.JPG`, half size |
+### Trails ND HDR Focus
 
-**Star stack** (INFO in Trails ND HDR Focus until it says so):
+![The last 30 shots, way: Lighten](img/manual/trails.png)
+
+Several shots become one. LEFT/RIGHT change the number of shots by 1, UP/DOWN by 10, INFO goes to the next way, OK starts; hold MENU to stop. Result: `KPHB\TRAILS\TRnnnn.DNG`.
+
+| Way | Shots | What you get |
+|---|---|---|
+| Lighten | night sky, tripod | star trails |
+| Comet | the same | star trails that fade towards their start |
+| Average | tripod | like an ND filter: water and people blur, less noise |
+| HDR / low noise | 2 to 8, the best one first; hand-held works | one 16-bit DNG. A bracket gives the highlights of the darkest shot and the shadows of the brightest; a burst of equal shots gives less noise |
+| Focus stack | the frames of Fine Focus and Stack, or of any focus series | one picture that is sharp all over |
+| Star stack | night sky, tripod | round stars and less noise, without a tracker (below) |
+
+- Lighten, Comet and Average take hot pixels out from 5 shots on, Star stack always.
+- *HDR / low noise* lines the shots up; where something moved, the first shot counts.
+- *Focus stack*: right after a series the app opens ready for it, just press OK. Around near edges in front of a far background a soft seam can show. A map then shows which shot each part came from; grey where the scene does have detail means a focus step is missing there.
+
+**Star stack:**
 
 - Shoot 5 to 30 DNGs with the same settings, one right after the other, each short enough for round stars. The first one must show clear stars: the others are lined up with it, and the header comes from it. If it does not, LEFT leaves it out.
 - The noise falls with the square root of the number of shots (10 shots: a third). A shot whose stars do not fit the first one (clouds, a knocked tripod) is left out and counted on the screen. With fewer than 10 stars in the first shot, or no second shot that fits, nothing is written.
@@ -64,9 +107,23 @@ These take DNG shots from the newest DCIM folder and only read them. The new DNG
 - Wide lenses: the corners move differently from the middle, and the app follows that. Error in the worst corner, calculated for a lens with up to 3 % distortion: 10 shots of 20 s at 16 mm 0.9 pixels, at 10 mm 1.6; 10 minutes at 16 mm 3.6, at 50 mm 2.5. So keep a series under about 5 minutes with a wide lens. (Shift, turn and scale alone would leave 39 pixels at 16 mm after 200 s.)
 - Limits: up to 255 shots; the sky may move up to 512 pixels more or less than expected from one shot to the next, so no long pauses, above all with a long lens.
 
+### Grad ND
+
+![Grad ND: horizon, transition, tilt and direction, with a preview of the mask](img/manual/grad-nd.png)
+
+The last two shots, one for the sky and one for the ground, joined along a tilted horizon. UP/DOWN choose a line, LEFT/RIGHT change it, OK starts. Result: `KPHB\GRADND\OUT.DNG`, written over each time.
+
+### Astro Process
+
+![Astro Process: six levels from 0 to 5](img/manual/astro-process.png)
+
+An astro look for the last shot: darker sky, clarity, stars, colour cast, fringes, corners. UP/DOWN choose a line, LEFT/RIGHT set 0 to 5, OK starts. Result: `KPHB\ASTRO\ASnnnn.JPG`, half size.
+
 ## Time-lapse from day to night
 
-**Time-lapse** (background): a picture every few seconds, and the exposure follows the light, without a computer. The same rule as "Follow the light" in KP Studio.
+![The box on the status screen during a series: picture 1 of 300, change of the light, seconds to the next](img/manual/time-lapse.png)
+
+A background app: a picture every few seconds, and the exposure follows the light, without a computer. The same rule as "Follow the light" in KP Studio.
 - Set up: tripod, mode dial on **M**, lens on A, focus on **MF**, drive mode Single, Sensitivity Steps (Custom 1 menu) on *As EV Steps*, the first exposure as you like it. Stay on the status screen, not in live view. Cover the eyepiece: the camera meters through the viewfinder.
 - RAW: start and stop. During an exposure the camera does not see its keys: press between pictures, or hold RAW until the exposure ends. The box on the status screen has the number of pictures, the change of the light since the first one and the seconds to the next. The camera turns the screen off a few seconds after each picture; a half press shows it again. If something is not set up right it says what, and takes no picture. If a series ends before its time, the reason stays in the box until the next RAW.
 - The first picture sets how bright they all are. After each picture the exposure changes by one EV step at most: when it gets dark the shutter first, up to the longest you allow, then ISO; when it gets light the other way round. The aperture stays.
@@ -74,20 +131,34 @@ These take DNG shots from the newest DCIM folder and only read them. The new DNG
 - If RAW (Fx1) also switches the file format on your camera, the start press does that too: give Fx1 another function first, or none.
 - Settings, all optional: `KPHB\TIMELAPS.INI` with `every_s` (5..3600, normally 10), `frames` (1..9999, normally 300), `shutter_max_ms` (17 = 1/60 s, 500 = 0.5 s, 30000 = 30 s; at least 4 s shorter than `every_s`; without it, as long as `every_s` allows) and `iso_max` (normally 3200; 100 = change only the shutter).
 
-## Live view helpers (background)
+## Focus and movement
 
-| App | What it does | RAW key |
-|---|---|---|
-| Fine Focus and Stack | Moves the focus in small steps, takes a focus stack. AF lever on AF | Opens the focus keys (the box on the screen lists them); again: starts the stack |
-| Motion Shot | A picture whenever something moves. Tripod, focus first | Arms and disarms |
-| LV waveform | Brightness (bottom to top) for every place left to right in the picture, so it shows *where* it is too bright; red at the top = burnt out. The camera has its own histogram | |
-| Tone Curve | The tone curve in use | |
-| Star FWHM | Size of the brightest star in the middle: smaller is sharper | |
-| Star AF | The same, and focuses on that star | Starts the focus sweep |
-| AstroTracer T3 | Measures how fast a star drifts and works out the longest exposure; it does not move the sensor | Starts the 3 s measurement |
-| LV Tracker | A box that follows what was in the middle | Locks on the middle |
+Background apps for live view.
 
-Keys of Fine Focus and Stack once RAW has opened them: LEFT/RIGHT one step, UP/DOWN size of the step, OK back to where the lens was, INFO cover the way from there to here with the stack, RAW start, ERASE or MENU close. RAW, the power switch or leaving live view stops a stack.
+### Fine Focus and Stack
+
+![The focus keys in live view](img/manual/fine-focus.png)
+
+Moves the focus in small steps and takes a focus stack. AF lever on AF, drive mode Single.
+- RAW opens the focus keys: LEFT/RIGHT one step, UP/DOWN size of the step, OK back to where the lens was, ERASE or MENU close.
+- For a range: focus on one end, open the keys, move to the other end and press INFO. The stack then covers the way between the two.
+- RAW again starts the stack; the last line of the box says how many shots and which step. RAW, the power switch or leaving live view stops it. Then merge it with *Focus stack* in [Trails ND HDR Focus](#trails-nd-hdr-focus).
+
+### Motion Shot
+
+![Motion Shot has just seen something move and takes picture 1 of 20](img/manual/motion-shot.png)
+
+A picture whenever something moves. Tripod, focus first, drive mode Single. RAW arms it, with 3 s to step back; RAW again disarms.
+
+It compares the mean brightness of small fields of the picture, so something about as bright as what is behind it is missed: raise `sens`.
+
+### LV Tracker
+
+![A box follows the balloon](img/manual/lv-tracker.png)
+
+RAW locks on what is in the middle, and a box follows it; RAW again locks anew. It only shows the place, it does not move the focus.
+
+### Settings
 
 Settings, all optional, read when RAW is pressed:
 
@@ -104,6 +175,24 @@ Settings, all optional, read when RAW is pressed:
 | | `gap_ms` | 0..60000 (1000) | between a picture and the next look |
 | | `dry` | 0, 1 (0) | 1 = count only, no pictures |
 
+## Live view helpers
+
+Background apps without keys; they only draw.
+
+| LV waveform | Tone Curve |
+|---|---|
+| ![Waveform box at the bottom left](img/manual/lv-waveform.png) | ![Curve at the top right](img/manual/tone-curve.png) |
+| Brightness (bottom to top) for every place left to right in the picture, so it shows *where* it is too bright; red at the top = burnt out. The camera has its own histogram | The tone curve in use |
+
+## Stars
+
+Background apps for live view, with a star in the middle.
+
+| Star FWHM | Star AF | AstroTracer T3 |
+|---|---|---|
+| ![Size of the star, now and the best so far](img/manual/star-fwhm.png) | ![Focus sweep with its five steps](img/manual/star-af.png) | ![Drift of the star and the longest exposure](img/manual/astrotracer.png) |
+| Size of the brightest star in the middle: smaller is sharper | The same, and RAW starts a focus sweep on that star | RAW measures for 3 s how fast a star drifts and works out the longest exposure; it does not move the sensor |
+
 ## Other
 
 | App | What it does |
@@ -115,6 +204,8 @@ Settings, all optional, read when RAW is pressed:
 | Hello | Colour test of the screen, back after 1.5 s |
 | Doom | Arrows move, AF or shutter fire, ERASE back |
 | Firmware log, State snapshot (background) | For bug reports: `KPHB\FW.LOG`, `KPHB\SNAP.TXT` (RAW adds one) |
+
+![USER Mode BOX: two boxes are saved, the third is empty](img/manual/user-box.png)
 
 ## Mods
 
@@ -150,5 +241,9 @@ What takes effect at once and what was seen on a real KP: [mods](mods.md), "Live
 ## If something goes wrong
 
 If an app does not start or the camera hangs: take the battery out. After a hang during start the next start is in safe mode, without the mods and without apps that start by themselves (only when the card has a `KPHB\MODS.INI`; without one, hold GREEN at power-on).
+
+If GREEN + INFO opens nothing: was script mode turned on ([README](../README.md#on-a-real-pentax-kp), step 1; the camera switches itself off at its end), and is the firmware 1.31? Make the card again with the current version too: on a FAT32 card the KP does not find the long file names of versions from before 2026-12-23.
+
+If the camera's own icons cover the first line of an app's box (MJPEG Video, Tone Curve, the star apps): known; the values below it stay readable.
 
 If the launcher lists only Hello and Doom, the card was made without `ext/dl/doom1.wad` by a version from before 2026-12-23, which lost the other entries: make it again with `./kp card SD --mode launcher`.
