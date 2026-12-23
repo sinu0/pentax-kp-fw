@@ -749,8 +749,8 @@ static void lv_cap_apply(void) {
 }
 
 static int in_liveview(void);
-static void lv_cap_restore(void) {  /* app exit in LV, also with the launcher's control panel on top of it */
-    if (g_cap_lva && lv_session_live() && lv_ae() == g_cap_lva && *(volatile uint32_t *)(g_cap_lva + LVA_MAX_VD) == 1u)
+static void lv_cap_restore(void) {  /* app exit while in LV */
+    if (g_cap_lva && in_liveview() && lv_ae() == g_cap_lva && *(volatile uint32_t *)(g_cap_lva + LVA_MAX_VD) == 1u)
         *(volatile uint32_t *)(g_cap_lva + LVA_MAX_VD) = g_cap_lva_orig;
     g_cap_lva = 0u;
 }
@@ -2175,7 +2175,7 @@ void app_main(const kphb_api_t *a) {
         debug_lv_keep();
         if (!lv) {
             lv_since = 0u;
-            if (g_cap_lva && !lv_session_live()) g_cap_lva = 0u;  /* SetupAeConfig rewrites the limit at the next LV entry */
+            g_cap_lva = 0u;  /* SetupAeConfig rewrites the limit at the next LV entry */
             if (osd_on) { osd0_hide(); osd_on = 0; }
             if (sensor_pending) {   /* a preset picked in LV: the sensor switch waits for LV to end */
                 apply_preset_sensor_mode(g_preset);

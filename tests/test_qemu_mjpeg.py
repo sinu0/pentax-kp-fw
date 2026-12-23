@@ -590,7 +590,14 @@ def run_error_steps(q: Session, sd: Path, clip: Path) -> None:
     assert q.wait(r"\[MJPEG\] stopped", 10_000, at), q.text()[-1500:]
     line = saved_line(q.text(), f"MJP_{seq + 1:04d}.AVI")
     assert re.search(r" stop=(app|lv|src)\b", line) and "ERROR" not in line, line  # INFO of the combo leaves the LV mode
-    assert read_u32(q, read_u32(q, lv + 0xAA4) + 0x6974) == 6, "LV AE frame limit not restored"
+    # INFO ended live view, so the app leaves the limit alone: the next LV entry has to write it again
+    q.hold("live", False)
+    q.run(1500)
+    at = len(q.log)
+    q.hold("live")
+    assert q.wait(r"New Mode Id 3$", 25_000, at), q.text()[-1500:]
+    q.run(1500)
+    assert read_u32(q, read_u32(q, lv + 0xAA4) + 0x6974) == 6, "LV AE frame limit not back after a new LV entry"
     assert read_u32(q, read_u32(q, 0x410543FC) + 0x0C) >> 24 == 0, "eDebugLV still on"
     print("  ok  launcher opened and app stopped mid-clip: clip closed, exposure limit and eDebugLV restored")
     no_firmware_errors(q)
