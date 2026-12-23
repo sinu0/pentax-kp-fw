@@ -165,7 +165,12 @@ def main():
             for i in range(3):                                         # the middle of each third is that shot's
                 part = [(y, x) for y in range(16, 48) for x in range(32 * i + 12, 32 * i + 20)]
                 assert sum(abs(got[y][x] - fine[y][x]) for y, x in part) < 40 * len(part), (i, [got[20][x] for x in range(W)])
-            print("  ok  TR0006.DNG: focus stack of 3 shots")
+            pix = q.screendump(Path(td) / "map.png")[2]                # one pixel per block of 16: which shot it is from
+            row = [tuple(pix[(65 * 720 + 16 + x) * 4:][:3]) for x in range(W // 16)]
+            assert row[0] == (255, 0, 0) and row[-1] == (0, 0, 255) and any(g > 200 and r < 50 for r, g, b in row[2:4]), row
+            print("  ok  TR0006.DNG: focus stack of 3 shots, and the map says which part is from which")
+            q.press("ok", 150)
+            q.run(300)
             at = len(q.log)
             q.press("erase", 150)
             assert q.wait(r"\[TRAILS\] close", 5000, at), q.text()[-1500:]
@@ -183,6 +188,9 @@ def main():
                 assert q.wait(r"\[TRAILS\] saved C:\\KPHB\\TRAILS\\" + made, 20_000, at), q.text()[-1500:]
                 assert not (sd / "KPHB/FOCSTACK.LST").exists()
                 q.run(400)
+                if "Focus" in made:
+                    q.press("ok", 150)                                  # the map goes
+                    q.run(300)
                 q.press("erase", 150)
                 assert q.wait(r"\[MENU\] back from Star Trails rc=0", 5000, at), q.text()[-1500:]
                 q.run(500)

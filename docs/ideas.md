@@ -21,7 +21,7 @@ them are in [features.md](features.md); native-menu ideas in [native-menu.md](na
   on the display layer, so only for a frozen frame. M.
 - **Blend the shots in the camera**: built 2026-12-23 in `startrail.kphb`: HDR / low noise (hand-held too) and focus stack. Open: panorama
   from the same alignment (the picture gets larger than one frame, so a new DNG header). M.
-- **Focus map after a stack**: which frame is sharp where, from the reduced previews, so a gap shows before the tripod moves. M.
+- **Focus map after a stack**: built 2026-12-23: Focus stack shows which shot each part came from, and grey where none has detail.
 - **Star trails and lighten blend in the camera** from a series of DNGs: built 2026-12-23 (`startrail.kphb`). Hot pixels go out
   without a dark frame (five shots or more). The preview and thumbnail in the DNG show the result. Open: closing the gaps between shots. S.
 - **Hyperfocal and depth-of-field box** from the lens position, focal length and aperture. S, but the distance table of a lens is

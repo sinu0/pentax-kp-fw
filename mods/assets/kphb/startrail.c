@@ -192,6 +192,57 @@ static const char *finish(dng_wr_t *o, const dng_t *d0, uint8_t *b0, uint32_t sz
     return save(b0, d0, o->start, len, tail, tail_len, path) ? 0 : "Cannot write (card full?)";
 }
 
+static void wait_release(void) {
+    static const uint8_t keys[] = {KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_LEFT, KPHB_KEY_RIGHT, KPHB_KEY_OK, KPHB_KEY_ERASE, KPHB_KEY_MENU};
+    for (int t = 0; t < 150; t++) {
+        int any = 0;
+        for (uint32_t i = 0; i < sizeof(keys); i++) any |= api->key_is_down(keys[i]) != 0u;
+        if (!any) break;
+        api->sleep_ms(20);
+    }
+}
+
+/* From red (the first shot) over green to blue (the last), as 0xFFBBGGRR; pos 0..1024 */
+static uint32_t map_color(uint32_t pos) {
+    const uint32_t up = pos & 255u, down = 255u - up;
+    return pos < 256u ? 0xFF0000FFu | up << 8 : pos < 512u ? 0xFF00FF00u | down : pos < 768u ? 0xFF00FF00u | up << 16
+         : pos < 1024u ? 0xFFFF0000u | down << 8 : 0xFFFF0000u;
+}
+
+/* Which shot every part of a focus stack comes from, until a key is pressed. Grey: no shot has fine detail there, so it is
+ * plain, or none of them was focused on it. */
+static void focus_map(const fs_t *f) {
+    static uint32_t used[256];
+    const uint32_t each = count > 2u ? reciprocal(count - 1u) >> 22 : 1024u, one = reciprocal(f->w * f->h);
+    char line[48], *p;
+    uint32_t grey = 0u;
+    for (uint32_t i = 0; i < 256u; i++) used[i] = 0u;
+    fill(0, 48, W, H - 48, C_BG);
+    for (uint32_t y = 0, i = 0; y < f->h; y++)
+        for (uint32_t x = 0; x < f->w; x++, i++) {
+            const uint32_t s = f->from[i], plain = f->best[i] < FS_CLEAR;
+            if (plain) grey++; else used[s]++;
+            if (x < 400u && y < 300u) fb[(y + 64u) * W + x + 16u] = plain ? 0xFF404040u : map_color(s * each);
+        }
+    text(430, 60, "The sharpest shot, % of the area", C_DIM, 1);
+    for (uint32_t s = 0; s < count && s < 14u; s++) {   /* shortcut: a longer series is all in the map, not in this list */
+        const uint32_t part = (uint32_t)((uint64_t)(used[s] * 100u) * one >> 32);
+        fill(430, 84 + 18 * (int)s, 24, 14, map_color(s * each));
+        p = put_s(line, "Shot "); p = put_u(p, s + 1u); p = put_s(p, "  "); p = put_u(p, part);
+        if (!used[s]) put_s(p, "  not used");
+        text(464, 84 + 18 * (int)s, line, C_TEXT, 1);
+    }
+    fill(430, 340, 24, 14, 0xFF404040u);
+    p = put_s(line, "No detail  "); put_u(p, (uint32_t)((uint64_t)(grey * 100u) * one >> 32));
+    text(464, 340, line, C_TEXT, 1);
+    text(20, H - 80, status, C_WARN, 2);
+    text(20, H - 30, "Grey where there is detail in the scene: a focus step is missing there. OK: back", C_DIM, 1);
+    api->dcache_clean(fb, W * H * 4u);
+    api->osd_set_fb((uint32_t)fb, W, H, KPHB_LCD_PITCH);
+    wait_release();
+    while (!leave() && !api->key_is_down(KPHB_KEY_OK) && !api->key_is_down(KPHB_KEY_INFO)) api->sleep_ms(15);
+}
+
 /* HDR and Focus stack: both line the shots up first */
 static const char *merge(void) {
     const int focus = way == FOCUS;
@@ -261,7 +312,7 @@ static const char *merge(void) {
                 al_then(&move, &step);
             }
             fs_detail(&fs, pic, &move);
-            const uint32_t n = fs_choose(&fs, !i);
+            const uint32_t n = fs_choose(&fs, i);
             for (uint32_t y = 0; n && y < rows; y++) {
                 al_row(&move, img, w, rows, y, line);
                 fs_row(&fs, w, y, line, base + y * w);
@@ -324,6 +375,7 @@ static const char *merge(void) {
     }
     p = put_s(status, "Saved "); p = put_s(p, path + 15); p = put_s(p, " of "); p = put_u(p, done); put_s(p, " shots");
     api->printf("[TRAILS] saved %s %s %ux%u shots=%u %u ms\n", path, focus ? "Focus" : "HDR", w, rows, done, api->ticks_ms() - t0);
+    if (focus) focus_map(&fs);
 out:
     view_free(view);
     if (strip) api->free(strip);
@@ -464,16 +516,6 @@ static uint32_t series_note(void) {
     api->file_close(h);
     api->file_delete(path);
     return n;
-}
-
-static void wait_release(void) {
-    static const uint8_t keys[] = {KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_LEFT, KPHB_KEY_RIGHT, KPHB_KEY_OK, KPHB_KEY_ERASE, KPHB_KEY_MENU};
-    for (int t = 0; t < 150; t++) {
-        int any = 0;
-        for (uint32_t i = 0; i < sizeof(keys); i++) any |= api->key_is_down(keys[i]) != 0u;
-        if (!any) break;
-        api->sleep_ms(20);
-    }
 }
 
 __attribute__((section(".text.entry")))

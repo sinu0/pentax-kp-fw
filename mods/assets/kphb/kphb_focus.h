@@ -6,14 +6,15 @@
  * Only <stdint.h>; tests/test_hdr.py builds it for the host. */
 #include "kphb_align.h"
 
-typedef struct { uint32_t w, h; uint32_t *best, *now; uint8_t *take; } fs_t;   /* in blocks of 8 x 8 cells */
+typedef struct { uint32_t w, h; uint32_t *best, *now; uint8_t *take, *from; } fs_t;   /* in blocks of 8 x 8 cells; from: the shot it shows */
+#define FS_CLEAR 16384u   /* less detail than this is noise */
 
-static uint32_t fs_room(uint32_t w, uint32_t h) { return (w >> 4) * (h >> 4) * 9u; }
+static uint32_t fs_room(uint32_t w, uint32_t h) { return (w >> 4) * (h >> 4) * 10u; }
 
 static void fs_start(fs_t *f, uint32_t *room, uint32_t w, uint32_t h) {
     const uint32_t n = (w >> 4) * (h >> 4);
     f->w = w >> 4; f->h = h >> 4;
-    f->best = room; f->now = room + n; f->take = (uint8_t *)(room + 2u * n);
+    f->best = room; f->now = room + n; f->take = (uint8_t *)(room + 2u * n); f->from = f->take + n;
     for (uint32_t i = 0; i < n; i++) f->best[i] = 0u;
 }
 
@@ -56,13 +57,13 @@ static uint32_t fs_mean(const fs_t *f, const uint32_t *v, uint32_t x, uint32_t y
 }
 
 /* Which blocks the shot measured last gives: take = 255. It has to be clearly better, or the first shot stays */
-static uint32_t fs_choose(fs_t *f, int first) {
+static uint32_t fs_choose(fs_t *f, uint32_t shot) {
     uint32_t n = 0u;
     for (uint32_t y = 0, i = 0; y < f->h; y++)
         for (uint32_t x = 0; x < f->w; x++, i++) {
             uint32_t v = fs_mean(f, f->now, x, y);
-            f->take[i] = !first && v > f->best[i] + (f->best[i] >> 3) + 16384u ? 255u : 0u;
-            if (first || f->take[i]) f->best[i] = v;
+            f->take[i] = shot && v > f->best[i] + (f->best[i] >> 3) + FS_CLEAR ? 255u : 0u;
+            if (!shot || f->take[i]) { f->best[i] = v; f->from[i] = (uint8_t)(shot < 255u ? shot : 255u); }
             n += f->take[i] != 0u;
         }
     return n;

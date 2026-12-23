@@ -140,7 +140,7 @@ int main(void) {
             al_pic(&p[i & 1], i & 1 ? room2 : room, rb, W, H, 128);
             if (i) { al_find(&s, &p[~i & 1], &p[i & 1], 4 * 16126, maps); al_then(&all, &s); }
             fs_detail(&f, &p[i & 1], &all);
-            fs_choose(&f, !i);
+            fs_choose(&f, i);
             if (!i) { out = rb; continue; }
             for (uint32_t y = 0; y < H; y++) { al_row(&all, rb, W, H, y, row); fs_row(&f, W, y, row, out + y * W); }
             free(rb);
