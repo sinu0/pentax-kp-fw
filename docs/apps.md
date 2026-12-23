@@ -1,0 +1,53 @@
+# The apps on the card: what they do, keys, files
+
+For the person with the camera. The apps run in RAM; switching the camera off removes them. How the launcher and the card work inside: [launcher-menu-plan](launcher-menu-plan.md).
+
+**Open the launcher:** hold GREEN + INFO. **Tabs and lists:** arrows, OK starts. A *background* app keeps running after the launcher closes and has an ON mark; OK on it again stops it. Up to three run together when they do not need the same thing (the live view box or the RAW key). `auto=1` under an app in `KPHB\APPS.INI` starts it with the camera; hold GREEN at power-on to leave that out.
+
+Most of this has only run in the emulator. What was checked on a real KP, and what still has to be, is in [handoff](handoff.md).
+
+## Video
+
+**MJPEG Video** (background): AVI clips at sizes and rates that the camera's own movie mode does not have.
+- GREEN: list of presets and quality. RAW: start and stop. After a new preset leave live view and enter it again.
+- Presets: 2000x1120 at 24, 2000x1328 (3:2) at 30, 2560x1088 at 30, 2992x1680 at 15 or 24, 2992x2000 at 22, 1920x1088 at 50, 1920x800 at 60, slow motion 1280x720 at 100, 960x544 at 150, 848x480 and 640x368 at 200 frames/s.
+- INFO in the list: pre-record of 3, 5 or 10 s (RAW then writes the seconds *before* the press), or a clip whenever something moves.
+- Clips: `KPHB\MJPEG\MJP_nnnn.AVI`. Settings: `KPHB\MJPEG.INI`, every key is in the head of `mods/assets/kphb/mjpeg.c`.
+
+## From the shots on the card
+
+These take DNG shots from the newest DCIM folder and only read them. The new DNGs open in any raw converter.
+
+| App | What it does | Keys | Result |
+|---|---|---|---|
+| Star Trails | The last N shots in one: *lighten* (star trails) or *average* (like an ND filter). Takes hot pixels out from 5 shots on | LEFT/RIGHT 1, UP/DOWN 10 shots, INFO way, OK start, hold MENU to stop | `KPHB\TRAILS\TRnnnn.DNG` |
+| Grad ND | The last two shots, one for the sky and one for the ground, joined along a tilted horizon | UP/DOWN line, LEFT/RIGHT value, OK start | `KPHB\GRADND\OUT.DNG` (written over each time) |
+| Astro Process | Astro look for the last shot: darker sky, clarity, stars, colour cast, fringes, corners | UP/DOWN line, LEFT/RIGHT 0..5, OK start | `KPHB\ASTRO\ASnnnn.JPG`, half size |
+
+## Live view helpers (background)
+
+| App | What it does | RAW key |
+|---|---|---|
+| Fine Focus and Stack | Moves the focus in small steps, takes a focus stack. AF lever on AF | Opens the focus keys (the box on the screen lists them); again: starts the stack |
+| Motion Shot | A picture whenever something moves. Tripod, focus first | Arms and disarms |
+| LV histogram | Brightness histogram; the last bar is red when more than 1 % is burnt out | |
+| Tone Curve | The tone curve in use | |
+| Star FWHM | Size of the brightest star in the middle: smaller is sharper | |
+| Star AF | The same, and focuses on that star | Starts the focus sweep |
+| AstroTracer T3 | Measures how fast a star drifts and works out the longest exposure; it does not move the sensor | Starts the 3 s measurement |
+| LV Tracker | A box that follows what was in the middle | Locks on the middle |
+
+Settings, all optional: `KPHB\FOCSTACK.INI` (`shots`, `step`, `reverse`, `delay_ms`, `return_zero`), `KPHB\MOTION.INI` (`sens` 1..9, `cells`, `shots`, `gap_ms`, `dry=1` to try without pictures).
+
+## Other
+
+| App | What it does |
+|---|---|
+| Fx While Pressed (background) | One setting changes while a button is held. `KPHB\FXHOLD.INI`: `key=raw`, `green`, `afmode`, `erase` or `light`; `preset=spot_meter`, `raw_plus`, `hdr`, `zebra` or `mono` |
+| AF Point H/V (background) | Remembers the AF point for each way the camera is held |
+| USER Mode BOX | Eight sets of camera settings on the card. UP/DOWN choose, RIGHT save, OK load (an empty one: save) |
+| USB connect | Starts the USB connection by hand |
+| Doom | Arrows move, AF or shutter fire, ERASE back |
+| Firmware log, State snapshot (background) | For bug reports: `KPHB\FW.LOG`, `KPHB\SNAP.TXT` (RAW adds one) |
+
+If an app does not start or the camera hangs: take the battery out. After a hang during start the next start is in safe mode, without the mods and without apps that start by themselves (only when the card has a `KPHB\MODS.INI`; without one, hold GREEN at power-on).

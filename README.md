@@ -86,11 +86,15 @@ Put the card in and switch the camera on normally. Hold **GREEN + INFO** to open
 - live-view histogram, zebra and tone curve;
 - Star AF and star FWHM;
 - fine focus and focus stacking;
-- MJPEG video up to 3K, with 720p100 slow motion;
+- MJPEG video up to 3K, with 720p100 slow motion, pre-record and a clip on movement;
+- star trails, graduated ND and an astro look from the DNG shots on the card;
+- a picture whenever something moves;
 - subject tracking in live view;
 - USER mode banks;
 - a Scripts tab for your own `C:\script\*.TTL` files (`docs/launcher-menu-plan.md`);
 - Doom.
+
+Keys, files and settings of every app: `docs/apps.md`.
 
 Without a card the camera starts stock.
 
