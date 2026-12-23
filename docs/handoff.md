@@ -456,6 +456,11 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
 - [ ] KP (owner), tripod, live view, drive Single, lens on MF or focused first: start "Motion Shot" in the launcher, RAW, step back, wave a hand in the picture (expect a picture, at most 20, `[MOTION]` lines in the log); then `dry=1` in `KPHB/MOTION.INI` and a still scene for a minute: does noise in dim light count as movement? Afterwards the half press focuses again
 - [ ] Measure on the KP how long the picture comes after the movement; the half press is 60 ms here, 350 ms in Fine Focus and Stack
 
+### Pre-record (`prerec_s` in MJPEG.INI, docs/mjpeg-video.md)
+- [x] RAW arms a loop in RAM, the next RAW (or a half press, or leaving live view) writes the last N seconds, every preset
+- [ ] KP (owner): `prerec_s=5`, presets 12 and 6: arm, wait 20 s, RAW; the clip holds the last 5 s, `miss=` stays as in a normal clip
+- [x] Set `prerec_s` in the app's own list (GREEN, then INFO: off, 3, 5, 10 s)
+
 ### Autostart (`auto=1` in APPS.INI, docs/launcher-menu-plan.md)
 - [x] The launcher starts one background app at power-on, not in safe mode (test_qemu_safe_mode)
 - [ ] KP (owner): add `auto=1` under an app with `bg=1` (for example MJPEG Video), restart: it runs without a visit to the menu; hold GREEN while switching on: it does not

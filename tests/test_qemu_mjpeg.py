@@ -146,7 +146,8 @@ def main():
 
         # icount where frame timing matters: in real time a busy host starves 100/200 Hz live view (the GUI and RAW presses
         # with it) and loses guest ms ticks, so cap= reads high. ~11 min in all; name a group to run only that one.
-        for steps, mode in ((run_steps, "icount"), (run_ring_burst_steps, "mttcg"), (run_error_steps, "icount")):
+        for steps, mode in ((run_steps, "icount"), (run_ring_burst_steps, "mttcg"), (run_error_steps, "icount"),
+                            (run_prerec_steps, "icount")):
             if sys.argv[1:] and steps.__name__ not in sys.argv[1:]:
                 continue
             with Session(sdcard=sd, root=root, lens="kaf", mode=mode) as q:
@@ -600,6 +601,50 @@ def run_error_steps(q: Session, sd: Path, clip: Path) -> None:
     assert read_u32(q, read_u32(q, lv + 0xAA4) + 0x6974) == 6, "LV AE frame limit not back after a new LV entry"
     assert read_u32(q, read_u32(q, 0x410543FC) + 0x0C) >> 24 == 0, "eDebugLV still on"
     print("  ok  launcher opened and app stopped mid-clip: clip closed, exposure limit and eDebugLV restored")
+    no_firmware_errors(q)
+
+
+def run_prerec_steps(q: Session, sd: Path, clip: Path) -> None:
+    """prerec_s=1: RAW arms a loop in RAM, 3 s later RAW writes the last second (loop logic: test_mjpeg_prerec.py)."""
+    assert q.wait(r"New Mode Id 1$", 15_000), q.text()[-1500:]
+    q.run(1800)
+    q.qom_set("/machine/kp-framesrc", "source", str(clip))
+    shutil.rmtree(sd / "KPHB/MJPEG", ignore_errors=True)
+    (sd / "KPHB/MJPEG.INI").write_text("preset=12\r\nprerec_s=1\r\n", newline="")
+    toggle_app(q)
+    assert q.wait(r"\[MJPEG\] started preset=12", 5000), q.text()[-1500:]
+    q.press("menu", 150)
+    q.run(500)
+    q.hold("live")
+    assert q.wait(r"New Mode Id 3$", 20_000), q.text()[-2000:]
+    q.run(1500)
+    for seq, key, why, most in ((1, "raw", "raw", 24), (2, "sws", "shutter", 72)):
+        at = len(q.log)
+        press_raw(q)
+        assert q.wait(r"REC START .* burst=1x", 10_000, at), q.text()[-1500:]
+        q.run(3400)
+        q.press(key, 150)
+        assert q.wait(rf"\[MJPEG\] SAVED .*MJP_{seq:04d}\.AVI", 60_000, at), q.text()[-2500:]
+        line = saved_line(q.text(), f"MJP_{seq:04d}.AVI")
+        f, cap = re.search(r" f=(\d+) cap=([\d.]+)fps", line).groups()
+        assert f" stop={why}" in line and "ERROR" not in line, line
+        assert most - 6 <= int(f) <= most and abs(float(cap) - 23.97) < 0.5, line
+        freed = re.findall(r"buffer freed: pool free (\d+) -> (\d+)", q.text())[-1]
+        assert freed[0] == freed[1], freed
+        verify_avi(sd / f"KPHB/MJPEG/MJP_{seq:04d}.AVI", 2992, 1680, None, None, q.text())
+        print(f"  ok  pre-record, {key} after 3.4 s: the last {f} frames kept, cap {cap} fps, {line.split(' stop=')[1]}")
+        q.run(1500)
+        if seq == 1:  # the list: INFO steps the pre-record time, 1 -> 3 s
+            at = len(q.log)
+            q.press("green", 150)
+            assert q.wait(r"\[MJPEG\] list open", 8000, at), q.text()[-1500:]
+            q.run(200)
+            for k in ("info", "ok"):
+                q.press(k, 150)
+                q.run(200)
+            assert q.wait(r"\[MJPEG\] preset -> 12 .* pre=3s \(same\)", 8000, at), q.text()[-1500:]
+            assert "prerec_s=3\n" in (sd / "KPHB/MJPEG.INI").read_text()
+            q.run(500)
     no_firmware_errors(q)
 
 

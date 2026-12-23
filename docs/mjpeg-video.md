@@ -52,6 +52,11 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
    - On stop: last block to the writer, wait for it, delete the task; `idx1` and the RIFF/AVI header (4096 B, `00dc` chunks from `0x1000`) are written by the main task. The AVI rate is the measured one (see below).
    - Caps at `0xEC000000` B (FAT32 safe) and 36000 frames per clip. Output: `C:\KPHB\MJPEG\MJP_NNNN.AVI`.
 5. **RAM burst (slow-mo presets 6..9, `burst_s`, default 3):** one IMAGE pool block for `burst_s` x preset fps x 1.5 x target size, at most the largest free block minus 64 MB (`POOL_MARGIN`; a still capture takes ~57 MB); under 8 MB the clip is refused with `BURST: no RAM, pool max N MB` on the HUD. No writer runs: frames stay in RAM until `burst_s` has passed or the block is full, then the main task writes the block in 4 MB pieces (`BURST -> card N%` on the HUD), and frees it. JPEG, not raw NV12: the codec takes 1-3 ms at 640x368 and 3-9 ms at 720p on the KP, a 848x480 NV12 frame is 610 KB (5-10x a JPEG frame), and raw frames would need a CPU copy and cache maintenance over every frame plus a second encode pass afterwards.
+   **Pre-record (`prerec_s=N`):** the same block used as a loop (`loop_room`): each frame pushes out the oldest ones, by place
+   and by count (N s of sensor frames). RAW, a half press of the shutter or leaving live view stops it and `loop_close` writes
+   what is kept, oldest first, with a fresh index. N is an upper limit: 3K reserves ~14 MB per second and the block leaves 64 MB of
+   the pool free. The screen shows `PRE-REC` once at the start and is not redrawn. In the GREEN list INFO steps it: off, 3, 5, 10 s. `tests/test_mjpeg_prerec.py` checks the loop
+   on the host, `run_prerec_steps` in QEMU.
 
 ## Presets (0..10)
 
@@ -87,6 +92,7 @@ Decoded from `LiveViewService::SelectSensorDriveMode` (`0x406795C0`), `CaptureBa
   max_frames=0        # 0=unlimited up to 36000 frames / 3.68 GiB; counts encoded frames
   override_sensor=1   # 1=enable sensor mode switching, 0=keep stock LV mode 0x06
   burst_s=3           # slow-mo presets 6..9: seconds into RAM, then to the card; 0 = stream to the card (0..60)
+  prerec_s=0          # pre-record, every preset: RAW arms a loop in RAM, the next RAW writes the last N s (0..30, 0 = off)
   ring_mb=32          # RAM between capture and the card writer, 4 blocks (8..256)
   lv_cap=1            # 1 (default) = LV AE exposure of at most one sensor frame; 0 = the firmware's 2..6 (docs below)
   ```
