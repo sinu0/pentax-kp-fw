@@ -142,6 +142,10 @@ needed yet. Since 2026-11-27 the slots are only link addresses: the firmware's p
 overwrote MENU on the KP), so every app and the loader itself are relocated into pool blocks kept for the power cycle
 (`docs/stage4-stage6.md`, "Relocated modules"). Boot: dump -> PATCHER.KPHB if MODS.INI -> MENU.KPHB, else AUTOEXEC.BIN. Doom frees its heap and closes
 its files on exit (`kp_libc_cleanup`). Card: `./kp card SD --mode launcher [--mods]`; emulator: `./kp app launcher`.
+**`camera_paused()` (2026-12-23):** a background app asks this before it uses keys or the shutter (`gui_paused` in `kphb_lens.h`).
+Before, it asked with `camera_pause(1)` and `(0)`, which stopped the ten tasks, the shutter's among them, several times a second.
+Apps still do that on a card with an older loader.
+
 **Scripts tab (2026-12-23, `menu.c`):** lists `C:\script\*.TTL` (8.3 names, at most 20 files of 4 KB). OK checks the whole
 file first; one bad line and nothing runs (the tab shows `refused, line N: ...`; `STARTUP.TTL` itself is always refused).
 Then the menu closes and a task of its own runs the lines beside the camera: `camctl_*` commands wait without a timeout

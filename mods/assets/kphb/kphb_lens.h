@@ -37,10 +37,11 @@ static inline uint32_t gui_mode_id(void) {
 }
 
 /* The launcher (or an app it runs) has the camera paused, or the owner's finger is on the shutter: a background app must
- * leave keys and shutter alone. Asking the first pauses the shutter's tasks for a moment and waits for the key to come up,
- * so with the key down it would swallow the owner's picture. */
+ * leave keys and shutter alone. An older loader can only be asked by pausing the shutter's tasks for a moment, and that waits
+ * for the key to come up: with the key down it would swallow the owner's picture. */
 static inline int gui_paused(const kphb_api_t *api) {
     if (api->key_is_down(KPHB_KEY_SWS) || api->key_is_down(KPHB_KEY_SWR)) return 1;
+    if (KPHB_HAS(api, camera_paused)) return api->camera_paused();
     int depth = api->camera_pause(1);
     api->camera_pause(0);
     return depth > 1;

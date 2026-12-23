@@ -146,6 +146,7 @@ typedef struct kphb_api {
     int      (*stop_requested)(void);
     volatile uint32_t *shared;   /* KPHB_SH_* words (KPHB_HAS(api, shared)) */
     int      (*bg_running)(const char *path);   /* 1: this background app runs; loaders without it run one at a time */
+    int      (*camera_paused)(void);   /* 1: somebody has the camera paused (the launcher or an app it runs). Only asks */
 } kphb_api_t;
 
 /* An API field exists in this loader (fields appended after v2's first ones: check before calling). */
