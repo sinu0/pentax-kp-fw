@@ -1,9 +1,8 @@
 """A full shutter press in movie standby (lever on movie, AF lens `kaf`) on the QEMU `kp` machine starts a recording:
 the firmware gets past its REC preconditions into MovieService (SetupMovieMain, then BootH264Codec; the `h264:` taps of
 kp-stub-h264.c), opens the .MOV on the card, and the camera stays alive (both cores run, the CC keeps sampling its
-accelerometer). The precondition was the microphone monitor's last record DMA chunk (kp-stub-audio.c, GIC 147). The codec is not modelled:
-BootH264Codec then waits for its boot interrupt (docs/movie-qemu-plan.md, "S1a results"), so StartH264Encode is not
-reached yet. It runs twice: from a fresh boot, and with the lever moved from live view straight to movie, where the
+accelerometer). The precondition was the microphone monitor's last record DMA chunk (kp-stub-audio.c, GIC 147). What the recording writes is checked by
+test_qemu_movie.py. It runs twice: from a fresh boot, and with the lever moved from live view straight to movie, where the
 firmware first shows ShootingGuideMode (GUI mode 2, a ~3 s guide; a full press ends it) and then movie standby (mode 3).
 Skips without a QEMU build."""
 import re

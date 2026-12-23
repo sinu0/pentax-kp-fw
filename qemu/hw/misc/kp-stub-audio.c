@@ -11,15 +11,18 @@
  * status (DMACB bits 16..18, read by the HDMAC handler at 0x4036df40) is 5 = normal end; the HDMAC registers are
  * unimplemented (read 0), so a tap after those loads gives the play and record channels the normal-end status. With
  * status 0 the done IRQ was ignored and Doom's queue only moved by its own kick and 400 ms watchdog (bursts of 4).
- * shortcut: the record buffer is not written (the monitor and a recording get whatever is in RAM) and the other HDMAC
- * registers stay unimplemented; model them for real audio data.
+ * The microphone hears a steady 1 kHz tone (peak 1/8 of full scale), so a movie's sound track can be checked for gaps.
+ * shortcut: no host microphone, and the other HDMAC registers stay unimplemented.
  * shortcut: play is fixed 48 kHz stereo s16 (the only format the driver accepts); what the voice has no room for is
  * dropped; no volume or speaker routing.
  */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
 #include "qemu/audio.h"
+#include <math.h>
 #include "qapi/error.h"
+#include "system/address-spaces.h"
+#include "system/memory.h"
 #include "kp-hook.h"
 
 #define REC_DMA_START 0x4055ECF0   /* FUN_4055ecf0(driver, dest, bytes): program and start the record DMA */
@@ -36,8 +39,17 @@ static AudioBackend *be;
 static SWVoiceOut *voice;
 static bool no_audio;
 
+static uint32_t rec_dest, rec_bytes, rec_frame;   /* rec_frame: position in the tone, 48 frames a period */
+
 static void rec_done(void *opaque)
 {
+    g_autofree int16_t *pcm = g_malloc(rec_bytes);
+
+    for (uint32_t i = 0; i < rec_bytes / 4; i++) {
+        pcm[2 * i] = pcm[2 * i + 1] = cpu_to_le16((int16_t)lrint(4096 * sin(2 * M_PI * rec_frame / 48)));
+        rec_frame = (rec_frame + 1) % 48;
+    }
+    address_space_write(&address_space_memory, rec_dest, MEMTXATTRS_UNSPECIFIED, pcm, rec_bytes / 4 * 4);
     qemu_set_irq(kp_irq(REC_IRQ), 1);
 }
 
@@ -57,7 +69,9 @@ static void arm(QEMUTimer *t, uint32_t bytes)
 
 static bool rec_start(ARMCPU *cpu, void *opaque)
 {
-    arm(rec_timer, kp_arg(cpu, 2));
+    rec_dest = kp_arg(cpu, 1);
+    rec_bytes = MIN(kp_arg(cpu, 2), 0x100000);
+    arm(rec_timer, rec_bytes);
     return false;
 }
 

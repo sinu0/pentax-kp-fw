@@ -4,6 +4,8 @@
  *
  * 0xD0010000: +0x34 / +0x44 interrupt status (write 1 to clear) and enable A, +0x38 / +0x48 the same for the errors (both
  * GIC 194); +0x4100.. the memory map (codec bus address = CPU address - 0x40000000); +0x8000 + 2n 16-bit register n.
+ * 0x2002A100 and 0x20024104: the image macros that feed the codec, run bits 1..0; +0x100 interrupt enable, +0x200 status
+ * (write 1 to clear), GIC 72: bit 0 started, bit 16 stopped. The firmware waits for them (0x408E3884, 0x408E477C).
  * 0xD0020000: codec CPU control; bits 1..0 read 3 once bit 16 started it.
  * A doorbell (register 0x28) asks for one thing and the codec answers with the same status bit: 1 = take the raw-frame
  * queue 0x25E9.., 2 = publish the freed raw frames 0x25EF.., 4 = publish the encoded streams 0x25F5.., 8 = take the freed
@@ -29,6 +31,7 @@
 OBJECT_DECLARE_SIMPLE_TYPE(KpH264State, KP_H264)
 
 #define H264_GIC 194
+#define MACRO_GIC 72
 #define ENC_MS 10              /* a 1080p60 encoder has 16 ms per frame */
 #define BANKS 48               /* entries of the raw and stream tables */
 #define FIFO_MAX 6
@@ -65,6 +68,12 @@ struct KpH264State {
     QEMUTimer *timer;
     uint8_t r[0x10000];
     uint32_t control;
+    struct Macro {
+        MemoryRegion mr;
+        KpH264State *s;
+        uint32_t run, en, st;
+    } macro[2];
+    qemu_irq macro_irq;
     uint16_t status, error;
     Fifo raw, raw_free, done;  /* raw frames to encode, raw frames to give back, streams to hand over */
     unsigned slot;             /* next stream-table entry */
@@ -456,6 +465,35 @@ static const MemoryRegionOps ctl_ops = {
     .valid = { .min_access_size = 4, .max_access_size = 4 },
 };
 
+static uint64_t macro_read(void *opaque, hwaddr off, unsigned size)
+{
+    struct Macro *m = opaque;
+
+    return off == 0 ? m->run : off == 0x100 ? m->en : off == 0x200 ? m->st : 0;
+}
+
+static void macro_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
+{
+    struct Macro *m = opaque, *all = m->s->macro;
+
+    if (off == 0) {
+        m->run = v;
+        m->st |= v & 3 ? 1 : 0x10000;
+    } else if (off == 0x100) {
+        m->en = v;
+    } else if (off == 0x200) {
+        m->st &= ~v;
+    }
+    qemu_set_irq(m->s->macro_irq, (all[0].st & all[0].en) || (all[1].st & all[1].en));
+}
+
+static const MemoryRegionOps macro_ops = {
+    .read = macro_read,
+    .write = macro_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+};
+
 static void kp_h264_realize(DeviceState *dev, Error **errp)
 {
     KpH264State *s = KP_H264(dev);
@@ -464,7 +502,13 @@ static void kp_h264_realize(DeviceState *dev, Error **errp)
     memory_region_init_io(&s->ctl, OBJECT(s), &ctl_ops, s, "kp-h264-control", 4);
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->regs);
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->ctl);
+    for (int i = 0; i < 2; i++) {
+        s->macro[i].s = s;
+        memory_region_init_io(&s->macro[i].mr, OBJECT(s), &macro_ops, &s->macro[i], "kp-h264-macro", 0x204);
+        sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->macro[i].mr);
+    }
     sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq);
+    sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->macro_irq);
     s->timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, frame_done, s);
 }
 
@@ -498,7 +542,10 @@ void kp_stub_h264_init(void)
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0xD0010000);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 1, 0xD0020000);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 2, 0x2002A100);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 3, 0x20024104);
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, kp_irq(H264_GIC));
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 1, kp_irq(MACRO_GIC));
     kp_hook(0x408E772C, KP_DC, tap, (void *)"MovieService::SetupMovieMain");
     kp_hook(0x408E6420, KP_DC, tap, (void *)"MovieService::BootH264Codec");
     kp_hook(0x408E3C8C, KP_DC, tap, (void *)"H264CodecService::StartH264Encode");
