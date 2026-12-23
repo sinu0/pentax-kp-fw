@@ -5,7 +5,8 @@
  * Registers: +0x400 bit 8 reset, clears itself; +0x40C version 0x221; +0x410 interrupt enable, +0x414 clear, +0x418 status: bit 9 frame start, 17 detector
  * done (+0x10 bit 0 runs it; +0x58, +0x5C faces), 18 motion buffer and 19 motion result done (+0x100 bit 0; five regions
  * of 0x28 bytes, results from +0x11C), 20 picture scaled (+0x200 bit 0).
- * shortcut: a fixed 60 Hz frame tick, not the live-view VSYNC, and no real analysis; a face or a motion needs a result here.
+ * shortcut: a fixed 60 Hz frame tick, not the live-view VSYNC, and no real analysis; faces come from kp-stub-face.c, a motion
+ * needs a result here.
  */
 #include "qemu/osdep.h"
 #include "qapi/error.h"

@@ -47,6 +47,7 @@ void kp_stub_dma_init(void);
 void kp_stub_audio_init(void);
 void kp_stub_h264_init(void);
 void kp_stub_ahip_init(void);
+void kp_stub_face_init(void);      /* faces of the source picture; QOM /machine/kp-framesrc faces */
 void kp_stub_jpeg_init(void);
 void kp_stub_rawcodec_init(void);
 void kp_stub_mech_init(void);
