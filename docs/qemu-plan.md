@@ -9,7 +9,7 @@ Goal: run the KP firmware in real time on both cores, with the same scenarios th
   - `qemu/hw/arm/kp.c`: the board;
   - `qemu/hw/misc/kp-*.c`: our devices;
   - `qemu/patches/`: the few QEMU patches we need, for example the hook table in `translate.c`.
-  - `tools/qemu/build.sh` copies these into the checkout, applies the patches and builds `qemu-system-arm` only.
+  - `tools/qemu/build.sh` copies these into the checkout, applies the patches and builds `qemu-system-arm` only. It needs the libjpeg and libx264 development packages (JPEG and movie models).
 - **Taken from QEMU as is**: `a9mpcore_priv` (SCU, GIC, private timer and watchdog, global timer), `l2x0` (PL310), generic SDHCI + `sd-card`, RAM aliases.
 - **Ported to C**: timer32, USIO, IPCU, GPIO, RTC, EXIU (qemu-expeed's EXIU is a base), pmon, cc_keys, cc_periph, display, the Denali NAND controller, and the stub logic (about 1700 lines of Python).
 - **Firmware function hooks** (about 38 stubs and 35 taps): a hook table (`qemu/hw/misc/kp-hook.[ch]`), called from a small `translate.c` patch (`qemu/patches/fw-hook.patch`), so a hook can use device state. Chosen in Q1 over a TCG plugin (see there).
