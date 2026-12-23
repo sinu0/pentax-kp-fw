@@ -4,7 +4,7 @@
 Boots stock fw 1.31 zero-flash launcher -> opens menu -> launches [USER Mode BOX] ->
 saves 430 per-user settings to BOX1.UBX -> loads BOX1 (changed=0) -> selects pre-seeded
 BOX2.UBX -> loads BOX2 (changed > 0) -> returns cleanly to launcher -> verifies BOX1.UBX
-on SD card after exit!
+on SD card after exit! Opened again with the same lens on, the list stands on the box saved with it.
 """
 import re
 import struct
@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 from emu.targets.qemu import QEMU, Session  # noqa: E402
 from tools import kp_app  # noqa: E402
+from tests.test_qemu_lens_rom import HEAD, PAGE, TAIL  # noqa: E402  (HD DA 16-85)
 
 
 def fnv_csum(data: bytes) -> int:
@@ -44,7 +45,7 @@ def main():
         box2_hdr = struct.pack("<4I", 0x5842504B, 1, 0x1AE, fnv_csum(bytes(box2_data)))
         (sd / "KPHB/USERBOX/BOX2.UBX").write_bytes(box2_hdr + bytes(box2_data) + b"\x00\x00")
 
-        with Session(sdcard=sd, root=root, lens="kaf") as q:
+        with Session(sdcard=sd, root=root, lens="kaf:" + (HEAD + TAIL + PAGE).hex()) as q:
             assert q.wait(r"\[MENU\] resident", 15_000), q.text()[-1500:]
             assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
             if q.guest_ms() < 1800:
@@ -59,8 +60,10 @@ def main():
 
             at = len(q.log)
             q.press("ok", 150)
-            assert q.wait(r"\[USERBOX\] open", 5000, at), q.text()[-1500:]
+            assert q.wait(r"\[USERBOX\] open .*lens c80[0-9a-f], BOX1$", 5000, at), q.text()[-1500:]   # no box knows the lens yet
             q.run(300)
+
+            assert "DPU Com" not in q.text(), "the lens power-up jams the port chip"   # LENS_POWER_ON in kp-stub-keys.c
 
             # Save current 430 settings to BOX 1
             at = len(q.log)
@@ -113,12 +116,13 @@ def main():
             data = bytearray(box1[16:16 + 0x1AE])
             assert cc_drive() == 0 and data[0] == 0, (cc_drive(), data[0])
             data[0x00] = data[0x01] = data[0x13A] = 1
-            (sd / "KPHB/USERBOX/BOX2.UBX").write_bytes(box1[:12] + struct.pack("<I", fnv_csum(bytes(data))) + bytes(data) + b"\0\0")
+            (sd / "KPHB/USERBOX/BOX2.UBX").write_bytes(box1[:12] + struct.pack("<I", fnv_csum(bytes(data))) + bytes(data) + box1[-2:])
+            (sd / "KPHB/USERBOX/BOX1.UBX").write_bytes(box1[:-2] + b"\0\0")   # as saved before boxes knew the lens
             q.run(300)
+            at = len(q.log)
             q.press("ok", 150)   # the launcher is still on this app: reopen it, the new BOX2 is read
+            assert q.wait(r"\[USERBOX\] open .*lens c80[0-9a-f], BOX2$", 5000, at), q.text()[-1500:]
             q.run(700)
-            q.press("down", 150)
-            q.run(300)
             at = len(q.log)
             q.press("ok", 150)
             assert q.wait(r"\[USERBOX\] loaded BOX2 ok=1 changed=[1-9]", 5000, at), q.text()[-1500:]

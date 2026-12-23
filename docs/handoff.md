@@ -550,6 +550,9 @@ checked before the write and read back after, as `./kp e2e mods` does from the h
 - [x] Check whether settings read without `FW_SETTING_SYNC` lag a menu change: answered statically (wrong, see the 2026-12-23 item above: the GUI sets through another instance), no lag via the generic setter `FUN_407305ec` (writes svc+0x18 then master); sync is only a refresh-before-read in handlers; see docs/sysparam.md "FW_SETTING_SYNC and svc+0x18 staleness"
 - [ ] Review what each mod gives on the KP: `custom_image_mono` only reweights Muted into B&W while the KP has its own Monochrome with filters (drop it, or move it onto Monochrome?)
 - [x] `lvhist` draws a waveform instead of the histogram the KP has itself (launcher: LV waveform)
+- [x] QEMU: a lens with a full ROM (`lens=file:PHOTO`, `kaf:HEX` of 46 bytes or more) jammed the port chip in real time: `DPU Com Timeout`, slow boot, no launcher (`docs/soc.md` "Lens-motor path")
+- [x] USER Mode BOX remembers the lens (2 spare bytes of the file) and opens on the box of the lens that is on; nothing is loaded without OK
+- [ ] KP (owner): USER Mode BOX with two lenses: save one box with each, change the lens, open it: "this lens" at the right box? (lens id read from the CC's RAM, seen only in QEMU)
 - [ ] KP (owner): LV waveform in still and movie live view: easy to read? Does it slow live view down?
 - [ ] Review the KPHB apps the same way: `lvhist` (live view histogram box) repeated the KP's own histogram (owner, 2026-11-27: not needed); zebra only changes the stock Highlight Alert threshold
 - [ ] `crop_43_mode`: the KP's still menu has no aspect ratio (only JPEG L/M/S/XS), so the 4:3 L entry it patches is never used when shooting; check whether playback Crop (4:3 choice) reads the same table; then drop or rework the mod

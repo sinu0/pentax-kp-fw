@@ -4,6 +4,7 @@
  *
  * Files: C:\KPHB\USERBOX\BOX1.UBX .. BOX8.UBX (16-byte header + 430 setting bytes = 446 B).
  * Never touches common/system/calibration settings (>= 0x1AE).
+ * A box remembers the lens it was saved with (the two spare bytes at the end); with that lens on, the list opens on it.
  * Controls: UP/DOWN choose slot, RIGHT save current settings to slot, OK load slot (or save
  * if empty), ERASE/MENU return to launcher. The CC (drive, metering, AF mode) takes a loaded box when the control panel
  * closes, which the launcher's GREEN+INFO opened (docs/sysparam.md "Push"); pushing it from here would wait for ever
@@ -36,13 +37,14 @@ typedef struct {
     uint32_t count;
     uint32_t csum;
     uint8_t  data[USER_SET_COUNT];
-    uint8_t  pad[2];
+    uint8_t  lens[2];   /* lens_now(); 0 = none or a file from before */
 } ubx_file_t;
 
 static const kphb_api_t *api;
 static uint32_t *fb;
 static uint8_t cur_set[USER_SET_COUNT];
-static uint8_t slot_valid[N_SLOTS];
+static uint8_t slot_valid[N_SLOTS], slot_lens[N_SLOTS];
+static uint32_t lens;
 static uint16_t slot_diff[N_SLOTS];
 static char status[64];
 
@@ -90,6 +92,15 @@ static void slot_path(int idx, char *out) {
     put_s(p, ".UBX");
 }
 
+/* The lens on the camera: id << 8 | series, 0 = none that says what it is. The CC's lens object is static (docs/soc.md
+ * "KAF lens ROM"): +0xd5 low nibble = series, +0xe4 = its ROM, id at 0x13. Only read. */
+#define CC_LENS 0x41049B38u
+static uint32_t lens_now(void) {
+    const volatile uint8_t *l = (const volatile uint8_t *)CC_LENS;
+    uint32_t id = l[0xE4u + 0x13u];
+    return id ? id << 8 | (l[0xD5u] & 15u) : 0u;
+}
+
 static int read_current_settings(uint8_t out[USER_SET_COUNT]) {
     if (!*(const volatile uint32_t *)(FW_SETTING_FACTORY + 4u)) return 0;
     for (uint32_t id = 0; id < USER_SET_COUNT; id++) out[id] = (uint8_t)setting_read(id);
@@ -131,6 +142,9 @@ static int save_slot_file(int idx) {
     f.count = USER_SET_COUNT;
     for (uint32_t i = 0; i < USER_SET_COUNT; i++) f.data[i] = cur_set[i];
     f.csum = fnv_csum(f.data, USER_SET_COUNT);
+    lens = lens_now();
+    f.lens[0] = (uint8_t)(lens >> 8);
+    f.lens[1] = (uint8_t)lens;
     api->file_mkdir("C:\\KPHB\\USERBOX");
     char path[40];
     slot_path(idx, path);
@@ -150,6 +164,7 @@ static void refresh_slots(void) {
             for (uint32_t k = 0; k < USER_SET_COUNT; k++)
                 if (tmp.data[k] != cur_set[k]) d++;
             slot_diff[i] = d;
+            slot_lens[i] = lens && ((uint32_t)tmp.lens[0] << 8 | tmp.lens[1]) == lens;
         } else {
             slot_valid[i] = 0;
             slot_diff[i] = 0;
@@ -178,6 +193,7 @@ static void draw(int sel) {
                 put_s(p, " diffs)");
                 text(180, y + 3, line, fg, 2);
             }
+            if (slot_lens[i]) text(W - 88, y + 11, "this lens", i == sel ? C_DARK : C_OK, 1);
         } else {
             text(180, y + 3, "[empty]", i == sel ? C_DARK : C_DIM, 2);
         }
@@ -211,9 +227,13 @@ void app_main(const kphb_api_t *a) {
     if (!read_current_settings(cur_set)) {
         put_s(status, "SettingDataService unavailable");
     }
+    lens = lens_now();
     refresh_slots();
-    api->printf("[USERBOX] open (430 user settings)\n");
     int sel = 0;
+    while (sel < N_SLOTS && !(slot_valid[sel] && slot_lens[sel])) sel++;
+    if (sel == N_SLOTS) sel = 0;
+    else put_s(status, slot_diff[sel] ? "This box was saved with the lens on the camera: OK loads it" : "The box of this lens is loaded");
+    api->printf("[USERBOX] open (430 user settings), lens %04x, BOX%d\n", lens, sel + 1);
     draw(sel);
     wait_release();
     static const uint8_t nav[4] = {KPHB_KEY_UP, KPHB_KEY_DOWN, KPHB_KEY_RIGHT, KPHB_KEY_OK};

@@ -45,7 +45,7 @@ Settings, all optional: `KPHB\FOCSTACK.INI` (`shots`, `step`, `reverse`, `delay_
 |---|---|
 | Fx While Pressed (background) | One setting changes while a button is held. `KPHB\FXHOLD.INI`: `key=raw`, `green`, `afmode`, `erase` or `light`; `preset=spot_meter`, `raw_plus`, `hdr`, `zebra` or `mono` |
 | AF Point H/V (background) | Remembers the AF point for each way the camera is held |
-| USER Mode BOX | Eight sets of camera settings on the card. UP/DOWN choose, RIGHT save, OK load (an empty one: save) |
+| USER Mode BOX | Eight sets of camera settings on the card. UP/DOWN choose, RIGHT save, OK load (an empty one: save). A box remembers the lens it was saved with: with that lens on, the list opens on its box, so OK is enough |
 | USB connect | Starts the USB connection by hand |
 | Doom | Arrows move, AF or shutter fire, ERASE back |
 | Firmware log, State snapshot (background) | For bug reports: `KPHB\FW.LOG`, `KPHB\SNAP.TXT` (RAW adds one) |
