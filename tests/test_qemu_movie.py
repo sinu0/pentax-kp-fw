@@ -62,7 +62,7 @@ def probe(mov):
     return video, audio, [p for p in j["packets"] if p["stream_index"] == video["index"]]
 
 
-def check(mov, log, size=(1920, 1080), rate="30000/1001", gop=15):
+def check(mov, log, size=(1920, 1080), rate="30000/1001", gop=15, red=True):
     assert not re.search(BAD, log), re.search(BAD, log).group(0)
     video, audio, packets = probe(mov)
     want = {"codec_name": "h264", "profile": "High", "level": 40, "width": size[0], "height": size[1], "r_frame_rate": rate,
@@ -78,7 +78,7 @@ def check(mov, log, size=(1920, 1080), rate="30000/1001", gop=15):
     rgb = subprocess.run(["ffmpeg", "-v", "error", "-i", mov, "-frames:v", "1", "-vf", "scale=16:9:flags=area", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"],
                          capture_output=True, check=True).stdout
     r_, g, b = rgb[3 * 4 * 16:][:3]                                       # row 4, column 0: the test picture's left bar is red
-    assert r_ > 180 and g < 80 and b < 80, f"left bar {(r_, g, b)}, not red"
+    assert not red or r_ > 180 and g < 80 and b < 80, f"left bar {(r_, g, b)}, not red"
     pcm = array.array("h", subprocess.run(["ffmpeg", "-v", "error", "-i", mov, "-map", "0:a", "-f", "s16le", "-"], capture_output=True, check=True).stdout)
     left = pcm[::2]
     jumps = [i for i in range(48, len(left)) if left[i] != left[i - 48]]    # 1 kHz at 48 kHz: the same every 48 samples

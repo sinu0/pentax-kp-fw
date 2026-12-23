@@ -1,7 +1,9 @@
 """Movies on a nearly full card in QEMU (QOM /machine/kp-files free-kb): with 5 MB free the camera does not start a clip
-("Memory card full"); a clip that runs out of room ends by itself with a complete file and no failed write (the firmware asks for the free space
-again after each write and keeps room for GOPs of its worst case, 2 MB per half second at 1080p30, docs/bitrate.md).
+("Memory card full"); a clip that runs out of room ends by itself with a complete file and no failed write (the firmware takes the free space at
+the start, StoreUnitData 0x408e8e50 subtracts what each GOP really took, and room for a worst-case GOP, 2 MB at 1080p30,
+must be left, docs/bitrate.md). The picture is noise, for the full bitrate.
 Skips without a QEMU build or ffmpeg."""
+import random
 import re
 import shutil
 import sys
@@ -14,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 from emu.targets.qemu import QEMU, Session  # noqa: E402
 from tests.test_qemu_movie import check, closed, start  # noqa: E402
 
-FILES = "/machine/kp-files"
+FILES, FREE_KB = "/machine/kp-files", 10 * 1024
 
 
 def main():
@@ -24,19 +26,20 @@ def main():
     with tempfile.TemporaryDirectory(prefix="kp-movie-card-") as td:
         sd = Path(td) / "sd"
         sd.mkdir()
+        noise = Path(td) / "noise.ppm"
+        noise.write_bytes(b"P6\n640 480\n255\n" + random.Random(1).randbytes(640 * 480 * 3))
         with Session(sdcard=sd, lens="kaf", mode="icount") as q:
             assert q.wait(r"New Mode Id 1$", 10_000), q.text()[-1500:]
             q.run(1700, turbo=True)
             q.hold("movie")
             assert q.wait(r"New Mode Id 3$", 20_000), q.text()[-1500:]
-            q.run(500)
+            q.qom_set("/machine/kp-framesrc", "source", str(noise))
+            q.qom_set(FILES, "free-kb", FREE_KB)
+            q.run(1500)
             at = start(q)
-            q.run(700)
-            assert not closed(q, at)
-            q.qom_set(FILES, "free-kb", 3 * 1024)
             t0 = q.guest_ms()
             while not closed(q, at):
-                assert q.guest_ms() - t0 < 4000, "the clip did not end on a full card"
+                assert q.guest_ms() - t0 < 8000, ("the clip did not end on a full card", q.qom_get(FILES, "free-kb"))
                 q.run(100)
             ms = q.guest_ms() - t0
             q.run(1000)
@@ -49,10 +52,10 @@ def main():
             q.run(2000)
             assert not any("h264: start:" in line for _, line in q.log[at:]), "a clip started on a full card"
         mov, = sd.rglob("*.MOV")
-        n = check(mov, log)
+        n, size = check(mov, log, red=False), mov.stat().st_size
     assert "the card is full" not in log, re.search(".*card is full.*", log)[0]
-    assert 0 < left < 3 * 1024, left
-    print(f"ok: the clip ended by itself {ms} ms after the card filled up: {n} frames, {left} KB left; no new clip with 5 MB free")
+    assert 0 < left < 5 * 1024 and left <= FREE_KB - size // 1024, (left, size)
+    print(f"ok: the clip ended by itself after {ms} ms: {n} frames, {size >> 10} KB, {left} KB left; no new clip with 5 MB free")
 
 
 if __name__ == "__main__":

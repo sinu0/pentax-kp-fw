@@ -76,7 +76,7 @@ Pieces:
 4. **VSYNC period**: done (2026-11-30) without the movie fps enum: `kp-stub-liveview.c` takes the period from the HD x VD the firmware writes to the sync generator (SG setters 0x409FC370 / 0x409FC3A0, 72.115 MHz), so each sensor drive mode runs at its own rate (still LV 59.98 Hz, 758 x 3174 lines = 29.97 Hz).
 5. **Movie LV buffers**: `LiveViewBufferManager::AllocateMovieBuffer` 0x4054db6c, `LiveViewService::SetupMovieConfig`. The existing ring-buffer fill may need a movie recipe (frame size, format). [G]
 6. **Audio** (stage 4): a hook on `FUN_4055ecf0` that fills the buffer (silence, a tone or a WAV) and raises the 0x93 done path every 30 ms; play (0x4055ee40, GIC 145, QEMU audio voice) is done in `kp-stub-audio.c`.
-7. **Card capacity**: `CAPACITY` hook in `kp-stub-files.c` returns a fixed 1 GB, half free, or for C: what QOM `/machine/kp-files free-kb` says (2026-12-23). Movie time on screen and the budget use it; the firmware asks again after every write during a clip.
+7. **Card capacity**: `CAPACITY` hook in `kp-stub-files.c` returns a fixed 1 GB, half free, or for C: what QOM `/machine/kp-files free-kb` says (2026-12-23). Movie time on screen and the budget use it; a clip takes it at its start and subtracts what each GOP really took.
 
 No change to the MOV writer, the file layer or the muxer: they are firmware.
 
