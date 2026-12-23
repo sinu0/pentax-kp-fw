@@ -314,7 +314,8 @@ Reads from the camera go through zero-flash KPHB apps that only read RAM/registe
 - [ ] Record the CC<->lens exchange during AF and aperture moves on the KP, for a lens model that answers like the real lens
 - [ ] Save real live-view luma/chroma frames (main layer 0x200C4210) to the card and feed them to `kp-framesrc` (histogram, peaking, eye AF on real content; faces for the detector)
 - [ ] Save the camera's settings block so QEMU boots with the owner's settings (P mode, ISO, custom functions) to reproduce bugs
-- [ ] Add `./kp app --card DIR` (boot QEMU with an exact copy of the owner's SD card) and a check that prints PATCHER.LOG/SOUND.LOG side by side
+- [x] Add `./kp app --card DIR` (boot QEMU with an exact copy of the owner's SD card) and a check that prints PATCHER.LOG/SOUND.LOG side by side (`--check`; `docs/mods.md` "Card copy in QEMU")
+- [ ] Owner: run `./kp app --card <mounted card> --check` and compare the two PATCHER.LOGs
 - [x] Model audio in QEMU: play side done (0x4055ee40, GIC 145 confirmed by the driver chain running, QEMU audio voice)
 - [x] Find the remaining ~1% lost RX113 presses: the DC sends 0x2a00 for both messages and the CC acks, but block byte 12 (0x41300020, written by the CC scan `FUN_400d2220`) stays 0xe4, or the release is lost (key stuck down, the next press has no edge); then drop `Session.press_until`: three host-speed causes (DC SwitchService did not read the block during the press; 0x2a00 lost after the 5 ms IPCU SEND wait; the DC's one-message CoreCommunicationService slot overwritten), fixed in `kp-stub-rx113.c` (hold until the DC reads it, resend a change the block lacks); 12 busy loops 1/300 -> 0/500; `press_until` dropped (`docs/qemu-plan.md` Q3)
 - [x] Stop the IPCU SEND wait in `kp-ipcu.c` when the receiver is itself waiting in a SEND (DC and CC wait for each other for the full cap; seen with a 50 ms cap): the second sender does not wait, cap 5 -> 50 ms, no SEND timeouts under 16 busy loops, QOM counters on `/machine/kp-ipcu`, `tests/test_qemu_ipcu.py` (`docs/qemu-plan.md` "IPCU mutual SEND wait")
@@ -478,6 +479,7 @@ checked before the write and read back after, as `./kp e2e mods` does from the h
 - [ ] Make the menu's Mods tab and Studio (through the agent) clients: a change takes at once, MODS.INI only remembers it for the next boot
 - [x] Add a safe mode: a BOOTING mark on the card at start, cleared after a stable start; found at boot -> start without mods (`docs/mods.md` "Safe mode", decision #39, `tests/test_qemu_safe_mode.py`)
 - [ ] KP (with the owner) safe mode: sync patcher/agent/menu from emu-level1 as one set to a launcher card with `MODS.INI`; (1) boot, status screen, wait 15 s: `C:\KPHB\BOOTING` is gone; (2) create an empty `C:\KPHB\BOOTING`, boot: `SAFE MODE` in the debug banner and in `PATCHER.LOG`, no mod effect, mark gone; (3) boot again: mods back
-- [ ] Show the mods that were on in the blue screen and CRASH.TXT; name the mod whose words hold the faulting PC (the catcher only sets a flag; the daemon acts)
+- [x] Show the mods that were on in the blue screen and CRASH.TXT; name the mod whose words hold the faulting PC (`docs/mods.md` "Mods in the crash record")
+- [ ] KP (with the owner): sync PATCHER/AGENT as one set, run `crashtest` with mods on: blue screen and `CRASH.TXT` list them
 - [ ] Invalidate the I-cache after a code word changes, from the exception handler's privileged mode (user mode cannot ICIALLU)
 - [ ] Measure the daemon's CPU cost in QEMU (instructions per second while idle) and the KP's LV frame rate with it running
