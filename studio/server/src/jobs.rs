@@ -689,10 +689,8 @@ impl Ctl {
                         // a failed step costs no frame: the exposure stays and the next frame tries again
                         match self.ramp_step(r, dial).await {
                             Ok((now, at_limit)) => {
-                                if now.label() != *first {
-                                    // left there, not put back: a series started again goes on from this light
-                                    *note = format!("camera left at {} (started at {first})", now.label());
-                                }
+                                // left there, not put back: a series started again goes on from this light
+                                *note = if now.label() == *first { String::new() } else { format!("camera left at {} (started at {first})", now.label()) };
                                 let limit = if at_limit { ", at the limit" } else { "" };
                                 done(i + 1, format!("{f} · {}{limit} · {}", now.label(), r.trend()));
                             }
