@@ -94,7 +94,9 @@ def main():
 
             # Trigger 3-second optical star drift calibration via RAW
             at = len(q.log)
-            q.press("raw", 150)
+            q.hold("raw")   # until the app acts on it: on a busy host a 150 ms tap fell between two of its polls
+            assert q.wait(r"\[ASTRO3\] cal start ", 10_000, at), q.text()[-2000:]
+            q.hold("raw", False)
             assert q.wait(r"\[ASTRO3\] cal done ", 15_000, at), q.text()[-2000:]
             q.run(300)
 
