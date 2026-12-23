@@ -129,7 +129,8 @@ Each stage ends with a test `tests/test_qemu_movie_*.py` in the style of `test_q
 
 ### Stage 7, optional: modes and playback
 
-- 50/60 fps, 1080i field-coded (second `ReflectEncode` pass when +0x25d5 is set; two streams per entry), 720p, 480p, plus the movie menu lists (setting 0x21b).
+- Done 2026-12-23: 1080p24/25, 720p50/60 (`tests/test_qemu_movie_modes.py`, the settings written into the store).
+- 1080i field-coded (second `ReflectEncode` pass when +0x25d5 is set; two streams per entry), 720p, 480p, plus the movie menu lists (setting 0x21b).
 - In-camera movie playback (`PlaybackMovService::BootH264Codec` 0x40605458 and a decoder model; the thumbnail/first frame via ffmpeg). Not needed for the owner's goals.
 
 Total about 10 to 14 agent-days, with stages 1 and 2 the risky ones. The first two stages already give a real `.MOV` and the bitrate plumbing.

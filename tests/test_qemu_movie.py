@@ -52,15 +52,15 @@ def probe(mov):
     return video, audio, [p for p in j["packets"] if p["stream_index"] == video["index"]]
 
 
-def check(mov, log):
+def check(mov, log, size=(1920, 1080), rate="30000/1001", gop=15):
     assert not re.search(BAD, log), re.search(BAD, log).group(0)
     video, audio, packets = probe(mov)
-    want = {"codec_name": "h264", "profile": "High", "level": 40, "width": 1920, "height": 1080, "r_frame_rate": "30000/1001",
+    want = {"codec_name": "h264", "profile": "High", "level": 40, "width": size[0], "height": size[1], "r_frame_rate": rate,
             "color_range": "pc", "has_b_frames": 0}
     assert {k: video[k] for k in want} == want, video
     n = int(video["nb_frames"])
     assert n == len(packets) == int(re.search(r"encoder closed, (\d+) frames", log).group(1)), (n, len(packets))
-    assert [i for i, p in enumerate(packets) if "K" in p["flags"]] == list(range(0, n, 15)), "key frames"
+    assert [i for i, p in enumerate(packets) if "K" in p["flags"]] == list(range(0, n, gop)), "key frames"
     assert (audio["codec_name"], audio["sample_rate"], audio["channels"]) == ("pcm_s16le", "48000", 2), audio
     assert abs(float(audio["duration"]) - float(video["duration"])) < 0.035, (audio["duration"], video["duration"])
     r = subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", mov, "-f", "null", "-"], capture_output=True, text=True)
