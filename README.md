@@ -2,9 +2,9 @@
 
 Unofficial reverse engineering of the Pentax KP (firmware 1.31). Three parts:
 
-- **Emulator.** The KP's own firmware boots in QEMU, using our board model of the Milbeaut SoC and its devices. It covers the menus, live view, shooting to the SD card and the USB link.
-- **Zero-flash apps.** Programs load from the SD card into RAM on a stock camera: a launcher menu, live-view tools, MJPEG video and Doom. Nothing is flashed and the firmware is not modified. After power-off the camera is stock again.
-- **Prism Studio.** A web app for tethered shooting over USB, for both the real camera and the emulator. It has live view with overlays, focus aids, exposure control, automations (focus stacking, HDR and others) and a photo library.
+- **Emulator.** The KP's own firmware boots in QEMU, using our board model of the Milbeaut SoC and its devices. It covers the menus, live view, autofocus, JPEG and RAW shots to the SD card, movie recording and playback, and the USB link.
+- **Zero-flash apps.** Programs load from the SD card into RAM on a stock camera: a launcher menu, live-view tools, MJPEG video, time-lapse, focus stacks, star stacks, runtime mods and Doom. Nothing is flashed and the firmware is not modified. After power-off the camera is stock again.
+- **Prism Studio.** A web app for tethered shooting over USB, for both the real camera and the emulator. It has live view with overlays, focus and exposure aids, camera control, automations (focus stacking and pulls, HDR, time-lapse that follows the light), a photo library with ratings, sessions and export, and a viewer for clients.
 
 ![Prism Studio with the emulated KP in live view](docs/img/studio-liveview.jpg)
 
@@ -27,7 +27,7 @@ Unofficial reverse engineering of the Pentax KP (firmware 1.31). Three parts:
 
 Setup checks the SHA-256 of the firmware file. If something is missing, it prints the `pacman` or `apt` line that installs it.
 
-To build Prism Studio you need Rust (`cargo`). The web apps need nothing extra.
+To build Prism Studio you need Rust (`cargo`); the web pages need no build. Developing RAW files in it also needs `dcraw_emu` (LibRaw). The apps in `mods/assets/kphb/` are in the repository ready built; changing them needs `clang` and `ld.lld`.
 
 ## 2. The emulator
 
@@ -48,12 +48,18 @@ In `./kp view`, click the buttons or use the keyboard:
 | L | Live view |
 | Space | Half press |
 | S | Shutter |
+| A | AF/AE-L |
+| G | GREEN |
+| R | RAW/Fx1 |
+| Backspace | Erase |
 
 Options:
 
 - `--lens kaf` attaches a lens.
 - `--dial M` sets the mode dial.
 - `--sdcard DIR` uses a folder as the SD card.
+
+The launcher and the apps run there too: `./kp app launcher`. All options, the scene settings (brightness, faces, temperature, moving subject) and what the emulator cannot do: `docs/emulator.md`.
 
 ## 3. On a real Pentax KP
 
@@ -84,7 +90,7 @@ The camera saves its own "script mode" setting and switches off. It is a camera 
 Put the card in and switch the camera on normally. Hold **GREEN + INFO** to open the launcher, which lists:
 
 - brightness waveform and tone curve in live view;
-- Star AF and star FWHM;
+- Star AF, star FWHM, and the longest exposure without star trails;
 - fine focus and focus stacking;
 - MJPEG video up to 3K with sound, 720p100 slow motion, pre-record and a clip on movement;
 - a time-lapse whose exposure follows the light from day to night;
@@ -92,7 +98,8 @@ Put the card in and switch the camera on normally. Hold **GREEN + INFO** to open
 - star trails, star stacks, HDR, less noise, focus stacks, graduated ND and an astro look from the DNG shots on the card;
 - a picture whenever something moves;
 - subject tracking in live view;
-- USER mode banks;
+- USER mode banks, a setting that changes while a button is held, an AF point for each way the camera is held;
+- runtime mods, on and off at once: movie bitrate, no 25-minute limit, zebra, AF speed and AF.C sensitivity, focus limiter, custom image looks and others (`docs/apps.md`, "Mods");
 - a Scripts tab for your own `C:\script\*.TTL` files (`docs/launcher-menu-plan.md`);
 - Doom.
 
@@ -100,9 +107,7 @@ Keys, files and settings of every app: `docs/apps.md`.
 
 Without a card the camera starts stock.
 
-Doom also needs these:
-- the shareware `DOOM1.WAD` in `ext/dl/doom1.wad`;
-- `doom.kphb`, built with `python mods/assets/kphb/doom/build_doom.py` from [doomgeneric](https://github.com/ozkl/doomgeneric) (GPL-2.0), cloned into `ext/doomgeneric`.
+Doom also needs the shareware `DOOM1.WAD` in `ext/dl/doom1.wad`; without it Doom is left off the card. `doom.kphb` is in the repository. To rebuild it, clone [doomgeneric](https://github.com/ozkl/doomgeneric) (GPL-2.0) into `ext/doomgeneric` and run `python mods/assets/kphb/doom/build_doom.py`.
 
 **Prism Studio on the camera.**
 
@@ -111,8 +116,10 @@ Doom also needs these:
 
    ```sh
    ./kp studio                  # http://127.0.0.1:8732/  (add --allow-shoot to let Studio release the shutter)
-   ./kp usb info                # the same link from the command line: ls, get, put, sync, do "press menu"
+   ./kp usb info                # the same link from the command line: ls, get, put, sync, logs, screen, do "press menu"
    ```
+
+How to use Studio: `docs/studio.md`. `./kp usb --help` lists the commands of the USB tool.
 
 **Safety:**
 - Nothing here flashes the camera.
@@ -123,12 +130,14 @@ Doom also needs these:
 
 ```sh
 ./kp test quick           # boot, launcher, agent, patcher and every mod on/off, about 1 minute
-./kp test qemu            # the whole QEMU suite, about 5 minutes
+./kp test qemu            # the QEMU suite
+./kp test                 # everything (117 tests), 20 minutes or more
 ```
 
 ## More
 
 - `docs/index.md` has every document in one line.
+- User guides: `docs/apps.md` (the apps on the card), `docs/studio.md` (Prism Studio), `docs/emulator.md`.
 - `docs/handoff.md` has the current state and open tasks.
 - `docs/kp-studio-api.md` describes the Studio HTTP API.
 - `docs/mods.md` covers firmware mods. They build a modified update file and verify it in the emulator, but flashing is left to you, at your own risk.

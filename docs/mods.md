@@ -1,5 +1,10 @@
 # Mods: from a small Python file to a verified update file (fw 1.31)
 
+There are two kinds, and this file has both:
+
+- **Runtime mods** are switched in RAM from the launcher, Studio or `MODS.INI`; nothing is flashed. They are what is used on the KP. List with values: [apps](apps.md), "Mods"; how they work: "Safe mode" and "Live switching" below; code: the table `g_mods` in `mods/assets/kphb/patcher.c`.
+- **Flash mods** (`mods/*.py`, the next sections) are built into an update file. None has ever been flashed.
+
 A mod is one file in `mods/`. `tools/kpmod.py` applies mods to the original firmware, rebuilds the update file and checks the result in the emulator. **It never touches the camera.** Flashing is a manual step by the owner (last section).
 
 ```sh
@@ -22,6 +27,16 @@ A mod is one file in `mods/`. `tools/kpmod.py` applies mods to the original firm
 | `movie_af_speed` | Movie contrast-AF search cap 800 → 1250 pulses/s: four rows of table 0x40aaa73c and the two `movw r5, #1250` defaults; the D FA 28-105 row stays at 500 (`docs/af.md`, proposal 1) | the firmware's `ContrastAfLensInfo` movie getters for every listed lens and an unlisted one, and `ContrastAfService`'s search speed in movie mode |
 | `movie_af_wobble` | Movie AF-C wobble step × 0.75 (float 1275.0 → 956.0): less focus breathing, less reliable direction in low contrast (`docs/af.md`, proposal 2); classic-wobble lenses only, the scan-engine step is 0.012 at 0x40921cc4 (`docs/af.md`, `Wobbling` states) | the firmware's `Wobbling` step calculation at f/2.8 and f/5.6 |
 | `zebra` | Live-view and movie highlight alert at luma > 235 instead of 254: the two `ldrb r2` that load the threshold in `LiveViewMode` become `movw r2, #235`; playback keeps 254. Turn on Highlight Alert in the menu as before (`docs/features.md`, item 1) | the firmware's `LiveViewMode` event 7 through `ScreenControl` and both screen controllers, checking the alarm registers of HDMI and LCD |
+| `lv_af_speed` | Still live-view contrast AF, screw-drive speed cap 7000 → 9000 pulses/s (`docs/af.md`, proposal 3) | the firmware's search speed for a body-driven lens |
+| `afc_sensitivity` | AF.C reacts sooner: hold times 200 / 400 / 600 ms and lower movement thresholds (level 5; the levels are in the file) | the CC's `SetHoldTime` and the movement thresholds |
+| `focus_limiter` | Limits how far contrast AF searches, for every lens | the firmware's search range for lens-driven and body-driven focus |
+| `astrotracer_type2` | AstroTracer at half speed | `Orbit_calc`: 120 s at half speed gives the sensor shift of 60 s |
+| `custom_image_satobi` | *Satobi* look in the *Radiant* slot | `ColorMatrixService`'s coefficients for *Radiant* |
+| `k3iii_mono` | Black and white look in the *Muted* slot | `ColorMatrixService`'s coefficients: three equal rows |
+| `crop_mode` | The 4:3 L crop becomes a 1.7x crop (3520 x 2352) | the firmware's picture size for 4:3, 3:2 and 1:1 |
+| `dump` | Read-only dump and the KPHB loader (`docs/stage4-stage6.md`) | see there |
+
+`kpmod.py list` prints the present list.
 
 ## Writing a mod
 
@@ -161,7 +176,7 @@ Test: `tests/test_qemu_mods_live.py` (each mod on, off, on, off against the 16 M
 
 ## Card copy in QEMU
 
-`./kp app --card SD_DIR` boots QEMU with a copy of that card directory (`ext/kp-app/card/sd`, made anew each time; `SD_DIR` is only read) and, when the viewer ends, prints `PATCHER.LOG` and `SOUND.LOG` of the card and of the QEMU run side by side; `--check` does a headless boot to the GUI instead of the viewer. Both logs are removed from the copy before the boot. A `BOOTING` mark on the card is copied too, so that run is a safe-mode boot. Test: `tests/test_qemu_app_card.py`. shortcut: the SDHCI image holds at most 16 files in the card's root directory (`emu/kp/fatimage.py`).
+`./kp app --card SD_DIR` boots QEMU with a copy of that card directory (`ext/kp-app/card/sd`, made anew each time; `SD_DIR` is only read) and, when the viewer ends, prints `PATCHER.LOG` and `SOUND.LOG` of the card and of the QEMU run side by side; `--check` does a headless boot to the GUI instead of the viewer. Both logs are removed from the copy before the boot. A `BOOTING` mark on the card is copied too, so that run is a safe-mode boot. Test: `tests/test_qemu_app_card.py`.
 
 ## Flashing (manual, owner only)
 

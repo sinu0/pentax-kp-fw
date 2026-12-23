@@ -201,6 +201,10 @@ Goal: turn KP Studio into a daily-driver tethered studio tool on par with Captur
   - [ ] Check `--v4l2` live: no v4l2loopback device here (video0-3 are a real webcam); owner runs `sudo modprobe v4l2loopback devices=1 video_nr=10 exclusive_caps=1`, then `./kp studio --demo --v4l2 /dev/video10` and opens it in OBS
   - [ ] Try Scan SKU with a real USB barcode scanner and a printed QR in the live view (BarcodeDetector is untested outside the keystroke path)
 
+### Found while checking the docs against the code (2026-12-23)
+- [ ] `./kp usb sync` and Studio's sync copy 13 of the 22 apps: add TONECURV, LVTRACK, FXHOLD, AFHV, USERBOX, GRADND, ASTROPRC, STARFWHM and ASTRO3 to `SYNC` in `tools/kp_usb.py` and `studio/server/src/files.rs` (and decide about `APPS.INI`), or say why they are left out
+- [ ] Take screenshots of Studio's Capture tab with a live picture and of the launcher for the user guides (`docs/img/`); Library and Automations are done
+
 ### App speed
 - [ ] KP (owner): time Grad ND on a pair of 24 MP DNGs (icount counts instructions, not memory waits)
 

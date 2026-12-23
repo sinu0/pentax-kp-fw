@@ -2,7 +2,15 @@
 
 For the person with the camera. The apps run in RAM; switching the camera off removes them. How the launcher and the card work inside: [launcher-menu-plan](launcher-menu-plan.md).
 
-**Open the launcher:** hold GREEN + INFO. **Tabs and lists:** INFO goes to the next tab, UP/DOWN choose, LEFT/RIGHT jump to the next group (Video, Shooting, Darkroom, Stars, Other), OK starts. The list opens where it was left. To change order or groups edit `KPHB\APPS.INI` (`group=`). A *background* app keeps running after the launcher closes and has an ON mark; OK on it again stops it. Up to three run together when they do not need the same thing (the live view box or the RAW key). `auto=1` under an app in `KPHB\APPS.INI` starts it with the camera; hold GREEN at power-on to leave that out.
+**Open the launcher:** hold GREEN + INFO; MENU or ERASE closes it. **Tabs and lists:** INFO goes to the next tab (Apps, Mods, Info, Crash, Scripts), UP/DOWN choose, LEFT/RIGHT jump to the next group (Video, Shooting, Darkroom, Stars, Other), OK starts. The list opens where it was left. To change order or groups edit `KPHB\APPS.INI` (`group=`). A *background* app keeps running after the launcher closes and has an ON mark; OK on it again stops it. Up to three run together when they do not need the same thing (the live view box or the RAW key). `auto=1` under an app in `KPHB\APPS.INI` starts it with the camera; hold GREEN at power-on to leave that out.
+
+| Tab | What is on it |
+|---|---|
+| Apps | the apps below |
+| Mods | changes to the camera's own behaviour, on and off at once ("Mods" below) |
+| Info | board version, time since start, mods and apps that run, and the keys held now (a key tester) |
+| Crash | the last fault that was caught (`KPHB\CRASH.TXT`); OK deletes it. After a fault the launcher opens here |
+| Scripts | your `C:\script\*.TTL` files; what they may do: [launcher-menu-plan](launcher-menu-plan.md), "Scripts tab" |
 
 Most of this has only run in the emulator. What was checked on a real KP, and what still has to be, is in [handoff](handoff.md).
 
@@ -13,7 +21,22 @@ Most of this has only run in the emulator. What was checked on a real KP, and wh
 - Presets: 2000x1120 at 24, 2000x1328 (3:2) at 30, 2560x1088 at 30, 2992x1680 at 15 or 24, 2992x2000 at 22, 1920x1088 at 50, 1920x800 at 60, slow motion 1280x720 at 100, 960x544 at 150, 848x480 and 640x368 at 200 frames/s.
 - Sound: 48 kHz stereo from the camera's microphone, except in slow motion.
 - INFO in the list: pre-record of 3, 5 or 10 s (RAW then writes the seconds *before* the press), *5 s + ON* (the same, but the clip goes on until the next RAW), or a clip whenever something moves.
-- Clips: `KPHB\MJPEG\MJP_nnnn.AVI`. Settings: `KPHB\MJPEG.INI`, every key is in the head of `mods/assets/kphb/mjpeg.c`.
+- Clips: `KPHB\MJPEG\MJP_nnnn.AVI`. Settings, all optional: `KPHB\MJPEG.INI`:
+
+| Key | Values (normal) | |
+|---|---|---|
+| `preset` | 0..12 (0) | the list sets it; `bench` measures the speed of the encoder and the card |
+| `quality_pct` | 50..150 (100) | size of a frame against the preset |
+| `sound` | 0, 1 (1) | |
+| `prerec_s` | 0..30 (0) | pre-record, seconds |
+| `prerec_go` | 0, 1 (0) | 1 = the clip goes on after RAW |
+| `motion` | 0..9 (0) | with `prerec_s`: a movement makes the clip; 9 sees the least change |
+| `lv_cap` | 0, 1 (1) | 1 = the exposure is never longer than a frame, so dim light does not lower the frame rate, but the picture is noisier or darker |
+| `burst_s` | 0..60 (3) | slow motion: seconds recorded into memory first; 0 = straight to the card |
+| `slowmo_out_fps` | 0, 24, 30 (24) | playback rate of slow motion |
+| `max_frames` | 0 = no limit (0) | ends the clip by itself |
+
+  Keys for tests only (`override_sensor`, `ring_mb`, `3k_*`) are in the head of `mods/assets/kphb/mjpeg.c`.
 
 **Live ND** (background): one long exposure from live-view frames, 2992x2000, without a filter and without moving the shutter. Tripod, focus first, start the app, then enter live view.
 - RAW: start; RAW again: stop and save. A half press, leaving live view, the power switch and stopping the app also end it and save.
@@ -74,7 +97,41 @@ Settings, all optional: `KPHB\FOCSTACK.INI` (`shots`, `step`, `reverse`, `delay_
 | AF Point H/V (background) | Remembers the AF point for each way the camera is held |
 | USER Mode BOX | Eight sets of camera settings on the card. UP/DOWN choose, RIGHT save, OK load (an empty one: save). A box remembers the lens it was saved with: with that lens on, the list opens on its box, so OK is enough |
 | USB connect | Starts the USB connection by hand |
+| Hello | Colour test of the screen, back after 1.5 s |
 | Doom | Arrows move, AF or shutter fire, ERASE back |
 | Firmware log, State snapshot (background) | For bug reports: `KPHB\FW.LOG`, `KPHB\SNAP.TXT` (RAW adds one) |
+
+## Mods
+
+Small changes to the camera's own firmware, in RAM only: gone when the camera is off, unless you choose *Save for the next start*, which writes `KPHB\MODS.INI`. OK turns a mod on or off, LEFT/RIGHT change its value, *All off* puts everything back. Studio has the same list (Tools, Developer). `./kp card SD --mode launcher --mods` writes a first `MODS.INI` with the bitrate, 25-minute, zebra and movie AF mods on.
+
+| In the menu | Key in `MODS.INI` | Values (offered first) | What it does |
+|---|---|---|---|
+| Bitrate % | `bitrate_factor_pct` | 100..200 (150) | higher movie bitrate; clips get shorter in proportion |
+| No 25 min limit | `no_25min_limit` | 1 | clips may run on; the 4 GB limit stays |
+| Zebra high | `zebra_high` | 200..255 (235) | Highlight Alert in live view blinks above this brightness. Turn Highlight Alert on in the camera's menu |
+| Zebra low | `zebra_low` | 0..64 (16) | the same for shadows, below this brightness |
+| Movie AF speed | `movie_af_speed` | 400..2500 (1250) | speed limit of the focus search in movies, pulses/s; stock 800 |
+| Movie AF wobble % | `movie_af_wobble_pct` | 25..150 (75) | less focus breathing in movies, but a less certain direction in low contrast |
+| LV AF speed | `lv_af_speed` | 5000..12000 (9000) | still live view, lenses driven by the body's motor; stock 7000 |
+| Focus Limit pls | `focus_limit_pulses` | 500..16000 (3000) | live-view AF searches only this far |
+| Eye AF (LV face) | `eye_af_side` | 1 right, 2 left | face detection focuses on this eye |
+| AF.C Sensitivity | `afc_sensitivity` | 1 sticky .. 3 stock .. 5 snappy (5) | how soon AF.C follows a change |
+| AstroTracer % | `astrotracer_speed_pct` | 25, 50, 75, 100 (50) | the sensor follows the sky at part of the speed, so ground and stars share the blur |
+| Radiant -> KF | `custom_image_radiant` | `satobi`, `harubeni`, `katen`, `kyushu`, `fuyuno`, `gold` | the *Radiant* image tone gets this look |
+| Muted -> Mono | `custom_image_mono` | `std`, `hard`, `soft`, `red`, `orange`, `yellow` | the *Muted* image tone becomes black and white, with a colour filter if you like |
+| Crop 4:3 -> | `crop_43_mode` | `1.3x`, `1.7x` | changes the 4:3 crop; the KP's still menu has no 4:3, so it probably does nothing |
+| USB as stock | `usb_normal` | 1 | USB as on a camera without debug mode; needs a restart |
+| DebugMode label | `debug_banner` | `.`, `none`, or up to 11 letters | the *DebugMode* text on the status screen; needs a restart |
+
+What takes effect at once and what was seen on a real KP: [mods](mods.md), "Live switching". `movie_progressive` (1080p50/60) hung the camera and is retired: a line of an old `MODS.INI` is ignored.
+
+## Updating the card
+
+- `./kp card SD --mode launcher` writes everything and makes `APPS.INI` anew; your `MODS.INI` stays.
+- `./kp usb sync`, and *Sync KPHB files* in Studio, update over USB: the loader, launcher, agent, patcher and these apps: Hello, LV waveform, Doom, USB connect, MJPEG Video, Live ND, Fine Focus and Stack, Star AF, Firmware log, State snapshot, Motion Shot, Time-lapse, Trails ND HDR Focus. The others (Tone Curve, LV Tracker, Fx While Pressed, AF Point H/V, USER Mode BOX, Grad ND, Astro Process, Star FWHM, AstroTracer T3) and `APPS.INI` need the first way or `./kp usb put`.
+- The loader, launcher, agent and patcher belong together: never copy only one of them.
+
+## If something goes wrong
 
 If an app does not start or the camera hangs: take the battery out. After a hang during start the next start is in safe mode, without the mods and without apps that start by themselves (only when the card has a `KPHB\MODS.INI`; without one, hold GREEN at power-on).

@@ -6,6 +6,7 @@ One line per file in `docs/`. Each file's own header says what it covers and how
 
 - [index](index.md): This file: one line per doc in `docs/`.
 - [handoff](handoff.md): Current state and all open tasks (`- [ ]`).
+- User guides: [apps](apps.md) (apps and mods on the card), [studio](studio.md) (Prism Studio), [emulator](emulator.md).
 - [findings](findings.md): Stable facts: file format, platform, limits, related projects, recovery background.
 - [decisions](decisions.md): Decisions log from unattended runs, open for review.
 - [ideas](ideas.md): New features to choose from, and where the processor still has room.
@@ -17,6 +18,7 @@ One line per file in `docs/`. Each file's own header says what it covers and how
 
 ## Emulator (QEMU)
 
+- [emulator](emulator.md): Using it: commands, options, keys, scene settings, what works and what does not, tests.
 - [qemu-plan](qemu-plan.md): Level-2 QEMU emulator milestones, risks and agent plan.
 - [qemu-plan-recon](qemu-plan-recon.md): Early reconnaissance behind the decision to move to QEMU.
 - [qemu-raw](qemu-raw.md): RAW shots in QEMU: the bayer frame, the RAW codec's registers, how DNG and PEF are coded, how a QEMU file differs from a real one, and exposure and sensor noise (`sensor-seed`).
@@ -51,8 +53,8 @@ One line per file in `docs/`. Each file's own header says what it covers and how
 
 ## Mods and KPHB apps
 
-- [mods](mods.md): How mods are written, built, checked and turned into update files.
-- [apps](apps.md): For the photographer: what each app on the card does, its keys, files and settings.
+- [mods](mods.md): Flash mods (written, built, checked) and how runtime mods work: safe mode, crash record, live switching.
+- [apps](apps.md): For the photographer: the launcher's tabs, what each app does with its keys, files and settings, every runtime mod with its values, updating the card.
 - [mjpeg-video](mjpeg-video.md): Hardware MJPEG AVI video recorder (`mjpeg.kphb`): 2K/2.5K/3K, true 1080p50/60, 100/150/200 fps slow-mo, HW benchmark; its 3K live-view source (`kphb_lv3k.h`) is shared with Live ND (`livend.kphb`).
 - [launcher-menu-plan](launcher-menu-plan.md): Plan for the KPHB homebrew launcher menu, SD layout and roadmap.
 - [stage4-stage6](stage4-stage6.md): Read-only dump mod and homebrew loader stages, with verified facts.
@@ -60,6 +62,7 @@ One line per file in `docs/`. Each file's own header says what it covers and how
 
 ## Prism Studio (KP Studio) and USB
 
+- [studio](studio.md): User guide: start options, Capture aids and keys, automations, library, export, client viewer, troubleshooting.
 - [kp-studio-plan](kp-studio-plan.md): Prism Studio (KP Studio) engineering plan, safety contract and staged roadmap.
 - [kp-studio-api](kp-studio-api.md): Server and web contract for Prism Studio (KP Studio): HTTP, WebSocket, controls.
 - [usb-live](usb-live.md): Live USB PTP control of the running camera: implementation and tests.

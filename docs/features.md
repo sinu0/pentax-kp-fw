@@ -2,7 +2,21 @@
 
 Source: strings, symbols and disassembly of `unpacked/main.bin`, plus emulator runs, 2026-11-25.
 Each rating rests on what the firmware already contains. **Verified** means the code ran in the emulator, **read** means it was read from the disassembly, **inferred** means it follows from names or strings only.
-Effort: S = a few patched bytes, M = small code changes in existing paths, L = new code injected into the image, XL = new code plus hardware limits or unknowns. Nothing here has been tried on a camera.
+Effort: S = a few patched bytes, M = small code changes in existing paths, L = new code injected into the image, XL = new code plus hardware limits or unknowns. Written before anything had run on a camera; what has been built since is in the next table.
+
+## Built since (2026-12-23)
+
+| # | Feature | Where it is now |
+|---|---|---|
+| 1 | Zebra | runtime mods `zebra_high`, `zebra_low`; `mods/zebra.py` |
+| 2 | Higher bitrate | runtime mod `bitrate_factor_pct`; past H.264: the MJPEG Video app |
+| 3 | Movie AF | runtime mods `movie_af_speed`, `movie_af_wobble_pct` |
+| 4 | 25-minute cap | runtime mod `no_25min_limit` |
+| 5 | Custom buttons | in part: the app Fx While Pressed |
+| 6 | AF tracking, eyes | in part: runtime mod `eye_af_side`, app LV Tracker |
+| 7 | Histogram in video | the app LV waveform, also in movie standby |
+
+Slow motion, 2K to 3K, pre-record, focus stacks, time-lapse, Live ND, HDR and star stacks are apps too ([apps](apps.md)). What has been seen on a real KP: [mods](mods.md) "Live switching" and [handoff](handoff.md).
 
 ## Ranking by value / effort
 
